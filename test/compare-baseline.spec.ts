@@ -1069,3 +1069,42 @@ describe('compare_baseline dispatch', () => {
 		expect(result.content[0].text).toContain('Result:');
 	});
 });
+
+describe('compare_baseline displayed grade', () => {
+	const scanWith = (overall: number | null, grade: string | null): ScanDomainResult =>
+		createMockScan({ score: { ...createMockScan().score, overall, grade, findings: [] } as ScanDomainResult['score'] });
+
+	it('names the policy scale and the displayed letter when they differ', async () => {
+		const { compareBaseline, formatBaselineResult } = await import('../src/tools/compare-baseline');
+		const result = compareBaseline(scanWith(89, 'A'), { grade: 'A+' });
+		expect(result.displayGrade).toBe('B');
+		expect(result.passed).toBe(false);
+		expect(result.violations[0]).toEqual({
+			rule: 'grade',
+			message: 'Grade A (policy scale) is below minimum A+; scan_domain displays this score as B',
+			expected: 'A+',
+			actual: 'A',
+		});
+		expect(formatBaselineResult(result, 'compact')).toContain('scan_domain displays B');
+		expect(formatBaselineResult(result, 'full')).toContain('scan_domain displays B');
+	});
+
+	it('returns a null displayGrade and an inconclusive grade rule for an ungraded scan', async () => {
+		const { compareBaseline } = await import('../src/tools/compare-baseline');
+		const result = compareBaseline(scanWith(null, null), { grade: 'B' });
+		expect(result.displayGrade).toBeNull();
+		expect(result.inconclusiveRules).toContain('grade');
+		expect(result.passed).toBeNull();
+	});
+
+	it('keeps pass/fail on the 9-band order for every grade and minimum', async () => {
+		const { compareBaseline } = await import('../src/tools/compare-baseline');
+		const order = ['A+', 'A', 'B+', 'B', 'C+', 'C', 'D+', 'D', 'E', 'F'];
+		for (let a = 0; a < order.length; a++) {
+			for (let m = 0; m < order.length; m++) {
+				const result = compareBaseline(scanWith(50, order[a]), { grade: order[m] });
+				expect(result.passed, `${order[a]} vs min ${order[m]}`).toBe(a <= m);
+			}
+		}
+	});
+});
