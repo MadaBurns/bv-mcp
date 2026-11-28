@@ -184,7 +184,7 @@ const DISCOVER_BRAND_DOMAINS_SYNC_BUDGET_MS = 24_000;
  */
 export const TOOL_REGISTRY: Record<string, ToolRegistryEntry> = {
 	check_mx: { cacheKey: () => 'mx', execute: (d, _args, ro) => dynamicCheckMx(d, ro) },
-	check_spf: { cacheKey: () => 'spf', execute: (d, _args, ro) => checkSpf(d, buildDnsOptions(ro)) },
+	check_spf: { cacheKey: () => 'spf', execute: (d, _args, ro) => checkSpf(d, buildDnsOptions(ro), { includeRecord: true }) },
 	check_dmarc: { cacheKey: () => 'dmarc', execute: (d, _args, ro) => checkDmarc(d, buildDnsOptions(ro)) },
 	check_dkim: {
 		cacheKey: (args) => {
