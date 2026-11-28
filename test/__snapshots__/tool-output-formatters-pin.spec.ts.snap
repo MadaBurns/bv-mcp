@@ -19,11 +19,10 @@ PCI DSS 4.0: 5/5 controls passing (100%)
  ✓ 4.2.1 Strong Cryptography for Transmission
  ✓ 6.4.1 Public-Facing Web Application Security
  ✓ 6.4.2 Web Application Firewall / CSP
- ✓ 8.3.1 Authentication Controls
+ ✓ 5.4.1 Anti-phishing mechanisms
  ✓ 11.3.1 Vulnerability Management
 
-SOC 2: 5/5 controls passing (100%)
- ✓ CC6.1 Logical Access Security
+SOC 2: 4/4 controls passing (100%)
  ✓ CC6.6 System Boundary Protection
  ✓ CC6.7 Data-in-Transit Encryption
  ✓ CC7.1 Monitoring and Detection
@@ -37,7 +36,7 @@ CIS Controls: 4/4 controls passing (100%)
   "mixed": "Compliance: fmt.example — 71/100 (C+)
 Scope: this mapping covers only what is observable from public DNS and HTTP. It indicates control posture for the listed control ids only and is not an audit, certification or attestation of compliance with any framework. Other controls in these frameworks are out of scope.
 
-NIST 800-177: 5/8 controls passing (63%)
+NIST 800-177: 5/8 controls passing (63%) | 1 partial
  ~ §4.3.1 SPF Authentication — TXT RRset exceeds UDP limit
  ✓ §4.3.2 DKIM Signing
  ✓ §4.3.3 DMARC Policy
@@ -47,21 +46,20 @@ NIST 800-177: 5/8 controls passing (63%)
  ✗ §5.1 DNSSEC Validation — DNSSEC not enabled
  ✓ §5.2 Certificate Authority Authorization
 
-PCI DSS 4.0: 2/5 controls passing (40%)
+PCI DSS 4.0: 2/5 controls passing (40%) | 3 partial
  ~ 4.2.1 Strong Cryptography for Transmission — No MTA-STS record
  ✓ 6.4.1 Public-Facing Web Application Security
  ✓ 6.4.2 Web Application Firewall / CSP
- ~ 8.3.1 Authentication Controls — TXT RRset exceeds UDP limit
+ ~ 5.4.1 Anti-phishing mechanisms — TXT RRset exceeds UDP limit
  ~ 11.3.1 Vulnerability Management — DNSSEC not enabled
 
-SOC 2: 2/5 controls passing (40%)
- ~ CC6.1 Logical Access Security — TXT RRset exceeds UDP limit
- ✓ CC6.6 System Boundary Protection
+SOC 2: 1/4 controls passing (25%) | 3 partial
+ ~ CC6.6 System Boundary Protection — TXT RRset exceeds UDP limit
  ~ CC6.7 Data-in-Transit Encryption — No MTA-STS record
  ✓ CC7.1 Monitoring and Detection
  ~ CC8.1 Change Management — DNSSEC not enabled
 
-CIS Controls: 0/4 controls passing (0%)
+CIS Controls: 0/4 controls passing (0%) | 4 partial
  ~ 9.2 DNS Filtering and Monitoring — DNSSEC not enabled
  ~ 9.3 Email Security — TXT RRset exceeds UDP limit
  ~ 3.10 Encrypt Data in Transit — No MTA-STS record
@@ -79,21 +77,20 @@ NIST 800-177: 1/2 controls passing (50%) | 6 not assessed
  ? §5.1 DNSSEC Validation
  ? §5.2 Certificate Authority Authorization
 
-PCI DSS 4.0: 0/1 controls passing (0%) | 4 not assessed
+PCI DSS 4.0: 0/1 controls passing (0%) | 1 partial | 4 not assessed
  ? 4.2.1 Strong Cryptography for Transmission
  ? 6.4.1 Public-Facing Web Application Security
  ? 6.4.2 Web Application Firewall / CSP
- ~ 8.3.1 Authentication Controls — p=none
+ ~ 5.4.1 Anti-phishing mechanisms — p=none
  ? 11.3.1 Vulnerability Management
 
-SOC 2: 0/2 controls passing (0%) | 3 not assessed
- ~ CC6.1 Logical Access Security — p=none
- ? CC6.6 System Boundary Protection
+SOC 2: 0/2 controls passing (0%) | 1 partial | 2 not assessed
+ ~ CC6.6 System Boundary Protection — p=none
  ? CC6.7 Data-in-Transit Encryption
  ✗ CC7.1 Monitoring and Detection — p=none
  ? CC8.1 Change Management
 
-CIS Controls: 0/1 controls passing (0%) | 3 not assessed
+CIS Controls: 0/1 controls passing (0%) | 1 partial | 3 not assessed
  ? 9.2 DNS Filtering and Monitoring
  ~ 9.3 Email Security — p=none
  ? 3.10 Encrypt Data in Transit
@@ -116,11 +113,10 @@ PCI DSS 4.0: not measured — 0 of 5 controls assessable
  ? 4.2.1 Strong Cryptography for Transmission
  ? 6.4.1 Public-Facing Web Application Security
  ? 6.4.2 Web Application Firewall / CSP
- ? 8.3.1 Authentication Controls
+ ? 5.4.1 Anti-phishing mechanisms
  ? 11.3.1 Vulnerability Management
 
-SOC 2: not measured — 0 of 5 controls assessable
- ? CC6.1 Logical Access Security
+SOC 2: not measured — 0 of 4 controls assessable
  ? CC6.6 System Boundary Protection
  ? CC6.7 Data-in-Transit Encryption
  ? CC7.1 Monitoring and Detection
@@ -158,13 +154,12 @@ exports[`formatCompliance pins > renders every branch exactly [full] 1`] = `
 ✅ **4.2.1 Strong Cryptography for Transmission** — PASS
 ✅ **6.4.1 Public-Facing Web Application Security** — PASS
 ✅ **6.4.2 Web Application Firewall / CSP** — PASS
-✅ **8.3.1 Authentication Controls** — PASS
+✅ **5.4.1 Anti-phishing mechanisms** — PASS
 ✅ **11.3.1 Vulnerability Management** — PASS
 
 ## SOC 2
-**5/5** controls passing (100%) | 0 failing | 0 partial
+**4/4** controls passing (100%) | 0 failing | 0 partial
 
-✅ **CC6.1 Logical Access Security** — PASS
 ✅ **CC6.6 System Boundary Protection** — PASS
 ✅ **CC6.7 Data-in-Transit Encryption** — PASS
 ✅ **CC7.1 Monitoring and Detection** — PASS
@@ -204,20 +199,19 @@ exports[`formatCompliance pins > renders every branch exactly [full] 1`] = `
   - No MTA-STS record
 ✅ **6.4.1 Public-Facing Web Application Security** — PASS
 ✅ **6.4.2 Web Application Firewall / CSP** — PASS
-⚠️ **8.3.1 Authentication Controls** — PARTIAL — implemented but flagged (not certified)
+⚠️ **5.4.1 Anti-phishing mechanisms** — PARTIAL — implemented but flagged (not certified)
   - TXT RRset exceeds UDP limit
 ⚠️ **11.3.1 Vulnerability Management** — PARTIAL — implemented but flagged (not certified)
   - DNSSEC not enabled
   - second finding
 
 ## SOC 2
-**2/5** controls passing (40%) | 0 failing | 3 partial
+**1/4** controls passing (25%) | 0 failing | 3 partial
 
-⚠️ **CC6.1 Logical Access Security** — PARTIAL — implemented but flagged (not certified)
+⚠️ **CC6.6 System Boundary Protection** — PARTIAL — implemented but flagged (not certified)
   - TXT RRset exceeds UDP limit
   - DNSSEC not enabled
   - second finding
-✅ **CC6.6 System Boundary Protection** — PASS
 ⚠️ **CC6.7 Data-in-Transit Encryption** — PARTIAL — implemented but flagged (not certified)
   - No MTA-STS record
 ✅ **CC7.1 Monitoring and Detection** — PASS
@@ -262,16 +256,15 @@ exports[`formatCompliance pins > renders every branch exactly [full] 1`] = `
 ❓ **4.2.1 Strong Cryptography for Transmission** — NOT ASSESSED
 ❓ **6.4.1 Public-Facing Web Application Security** — NOT ASSESSED
 ❓ **6.4.2 Web Application Firewall / CSP** — NOT ASSESSED
-⚠️ **8.3.1 Authentication Controls** — PARTIAL — implemented but flagged (not certified)
+⚠️ **5.4.1 Anti-phishing mechanisms** — PARTIAL — implemented but flagged (not certified)
   - p=none
 ❓ **11.3.1 Vulnerability Management** — NOT ASSESSED
 
 ## SOC 2
-**0/2** controls passing (0%) | 1 failing | 1 partial | 3 not assessed
+**0/2** controls passing (0%) | 1 failing | 1 partial | 2 not assessed
 
-⚠️ **CC6.1 Logical Access Security** — PARTIAL — implemented but flagged (not certified)
+⚠️ **CC6.6 System Boundary Protection** — PARTIAL — implemented but flagged (not certified)
   - p=none
-❓ **CC6.6 System Boundary Protection** — NOT ASSESSED
 ❓ **CC6.7 Data-in-Transit Encryption** — NOT ASSESSED
 ❌ **CC7.1 Monitoring and Detection** — FAIL
   - p=none
@@ -308,13 +301,12 @@ exports[`formatCompliance pins > renders every branch exactly [full] 1`] = `
 ❓ **4.2.1 Strong Cryptography for Transmission** — NOT ASSESSED
 ❓ **6.4.1 Public-Facing Web Application Security** — NOT ASSESSED
 ❓ **6.4.2 Web Application Firewall / CSP** — NOT ASSESSED
-❓ **8.3.1 Authentication Controls** — NOT ASSESSED
+❓ **5.4.1 Anti-phishing mechanisms** — NOT ASSESSED
 ❓ **11.3.1 Vulnerability Management** — NOT ASSESSED
 
 ## SOC 2
-**No control could be assessed** — 0 of 5 had any check evidence (not measured).
+**No control could be assessed** — 0 of 4 had any check evidence (not measured).
 
-❓ **CC6.1 Logical Access Security** — NOT ASSESSED
 ❓ **CC6.6 System Boundary Protection** — NOT ASSESSED
 ❓ **CC6.7 Data-in-Transit Encryption** — NOT ASSESSED
 ❓ **CC7.1 Monitoring and Detection** — NOT ASSESSED
@@ -349,11 +341,10 @@ PCI DSS 4.0: not measured — 0 of 5 controls assessable
  ? 4.2.1 Strong Cryptography for Transmission
  ? 6.4.1 Public-Facing Web Application Security
  ? 6.4.2 Web Application Firewall / CSP
- ? 8.3.1 Authentication Controls
+ ? 5.4.1 Anti-phishing mechanisms
  ? 11.3.1 Vulnerability Management
 
-SOC 2: not measured — 0 of 5 controls assessable
- ? CC6.1 Logical Access Security
+SOC 2: not measured — 0 of 4 controls assessable
  ? CC6.6 System Boundary Protection
  ? CC6.7 Data-in-Transit Encryption
  ? CC7.1 Monitoring and Detection
@@ -390,13 +381,12 @@ exports[`formatCompliance pins > uses the generic fallback when an unassessed re
 ❓ **4.2.1 Strong Cryptography for Transmission** — NOT ASSESSED
 ❓ **6.4.1 Public-Facing Web Application Security** — NOT ASSESSED
 ❓ **6.4.2 Web Application Firewall / CSP** — NOT ASSESSED
-❓ **8.3.1 Authentication Controls** — NOT ASSESSED
+❓ **5.4.1 Anti-phishing mechanisms** — NOT ASSESSED
 ❓ **11.3.1 Vulnerability Management** — NOT ASSESSED
 
 ## SOC 2
-**No control could be assessed** — 0 of 5 had any check evidence (not measured).
+**No control could be assessed** — 0 of 4 had any check evidence (not measured).
 
-❓ **CC6.1 Logical Access Security** — NOT ASSESSED
 ❓ **CC6.6 System Boundary Protection** — NOT ASSESSED
 ❓ **CC6.7 Data-in-Transit Encryption** — NOT ASSESSED
 ❓ **CC7.1 Monitoring and Detection** — NOT ASSESSED
