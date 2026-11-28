@@ -141,11 +141,13 @@ describe('the DMARC pct= tag presence is exposed structurally', () => {
 		expect(dmarcPctTagPresent(await dmarcFor(null))).toBeUndefined();
 	});
 
-	it('carries no raw tag text into metadata — presence only', async () => {
+	it('carries no raw pct= text in its own field; the sanitised record is separate evidence', async () => {
 		// The raw token is subject-controlled and top-level metadata does NOT pass
 		// through sanitizeFindingMetadata (types.ts). A boolean cannot carry a payload.
+		// dmarcRecord (evidence) is sanitised: markup characters never survive into it.
 		const result = await dmarcFor('v=DMARC1; p=reject; pct=<script>alert(1)</script>');
-		expect(JSON.stringify(result.metadata)).not.toContain('script');
+		expect(result.metadata?.dmarcPctPresent).toBe(true);
+		expect(JSON.stringify(result.metadata)).not.toMatch(/[<>]/);
 	});
 });
 

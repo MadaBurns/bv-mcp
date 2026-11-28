@@ -15,6 +15,7 @@
 
 import type { CheckResult, DNSQueryFunction, DNSQueryOutcome, Finding } from '../types';
 import { buildCheckResult } from '../check-utils';
+import { sanitizeMetadataString } from '../scoring/metadata-sanitize';
 import { buildRcodeAbstentionResult, isInconclusiveRcode, queryWithRcode } from '../dns-rcode';
 import { classifyDmarc, appendDmarcCleanInfo, type DmarcFacts } from '../scoring/classifiers/dmarc';
 import { checkRuaAuthorization, detectThirdPartyAggregators, isValidDmarcUri, parseDmarcTags } from './dmarc-utils';
@@ -94,6 +95,22 @@ export async function dmarcTreeWalk(
  */
 export function isDmarcRecord(record: string): boolean {
 	return /^\s*v=dmarc1/i.test(record);
+}
+
+/** Caps for the observational evidence fields: record text, URI count, and one URI's length. */
+const MAX_RECORD_EVIDENCE_CHARS = 512;
+const MAX_REPORT_URIS = 10;
+const MAX_REPORT_URI_CHARS = 256;
+
+/**
+ * Sanitize and cap a parsed rua/ruf list for result-level metadata. The URIs are owned by the
+ * scanned domain and this metadata does not pass through the finding sanitiser.
+ */
+function reportUrisEvidence(uris: string[]): string[] {
+	return uris
+		.slice(0, MAX_REPORT_URIS)
+		.map((uri) => sanitizeMetadataString(uri).slice(0, MAX_REPORT_URI_CHARS))
+		.filter((uri) => uri !== '');
 }
 
 const DMARC_POLICY_TOKENS = new Set(['none', 'quarantine', 'reject']);
@@ -230,6 +247,15 @@ export async function checkDMARC(domain: string, queryDNS: DNSQueryFunction, opt
 		dmarcNonExistentSubdomainPolicy: normalizeDmarcPolicyTag(tags.get('np')),
 		dmarcPctPresent: tags.get('pct') !== undefined,
 		dmarcInheritedFromParent: inheritedFromParent,
+		// Evidence of what was evaluated. Present only for a single valid record (with several
+		// records there is no one record that was evaluated). Never read by scoring.
+		...(recordCount === 1
+			? {
+					dmarcRecord: sanitizeMetadataString(dmarcRecords[0]).slice(0, MAX_RECORD_EVIDENCE_CHARS),
+					dmarcRuaUris: reportUrisEvidence(ruaUris),
+					dmarcRufUris: reportUrisEvidence(rufUris),
+				}
+			: {}),
 	};
 
 	// recordPresent = a DMARC record was PUBLISHED (the tree walk found one, here or at the org

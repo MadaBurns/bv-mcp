@@ -2,6 +2,14 @@
 
 All notable changes to `@blackveil/dns-checks` are documented here. The format is based on [Keep a Changelog](https://keepachangelog.com/), and this package adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.6.0]
+
+### Added (observational; no score, severity, `passed` or grade moves)
+
+- The `dmarc` check result's `metadata` now carries `dmarcRecord` (the record text that was evaluated, which may be the organisational domain's record found by the tree walk), `dmarcRuaUris` and `dmarcRufUris` (the aggregate and failure report URIs as arrays). Someone moving a domain to enforcement, or keeping evidence, no longer has to look the record up again.
+- The values are controlled by the scanned domain's owner and result-level metadata is not passed through the finding sanitiser, so each string goes through `sanitizeMetadataString`. The record is capped at 512 characters, each list at 10 entries and each entry at 256 characters.
+- The keys are absent when no record exists, and when more than one DMARC record is published (no single record was evaluated). Scoring does not read them. `PARITY_CORPUS_VERSION` is `2.6.0`; no `*_PARITY_FIXTURES` expected score changed.
+
 ## [2.5.0]
 
 ### Changed (non-scoring; no score moves)
