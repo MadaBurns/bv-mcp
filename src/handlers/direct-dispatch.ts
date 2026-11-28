@@ -27,6 +27,7 @@ import { validateFix, formatValidateFix } from '../tools/validate-fix';
 import { mapSupplyChain, formatSupplyChain } from '../tools/map-supply-chain';
 import { generateRolloutPlan, formatRolloutPlan } from '../tools/generate-rollout-plan';
 import { isGraded } from '../lib/scoring';
+import { normalizeDriftBaselineInput } from '../lib/drift-baseline';
 import { computeDrift, formatDriftReport, isUsableDriftBaseline } from '../tools/analyze-drift';
 import { resolveSpfChain, formatSpfChain } from '../tools/resolve-spf-chain';
 import { discoverSubdomains, formatSubdomainDiscovery, DISCOVER_SUBDOMAINS_SYNC_BUDGET_MS } from '../tools/discover-subdomains';
@@ -510,12 +511,12 @@ export async function dispatchDirectTool(c: DirectDispatchContext): Promise<McpT
 				}
 			} else {
 				try {
-					const parsed = JSON.parse(baselineStr);
+					const parsed = normalizeDriftBaselineInput(JSON.parse(baselineStr));
 					// Same gate as the cached path: a caller-supplied baseline whose grade is
 					// a placeholder rather than a real letter fabricates the identical delta.
 					if (!isUsableDriftBaseline(parsed)) {
 						return buildToolErrorResult(
-							'Invalid baseline: JSON must contain overall (a finite number), grade (a real grade letter), and findings (array). An ungraded scan cannot be used as a drift baseline.',
+							'Invalid baseline: JSON must be a graded ScanScore (overall, grade, findings) or a saved scan_domain result (score, grade, findings). An ungraded scan cannot be used as a drift baseline.',
 						);
 					}
 					baselineScore = parsed;

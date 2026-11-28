@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 
 import { z } from 'zod';
+import { driftBaselineFromScan } from '../lib/drift-baseline';
 import { createEvidenceSnapshot, verifyEvidenceSnapshot, type EvidenceSnapshot } from './evidence';
 import { DEFAULT_MCP_ENDPOINT, McpClientError, McpHttpClient, type ListedTool, type ToolCallResult } from './mcp-http-client';
 import {
@@ -433,16 +434,6 @@ async function runPolicy(parsed: ParsedArgs, deps: CliDependencies): Promise<Cli
 	return evaluated.exit;
 }
 
-function driftBaselineFromScan(scan: ScanResult): Record<string, unknown> {
-	if (scan.score === null || scan.grade === null) throw new CliUsageError('An ungraded scan cannot be used as a drift baseline');
-	return {
-		overall: scan.score,
-		grade: scan.grade,
-		categoryScores: Object.fromEntries(Object.entries(scan.categoryScores).filter((entry): entry is [string, number] => entry[1] !== null)),
-		findings: scan.findings,
-	};
-}
-
 /** Validate `drift save` arguments and return the domain to scan. */
 function driftSaveDomain(parsed: ParsedArgs): string {
 	assertOptions(parsed, ['--out'], ['--force-refresh', '--force']);
@@ -508,6 +499,7 @@ async function runDriftCompare(parsed: ParsedArgs, deps: CliDependencies): Promi
 		return 4;
 	}
 	const baseline = driftBaselineFromScan(scan.data);
+	if (!baseline) throw new CliUsageError('An ungraded scan cannot be used as a drift baseline');
 	const format = outputFormat(parsed);
 	const client = await connectedClient(deps);
 	const result = await client.callTool('analyze_drift', { domain, baseline: JSON.stringify(baseline), format: 'full' }, { readOnly: true });
