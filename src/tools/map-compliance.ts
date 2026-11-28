@@ -174,8 +174,8 @@ const COMPLIANCE_CONTROLS: ComplianceControlDef[] = [
 	},
 	{
 		framework: 'pci_dss_4',
-		controlId: '8.3.1',
-		controlName: 'Authentication Controls',
+		controlId: '5.4.1',
+		controlName: 'Anti-phishing mechanisms',
 		categories: ['spf', 'dkim', 'dmarc'],
 		requirePass: false,
 	},
@@ -190,16 +190,9 @@ const COMPLIANCE_CONTROLS: ComplianceControlDef[] = [
 	// SOC 2 (Trust Services Criteria)
 	{
 		framework: 'soc2',
-		controlId: 'CC6.1',
-		controlName: 'Logical Access Security',
-		categories: ['spf', 'dkim', 'dmarc', 'dnssec'],
-		requirePass: false,
-	},
-	{
-		framework: 'soc2',
 		controlId: 'CC6.6',
 		controlName: 'System Boundary Protection',
-		categories: ['http_security', 'ssl', 'caa', 'authoritative_dns_infra'],
+		categories: ['spf', 'dkim', 'dmarc', 'dnssec', 'http_security', 'ssl', 'caa', 'authoritative_dns_infra'],
 		requirePass: false,
 	},
 	{
@@ -524,6 +517,7 @@ function compactSummaryLine(label: string, summary: ComplianceFrameworkSummary):
 	return summary.assessedControls === 0
 		? `${label}: ${UNGRADED_DISPLAY} — 0 of ${summary.totalControls} controls assessable`
 		: `${label}: ${summary.passing}/${summary.assessedControls} controls passing (${summary.percentage}%)` +
+				(summary.partial > 0 ? ` | ${summary.partial} partial` : '') +
 				(summary.notAssessed > 0 ? ` | ${summary.notAssessed} not assessed` : '');
 }
 

@@ -193,7 +193,7 @@ describe('evaluateCompliance', () => {
 		expect(dmarcControl!.relatedFindings).toContain('DMARC not configured');
 	});
 
-	it('should fail NIST §5.1 and mark SOC2 CC6.1 as partial when DNSSEC fails', () => {
+	it('should fail NIST §5.1 and mark SOC2 CC6.6 as partial when DNSSEC fails', () => {
 		const results = makeAllPassing().map((r) => {
 			if (r.category === 'dnssec') {
 				return makeCheckResult('dnssec', false, [{ title: 'DNSSEC not enabled', severity: 'medium' }]);
@@ -208,9 +208,9 @@ describe('evaluateCompliance', () => {
 		expect(dnssecControl!.status).toBe('fail');
 		expect(dnssecControl!.relatedFindings).toContain('DNSSEC not enabled');
 
-		// SOC2 CC6.1 — requirePass: false, categories: [spf, dkim, dmarc, dnssec]
-		// 3 passing, 1 failing → partial
-		const cc61 = report.frameworks.soc2.mappings.find((m) => m.controlId === 'CC6.1');
+		// SOC2 CC6.6 — requirePass: false, mail-auth and dnssec categories plus boundary checks
+		// dnssec failing, rest passing → partial
+		const cc61 = report.frameworks.soc2.mappings.find((m) => m.controlId === 'CC6.6');
 		expect(cc61!.status).toBe('partial');
 	});
 
@@ -267,9 +267,9 @@ describe('evaluateCompliance', () => {
 
 		const report = evaluateCompliance(results, 'mixed.com', 65, 'C');
 
-		// PCI DSS 8.3.1 — [spf, dkim, dmarc], requirePass: false
+		// PCI DSS 5.4.1 — [spf, dkim, dmarc], requirePass: false
 		// 2 passing, 1 failing → partial
-		const pci831 = report.frameworks.pci_dss_4.mappings.find((m) => m.controlId === '8.3.1');
+		const pci831 = report.frameworks.pci_dss_4.mappings.find((m) => m.controlId === '5.4.1');
 		expect(pci831!.status).toBe('partial');
 		expect(pci831!.relatedFindings).toContain('DKIM missing');
 
@@ -362,9 +362,9 @@ describe('evaluateCompliance', () => {
 		const dkimControl = report.frameworks.nist_800_177.mappings.find((m) => m.controlId === '§4.3.2');
 		expect(dkimControl!.status).toBe('not_assessed');
 
-		// PCI 8.3.1 — [spf, dkim, dmarc], requirePass: false — only spf present and passes → partial.
+		// PCI 5.4.1 — [spf, dkim, dmarc], requirePass: false — only spf present and passes → partial.
 		// A control with SOME evidence is still graded; only ZERO evidence abstains.
-		const pci831 = report.frameworks.pci_dss_4.mappings.find((m) => m.controlId === '8.3.1');
+		const pci831 = report.frameworks.pci_dss_4.mappings.find((m) => m.controlId === '5.4.1');
 		expect(pci831!.status).toBe('partial');
 
 		// The framework summary drops the unassessable control from its denominator
@@ -1052,6 +1052,25 @@ describe('formatCompliance', () => {
 		const compactSpfLine = compact.split('\n').find((l) => l.includes('§4.3.1'));
 		expect(compactSpfLine).toContain('~');
 		expect(compactSpfLine).toContain('TXT RRset exceeds UDP limit');
+	});
+
+	it('shows the partial count in the compact summary line only when above zero', () => {
+		const partialOnly = evaluateCompliance(
+			[makeCheckResult('spf', true, [{ title: 'TXT RRset exceeds UDP limit', severity: 'medium' }])],
+			'partial.com',
+			85,
+			'B',
+		);
+		const nist = partialOnly.frameworks.nist_800_177;
+		expect(nist.partial).toBeGreaterThan(0);
+		expect(nist.passing).toBe(0);
+		const partialLine = formatCompliance(partialOnly, 'compact')
+			.split('\n')
+			.find((l) => l.includes('NIST 800-177:'));
+		expect(partialLine).toContain(`0/${nist.assessedControls} controls passing (0%) | ${nist.partial} partial`);
+
+		const clean = formatCompliance(evaluateCompliance(makeAllPassing(), 'clean.com', 95, 'A+'), 'compact');
+		expect(clean).not.toMatch(/\| \d+ partial/);
 	});
 
 	it('should not show related findings for passing controls in compact format', () => {
