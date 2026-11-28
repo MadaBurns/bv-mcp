@@ -446,3 +446,50 @@ describe('checkSpf', () => {
 		expect(r.findings.length).toBeGreaterThan(0);
 	});
 });
+
+describe('checkSpf observed record metadata', () => {
+	async function runWith(records: string[], includeRecord: boolean) {
+		mockTxtRecords(records);
+		const { checkSpf } = await import('../src/tools/check-spf');
+		const fetchSpy = globalThis.fetch as ReturnType<typeof vi.fn>;
+		fetchSpy.mockClear();
+		const result = await checkSpf('example.com', undefined, { includeRecord });
+		return { result, queries: fetchSpy.mock.calls.length };
+	}
+
+	it('returns the sanitised record in metadata.spfRecord for standalone callers', async () => {
+		const { result } = await runWith(['v=spf1 include:_spf.example.net -all'], true);
+		expect(result.metadata?.spfRecord).toBe('v=spf1 include:_spf.example.net -all');
+	});
+
+	it('strips control and markup characters from the record', async () => {
+		const { result } = await runWith(['v=spf1 include:a.example.net `x` <b>y</b> [z] -all'], true);
+		const record = result.metadata?.spfRecord as string;
+		expect(record).toMatch(/^v=spf1 include:a\.example\.net/);
+		expect(record).not.toMatch(/[`<>[\]]/);
+	});
+
+	it('caps the record at 512 characters', async () => {
+		const long = `v=spf1 ${'ip4:192.0.2.1 '.repeat(80)}-all`;
+		const { result } = await runWith([long], true);
+		expect((result.metadata?.spfRecord as string).length).toBeLessThanOrEqual(512);
+	});
+
+	it('omits the key when no SPF record exists', async () => {
+		const { result } = await runWith([], true);
+		expect(result.metadata ?? {}).not.toHaveProperty('spfRecord');
+	});
+
+	it('does not add the record unless asked (scan path)', async () => {
+		const { result } = await runWith(['v=spf1 -all'], false);
+		expect(result.metadata ?? {}).not.toHaveProperty('spfRecord');
+	});
+
+	it('issues the same number of DNS queries with and without the record', async () => {
+		for (const records of [['v=spf1 include:a.example.net -all'], []]) {
+			const off = await runWith(records, false);
+			const on = await runWith(records, true);
+			expect(on.queries).toBe(off.queries);
+		}
+	});
+});
