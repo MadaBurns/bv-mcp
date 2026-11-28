@@ -8,6 +8,8 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.121.1] - 2026-11-28
+
 ### Changed
 
 - The upgrade prompt on a volume-limit 429 (distinct-domain, daily per-tool and daily per-IP limits) now says the limit was reached and that a higher tier raises it, instead of telling the caller to upgrade to unlock the tool, which was wrong for free tools. The paid-only prompt, the limits and the status codes are unchanged.
@@ -16,6 +18,7 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ### Fixed
 
+- `map_supply_chain` preserves full IPv4 and IPv6 literals in NS and MX records, keeping targets with the same final octets in separate rows.
 - `brand_audit_batch_start`, `brand_audit_status`, `discover_brand_domains_start`, `batch_scan`, `batch_scan_start` and `compare_domains` returned the thrown error message to the caller on an internal failure. They now return fixed wording and log the detail. Async batch scan failures report `batch_scan_failed`, including when reading a job saved by an older worker. A domain skipped after the scan budget expires still reports `batch_budget_exceeded`.
 - Brand audit status, report and discovery results return public failure messages for stored target errors, including records written by older workers.
 - `register_brand_audit_watch` returned `Failed to register watch: <error text>` when the database write failed. It now returns `Failed to register watch.` and logs the detail.
