@@ -299,7 +299,7 @@ Source: `scoreToGrade()` in `packages/dns-checks/src/scoring/engine.ts` (re-expo
 
 ### Two grade scales, by role (v3.26.0+)
 
-The 9-band scale above is the **internal / SSOT** scale — used by `compare_baseline` ordering, `analyze_drift`, `map_compliance`, `generate_fix_plan`, cohort-percentile math, golden tests, and `ScanScore.grade`.
+The 9-band scale above is the **internal / SSOT** scale — used by the `compare_baseline` `grade` rule (a policy grade of B means a score of 76 or more, which a scan may display as C), cohort-percentile math, golden tests, and `ScanScore.grade`. `analyze_drift`, `map_compliance` and `generate_fix_plan` show the 6-band letter through `displayGradeFor`.
 
 The **customer-facing display scale is a NIST-aligned 6-band** (`nistScoreToGrade()`, also in `engine.ts`), shown by `scan_domain`, `batch_scan`, `compare_domains`, and the `/badge` SVG — recomputed from the same 0–100 score at the `displayGradeFor` chokepoint in `src/lib/ungraded-display.ts` (an ungraded scan stays `null` — there is no grade sentinel, since substituting a letter would publish an `F` for a domain that was never measured):
 

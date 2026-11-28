@@ -13,6 +13,13 @@ import { JSON_RPC_ERRORS, JsonRpcClientError } from '../lib/json-rpc';
 import { TOOLS } from '../schemas/tool-definitions';
 import { INTERNAL_ONLY_TOOLS } from '../lib/config';
 import { SCAN_CATEGORIES } from '../tools/scan-domain';
+import {
+	CATEGORY_TIERS,
+	DEFAULT_SCORING_CONFIG,
+	NIST_GRADE_THRESHOLDS,
+	PROFILE_WEIGHTS,
+	SEVERITY_PENALTIES,
+} from '@blackveil/dns-checks/scoring';
 
 /** MCP Resource descriptor */
 interface McpResource {
@@ -65,7 +72,7 @@ const RESOURCES: McpResource[] = [
 	{
 		uri: 'dns-security://guides/remediation',
 		name: 'DNS Remediation Guide',
-		description: 'Step-by-step DNS record fix patterns for each check category, using generate_* tools.',
+		description: 'Step-by-step DNS record fix patterns for each check category, using the `generate` tool.',
 		mimeType: 'text/markdown',
 	},
 ];
@@ -82,6 +89,57 @@ export const CHECK_TOOL_COUNT = PUBLIC_TOOLS.filter((tool) => tool.name.startsWi
 // `subdomain_takeover` special slot is `scanIncluded: false` yet runs, so counting the flag
 // advertised 18 over a 19-category scan.
 export const SCAN_CATEGORY_COUNT = SCAN_CATEGORIES.length;
+
+const { grades: G, thresholds: T, tierSplit: TS } = DEFAULT_SCORING_CONFIG;
+const N = NIST_GRADE_THRESHOLDS;
+
+/** Categories in a tier with their `mail_enabled` weight; categories weighted 0 in every profile are split out. */
+function tierLines(tier: 'core' | 'protective'): { weighted: string; zero: string } {
+	type Cat = keyof typeof CATEGORY_TIERS;
+	const cats = (Object.keys(CATEGORY_TIERS) as Cat[]).filter((c) => CATEGORY_TIERS[c] === tier);
+	const profiles = Object.values(PROFILE_WEIGHTS);
+	const live = cats.filter((c) => profiles.some((p) => p[c].importance > 0));
+	const dead = cats.filter((c) => !live.includes(c));
+	return {
+		weighted: live.map((c) => `${c} (${PROFILE_WEIGHTS.mail_enabled[c].importance})`).join(', '),
+		zero: dead.join(', '),
+	};
+}
+const CORE = tierLines('core');
+const PROTECTIVE = tierLines('protective');
+
+const SCORING_GUIDE = `# Scoring Methodology
+
+Two-tier weighted scoring. Each category starts at 100 and is reduced by severity penalties; categories are then combined by weight.
+
+## Tier Model
+
+The overall score is split **Core ${TS.core}% / Protective ${TS.protective}%** (the hardening tier was retired; its split is ${TS.hardening}). Numbers in brackets are the \`mail_enabled\` profile weight; other profiles (\`enterprise_mail\`, \`non_mail\`, \`web_only\`, \`minimal\`, \`authoritative_dns_infra\`) weight categories differently.
+
+**Core (${TS.core}%):** ${CORE.weighted}
+**Protective (${TS.protective}%):** ${PROTECTIVE.weighted}
+
+Categories weighted 0 in every profile do not affect the score: ${[PROTECTIVE.zero, CORE.zero].filter(Boolean).join(', ')}.
+
+## Severity Penalties
+
+Critical: -${SEVERITY_PENALTIES.critical} | High: -${SEVERITY_PENALTIES.high} | Medium: -${SEVERITY_PENALTIES.medium} | Low: -${SEVERITY_PENALTIES.low} | Info: ${SEVERITY_PENALTIES.info}
+
+## Special Rules
+
+- **Missing control** -> that category's contribution is zeroed (Core tier only; deterministic or verified-confidence findings only). A check that could not measure never counts as missing.
+- **Critical-gap ceiling:** when a profile's critical category has a missing control, the overall score is capped at **${T.criticalGapCeiling}**.
+- **Partial-enforcement ceiling:** when a critical category is measured but only partly enforced (for example DMARC \`p=quarantine\` or \`pct<100\`), the overall score is capped at **${T.partialEnforcementCeiling}**, so it cannot display A+.
+- No email bonus (+${T.emailBonusFull}) and no verified-critical overall penalty (-${T.criticalOverallPenalty}) apply in the default model.
+
+## Grades
+
+**Display scale (6 bands)** - the grade scan results show: A+: ${N.A_PLUS}+ | A: ${N.A}+ | B: ${N.B}+ | C: ${N.C}+ | D: ${N.D}+ | F: below ${N.D}
+
+**Policy scale (9 bands)** - what the \`compare_baseline\` \`grade\` rule evaluates (accepted values A+, A, B+, B, C+, C, D+, D, F): A+: ${G.aPlus}+ | A: ${G.a}+ | B+: ${G.bPlus}+ | B: ${G.b}+ | C+: ${G.cPlus}+ | C: ${G.c}+ | D+: ${G.dPlus}+ | D: ${G.d}+ | F: below ${G.d}
+
+A policy grade of B therefore means a score of ${G.b} or more, which a scan may display as C.
+`;
 
 /** Resource content keyed by URI */
 const RESOURCE_CONTENT: Record<string, string> = {
@@ -124,7 +182,7 @@ ${TOOL_COUNT} MCP tools, including ${CHECK_TOOL_COUNT} \`check_*\` tools and \`s
 | \`check_bimi\` | BIMI | Record presence, logo URL, mark-certificate authority evidence (VMC or CMC) |
 | \`check_tlsrpt\` | TLS-RPT | Record presence, reporting URI |
 | \`check_lookalikes\` | Lookalikes | Typosquat detection, DNS + MX probing |
-| _(internal)_ | Subdomain Takeover | Dangling CNAMEs to unresolved services (via \`scan_domain\` only) |
+| \`check_subdomain_takeover\` | Subdomain Takeover | Dangling CNAMEs to unresolved services; also runs inside \`scan_domain\`. Pass candidate names in \`subdomains\` |
 
 ## Composite Tools
 
@@ -134,31 +192,7 @@ ${TOOL_COUNT} MCP tools, including ${CHECK_TOOL_COUNT} \`check_*\` tools and \`s
 - **\`compare_baseline\`** - pass/fail/inconclusive against minimum security standards (\`passed\` is \`null\` when the scan produced no measurement to evaluate)
 `,
 
-	'dns-security://guides/scoring': `# Scoring Methodology
-
-Three-tier weighted scoring. Each category starts at 100, reduced by severity penalties.
-
-## Three-Tier Model
-
-**Core (70%):** DMARC (16), DKIM (10), SPF (10), DNSSEC (10), SSL (8), Authoritative DNS Infrastructure (0 in normal profiles)
-**Protective (20%):** Subdomain Takeover, HTTP Security, MTA-STS, Subdomailing, MX, CAA, NS, Lookalikes, Shadow Domains, DANE HTTPS, SVCB HTTPS
-**Hardening (10%):** BIMI, TLS-RPT, DANE, TXT Hygiene, MX Reputation, SRV, Zone Hygiene — bonus-only, never subtracts.
-
-Email bonus: up to **+5 pts** for strong SPF+DKIM+DMARC.
-
-## Severity Penalties
-
-Critical: -40 | High: -25 | Medium: -15 | Low: -5 | Info: 0
-
-## Special Rules
-
-- **Missing control** -> category contribution zeroed (Core tier, deterministic/verified confidence only)
-- **Verified critical finding** -> additional **-15 overall** penalty
-
-## Grades
-
-A+: 92+ | A: 87-91 | B+: 82-86 | B: 76-81 | C+: 70-75 | C: 63-69 | D+: 56-62 | D: 50-55 | F: <50
-`,
+	'dns-security://guides/scoring': SCORING_GUIDE,
 
 	'dns-security://guides/agent-workflows': `# Agent Workflow Guide
 
@@ -176,6 +210,10 @@ A+: 92+ | A: 87-91 | B+: 82-86 | B: 76-81 | C+: 70-75 | C: 63-69 | D+: 56-62 | D
 | Explain a finding | \`explain_finding\` |
 | Service discovery | \`check_srv\` + \`check_txt_hygiene\` |
 | Mail server blacklist | \`check_mx_reputation\` |
+| Takeover sweep (first tool needs a paid tier) | \`discover_subdomains\` then \`check_subdomain_takeover\` with the names passed in \`subdomains\` |
+| Registration and hosting pivot | \`rdap_lookup\` with \`cymru_asn\` |
+| Drift over time | \`analyze_drift\` |
+| Compliance evidence | \`map_compliance\` |
 
 ## Workflows
 
@@ -185,12 +223,12 @@ A+: 92+ | A: 87-91 | B+: 82-86 | B: 76-81 | C+: 70-75 | C: 63-69 | D+: 56-62 | D
 
 **Brand Protection:** \`check_lookalikes\` -> \`check_shadow_domains\` -> \`scan_domain\` for baseline
 
-**CI/CD Gate:** \`compare_baseline\` with \`{"grade":"B","require_spf":true,"require_dmarc_enforce":true,"require_dkim":true,"max_critical_findings":0}\` -> returns \`passed\` (\`true\`/\`false\`/\`null\`) + violations + \`inconclusiveRules\`. Gate on \`passed === true\`; \`null\` means the scan produced no measurement for at least one requested rule — re-run, do not treat as a pass or a fail.
+**CI/CD Gate:** \`compare_baseline\` with \`{"grade":"B","require_spf":true,"require_dmarc_enforce":true,"require_dkim":true,"max_critical_findings":0}\` (\`grade\` is on the 9-band policy scale; see the scoring guide) -> returns \`passed\` (\`true\`/\`false\`/\`null\`) + violations + \`inconclusiveRules\`. Gate on \`passed === true\`; \`null\` means the scan produced no measurement for at least one requested rule — re-run, do not treat as a pass or a fail.
 
 ## Tips
 - \`scan_domain\` caches 5 min; subsequent checks use cached data
 - check_lookalikes/check_shadow_domains: paid plan required (developer tier or higher)
-- All checks are passive/read-only
+- All checks are read-only. Most are passive lookups; \`check_authoritative_dns_infra\`, \`check_root_server_set\` and \`check_ns\` (when the infra probe is available) query nameservers directly over TCP/53
 - Use \`profile\` param on \`scan_domain\` for non-mail domains (\`web_only\`, \`non_mail\`)
 `,
 
@@ -214,7 +252,7 @@ Anonymized, aggregate telemetry from scans for benchmarking and provider cohort 
 No domain names, IPs, or PII stored. All data is aggregate (profile-level or provider-level) with EMA smoothing.
 
 ## Profiles
-\`mail_enabled\` (default) | \`enterprise_mail\` | \`non_mail\` | \`web_only\` | \`minimal\` (>50% failures)
+\`mail_enabled\` (default) | \`enterprise_mail\` | \`non_mail\` | \`web_only\` | \`minimal\` (>50% failures) | \`authoritative_dns_infra\`
 
 ## Usage
 1. \`scan_domain\` -> note score + detected profile/provider
