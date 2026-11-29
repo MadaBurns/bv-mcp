@@ -2,6 +2,7 @@
 
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { setupFetchMock, createDohResponse, nsResponse, servfailResponse } from './helpers/dns-mock';
+import type { DohResponse } from '../src/lib/dns-types';
 
 const { restore } = setupFetchMock();
 
@@ -30,6 +31,52 @@ describe('checkZoneHygiene', () => {
 		const { checkZoneHygiene } = await import('../src/tools/check-zone-hygiene');
 		return checkZoneHygiene(domain);
 	}
+
+	it.each(['alias', 'enclosing zone'])('abstains when DNS identifies the hostname as an %s (#1476)', async (evidence) => {
+		const domain = 'www.example.com';
+		const answers =
+			evidence === 'alias'
+				? [
+						{ name: 'WWW.EXAMPLE.COM.', type: 5, TTL: 300, data: 'example.net.' },
+						{ name: 'example.net.', type: 2, TTL: 300, data: 'ns1.example.net.' },
+				  ]
+				: [];
+		const base = (await createDohResponse([{ name: domain, type: 2 }], answers).json()) as DohResponse;
+		const authority =
+			evidence === 'alias'
+				? []
+				: [{ name: 'example.com.', type: 6, TTL: 300, data: 'ns1.example.com. admin.example.com. 100 7200 3600 1209600 300' }];
+		const fetchMock = vi.fn().mockImplementation((input: string | URL | Request) => {
+			const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+			return url.searchParams.get('name') === domain && ['NS', '2'].includes(url.searchParams.get('type') ?? '')
+				? Promise.resolve(Response.json({ ...base, Authority: authority }))
+				: Promise.resolve(emptyResponse(domain, 1));
+		});
+		globalThis.fetch = fetchMock;
+
+		const result = await run(domain);
+		expect(result).toMatchObject({ score: 0, passed: false, partial: true, checkStatus: 'error' });
+		expect(result.findings).toMatchObject([{ title: 'Zone hygiene not assessed', severity: 'info' }]);
+		expect(result.findings[0].detail).toContain('zone apex');
+		expect(fetchMock.mock.calls.every(([input]) => String(input).includes(`name=${domain}`))).toBe(true);
+	});
+
+	it('assesses a delegated subdomain that has NS and SOA at its exact name (#1476)', async () => {
+		const domain = 'delegated.example.com';
+		globalThis.fetch = vi.fn().mockImplementation((input: string | URL | Request) => {
+			const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+			const type = url.searchParams.get('type');
+			if (['NS', '2'].includes(type ?? '')) return Promise.resolve(nsResponse(domain, ['ns1.example.com.']));
+			if (['SOA', '6'].includes(type ?? '')) {
+				return Promise.resolve(soaResponse(domain, 'ns1.example.com. admin.example.com. 100 7200 3600 1209600 300'));
+			}
+			return Promise.resolve(emptyResponse(domain, 1));
+		});
+
+		const result = await run(domain);
+		expect(result.passed).toBe(true);
+		expect(result.findings.some((finding) => finding.title === 'SOA record details')).toBe(true);
+	});
 
 	it('should return info findings when zone is consistent and no sensitive subdomains resolve', async () => {
 		globalThis.fetch = vi.fn().mockImplementation((input: string | URL | Request) => {
