@@ -27,7 +27,7 @@ import { validateFix, formatValidateFix } from '../tools/validate-fix';
 import { mapSupplyChain, formatSupplyChain } from '../tools/map-supply-chain';
 import { generateRolloutPlan, formatRolloutPlan } from '../tools/generate-rollout-plan';
 import { isGraded } from '../lib/scoring';
-import { normalizeDriftBaselineInput } from '../lib/drift-baseline';
+import { normalizeDriftBaselineInput, savedScanDomain } from '../lib/drift-baseline';
 import { computeDrift, formatDriftReport, isUsableDriftBaseline } from '../tools/analyze-drift';
 import { resolveSpfChain, formatSpfChain } from '../tools/resolve-spf-chain';
 import { discoverSubdomains, formatSubdomainDiscovery, DISCOVER_SUBDOMAINS_SYNC_BUDGET_MS } from '../tools/discover-subdomains';
@@ -511,7 +511,14 @@ export async function dispatchDirectTool(c: DirectDispatchContext): Promise<McpT
 				}
 			} else {
 				try {
-					const parsed = normalizeDriftBaselineInput(JSON.parse(baselineStr));
+					const raw: unknown = JSON.parse(baselineStr);
+					// A saved scan names its domain; a baseline taken for another domain would diff two
+					// unrelated postures and report the difference as drift.
+					const savedFor = savedScanDomain(raw);
+					if (savedFor !== null && savedFor !== validDomain.toLowerCase().replace(/\.$/, '')) {
+						return buildToolErrorResult('Invalid baseline: the saved scan is for a different domain.');
+					}
+					const parsed = normalizeDriftBaselineInput(raw);
 					// Same gate as the cached path: a caller-supplied baseline whose grade is
 					// a placeholder rather than a real letter fabricates the identical delta.
 					if (!isUsableDriftBaseline(parsed)) {

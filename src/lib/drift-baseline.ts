@@ -36,6 +36,9 @@ export function normalizeDriftBaselineInput(parsed: unknown): unknown {
 	if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return parsed;
 	const obj = parsed as Record<string, unknown>;
 	if (obj.overall !== undefined || typeof obj.score !== 'number') return parsed;
+	// Never invent an empty findings list: without the saved findings every current finding would
+	// read as new. Leave the input as it is so the gate refuses it.
+	if (!Array.isArray(obj.findings)) return parsed;
 	const categoryScores =
 		typeof obj.categoryScores === 'object' && obj.categoryScores !== null ? (obj.categoryScores as Record<string, number | null>) : {};
 	return (
@@ -43,7 +46,17 @@ export function normalizeDriftBaselineInput(parsed: unknown): unknown {
 			score: obj.score,
 			grade: typeof obj.grade === 'string' ? obj.grade : null,
 			categoryScores,
-			findings: Array.isArray(obj.findings) ? obj.findings : [],
+			findings: obj.findings,
 		}) ?? parsed
 	);
+}
+
+/**
+ * The domain a saved `scan_domain` result was taken for, lower-cased with any trailing dot
+ * removed, or `null` when the input carries none (the bare score shape does not).
+ */
+export function savedScanDomain(parsed: unknown): string | null {
+	if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+	const domain = (parsed as Record<string, unknown>).domain;
+	return typeof domain === 'string' && domain !== '' ? domain.toLowerCase().replace(/\.$/, '') : null;
 }

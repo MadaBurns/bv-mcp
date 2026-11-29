@@ -96,6 +96,28 @@ describe('analyze_drift accepts a saved scan_domain result as baseline', () => {
 		expect(JSON.stringify(result.content)).toContain('Invalid baseline');
 	});
 
+	it('refuses a saved scan with no findings array instead of treating it as empty', async () => {
+		const { findings: _findings, ...withoutFindings } = buildStructuredScanResult(savedScan(99, 'A+'));
+		for (const baseline of [withoutFindings, { ...withoutFindings, findings: 'x' }]) {
+			const result = await runDrift(JSON.stringify(baseline));
+			expect(result.isError).toBe(true);
+			expect(JSON.stringify(result.content)).toContain('Invalid baseline');
+		}
+	});
+
+	it('refuses a saved scan taken for a different domain', async () => {
+		const structured = { ...buildStructuredScanResult(savedScan(99, 'A+')), domain: 'other-probe.com' };
+		const result = await runDrift(JSON.stringify(structured));
+		expect(result.isError).toBe(true);
+		expect(JSON.stringify(result.content)).toContain('different domain');
+	});
+
+	it('accepts the saved domain in another letter case or with a trailing dot', async () => {
+		const structured = { ...buildStructuredScanResult(savedScan(99, 'A+')), domain: 'Drift-Probe.com.' };
+		const result = await runDrift(JSON.stringify(structured));
+		expect(result.isError).toBeFalsy();
+	});
+
 	it('drops null categoryScores entries and refuses ungraded input in the shared helper', () => {
 		const scan = { score: 80, grade: 'B', categoryScores: { spf: 100, ssl: null }, findings: [] };
 		expect(driftBaselineFromScan(scan)).toEqual({ overall: 80, grade: 'B', categoryScores: { spf: 100 }, findings: [] });

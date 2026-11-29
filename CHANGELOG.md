@@ -8,6 +8,25 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+### Added
+
+- `analyze_drift` accepts a saved `scan_domain` structured result (full or compact format) as its `baseline`, as well as the earlier score shape. An ungraded scan is still refused, and so are a saved scan with no findings list and one taken for a different domain. The CLI and the tool now share one converter.
+- `compare_baseline` results carry `displayGrade`, the letter `scan_domain` shows for the same scan (`null` when ungraded). A failed `grade` rule now says its letter is on the policy scale and, when the two letters differ, which one the scan displays. The rule, its accepted values, `expected`, `actual` and every pass or fail outcome are unchanged.
+- `check_spf`, called directly, returns the SPF record it evaluated as `metadata.spfRecord` (sanitised, at most 512 characters) when exactly one SPF record is published and the check completed. No DNS query was added, and `scan_domain` output is unchanged.
+- dns-checks 2.6.0: `check_dmarc` result metadata carries `dmarcRecord` (the record evaluated, at most 512 characters) and `dmarcRuaUris` and `dmarcRufUris` (at most 10 each), all sanitised. The keys are absent when no single record was evaluated. Scoring does not read them, so no score, finding or grade changes.
+- The agent-workflows guide lists four more tool chains: a takeover sweep, a registration and hosting pivot, drift over time and compliance evidence. The `initialize` instructions say the server also offers guides as resources and prompts.
+
+### Changed
+
+- `map_compliance` maps SPF, DKIM and DMARC to PCI DSS 4 control 5.4.1 (anti-phishing mechanisms) in place of 8.3.1, which concerns user authentication. For SOC 2, email authentication and DNSSEC now count as evidence for CC6.6 (boundary protection) in place of CC6.1, so SOC 2 has four controls where it had five, and CC6.6 reads partial when any of them is flagged. A domain's SOC 2 passing count and percentage can therefore be lower than in an earlier report. Scores and grades are unchanged.
+- `map_compliance` compact output adds the number of partial controls to each framework's summary line when there are any. It used to show only passing controls, so a framework whose controls were all partial read as 0% with no explanation.
+- `check_spf` no longer says it lists all IP addresses: it lists the third-party senders and flags broad IP ranges.
+
+### Fixed
+
+- The scoring guide resource described a retired model: a 70/20/10 three-tier split, an email bonus, a verified-critical penalty and only the nine-band grade table. It is now generated from the scoring constants and gives the 75/25 split, the two score ceilings and both grade scales, each labelled with what uses it. Scoring itself is unchanged.
+- The checks guide listed subdomain takeover as internal to `scan_domain`; `check_subdomain_takeover` is a public tool and has its own row. The guides and the `initialize` instructions no longer say every check is passive: `check_ns` also queries nameservers directly. `docs/scoring.md` no longer says `analyze_drift`, `map_compliance` and the fix plan use the nine-band scale, and the README no longer calls the scoring engine three-tier.
+
 ## [3.121.1] - 2026-11-28
 
 ### Changed

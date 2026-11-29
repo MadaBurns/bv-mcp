@@ -22,9 +22,7 @@ function mockMultiDomainTxt(domainRecords: Record<string, string[]>) {
 			TTL: 300,
 			data: `"${data}"`,
 		}));
-		return Promise.resolve(
-			createDohResponse([{ name, type: 16 }], answers),
-		);
+		return Promise.resolve(createDohResponse([{ name, type: 16 }], answers));
 	});
 }
 
@@ -419,22 +417,14 @@ describe('checkSpf', () => {
 
 			if (name === 'example.com') {
 				return Promise.resolve(
-					createDohResponse(
-						[{ name, type: 16 }],
-						[{ name, type: 16, TTL: 300, data: '"v=spf1 include:failing.com include:ok.com -all"' }],
-					),
+					createDohResponse([{ name, type: 16 }], [{ name, type: 16, TTL: 300, data: '"v=spf1 include:failing.com include:ok.com -all"' }]),
 				);
 			}
 			if (name === 'failing.com') {
 				return Promise.reject(new Error('DNS timeout'));
 			}
 			if (name === 'ok.com') {
-				return Promise.resolve(
-					createDohResponse(
-						[{ name, type: 16 }],
-						[{ name, type: 16, TTL: 300, data: '"v=spf1 -all"' }],
-					),
-				);
+				return Promise.resolve(createDohResponse([{ name, type: 16 }], [{ name, type: 16, TTL: 300, data: '"v=spf1 -all"' }]));
 			}
 			return Promise.resolve(createDohResponse([{ name, type: 16 }], []));
 		});
@@ -467,6 +457,19 @@ describe('checkSpf observed record metadata', () => {
 		const record = result.metadata?.spfRecord as string;
 		expect(record).toMatch(/^v=spf1 include:a\.example\.net/);
 		expect(record).not.toMatch(/[`<>[\]]/);
+	});
+
+	it('removes bidi, zero-width, C1 and fullwidth markup characters from the record', async () => {
+		const hostile = 'v=spf1 include:a.example.net\u202E\u200B\u009B31m \uFF1Cscript\uFF1E -all';
+		const { result } = await runWith([hostile], true);
+		const record = result.metadata?.spfRecord as string;
+		expect(record).toMatch(/^v=spf1 include:a\.example\.net/);
+		expect(record).not.toMatch(/[\u0080-\u009F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFF1C\uFF1E<>]/);
+	});
+
+	it('omits the key when several SPF records are published', async () => {
+		const { result } = await runWith(['v=spf1 include:a.example.net -all', 'v=spf1 -all'], true);
+		expect(result.metadata ?? {}).not.toHaveProperty('spfRecord');
 	});
 
 	it('caps the record at 512 characters', async () => {
