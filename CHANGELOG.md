@@ -8,6 +8,8 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.122.0] - 2026-11-29
+
 ### Added
 
 - `analyze_drift` accepts a saved `scan_domain` structured result as its `baseline`, as well as the earlier score shape. The 10 KB request limit still applies: a compact-format result usually fits and a full-format one does not, so a larger result has to be cut down to `domain`, `score`, `grade`, `categoryScores` and each finding's `category`, `title` and `severity`. The agent-workflows guide says so. An ungraded scan is still refused, and so are a saved scan with no findings list and one taken for a different domain. The CLI and the tool now share one converter.
