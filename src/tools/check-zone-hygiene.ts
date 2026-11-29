@@ -9,7 +9,7 @@
  */
 
 import { type CheckResult, type Finding, buildCheckResult, createFinding } from '../lib/scoring';
-import { isInconclusiveRcode } from '@blackveil/dns-checks';
+import { DNS_RCODE, isInconclusiveRcode } from '@blackveil/dns-checks';
 import { queryDns, queryDnsRecordsWithRcode } from '../lib/dns';
 import { RecordType } from '../lib/dns-types';
 import type { QueryDnsOptions } from '../lib/dns-types';
@@ -130,14 +130,33 @@ export async function checkZoneHygiene(domain: string, dnsOptions?: QueryDnsOpti
 	try {
 		// SERVFAIL/REFUSED is the resolver failing to answer, not the zone lacking the record,
 		// so an empty answer is only a missing control when the rcode says it concluded.
-		const nsOutcome = await queryDnsRecordsWithRcode(domain, 'NS', dnsOptions);
-		const nameservers = nsOutcome.records.map((ns) => ns.replace(/\.$/, ''));
+		const nsResponse = await queryDns(domain, 'NS', false, dnsOptions);
+		const owner = domain.toLowerCase().replace(/\.$/, '');
+		const exactAnswers = (nsResponse.Answer ?? []).filter((record) => record.name.toLowerCase().replace(/\.$/, '') === owner);
+		const nameservers = exactAnswers.filter((record) => record.type === RecordType.NS).map((record) => record.data.replace(/\.$/, ''));
 
 		if (nameservers.length === 0) {
-			if (nsOutcome.inconclusive) {
+			if (isInconclusiveRcode(nsResponse.Status)) {
 				consistencyInconclusive = true;
 				findings.push(zoneConsistencyNotAssessed(domain, 'NS'));
 			} else {
+				// An alias's target records do not belong to the input name. An enclosing
+				// SOA on a NOERROR response also identifies an ordinary child, not a
+				// delegation with missing nameservers (#1476).
+				const isAlias = exactAnswers.some((record) => record.type === RecordType.CNAME);
+				const hasEnclosingZone = (nsResponse.Authority ?? []).some(
+					(record) => record.type === RecordType.SOA && owner.endsWith(`.${record.name.toLowerCase().replace(/\.$/, '')}`),
+				);
+				if (nsResponse.Status === DNS_RCODE.NOERROR && (isAlias || hasEnclosingZone)) {
+					const finding = createFinding(
+						'zone_hygiene',
+						'Zone hygiene not assessed',
+						'info',
+						`${domain} is ${isAlias ? 'a DNS alias' : 'a name below an enclosing DNS zone'}. Provide the zone apex to assess its nameservers, SOA and subdomains.`,
+						{ notAssessedReason: 'not_zone_apex' },
+					);
+					return { ...buildCheckResult('zone_hygiene', [finding]), score: 0, passed: false, checkStatus: 'error', partial: true };
+				}
 				findings.push(
 					createFinding('zone_hygiene', 'No NS records found', 'medium', `No nameserver records were returned for ${domain}. Unable to perform zone consistency analysis.`, { missingControl: true }),
 				);

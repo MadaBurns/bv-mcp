@@ -24,7 +24,7 @@ beforeAll(async () => {
 	await import('../src/handlers/tools');
 }, 60_000);
 
-/** The 11 tools #1128 observed scoring an NXDOMAIN, with the category each reports. */
+/** Checks observed scoring an NXDOMAIN in #1128 and #1477, with their output categories. */
 const GATED: Array<[tool: string, category: string]> = [
 	['check_spf', 'spf'],
 	['check_dmarc', 'dmarc'],
@@ -37,6 +37,12 @@ const GATED: Array<[tool: string, category: string]> = [
 	['check_zone_hygiene', 'zone_hygiene'],
 	['check_subdomain_takeover', 'subdomain_takeover'],
 	['check_ssl', 'ssl'],
+	['check_ptr', 'ptr'],
+	['check_dane', 'dane'],
+	['check_svcb_https', 'svcb_https'],
+	['check_txt_hygiene', 'txt_hygiene'],
+	['check_srv', 'srv'],
+	['check_dnskey_strength', 'dnskey_strength'],
 ];
 
 let seq = 0;

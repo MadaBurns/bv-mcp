@@ -92,7 +92,8 @@ export function toolRequiresDomain(name: string): boolean {
  * not, whether or not it currently resolves), and the rest of the registry, which #1128
  * observed already abstaining or staying neutral on an NXDOMAIN. `check_mta_sts`,
  * `check_bimi` and `check_tlsrpt` were NOT in that group — each emits an absence
- * finding on an NXDOMAIN — and are gated since SQ-268. Tools outside the registry are
+ * finding on an NXDOMAIN — and are gated since SQ-268. Six additional checks
+ * returned passing scores for NXDOMAIN in the live audit (#1477). Tools outside the registry are
  * not on this path: `check_resolver_consistency` is not gated, and the composites
  * (`assess_spoofability`, `simulate_attack_paths`) apply the same predicate themselves.
  */
@@ -111,6 +112,12 @@ export const NXDOMAIN_GATED_TOOLS: Readonly<Record<string, CheckCategory>> = {
 	check_mta_sts: 'mta_sts',
 	check_bimi: 'bimi',
 	check_tlsrpt: 'tlsrpt',
+	check_ptr: 'ptr',
+	check_dane: 'dane',
+	check_svcb_https: 'svcb_https',
+	check_txt_hygiene: 'txt_hygiene',
+	check_srv: 'srv',
+	check_dnskey_strength: 'dnskey_strength',
 };
 
 /**
