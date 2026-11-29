@@ -8,6 +8,15 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.122.1] - 2026-11-29
+
+v3.122.0 was tagged and never deployed: this release carries its changes and the fix below, and is the first deployed version after v3.121.1.
+
+### Fixed
+
+- `check_ptr`, `check_dane`, `check_svcb_https`, `check_txt_hygiene`, `check_srv` and `check_dnskey_strength`, called directly on a name that does not exist, returned a passing score. They now report that the name could not be assessed, as the other checks already did.
+- `check_zone_hygiene` no longer scores missing NS records on a name that is a CNAME or a hostname below an enclosing zone, which has no NS records of its own by design. A delegated child zone that answers with its own NS records is still assessed.
+
 ## [3.122.0] - 2026-11-29
 
 ### Added
