@@ -353,7 +353,7 @@ function formatDriftFull(report: DriftReport): string {
 		lines.push('### ✅ Resolved Findings');
 		for (const f of report.improvements) {
 			lines.push(`- **[${f.severity.toUpperCase()}]** ${sanitizeOutputText(f.title, 120)}`);
-			lines.push(`  ${sanitizeOutputText(f.detail, 200)}`);
+			if (f.detail) lines.push(`  ${sanitizeOutputText(f.detail, 200)}`);
 		}
 		lines.push('');
 	}
@@ -363,7 +363,7 @@ function formatDriftFull(report: DriftReport): string {
 		lines.push('### ❌ New Findings');
 		for (const f of report.regressions) {
 			lines.push(`- **[${f.severity.toUpperCase()}]** ${sanitizeOutputText(f.title, 120)}`);
-			lines.push(`  ${sanitizeOutputText(f.detail, 200)}`);
+			if (f.detail) lines.push(`  ${sanitizeOutputText(f.detail, 200)}`);
 		}
 		lines.push('');
 	}

@@ -65,9 +65,27 @@ describe('handleResourcesRead', () => {
 		expect(row!).toMatch(/mark certificate|authority evidence|VMC or CMC/i);
 	});
 
-	it('scoring content mentions three-tier model', () => {
-		const { contents } = handleResourcesRead({ uri: 'dns-security://guides/scoring' });
-		expect(contents[0].text).toContain('Three-Tier Model');
+	it('scoring guide states the 75/25 split and both grade scales, with no retired rules', () => {
+		const text = handleResourcesRead({ uri: 'dns-security://guides/scoring' }).contents[0].text;
+		expect(text).toContain('Core 75% / Protective 25%');
+		expect(text).toContain('A+: 95+ | A: 90+ | B: 80+ | C: 70+ | D: 60+ | F: below 60');
+		expect(text).toContain('A+: 92+ | A: 87+ | B+: 82+ | B: 76+ | C+: 70+ | C: 63+ | D+: 56+ | D: 50+');
+		expect(text).toContain('A policy grade of B therefore means a score of 76 or more, which a scan may display as C');
+		expect(text).toContain('**64**');
+		expect(text).toContain('**94**');
+		for (const old of ['70%', 'Hardening (10%)', '+5 pts', '-15 overall', 'Three-Tier']) expect(text).not.toContain(old);
+	});
+
+	it('checks guide has a check_subdomain_takeover row and no scan-only line', () => {
+		const text = handleResourcesRead({ uri: 'dns-security://guides/security-checks' }).contents[0].text;
+		expect(text).toMatch(/\| `check_subdomain_takeover` \|/);
+		expect(text).not.toContain('via `scan_domain` only');
+	});
+
+	it('agent-workflows guide no longer claims all checks are passive and lists the new chains', () => {
+		const text = handleResourcesRead({ uri: 'dns-security://guides/agent-workflows' }).contents[0].text;
+		expect(text).not.toContain('All checks are passive');
+		for (const t of ['discover_subdomains', 'rdap_lookup', 'analyze_drift', 'map_compliance']) expect(text).toContain(t);
 	});
 
 	it('record-types content mentions DNS record types', () => {

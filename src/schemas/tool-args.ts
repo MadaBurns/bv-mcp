@@ -254,7 +254,7 @@ export const AnalyzeDriftArgs = z
 			// non-error), not a thrown validation failure — the common case is a
 			// warm cache from the caller's just-prior scan.
 			.default('cached')
-			.describe('Prior ScanScore JSON string, or "cached" (default) for the last cached scan. Not a policy object.'),
+			.describe('Prior scan_domain or ScanScore JSON, or "cached" (default) for the last cached scan. Not a policy.'),
 		force_refresh: SHARED_FORCE_REFRESH,
 		format: SHARED_FORMAT,
 	})

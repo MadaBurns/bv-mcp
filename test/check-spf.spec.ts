@@ -22,9 +22,7 @@ function mockMultiDomainTxt(domainRecords: Record<string, string[]>) {
 			TTL: 300,
 			data: `"${data}"`,
 		}));
-		return Promise.resolve(
-			createDohResponse([{ name, type: 16 }], answers),
-		);
+		return Promise.resolve(createDohResponse([{ name, type: 16 }], answers));
 	});
 }
 
@@ -419,22 +417,14 @@ describe('checkSpf', () => {
 
 			if (name === 'example.com') {
 				return Promise.resolve(
-					createDohResponse(
-						[{ name, type: 16 }],
-						[{ name, type: 16, TTL: 300, data: '"v=spf1 include:failing.com include:ok.com -all"' }],
-					),
+					createDohResponse([{ name, type: 16 }], [{ name, type: 16, TTL: 300, data: '"v=spf1 include:failing.com include:ok.com -all"' }]),
 				);
 			}
 			if (name === 'failing.com') {
 				return Promise.reject(new Error('DNS timeout'));
 			}
 			if (name === 'ok.com') {
-				return Promise.resolve(
-					createDohResponse(
-						[{ name, type: 16 }],
-						[{ name, type: 16, TTL: 300, data: '"v=spf1 -all"' }],
-					),
-				);
+				return Promise.resolve(createDohResponse([{ name, type: 16 }], [{ name, type: 16, TTL: 300, data: '"v=spf1 -all"' }]));
 			}
 			return Promise.resolve(createDohResponse([{ name, type: 16 }], []));
 		});
@@ -444,5 +434,65 @@ describe('checkSpf', () => {
 		expect(r.category).toBe('spf');
 		// The include count should still be present (2 top-level includes counted)
 		expect(r.findings.length).toBeGreaterThan(0);
+	});
+});
+
+describe('checkSpf observed record metadata', () => {
+	async function runWith(records: string[], includeRecord: boolean) {
+		mockTxtRecords(records);
+		const { checkSpf } = await import('../src/tools/check-spf');
+		const fetchSpy = globalThis.fetch as ReturnType<typeof vi.fn>;
+		fetchSpy.mockClear();
+		const result = await checkSpf('example.com', undefined, { includeRecord });
+		return { result, queries: fetchSpy.mock.calls.length };
+	}
+
+	it('returns the sanitised record in metadata.spfRecord for standalone callers', async () => {
+		const { result } = await runWith(['v=spf1 include:_spf.example.net -all'], true);
+		expect(result.metadata?.spfRecord).toBe('v=spf1 include:_spf.example.net -all');
+	});
+
+	it('strips control and markup characters from the record', async () => {
+		const { result } = await runWith(['v=spf1 include:a.example.net `x` <b>y</b> [z] -all'], true);
+		const record = result.metadata?.spfRecord as string;
+		expect(record).toMatch(/^v=spf1 include:a\.example\.net/);
+		expect(record).not.toMatch(/[`<>[\]]/);
+	});
+
+	it('removes bidi, zero-width, C1 and fullwidth markup characters from the record', async () => {
+		const hostile = 'v=spf1 include:a.example.net\u202E\u200B\u009B31m \uFF1Cscript\uFF1E -all';
+		const { result } = await runWith([hostile], true);
+		const record = result.metadata?.spfRecord as string;
+		expect(record).toMatch(/^v=spf1 include:a\.example\.net/);
+		expect(record).not.toMatch(/[\u0080-\u009F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFF1C\uFF1E<>]/);
+	});
+
+	it('omits the key when several SPF records are published', async () => {
+		const { result } = await runWith(['v=spf1 include:a.example.net -all', 'v=spf1 -all'], true);
+		expect(result.metadata ?? {}).not.toHaveProperty('spfRecord');
+	});
+
+	it('caps the record at 512 characters', async () => {
+		const long = `v=spf1 ${'ip4:192.0.2.1 '.repeat(80)}-all`;
+		const { result } = await runWith([long], true);
+		expect((result.metadata?.spfRecord as string).length).toBeLessThanOrEqual(512);
+	});
+
+	it('omits the key when no SPF record exists', async () => {
+		const { result } = await runWith([], true);
+		expect(result.metadata ?? {}).not.toHaveProperty('spfRecord');
+	});
+
+	it('does not add the record unless asked (scan path)', async () => {
+		const { result } = await runWith(['v=spf1 -all'], false);
+		expect(result.metadata ?? {}).not.toHaveProperty('spfRecord');
+	});
+
+	it('issues the same number of DNS queries with and without the record', async () => {
+		for (const records of [['v=spf1 include:a.example.net -all'], []]) {
+			const off = await runWith(records, false);
+			const on = await runWith(records, true);
+			expect(on.queries).toBe(off.queries);
+		}
 	});
 });

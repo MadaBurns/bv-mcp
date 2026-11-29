@@ -14,7 +14,7 @@
 
 import type { OutputFormat } from '../handlers/tool-args';
 import type { CheckCategory, Finding } from '../lib/scoring';
-import { hasCompletedEvidence, isCompletedCheck } from '../lib/ungraded-display';
+import { displayGradeFor, hasCompletedEvidence, isCompletedCheck } from '../lib/ungraded-display';
 // Shared with `map_compliance` (#705) — see `lib/control-presence.ts`. The two
 // surfaces answer the same customer question ("does this domain have control X")
 // and must not drift on what "satisfied" and "applicable" mean.
@@ -75,6 +75,8 @@ export interface BaselineResult {
 	notApplicableRules: string[];
 	checkedRules: number;
 	scoringProfile?: string;
+	/** The letter `scan_domain` displays for this scan (6-band); `null` when ungraded. The `grade` rule itself uses the 9-band policy scale. */
+	displayGrade?: string | null;
 	timestamp: string;
 }
 
@@ -190,9 +192,11 @@ export function compareBaseline(scan: ScanDomainResult, baseline: PolicyBaseline
 		} else {
 			checkedRules++;
 			if (gradeWorseThan(scan.score.grade, baseline.grade)) {
+				const shown = displayGradeFor(scan.score);
+				const note = shown !== null && shown !== scan.score.grade ? `; scan_domain displays this score as ${shown}` : '';
 				violations.push({
 					rule: 'grade',
-					message: `Grade ${scan.score.grade} is below minimum ${baseline.grade}`,
+					message: `Grade ${scan.score.grade} (policy scale) is below minimum ${baseline.grade}${note}`,
 					expected: baseline.grade,
 					actual: scan.score.grade,
 				});
@@ -345,6 +349,7 @@ export function compareBaseline(scan: ScanDomainResult, baseline: PolicyBaseline
 		notApplicableRules,
 		checkedRules,
 		scoringProfile: scan.context?.profile,
+		displayGrade: displayGradeFor(scan.score),
 		timestamp: new Date().toISOString(),
 	};
 }
@@ -359,6 +364,12 @@ export function compareBaseline(scan: ScanDomainResult, baseline: PolicyBaseline
 function policyVerdict(violationCount: number, inconclusiveCount: number): boolean | null {
 	if (violationCount > 0) return false;
 	return inconclusiveCount > 0 ? null : true;
+}
+
+/** For a grade violation, the letter scan_domain shows when it differs from the policy-scale letter. */
+function gradeNote(violation: BaselineViolation, result: BaselineResult): string {
+	if (violation.rule !== 'grade' || !result.displayGrade || result.displayGrade === violation.actual) return '';
+	return ` | scan_domain displays ${result.displayGrade}`;
 }
 
 /** Format baseline result as readable markdown text for MCP clients. */
@@ -384,7 +395,7 @@ export function formatBaselineResult(result: BaselineResult, format: OutputForma
 			lines.push(`- not evaluated (does not apply to this domain): ${notApplicable.join(', ')}`);
 		}
 		for (const v of result.violations) {
-			lines.push(`- ${v.rule}: expected ${v.expected}, got ${v.actual}`);
+			lines.push(`- ${v.rule}: expected ${v.expected}, got ${v.actual}${gradeNote(v, result)}`);
 		}
 		return lines.join('\n');
 	}
@@ -418,7 +429,7 @@ export function formatBaselineResult(result: BaselineResult, format: OutputForma
 	lines.push('### Violations');
 	for (const violation of result.violations) {
 		lines.push(`- **${violation.rule}** - ${violation.message}`);
-		lines.push(`  Expected: ${violation.expected} | Actual: ${violation.actual}`);
+		lines.push(`  Expected: ${violation.expected} | Actual: ${violation.actual}${gradeNote(violation, result)}`);
 	}
 
 	return lines.join('\n');

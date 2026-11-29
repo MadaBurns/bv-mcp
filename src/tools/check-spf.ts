@@ -11,7 +11,12 @@ import type { QueryDnsOptions } from '../lib/dns-types';
 import { buildDnsErrorResult } from '../lib/dns-error-result';
 import { isCompletedCheck } from '../lib/ungraded-display';
 import type { CheckResult, Finding } from '../lib/scoring';
+import { sanitizeMetadataString } from '@blackveil/dns-checks/scoring';
+import { sanitizeOutputText } from '../lib/output-sanitize';
 import { analyzeTrustSurface, type TrustSurfaceContext } from './spf-trust-surface';
+
+/** Cap on the SPF record text returned in result metadata. */
+const SPF_RECORD_MAX_CHARS = 512;
 
 /**
  * Check SPF records for a domain.
@@ -23,12 +28,12 @@ import { analyzeTrustSurface, type TrustSurfaceContext } from './spf-trust-surfa
  * The `checkStatus: 'error'` shape (not `missingControl`) is what makes
  * scan_domain's transient-zero retry fire for a one-off SPF DNS hiccup.
  */
-export async function checkSpf(domain: string, dnsOptions?: QueryDnsOptions): Promise<CheckResult> {
+export async function checkSpf(domain: string, dnsOptions?: QueryDnsOptions, options?: { includeRecord?: boolean }): Promise<CheckResult> {
 	try {
 		const core = (await checkSPF(domain, makeQueryDNS(dnsOptions), {
 			timeout: dnsOptions?.timeoutMs ?? 5000,
 		})) as CheckResult;
-		return await augmentTrustSurface(core, domain, dnsOptions);
+		return await augmentTrustSurface(core, domain, dnsOptions, options?.includeRecord === true);
 	} catch (err) {
 		return buildDnsErrorResult('spf', 'SPF', err);
 	}
@@ -48,7 +53,12 @@ export async function checkSpf(domain: string, dnsOptions?: QueryDnsOptions): Pr
  * non-trust-surface finding are passed through unchanged — this only rewrites the
  * informational trust-surface findings. Fail-soft: any error returns `core` untouched.
  */
-async function augmentTrustSurface(core: CheckResult, domain: string, dnsOptions?: QueryDnsOptions): Promise<CheckResult> {
+async function augmentTrustSurface(
+	core: CheckResult,
+	domain: string,
+	dnsOptions?: QueryDnsOptions,
+	includeRecord = false,
+): Promise<CheckResult> {
 	try {
 		// A failed/transient check has unreliable findings — never post-process it.
 		if (!isCompletedCheck(core)) {
@@ -92,7 +102,17 @@ async function augmentTrustSurface(core: CheckResult, domain: string, dnsOptions
 		const hasNonInfoTrust = workerTrustFindings.some((f) => f.severity !== 'info');
 		const mergedNonTrust = hasNonInfoTrust ? nonTrustFindings.filter((f) => f.title !== 'SPF record configured') : nonTrustFindings;
 
-		return { ...core, findings: [...mergedNonTrust, ...workerTrustFindings] };
+		// Standalone callers also get the observed record, taken from the TXT answer already in hand
+		// (no extra query). It is subject-controlled text, so it goes through the output sanitiser.
+		// The metadata sanitiser runs first (Unicode normalisation; C1, bidi and zero-width removal),
+		// then the output sanitiser (markup) and the cap. With several SPF records published there is
+		// no single record that was evaluated, so none is reported.
+		const spfRecordCount = txtRecords.filter((record) => /^v=spf1(\s|$)/i.test(record.trim())).length;
+		const metadata =
+			includeRecord && spfRecordCount === 1
+				? { ...core.metadata, spfRecord: sanitizeOutputText(sanitizeMetadataString(spf), SPF_RECORD_MAX_CHARS) }
+				: core.metadata;
+		return { ...core, findings: [...mergedNonTrust, ...workerTrustFindings], ...(metadata ? { metadata } : {}) };
 	} catch {
 		// Fail-soft: never worsen the core result on any post-processing error.
 		return core;

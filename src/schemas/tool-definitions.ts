@@ -225,7 +225,7 @@ const TOOL_DEFS = {
 	},
 	check_spf: {
 		description:
-			'Look up and validate the SPF record for a domain. Lists all IP addresses and third-party senders authorised to send email on behalf of the domain, flags syntax errors, and shows the trust surface (which mail servers are whitelisted). Use when you need to know who is permitted to send email as a domain.',
+			'Look up and validate the SPF record for a domain. Lists the third-party senders authorised to send email on behalf of the domain, flags syntax errors and broad ranges of IP addresses, and shows the trust surface (which mail servers are whitelisted). Use to learn who is permitted to send email as a domain.',
 		schema: BaseDomainArgs,
 		group: 'email_auth',
 		tier: 'core',
