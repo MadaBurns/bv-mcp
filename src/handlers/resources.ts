@@ -212,7 +212,7 @@ ${TOOL_COUNT} MCP tools, including ${CHECK_TOOL_COUNT} \`check_*\` tools and \`s
 | Mail server blacklist | \`check_mx_reputation\` |
 | Takeover sweep (first tool needs a paid tier) | \`discover_subdomains\` then \`check_subdomain_takeover\` with the names passed in \`subdomains\` |
 | Registration and hosting pivot | \`rdap_lookup\` with \`cymru_asn\` |
-| Drift over time | \`analyze_drift\` |
+| Drift over time | \`scan_domain\` with \`format: "compact"\`, keep its structured result, later \`analyze_drift\` with that JSON as \`baseline\` (\`baseline: "cached"\` compares with the last cached scan). A request over 10 KB is refused: if the saved result is larger, keep only \`domain\`, \`score\`, \`grade\`, \`categoryScores\` and each finding's \`category\`, \`title\` and \`severity\` |
 | Compliance evidence | \`map_compliance\` |
 
 ## Workflows
