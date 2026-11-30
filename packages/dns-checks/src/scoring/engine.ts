@@ -28,9 +28,8 @@ interface ImportanceProfile {
 /**
  * Per-category importance used for REMEDIATION ORDERING — not for scoring.
  *
- * Live readers: `src/tools/generate-fix-plan.ts` (ranks findings by
- * `IMPORTANCE_WEIGHTS[finding.category].importance` to decide what to fix first) and
- * `src/lib/adaptive-weights.ts` (seeds adaptive weights). No scoring
+ * Live reader: `src/tools/generate-fix-plan.ts` (ranks findings by
+ * `IMPORTANCE_WEIGHTS[finding.category].importance` to decide what to fix first). No scoring
  * path reads it: the three-tier score weights every category from `PROFILE_WEIGHTS` (via
  * `getProfileWeights` / `DomainContext.weights`). Editing these numbers reshuffles a fix
  * plan; it does not move a single score.
@@ -407,10 +406,11 @@ export interface ScanScoreOptions {
 /**
  * Score a set of check results.
  *
- * @deprecated Calling this WITHOUT a `context` scores against the context-less fallback
+ * Deprecated usage: calling this WITHOUT a `context` scores against the context-less fallback
  * (`config.coreWeights` / `config.protectiveWeights`), which no profile-aware scan uses.
  * Use {@link computeProfileAwareScanScore}, which detects the profile and selects its weights.
- * Behaviour is unchanged; removal is a next-major decision (#1481).
+ * Calls that pass a `context` are not deprecated. Behaviour is unchanged; removing the
+ * context-less form is a next-major decision (#1481).
  */
 export function computeScanScore(
 	submittedResults: CheckResult[],

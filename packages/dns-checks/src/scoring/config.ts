@@ -460,7 +460,9 @@ export function parseScoringConfig(raw: string | undefined, options?: ParseScori
 			tierSplit = { core: c, protective: p, hardening: h };
 			// Advisory: no category maps to the retired hardening tier, so its share is unreachable.
 			if (h > 0 && !Object.values(CATEGORY_TIERS).includes('hardening')) {
-				warnings.push(`tierSplit.hardening=${h} but no category maps to the hardening tier (retired in model 2.0.0); that share is unreachable`);
+				warnings.push(
+					`tierSplit.hardening=${h} but no category maps to the hardening tier (retired in model 2.0.0); that share is unreachable`,
+				);
 			}
 		} else {
 			// Sum != 100 or non-numeric → fall back to default (validation rejection), but say so.
