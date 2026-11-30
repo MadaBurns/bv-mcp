@@ -27,7 +27,15 @@ import {
 	classifyOwnership,
 	type OwnershipAssessment,
 } from '../lib/ownership-attribution';
-import { isPooledSharedNsHost, isSharedNsHost } from '../tenants/discovery/shared-ns-hosts';
+import {
+	enterpriseGatedPlatformOf,
+	isEnterpriseGatedNsHost,
+	isPooledSharedNsHost,
+	isSharedNsHost,
+} from '../tenants/discovery/shared-ns-hosts';
+import { isBrandHeldRegistration, type BrandHeldReason } from './lookalike-attribution';
+import { DEFENSIVE_REASON_PHRASES } from './lookalike-findings';
+import { probePrimaryRegistration, type RdapProbeResult } from './lookalike-enrichment';
 
 /** Wall-clock timeout for the entire shadow domain check (ms). */
 const SHADOW_TIMEOUT_MS = 20_000;
@@ -655,7 +663,14 @@ function applyOwnershipGate(finding: Finding, ownership: OwnershipAssessment, br
  * `classifyOwnership()` is pure and does no DNS I/O: it is fed from what the
  * probe already resolved.
  */
-function classifyAndGate(probe: VariantProbeResult, seedDomain: string, seedNs: string[], primaryMx: string[], brand: string): Finding {
+function classifyAndGate(
+	probe: VariantProbeResult,
+	seedDomain: string,
+	seedNs: string[],
+	primaryMx: string[],
+	brand: string,
+	brandHeld: BrandHeldMatch | null = null,
+): Finding {
 	// Evidence is recorded for honesty only — `classifyOwnership()` reads
 	// `state` and `ns`. A probe proven registered by MX/SPF alone legitimately
 	// contributes no NS/SOA/A evidence.
@@ -674,7 +689,106 @@ function classifyAndGate(probe: VariantProbeResult, seedDomain: string, seedNs: 
 
 	// Shared mail infrastructure with the primary is the one corroborating
 	// signal available here (neither cert SANs nor page content are fetched).
-	return applyOwnershipGate(classifyVariant(probe, primaryMx, ownership), ownership, brand, isSameMxInfra(probe.mx, primaryMx));
+	const gated = applyOwnershipGate(classifyVariant(probe, primaryMx, ownership), ownership, brand, isSameMxInfra(probe.mx, primaryMx));
+	// #1291 — the verdict is never touched (Ruling A / #937); only the prose of a
+	// finding the gate already capped at `info` is replaced.
+	if (brandHeld !== null && gated.severity === 'info' && ownership.verdict !== 'owned_by_seed') {
+		return buildShadowBrandHeldFinding(gated, seedDomain, ownership, brandHeld);
+	}
+	return gated;
+}
+
+/** A variant the registrar's own records corroborate as the scanned organisation's defensive registration (#1291). */
+interface BrandHeldMatch {
+	registrarIanaId: string | null;
+	registrarName: string | null;
+	reason: BrandHeldReason;
+	sameEnterpriseGatedPlatform?: true;
+}
+
+/** Cap on candidate registration lookups per run — bounds the RDAP fan-out. */
+const BRAND_HELD_RDAP_CAP = 8;
+
+/** Wall-clock budget for the registration lookups, from the resolver's creation. */
+const BRAND_HELD_BUDGET_MS = 4000;
+
+const stripDot = (h: string): string => h.toLowerCase().replace(/\.$/, '');
+
+/**
+ * #1291 — builds the per-variant brand-held resolver. It mirrors
+ * `check_lookalikes` exactly by calling the same `isBrandHeldRegistration()`
+ * with the same inputs (registrar IANA ID from RDAP, NS set, MX set), and does
+ * no network work unless the SEED itself sits on the enterprise-gated registrar
+ * platform: any other seed costs nothing and gets today's wording.
+ */
+function makeBrandHeldResolver(seedDomain: string, seedNs: string[], seedMx: string[]) {
+	const seedNsHosts = seedNs.map(stripDot);
+	const eligible = seedNsHosts.length > 0 && seedNsHosts.some(isEnterpriseGatedNsHost);
+	let seedRegistration: Promise<RdapProbeResult> | null = null;
+	let lookups = 0;
+	const deadline = Date.now() + BRAND_HELD_BUDGET_MS;
+	return async (probe: VariantProbeResult): Promise<BrandHeldMatch | null> => {
+		if (!eligible || probe.ns.length === 0 || lookups >= BRAND_HELD_RDAP_CAP) return null;
+		const candidateNsHosts = probe.ns.map(stripDot);
+		// Nothing to corroborate unless the candidate is on a gated host too.
+		if (!candidateNsHosts.some(isEnterpriseGatedNsHost)) return null;
+		lookups++;
+		seedRegistration ??= probePrimaryRegistration(seedDomain, { deadlineMs: deadline });
+		const [seedReg, candidateReg] = await Promise.all([seedRegistration, probePrimaryRegistration(probe.variant, { deadlineMs: deadline })]);
+		const held = isBrandHeldRegistration({
+			seedDomain,
+			candidateDomain: probe.variant,
+			seedRegistrarIanaId: seedReg.registrarIanaId,
+			candidateRegistrarIanaId: candidateReg.registrarIanaId,
+			candidateMxExchanges: probe.mx.map(stripDot),
+			candidateNsHosts,
+			seedNsHosts,
+			isEnterpriseGatedNsHost,
+			seedMxExchanges: seedMx.map(stripDot),
+			enterpriseGatedPlatformOf,
+		});
+		if (!held.brandHeld) return null;
+		return {
+			registrarIanaId: held.registrarIanaId,
+			registrarName: candidateReg.registrarName,
+			reason: held.reason,
+			...(held.sameEnterpriseGatedPlatform ? { sameEnterpriseGatedPlatform: true as const } : {}),
+		};
+	};
+}
+
+/**
+ * #1291 — brand-held wording for a variant on the registrar's own estate. Same
+ * `info` severity the ownership gate already imposed and the same metadata
+ * (verdict included), so no score moves; the text stops saying the variant is
+ * outside the organisation and gives no takedown direction.
+ */
+function buildShadowBrandHeldFinding(gated: Finding, seedDomain: string, ownership: OwnershipAssessment, held: BrandHeldMatch): Finding {
+	const variant = typeof gated.metadata?.variant === 'string' ? gated.metadata.variant : 'This variant';
+	const viaRegistrar = held.registrarIanaId !== null;
+	const registrarLabel = held.registrarName ? `${held.registrarName} (IANA ${held.registrarIanaId})` : `IANA registrar ${held.registrarIanaId}`;
+	const corroboration = viaRegistrar
+		? `the registry publishes the SAME brand-protection registrar for both (${registrarLabel})`
+		: 'both delegate entirely to nameservers on one DNS platform that does not offer self-service registration — a squatter cannot buy onto it';
+	const notProof = viaRegistrar ? 'one such registrar serves many brands' : 'that platform serves many enterprise brands';
+	return createFinding(
+		'shadow_domains',
+		viaRegistrar
+			? `Shadow domain held at the same brand-protection registrar: ${variant}`
+			: `Shadow domain on the same enterprise-gated nameserver platform: ${variant}`,
+		'info',
+		`The domain ${variant} is an alternate-TLD variant of ${seedDomain}, and ${corroboration}. Its infrastructure also has the shape of a defensive registration — ${DEFENSIVE_REASON_PHRASES[held.reason]}. This corroborates that ${variant} is held by the scanned organisation itself; it is not proof, since ${notProof}. The structural nameserver-set ownership check reached a separate conclusion: ${ownership.rationale} Confirm against your own domain portfolio before treating ${variant} as an outside party's.`,
+		{
+			...gated.metadata,
+			brandHeldRegistration: true,
+			...(viaRegistrar
+				? { sharedRegistrarIanaId: held.registrarIanaId }
+				: held.sameEnterpriseGatedPlatform
+					? { sharedEnterpriseGatedNsSet: false, sameEnterpriseGatedPlatform: true }
+					: { sharedEnterpriseGatedNsSet: true }),
+			defensiveReason: held.reason,
+		},
+	);
 }
 
 /**
@@ -786,6 +900,8 @@ export async function checkShadowDomains(domain: string, dnsOptions?: QueryDnsOp
 	} catch {
 		primaryDnsUnavailable = true;
 	}
+
+	const resolveBrandHeld = makeBrandHeldResolver(domain, primaryNs, primaryMx);
 
 	if (primaryDnsUnavailable) {
 		findings.push(
@@ -977,7 +1093,7 @@ export async function checkShadowDomains(domain: string, dnsOptions?: QueryDnsOp
 				//
 				// CALL SITE 1 of 2 for `classifyAndGate` — this path is as capable of
 				// emitting a `critical` as Phase 2 is, so it is gated identically.
-				if (hasEvidence) findings.push(classifyAndGate(probe, domain, primaryNs, primaryMx, brand));
+				if (hasEvidence) findings.push(classifyAndGate(probe, domain, primaryNs, primaryMx, brand, await resolveBrandHeld(probe)));
 				else pushUnknownFinding(variant, reason, probe);
 			}
 
@@ -1056,7 +1172,7 @@ export async function checkShadowDomains(domain: string, dnsOptions?: QueryDnsOp
 	// Classify each completed probe.
 	// CALL SITE 2 of 2 for `classifyAndGate`.
 	for (const probe of completedProbes) {
-		findings.push(classifyAndGate(probe, domain, primaryNs, primaryMx, brand));
+		findings.push(classifyAndGate(probe, domain, primaryNs, primaryMx, brand, await resolveBrandHeld(probe)));
 	}
 
 	// Detect shared NS pairs
