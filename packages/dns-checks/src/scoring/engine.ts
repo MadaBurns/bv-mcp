@@ -28,8 +28,9 @@ interface ImportanceProfile {
 /**
  * Per-category importance used for REMEDIATION ORDERING — not for scoring.
  *
- * Its only consumer is `src/tools/generate-fix-plan.ts`, which ranks findings by
- * `IMPORTANCE_WEIGHTS[finding.category].importance` to decide what to fix first. No scoring
+ * Live readers: `src/tools/generate-fix-plan.ts` (ranks findings by
+ * `IMPORTANCE_WEIGHTS[finding.category].importance` to decide what to fix first) and
+ * `src/lib/adaptive-weights.ts` (seeds adaptive weights). No scoring
  * path reads it: the three-tier score weights every category from `PROFILE_WEIGHTS` (via
  * `getProfileWeights` / `DomainContext.weights`). Editing these numbers reshuffles a fix
  * plan; it does not move a single score.
@@ -403,6 +404,14 @@ export interface ScanScoreOptions {
 	resolution?: DomainResolutionSignal;
 }
 
+/**
+ * Score a set of check results.
+ *
+ * @deprecated Calling this WITHOUT a `context` scores against the context-less fallback
+ * (`config.coreWeights` / `config.protectiveWeights`), which no profile-aware scan uses.
+ * Use {@link computeProfileAwareScanScore}, which detects the profile and selects its weights.
+ * Behaviour is unchanged; removal is a next-major decision (#1481).
+ */
 export function computeScanScore(
 	submittedResults: CheckResult[],
 	context?: DomainContext,
@@ -586,6 +595,11 @@ export interface ProfileAwareScanScore {
 	context: DomainContext;
 	profile: DomainContext['profile'];
 	detectedProfile: DomainContext['profile'];
+	/**
+	 * @deprecated A constant string that never changes with the scoring model; use the scoring-contract
+	 * hash (`canonicalScoringContractJson`) to identify scoring behaviour. Note that "model 1.20 / 1.26 /
+	 * 2.0.0" in comments means the worker's `SCORING_MODEL_VERSION` (`src/lib/scoring-version.ts`).
+	 */
 	scoringPolicyVersion: string;
 }
 

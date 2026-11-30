@@ -29,9 +29,9 @@ console.log(result.findings); // Array of findings
 ## Scoring
 
 ```typescript
-import { computeScanScore } from '@blackveil/dns-checks/scoring';
+import { computeProfileAwareScanScore } from '@blackveil/dns-checks/scoring';
 
-const score = computeScanScore(checkResults);
+const { score } = computeProfileAwareScanScore(checkResults);
 const grade = score.grade; // A+, A, B+, etc., or null when the scan is ungraded (score.overall is null)
 ```
 

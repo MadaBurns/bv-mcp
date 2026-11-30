@@ -139,7 +139,11 @@ export interface GenericScanScore {
 	 */
 	partialEnforcementGaps: string[];
 
-	/** Provider confidence modifier (-2 to +2). Reported for analytics; NOT applied to the overall score. */
+	/**
+	 * Provider confidence modifier (-2 to +2). Reported for analytics; NOT applied to the overall score.
+	 *
+	 * @deprecated Computed but never added to any score. Removal at the next major.
+	 */
 	providerModifier: number;
 
 	/** Critical penalty applied (0 or criticalOverallPenalty from config). */
@@ -351,7 +355,7 @@ export function computeGenericScore(input: GenericScoringContext, config?: Scori
 	// --- Partial-enforcement ceiling (scoring model 1.26.0) ---
 	// A critical category whose control is PRESENT and ACTIVE but stops short of its full
 	// setting (DMARC p=quarantine, or any p= with pct<100) caps the overall at the top of
-	// NIST display A: enforcing-but-not-reject can never print A+. Three guards, same shape
+	// NIST display A: enforcing-but-not-reject can never print NIST display A+ (the 9-band grade can). Three guards, same shape
 	// as the critical-gap loop above: transient wins (an unmeasured check cannot prove
 	// partiality), and a key the critical-gap ceiling already owns is skipped — missing beats
 	// partial, and listing it twice would misdescribe the evidence. Keyed on

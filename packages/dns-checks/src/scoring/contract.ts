@@ -83,22 +83,40 @@ export const PROFILE_SEMANTICS = Object.freeze(Object.fromEntries(PROFILE_SEMANT
  * Machine-readable scoring behavior contract. Object keys are normalized by
  * `canonicalScoringContractJson`; release tooling hashes those canonical bytes.
  */
-export const SCORING_CONTRACT = Object.freeze({
-	schemaVersion: SCORING_CONTRACT_SCHEMA_VERSION,
-	packageVersion: PARITY_CORPUS_VERSION,
-	gradeThresholds: NIST_GRADE_THRESHOLDS,
-	profiles: Object.fromEntries(
-		(Object.keys(PROFILE_WEIGHTS) as DomainProfile[]).map((profile) => [
-			profile,
-			{
-				weights: PROFILE_WEIGHTS[profile],
-				criticalCategories: PROFILE_CRITICAL_CATEGORIES[profile],
-				emailBonusEligible: PROFILE_EMAIL_BONUS_ELIGIBLE[profile],
-				semantics: PROFILE_SEMANTICS[profile],
-			},
-		]),
-	),
-});
+function deepFreeze<T>(value: T): T {
+	if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) {
+		Object.freeze(value);
+		for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child);
+	}
+	return value;
+}
+
+/**
+ * Machine-readable scoring behavior contract. Object keys are normalized by
+ * `canonicalScoringContractJson`; release tooling hashes those canonical bytes.
+ *
+ * Built from a `structuredClone` and deep-frozen: the live weight tables
+ * (`PROFILE_WEIGHTS`, ...) are NOT aliased by this export, so mutating the contract
+ * (when frozen-ness is bypassed) or freezing it can never move a live score (#1481).
+ */
+export const SCORING_CONTRACT = deepFreeze(
+	structuredClone({
+		schemaVersion: SCORING_CONTRACT_SCHEMA_VERSION,
+		packageVersion: PARITY_CORPUS_VERSION,
+		gradeThresholds: NIST_GRADE_THRESHOLDS,
+		profiles: Object.fromEntries(
+			(Object.keys(PROFILE_WEIGHTS) as DomainProfile[]).map((profile) => [
+				profile,
+				{
+					weights: PROFILE_WEIGHTS[profile],
+					criticalCategories: PROFILE_CRITICAL_CATEGORIES[profile],
+					emailBonusEligible: PROFILE_EMAIL_BONUS_ELIGIBLE[profile],
+					semantics: PROFILE_SEMANTICS[profile],
+				},
+			]),
+		),
+	}),
+);
 
 function normalize(value: unknown): unknown {
 	if (Array.isArray(value)) return value.map(normalize);

@@ -363,6 +363,8 @@ export interface ScanScore {
 }
 
 /**
+ * @deprecated Display-only and matches no live weight table; use `PROFILE_WEIGHTS`. Removal at the next major.
+ *
  * Display/UI weights for the category registry. NOT used in scoring, and NOT a distribution:
  * the values sum to 1.32, not 1. They do not match any live profile; the score weights come
  * from `PROFILE_WEIGHTS` (profiles.ts). `IMPORTANCE_WEIGHTS` (engine.ts) is a separate table

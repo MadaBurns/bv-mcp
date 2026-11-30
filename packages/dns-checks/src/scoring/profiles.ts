@@ -331,8 +331,9 @@ const ENTERPRISE_PROVIDERS = ['google workspace', 'microsoft 365', 'proofpoint',
 /**
  * Detect domain context from completed check results.
  * Pure function — reads findings metadata only, no DNS queries.
+ * An optional `config` makes `.weights` honour its `profileWeights`; omitted, the built-in tables apply.
  */
-export function detectDomainContext(results: CheckResult[]): DomainContext {
+export function detectDomainContext(results: CheckResult[], config?: import('./config').ScoringConfig): DomainContext {
 	const signals: string[] = [];
 
 	// Profile selection may only read evidence from checks that were actually MEASURED.
@@ -469,7 +470,7 @@ export function detectDomainContext(results: CheckResult[]): DomainContext {
 	return {
 		profile,
 		signals,
-		weights: PROFILE_WEIGHTS[profile],
+		weights: config ? getProfileWeights(profile, config) : PROFILE_WEIGHTS[profile],
 		detectedProvider: detectedProviderName,
 	};
 }
