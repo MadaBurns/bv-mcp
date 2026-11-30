@@ -305,7 +305,8 @@ export async function checkRbl(domain: string, dnsOptions?: QueryDnsOptions): Pr
 				createFinding(
 					CATEGORY,
 					'No RBL listings on the zones that answered',
-					'low',
+					// low only when a lookup errored. A zone that refused gave no verdict and costs no points.
+					zoneQueryErrors > 0 ? 'low' : 'info',
 					`${unanswered} of ${zoneQueries} blocklist lookups for ${domain} failed or were refused, so clean reputation could not be established on every zone. No listings were returned by the ${zoneQueries - unanswered} zones that did answer.`,
 					{ ips, unansweredZones: unanswered, answeredZones: zoneQueries - unanswered },
 				),

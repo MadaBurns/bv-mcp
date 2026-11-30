@@ -401,9 +401,10 @@ describe('checkRbl', () => {
 				expect(refused).toBeDefined();
 				// A refusal is not a verdict, so it must not cost points of its own
 				expect(refused!.severity).toBe('info');
-				expect(result.score).toBe(95); // only the 'zones that answered' summary (low, 5) applies
+				expect(result.score).toBe(100); // the refusal and the coverage summary it causes are both info
 				expect(refused!.metadata).toMatchObject({ zone: 'b.barracudacentral.org', returnCode: code, quotaError: true });
 				expect(result.findings.find((f) => f.title.includes('IP reputation clean'))).toBeUndefined();
+				expect(result.findings.find((f) => f.title.includes('zones that answered'))!.severity).toBe('info');
 				expect(result.findings.find((f) => f.title.includes('zones that answered'))!.metadata).toMatchObject({
 					unansweredZones: 1,
 					answeredZones: 5,
