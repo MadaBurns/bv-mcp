@@ -59,7 +59,7 @@ The scoring registry includes the `authoritative_dns_infra` category used by the
 | HTTP Security | `checkHTTPSecurity` | — |
 | Subdomailing | `checkSubdomailing` | — |
 
-The table lists the 17 scored checks. Version 1.62.0 added six non-scoring checks (`checkWebContent`, `checkCspQuality`, `checkHstsPreload`, `checkHttpRedirect`, `checkSecurityTxt`, `checkCertPosture`). They carry zero weight and are filtered out of `computeScanScore`, so they never change a score or grade.
+The table lists 17 checks. BIMI carries zero weight in every scoring profile, so 16 of them move the score. Version 1.62.0 added six non-scoring checks (`checkWebContent`, `checkCspQuality`, `checkHstsPreload`, `checkHttpRedirect`, `checkSecurityTxt`, `checkCertPosture`). They carry zero weight and are filtered out of `computeScanScore`, so they never change a score or grade.
 
 The MCP server package layers additional worker-only tools on top of this library, including `check_authoritative_dns_infra` and `check_root_server_set`.
 
