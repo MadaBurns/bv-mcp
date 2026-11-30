@@ -268,7 +268,12 @@ export function buildBrandHeldFinding(
 	result: LookalikeResult,
 	seedDomain: string,
 	ownership: OwnershipAssessment,
-	brandHeld: { registrarIanaId: string | null; registrarName: string | null; reason: BrandHeldReason },
+	brandHeld: {
+		registrarIanaId: string | null;
+		registrarName: string | null;
+		reason: BrandHeldReason;
+		sameEnterpriseGatedPlatform?: boolean;
+	},
 ): Finding {
 	const viaRegistrar = brandHeld.registrarIanaId !== null;
 	const registrarLabel = brandHeld.registrarName
@@ -291,7 +296,11 @@ export function buildBrandHeldFinding(
 			hasA: result.hasA,
 			hasMX: result.hasMX,
 			brandHeldRegistration: true,
-			...(viaRegistrar ? { sharedRegistrarIanaId: brandHeld.registrarIanaId } : { sharedEnterpriseGatedNsSet: true }),
+			...(viaRegistrar
+				? { sharedRegistrarIanaId: brandHeld.registrarIanaId }
+				: brandHeld.sameEnterpriseGatedPlatform
+					? { sharedEnterpriseGatedNsSet: false, sameEnterpriseGatedPlatform: true }
+					: { sharedEnterpriseGatedNsSet: true }),
 			defensiveReason: brandHeld.reason,
 			// Ruling A holds: neither corroborator form manufactures
 			// `owned_by_seed`. The STRUCTURAL verdict travels unchanged.

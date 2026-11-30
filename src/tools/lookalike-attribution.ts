@@ -220,13 +220,14 @@ function sharesCompleteEnterpriseGatedNsSet(
 
 /**
  * LEG 1, PLATFORM FORM (#1291) — true when EVERY seed nameserver and EVERY
- * candidate nameserver sits on ONE enterprise-gated platform, even on
- * different pairs. A brand-protection registrar hands one tenant's zones
+ * candidate nameserver sits on the brand-protection registrar's ONE DNS
+ * platform (the injected grouping returns a key only for that platform), even
+ * on different pairs. Other gated platforms never match here; they keep the
+ * identical-set form. A brand-protection registrar hands one tenant's zones
  * different pairs (measured: four pairs under three apexes across one
  * registrar's own estate), so the identical-set form above never matched them.
  * Neither side can self-serve onto the platform, so this is the same kind of
- * signal as the identical-set form; on platforms whose sets are uniform across
- * tenants (#939) it carries exactly the same information.
+ * signal as the identical-set form.
  */
 function sharesEnterpriseGatedPlatform(
 	seedNsHosts: readonly string[],
@@ -240,16 +241,18 @@ function sharesEnterpriseGatedPlatform(
 
 /**
  * LEG 2, PLATFORM-MAIL SHAPE (#1291) — the candidate has live mail, but every
- * exchange it publishes is one of the SEED's own exchanges, on an
- * enterprise-gated platform. Mail to such a name lands in the platform
- * mailbox the seed's operator holds, so the name cannot receive mail for
- * anyone else; it is the catch-all a brand-protection registrar keeps on a
- * defensive name. Needed because that registrar's 301 back to the brand is
- * served on plain http only, which the https-only probe cannot read.
+ * exchange it publishes is one of the SEED's own exchanges, on the registrar's
+ * platform. This is the catch-all a brand-protection registrar keeps on a
+ * defensive name; needed because its 301 back to the brand is served on plain
+ * http only, which the https-only probe cannot read.
+ *
+ * A shared customer exchange routes per recipient domain, so other customers of
+ * the registrar DO receive mail there: sharing the exchange alone says nothing
+ * about who holds the candidate. The caller therefore counts this shape only
+ * when leg 1 matched through the SAME registrar IANA ID on both sides.
  *
  * Abstains (false) unless the seed's MX set was measured and non-empty. A
- * shared self-service mail host fails the platform test, so two unrelated
- * tenants of one mail provider never meet here.
+ * shared self-service mail host fails the platform test.
  */
 function deliversToSeedPlatformMail(input: {
 	seedDomain: string;
@@ -350,7 +353,8 @@ export function isBrandHeldRegistration(input: {
 	 * platform-mail shape both abstain and only the identical-set form runs.
 	 */
 	enterpriseGatedPlatformOf?: (host: string) => string | null;
-}): { brandHeld: false } | { brandHeld: true; registrarIanaId: string | null; reason: BrandHeldReason } {
+}):
+	{ brandHeld: false } | { brandHeld: true; registrarIanaId: string | null; reason: BrandHeldReason; sameEnterpriseGatedPlatform?: true } {
 	const { seedRegistrarIanaId, candidateRegistrarIanaId } = input;
 
 	const registrarMatch =
@@ -360,10 +364,16 @@ export function isBrandHeldRegistration(input: {
 	const leg1RegistrarId = registrarMatch !== null && BRAND_PROTECTION_REGISTRAR_IANA_IDS.has(registrarMatch) ? registrarMatch : null;
 
 	const platformOf = input.enterpriseGatedPlatformOf;
-	const leg1EnterpriseGatedNs =
+	const identicalNsSet =
 		leg1RegistrarId === null &&
-		(sharesCompleteEnterpriseGatedNsSet(input.seedNsHosts, input.candidateNsHosts, input.isEnterpriseGatedNsHost) ||
-			(platformOf !== undefined && sharesEnterpriseGatedPlatform(input.seedNsHosts, input.candidateNsHosts, platformOf)));
+		sharesCompleteEnterpriseGatedNsSet(input.seedNsHosts, input.candidateNsHosts, input.isEnterpriseGatedNsHost);
+	// #1291 — a different pair on the same registrar platform; only when the identical-set form did not already match.
+	const platformOnly =
+		leg1RegistrarId === null &&
+		!identicalNsSet &&
+		platformOf !== undefined &&
+		sharesEnterpriseGatedPlatform(input.seedNsHosts, input.candidateNsHosts, platformOf);
+	const leg1EnterpriseGatedNs = identicalNsSet || platformOnly;
 
 	if (leg1RegistrarId === null && !leg1EnterpriseGatedNs) return { brandHeld: false };
 
@@ -383,10 +393,16 @@ export function isBrandHeldRegistration(input: {
 		httpRedirectLocation: input.candidateHttpRedirectLocation ?? undefined,
 	});
 	if (shape.defensive && shape.reason !== undefined) {
-		return { brandHeld: true, registrarIanaId: leg1RegistrarId, reason: shape.reason };
+		return {
+			brandHeld: true,
+			registrarIanaId: leg1RegistrarId,
+			reason: shape.reason,
+			...(platformOnly ? { sameEnterpriseGatedPlatform: true } : {}),
+		};
 	}
 	const platformMail =
 		platformOf !== undefined &&
+		leg1RegistrarId !== null &&
 		deliversToSeedPlatformMail({
 			seedDomain: input.seedDomain,
 			candidateDomain: input.candidateDomain,
@@ -398,7 +414,12 @@ export function isBrandHeldRegistration(input: {
 	// `registrarIanaId: null` marks the NS-set corroborator form — callers must
 	// not fabricate a registrar ID that RDAP never published (see the D4 wording
 	// fix in `lookalike-findings.ts`'s `buildBrandHeldFinding`).
-	return { brandHeld: true, registrarIanaId: leg1RegistrarId, reason: 'seed-platform-mail' };
+	return {
+		brandHeld: true,
+		registrarIanaId: leg1RegistrarId,
+		reason: 'seed-platform-mail',
+		...(platformOnly ? { sameEnterpriseGatedPlatform: true } : {}),
+	};
 }
 
 /**

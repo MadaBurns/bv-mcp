@@ -582,7 +582,10 @@ async function checkLookalikesCore(
 	 * corroborated via the enterprise-gated NS-set leg instead of a shared IANA
 	 * registrar ID — RDAP published no such ID for either side.
 	 */
-	const brandHeldMatches = new Map<string, { registrarIanaId: string | null; registrarName: string | null; reason: BrandHeldReason }>();
+	const brandHeldMatches = new Map<
+		string,
+		{ registrarIanaId: string | null; registrarName: string | null; reason: BrandHeldReason; sameEnterpriseGatedPlatform?: true }
+	>();
 	for (const candidateDomain of sameEntityCandidates) {
 		const candidateOrg = enrichment.get(candidateDomain)?.registrantOrg ?? null;
 		if (candidateOrg !== null && isSameEntityOrgMatch(primaryRegistrantOrg, candidateOrg)) {
@@ -628,6 +631,7 @@ async function checkLookalikesCore(
 				registrarIanaId: brandHeld.registrarIanaId,
 				registrarName: corroborators?.registrarName ?? null,
 				reason: brandHeld.reason,
+				...(brandHeld.sameEnterpriseGatedPlatform ? { sameEnterpriseGatedPlatform: true as const } : {}),
 			});
 		}
 	}

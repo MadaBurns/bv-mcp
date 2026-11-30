@@ -354,23 +354,19 @@ export const ENTERPRISE_GATED_NS_APEXES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * #1291 — which apexes in {@link ENTERPRISE_GATED_NS_APEXES} are ONE operator's
- * platform. An operator hands different tenants (and one tenant's different
- * zones) different nameserver pairs under several apexes, so "same platform"
- * cannot be read off the apex string. Keyed by member apex; the value is the
- * platform's representative apex. An apex absent here is its own platform.
+ * #1291 — the apexes of the brand-protection registrar's own DNS platform
+ * (cscdns.net, cscdns.uk, cscudns.com, cscudns.org). That operator hands one
+ * tenant's different zones different nameserver pairs under several apexes, so
+ * "same platform" cannot be read off the apex string. Keyed by member apex; the
+ * value is the platform key. Deliberately NOT extended to other gated
+ * platforms (UltraDNS, digital.govt.nz): there a different pair is a different
+ * customer, so those keep the identical-NS-set rule only.
  */
 const ENTERPRISE_GATED_PLATFORM_BY_APEX: ReadonlyMap<string, string> = new Map([
 	['cscdns.net', 'cscdns.net'],
 	['cscdns.uk', 'cscdns.net'],
 	['cscudns.com', 'cscdns.net'],
 	['cscudns.org', 'cscdns.net'],
-	['ultradns.net', 'ultradns.net'],
-	['ultradns.org', 'ultradns.net'],
-	['ultradns.com', 'ultradns.net'],
-	['ultradns.biz', 'ultradns.net'],
-	['ultradns.info', 'ultradns.net'],
-	['ultradns.co.uk', 'ultradns.net'],
 ]);
 
 /**
@@ -420,15 +416,13 @@ export function isEnterpriseGatedNsHost(nsHost: string): boolean {
 }
 
 /**
- * #1291 — the enterprise-gated PLATFORM a hostname (nameserver or mail
- * exchanger) belongs to, as a stable key, or `null` when the host is not on one.
- * Two hosts with the same non-null key are on one operator's non-self-service
- * platform even when their apexes differ (`dns1.cscdns.net` vs
- * `udns1.cscudns.com`).
+ * #1291 — the brand-protection registrar's DNS platform a hostname (nameserver
+ * or mail exchanger) belongs to, as a stable key, or `null` for any other host.
+ * Two hosts with the same non-null key are on that registrar's platform even
+ * when their apexes differ (`dns1.cscdns.net` vs `udns1.cscudns.com`).
  */
 export function enterpriseGatedPlatformOf(host: string): string | null {
 	if (!host) return null;
 	const apex = registeredApex(host);
-	if (!ENTERPRISE_GATED_NS_APEXES.has(apex)) return null;
-	return ENTERPRISE_GATED_PLATFORM_BY_APEX.get(apex) ?? apex;
+	return ENTERPRISE_GATED_PLATFORM_BY_APEX.get(apex) ?? null;
 }

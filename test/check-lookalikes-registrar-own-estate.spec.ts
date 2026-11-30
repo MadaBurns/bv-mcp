@@ -45,7 +45,8 @@ describe('enterprise-gated platform grouping (#1291)', () => {
 		const keys = new Set([...SEED_PAIR, ...GTLD_PAIR, ...CCTLD_PAIR].map(enterpriseGatedPlatformOf));
 		expect(keys.size).toBe(1);
 		expect([...keys][0]).not.toBeNull();
-		expect(enterpriseGatedPlatformOf('ns1.markmonitor.com')).not.toBe(enterpriseGatedPlatformOf('dns1.cscdns.net'));
+		expect(enterpriseGatedPlatformOf('ns1.markmonitor.com')).toBeNull();
+		expect(enterpriseGatedPlatformOf('pdns1.ultradns.net')).toBeNull();
 		expect(enterpriseGatedPlatformOf('ns1.dns-parking.com')).toBeNull();
 		expect(enterpriseGatedPlatformOf('')).toBeNull();
 	});
@@ -72,14 +73,65 @@ describe('isBrandHeldRegistration — the registrar-platform estate (#1291)', ()
 		expect(result).toEqual({ brandHeld: true, registrarIanaId: '299', reason: 'seed-platform-mail' });
 	});
 
-	it('no registrar ID on either side + the same gated platform on a different pair -> brand-held via the platform leg', () => {
+	it('no registrar ID on either side + the same registrar platform on a different pair + no mail -> brand-held via the platform leg', () => {
 		const result = isBrandHeldRegistration({
 			...base,
 			seedRegistrarIanaId: null,
 			candidateRegistrarIanaId: null,
 			candidateNsHosts: CCTLD_PAIR,
+			candidateMxExchanges: [],
 		});
-		expect(result).toEqual({ brandHeld: true, registrarIanaId: null, reason: 'seed-platform-mail' });
+		expect(result).toEqual({ brandHeld: true, registrarIanaId: null, reason: 'no-mx', sameEnterpriseGatedPlatform: true });
+	});
+
+	it('no registrar ID + platform-NS match + a shared customer exchange is NOT brand-held (the exchange is multi-tenant) (#1291)', () => {
+		const result = isBrandHeldRegistration({
+			...base,
+			seedDomain: 'acme.example',
+			candidateDomain: 'acrne.example',
+			seedRegistrarIanaId: null,
+			candidateRegistrarIanaId: null,
+			candidateNsHosts: GTLD_PAIR,
+		});
+		expect(result).toEqual({ brandHeld: false });
+	});
+
+	it('same IANA 299 on both sides + different CSC pairs + both MX on the shared exchange -> brand-held (#1291)', () => {
+		const result = isBrandHeldRegistration({
+			...base,
+			seedDomain: 'acme.example',
+			candidateDomain: 'acrne.example',
+			seedRegistrarIanaId: '299',
+			candidateRegistrarIanaId: '299',
+			candidateNsHosts: GTLD_PAIR,
+		});
+		expect(result).toMatchObject({ brandHeld: true, registrarIanaId: '299', reason: 'seed-platform-mail' });
+	});
+
+	it('CONTROL — a different UltraDNS pair is not one platform: not brand-held (#1291)', () => {
+		const result = isBrandHeldRegistration({
+			...base,
+			seedRegistrarIanaId: null,
+			candidateRegistrarIanaId: null,
+			seedNsHosts: ['pdns1.ultradns.net', 'pdns1.ultradns.org'],
+			candidateNsHosts: ['pdns99.ultradns.com', 'pdns99.ultradns.biz'],
+			seedMxExchanges: [],
+			candidateMxExchanges: [],
+		});
+		expect(result).toEqual({ brandHeld: false });
+	});
+
+	it('CONTROL — a different pair on another gated apex (digital.govt.nz) keeps the identical-set rule: not brand-held (#1291)', () => {
+		const result = isBrandHeldRegistration({
+			...base,
+			seedRegistrarIanaId: null,
+			candidateRegistrarIanaId: null,
+			seedNsHosts: ['ns1.digital.govt.nz', 'ns2.digital.govt.nz'],
+			candidateNsHosts: ['ns3.digital.govt.nz'],
+			seedMxExchanges: [],
+			candidateMxExchanges: [],
+		});
+		expect(result).toEqual({ brandHeld: false });
 	});
 
 	it('CONTROL — mail to an exchange the seed does not use is not defensive, even at the same registrar', () => {
@@ -248,21 +300,24 @@ describe('checkLookalikes — the registrar platform estate (#1291)', () => {
 		for (const f of all) expect(f.metadata?.ownershipVerdict).toBe('third_party');
 	});
 
-	it('seed is the platform: no takedown advice for its own names, with or without a registrar ID', async () => {
-		const result = await runFixture({
-			'contoso.net': { ns: GTLD_PAIR, mx: [PLATFORM_MX], ianaId: '299' },
-			'contoso.de': { ns: CCTLD_PAIR, mx: [PLATFORM_MX], ianaId: null },
-		});
-		for (const domain of ['contoso.net', 'contoso.de']) {
-			const { attribution, all } = findingsFor(result, domain);
-			expect(all.length).toBeGreaterThan(0);
-			expect(attribution?.metadata?.brandHeldRegistration).toBe(true);
-			for (const f of all) {
-				expect(f.detail).not.toContain('report it to its registrar');
-				expect(f.detail).not.toContain('takedown provider');
-				expect(f.metadata?.ownershipVerdict).toBe('third_party');
-			}
+	it('seed is the platform: no takedown advice for its own names when the registrar ID is shared', async () => {
+		const result = await runFixture({ 'contoso.net': { ns: GTLD_PAIR, mx: [PLATFORM_MX], ianaId: '299' } });
+		const { attribution, all } = findingsFor(result, 'contoso.net');
+		expect(all.length).toBeGreaterThan(0);
+		expect(attribution?.metadata?.brandHeldRegistration).toBe(true);
+		for (const f of all) {
+			expect(f.detail).not.toContain('report it to its registrar');
+			expect(f.detail).not.toContain('takedown provider');
+			expect(f.metadata?.ownershipVerdict).toBe('third_party');
 		}
+	});
+
+	it('#1291 review: without a shared registrar ID, a platform pair plus the shared customer exchange is NOT brand-held', async () => {
+		const result = await runFixture({ 'contoso.de': { ns: CCTLD_PAIR, mx: [PLATFORM_MX], ianaId: null } });
+		const { attribution, all } = findingsFor(result, 'contoso.de');
+		expect(all.length).toBeGreaterThan(0);
+		expect(attribution?.metadata?.brandHeldRegistration).toBeUndefined();
+		for (const f of all) expect(f.metadata?.ownershipVerdict).toBe('third_party');
 	});
 
 	it('CONTROL — a candidate at the same registrar with its OWN mail host keeps the full third-party treatment', async () => {
