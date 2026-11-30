@@ -341,7 +341,7 @@ export function defineScoringConfigSuite(s: ScoringModule): void {
 
 		it('does NOT warn for configs built only from keys the scan path DOES read', () => {
 			for (const effective of [
-				{ tierSplit: { core: 60, protective: 30, hardening: 10 } },
+				{ tierSplit: { core: 70, protective: 30, hardening: 0 } },
 				{ thresholds: { criticalGapCeiling: 70 } },
 				{ grades: { aPlus: 95 } },
 				{ baselineFailureRates: { dmarc: 0.5 } },
@@ -428,7 +428,9 @@ export function defineScoringConfigSuite(s: ScoringModule): void {
 			// 66.6 + 23.3 + 10.1 === 99.99999999999999 in IEEE 754 — the former `=== 100`
 			// silently threw the operator's split away.
 			const { warnings, config } = parseCapturingWarnings(JSON.stringify({ tierSplit: { core: 66.6, protective: 23.3, hardening: 10.1 } }));
-			expect(warnings).toEqual([]);
+			// Accepted (no rejection warning); only the advisory unreachable-hardening-share warning (#1481).
+			expect(warnings).toHaveLength(1);
+			expect(warnings[0]).toContain('tierSplit.hardening');
 			expect(config.tierSplit).toEqual({ core: 66.6, protective: 23.3, hardening: 10.1 });
 		});
 

@@ -14,5 +14,5 @@ export default defineConfig({
 	dts: false,
 	sourcemap: true,
 	clean: true,
-	splitting: false,
+	splitting: true,
 });

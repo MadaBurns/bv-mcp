@@ -29,9 +29,9 @@ console.log(result.findings); // Array of findings
 ## Scoring
 
 ```typescript
-import { computeScanScore } from '@blackveil/dns-checks/scoring';
+import { computeProfileAwareScanScore } from '@blackveil/dns-checks/scoring';
 
-const score = computeScanScore(checkResults);
+const { score } = computeProfileAwareScanScore(checkResults);
 const grade = score.grade; // A+, A, B+, etc., or null when the scan is ungraded (score.overall is null)
 ```
 
@@ -59,7 +59,7 @@ The scoring registry includes the `authoritative_dns_infra` category used by the
 | HTTP Security | `checkHTTPSecurity` | — |
 | Subdomailing | `checkSubdomailing` | — |
 
-The scored check count is unchanged. Version 1.62.0 adds six non-scoring checks (`checkWebContent`, `checkCspQuality`, `checkHstsPreload`, `checkHttpRedirect`, `checkSecurityTxt`, `checkCertPosture`). They carry zero weight and are filtered out of `computeScanScore`, so they never change a score or grade.
+The table lists 17 checks. BIMI carries zero weight in every scoring profile; each of the other 16 is weighted in at least one profile (the mail profiles weight all 16). Version 1.62.0 added six non-scoring checks (`checkWebContent`, `checkCspQuality`, `checkHstsPreload`, `checkHttpRedirect`, `checkSecurityTxt`, `checkCertPosture`). They carry zero weight and are filtered out of `computeScanScore`, so they never change a score or grade.
 
 The MCP server package layers additional worker-only tools on top of this library, including `check_authoritative_dns_infra` and `check_root_server_set`.
 

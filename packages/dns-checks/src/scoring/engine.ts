@@ -28,8 +28,8 @@ interface ImportanceProfile {
 /**
  * Per-category importance used for REMEDIATION ORDERING — not for scoring.
  *
- * Its only consumer is `src/tools/generate-fix-plan.ts`, which ranks findings by
- * `IMPORTANCE_WEIGHTS[finding.category].importance` to decide what to fix first. No scoring
+ * Live reader: `src/tools/generate-fix-plan.ts` (ranks findings by
+ * `IMPORTANCE_WEIGHTS[finding.category].importance` to decide what to fix first). No scoring
  * path reads it: the three-tier score weights every category from `PROFILE_WEIGHTS` (via
  * `getProfileWeights` / `DomainContext.weights`). Editing these numbers reshuffles a fix
  * plan; it does not move a single score.
@@ -37,6 +37,9 @@ interface ImportanceProfile {
  * The name is misleading, and the deprecation note that used to sit here — redirecting readers
  * to the core/protective weight constants below — was doubly wrong: this table is live, and the
  * two it pointed at are the dead ones.
+ *
+ * Its values are a ranking aid only: they match neither the live profile weights nor
+ * `CATEGORY_DISPLAY_WEIGHTS` (types.ts), which is likewise display-only.
  *
  * Left un-renamed deliberately: it is a published npm export with an external call site.
  */
@@ -400,6 +403,15 @@ export interface ScanScoreOptions {
 	resolution?: DomainResolutionSignal;
 }
 
+/**
+ * Score a set of check results.
+ *
+ * Deprecated usage: calling this WITHOUT a `context` scores against the context-less fallback
+ * (`config.coreWeights` / `config.protectiveWeights`), which no profile-aware scan uses.
+ * Use {@link computeProfileAwareScanScore}, which detects the profile and selects its weights.
+ * Calls that pass a `context` are not deprecated. Behaviour is unchanged; removing the
+ * context-less form is a next-major decision (#1481).
+ */
 export function computeScanScore(
 	submittedResults: CheckResult[],
 	context?: DomainContext,
@@ -583,6 +595,11 @@ export interface ProfileAwareScanScore {
 	context: DomainContext;
 	profile: DomainContext['profile'];
 	detectedProfile: DomainContext['profile'];
+	/**
+	 * @deprecated A constant string that never changes with the scoring model; use the scoring-contract
+	 * hash (`canonicalScoringContractJson`) to identify scoring behaviour. Note that "model 1.20 / 1.26 /
+	 * 2.0.0" in comments means the worker's `SCORING_MODEL_VERSION` (`src/lib/scoring-version.ts`).
+	 */
 	scoringPolicyVersion: string;
 }
 

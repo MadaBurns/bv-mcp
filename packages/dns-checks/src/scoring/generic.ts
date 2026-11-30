@@ -5,16 +5,16 @@
  *
  * Accepts string keys (not concrete `CheckCategory`) so any consumer can plug in
  * their own check vocabulary. The existing `computeScanScore` (which uses `CheckResult[]`
- * and `CheckCategory`) will later become a wrapper around this function.
+ * and `CheckCategory`) is already a thin wrapper around this function.
  *
  * Three-tier formula:
- * - **Core** (default 70 pts): Weighted accumulation. `missingControls[key]=true` zeros the contribution.
- * - **Protective** (default 20 pts): Weighted accumulation. No missing control zeroing.
- * - **Hardening** (default 10 pts): Binary pass/fail from `hardeningPassed` map. Only submitted keys count.
- * - **Email bonus**: default +5/+3/+2 based on DMARC quality (configurable keys).
+ * - **Core** (default 75 pts): Weighted accumulation. `missingControls[key]=true` zeros the contribution.
+ * - **Protective** (default 25 pts): Weighted accumulation. No missing control zeroing.
+ * - **Hardening** (default 0 pts, retired in model 2.0.0): Binary pass/fail from `hardeningPassed` map. Only submitted keys count.
+ * - **Email bonus**: default 0 (+5/+3/+2 by DMARC quality only when configured; configurable keys).
  * - **Provider modifier**: Average of providerConfidence values, centered at 0.5, clamped to -2..+2.
  *   Computed and returned for analytics only — NEVER applied to the overall score.
- * - **Critical penalty**: -criticalOverallPenalty (default 15) if findingSeverityCounts.critical > 0.
+ * - **Critical penalty**: -criticalOverallPenalty (default 0) if findingSeverityCounts.critical > 0.
  * - **Critical gap ceiling**: If any non-transient criticalCategories key has missingControls=true,
  *   cap at criticalGapCeiling (default 64).
  * - **Partial-enforcement ceiling**: If any non-transient criticalCategories key has
@@ -139,7 +139,11 @@ export interface GenericScanScore {
 	 */
 	partialEnforcementGaps: string[];
 
-	/** Provider confidence modifier (-2 to +2). Reported for analytics; NOT applied to the overall score. */
+	/**
+	 * Provider confidence modifier (-2 to +2). Reported for analytics; NOT applied to the overall score.
+	 *
+	 * @deprecated Computed but never added to any score. Removal at the next major.
+	 */
 	providerModifier: number;
 
 	/** Critical penalty applied (0 or criticalOverallPenalty from config). */
@@ -351,7 +355,7 @@ export function computeGenericScore(input: GenericScoringContext, config?: Scori
 	// --- Partial-enforcement ceiling (scoring model 1.26.0) ---
 	// A critical category whose control is PRESENT and ACTIVE but stops short of its full
 	// setting (DMARC p=quarantine, or any p= with pct<100) caps the overall at the top of
-	// NIST display A: enforcing-but-not-reject can never print A+. Three guards, same shape
+	// NIST display A: enforcing-but-not-reject can never print NIST display A+ (the 9-band grade can). Three guards, same shape
 	// as the critical-gap loop above: transient wins (an unmeasured check cannot prove
 	// partiality), and a key the critical-gap ceiling already owns is skipped — missing beats
 	// partial, and listing it twice would misdescribe the evidence. Keyed on

@@ -23,12 +23,13 @@ export interface ScoringConfig {
 	/**
 	 * Flat per-category weights.
 	 *
-	 * @deprecated NOT read at runtime. No scoring path consumes this field: the profile-aware
-	 * scorer weights every category from {@link ScoringConfig.profileWeights} (via
-	 * `getProfileWeights`). The ONLY code that reads it is the legacy migration inside
-	 * {@link parseScoringConfig}, which partitions a legacy `weights` override into
-	 * `coreWeights`/`protectiveWeights` — themselves also unread by the scan path (see below).
-	 * Retained because `ScoringConfig` is a published npm surface. Set `profileWeights` instead.
+	 * @deprecated Not read by the profile-aware scan path: that scorer weights every category
+	 * from {@link ScoringConfig.profileWeights} (via `getProfileWeights`). It is NOT inert
+	 * everywhere, though: {@link parseScoringConfig} migrates a legacy `weights` override into
+	 * `coreWeights`/`protectiveWeights`, and the context-less `computeScanScore(results)` path
+	 * reads those, so a `weights` override does move that score. The scan path never
+	 * reaches that branch (see below). Retained because `ScoringConfig` is a published npm
+	 * surface. Set `profileWeights` instead.
 	 */
 	weights: Record<CheckCategory, number>;
 
@@ -84,7 +85,7 @@ export interface ScoringConfig {
 		 * (`metadata.partialEnforcement: true` on a measured finding — DMARC `p=quarantine`
 		 * or `pct<100`) and not already a critical gap. Default 94: the highest score that
 		 * still reads NIST display `A`, so a mail domain short of full `p=reject` can never
-		 * print `A+`. Scoring model 1.26.0. Like `criticalGapCeiling`, merged numerically
+		 * print NIST display `A+` (the 9-band policy grade can still be `A+` at 92+). Scoring model 1.26.0. Like `criticalGapCeiling`, merged numerically
 		 * and unclamped; the engine falls back to the default if a hand-built config omits it.
 		 */
 		partialEnforcementCeiling: number;
@@ -108,7 +109,10 @@ export interface ScoringConfig {
 		d: number;
 	};
 
-	/** Baseline failure rates for adaptive weight computation. */
+	/**
+	 * Baseline failure rates for adaptive weight computation. Live reader: `src/lib/adaptive-weights.ts`
+	 * (not read by the static score path). Keep.
+	 */
 	baselineFailureRates: Record<string, number>;
 }
 
@@ -363,7 +367,7 @@ function warnOnInertConfigKeys(parsed: Record<string, unknown>, onWarn: ((messag
 	const plural = inert.length > 1 ? 's' : '';
 	emit(
 		`[dns-checks] SCORING_CONFIG sets ${keyList} — key${plural} that no profile-aware scan reads, ` +
-			`so this override changes no score. Set \`${EFFECTIVE_WEIGHT_KEY}.<profile>.<category>\` instead ` +
+			`so this override changes no profile-aware score. Set \`${EFFECTIVE_WEIGHT_KEY}.<profile>.<category>\` instead ` +
 			`(all 6 profiles: mail_enabled, enterprise_mail, non_mail, web_only, minimal, authoritative_dns_infra). ` +
 			`The parsed config still carries the value${plural} verbatim; only direct context-less ` +
 			`computeScanScore(results) callers consume coreWeights/protectiveWeights.`,
@@ -417,6 +421,7 @@ export function parseScoringConfig(raw: string | undefined, options?: ParseScori
 	// providerDkimConfidence legitimately accepts arbitrary provider keys. One warning
 	// at the end lists everything; the resolved config is never changed by it.
 	const ignoredKeyPaths: string[] = [];
+	const warnings: string[] = [];
 
 	// Merge weights
 	const rawWeightsObj = parsed.weights as Record<string, unknown> | undefined;
@@ -453,6 +458,12 @@ export function parseScoringConfig(raw: string | undefined, options?: ParseScori
 		// 99.99999999999999 in IEEE 754, and the former strict === silently discarded it.
 		if (numeric && Math.abs(c + p + h - 100) < 1e-9) {
 			tierSplit = { core: c, protective: p, hardening: h };
+			// Advisory: no category maps to the retired hardening tier, so its share is unreachable.
+			if (h > 0 && !Object.values(CATEGORY_TIERS).includes('hardening')) {
+				warnings.push(
+					`tierSplit.hardening=${h} but no category maps to the hardening tier (retired in model 2.0.0); that share is unreachable`,
+				);
+			}
 		} else {
 			// Sum != 100 or non-numeric → fall back to default (validation rejection), but say so.
 			ignoredKeyPaths.push(`tierSplit (must be three finite numbers summing to 100; got ${JSON.stringify(rawTierSplit)})`);
@@ -565,6 +576,11 @@ export function parseScoringConfig(raw: string | undefined, options?: ParseScori
 		parsed.baselineFailureRates as Record<string, unknown> | undefined,
 		(key) => ignoredKeyPaths.push(`baselineFailureRates.${key}`),
 	);
+
+	if (warnings.length > 0) {
+		const emitWarning = options?.onWarn ?? (typeof console !== 'undefined' ? console.warn.bind(console) : undefined);
+		for (const w of warnings) emitWarning?.(`[dns-checks] SCORING_CONFIG ${w}`);
+	}
 
 	if (ignoredKeyPaths.length > 0) {
 		const emit = options?.onWarn ?? (typeof console !== 'undefined' ? console.warn.bind(console) : undefined);
