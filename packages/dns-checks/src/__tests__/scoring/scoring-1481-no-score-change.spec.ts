@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: BUSL-1.1
 
-import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { canonicalScoringContractJson, SCORING_CONTRACT } from '../../scoring/contract';
 import { DEFAULT_SCORING_CONFIG, parseScoringConfig } from '../../scoring/config';
@@ -10,8 +9,10 @@ import { detectDomainContext, PROFILE_WEIGHTS } from '../../scoring/profiles';
 const CONTRACT_SHA256 = ['e933dc39160fd36666268f688f82e024', 'df5f6868977b9543d367a07ff6a844c6'].join('');
 
 describe('#1481 follow-up: changes that move no score', () => {
-	it('canonical scoring-contract hash is unchanged', () => {
-		expect(createHash('sha256').update(canonicalScoringContractJson()).digest('hex')).toBe(CONTRACT_SHA256);
+	it('canonical scoring-contract hash is unchanged', async () => {
+		const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonicalScoringContractJson()));
+		const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+		expect(hex).toBe(CONTRACT_SHA256);
 	});
 
 	it('mutating the exported contract cannot move a live weight', () => {
