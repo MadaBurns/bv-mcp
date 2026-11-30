@@ -5,14 +5,30 @@ import { canonicalScoringContractJson, SCORING_CONTRACT } from '../../scoring/co
 import { DEFAULT_SCORING_CONFIG, parseScoringConfig } from '../../scoring/config';
 import { detectDomainContext, PROFILE_WEIGHTS } from '../../scoring/profiles';
 
-// Recorded before the #1481 follow-up; a change here is a scoring-contract change.
-const CONTRACT_SHA256 = ['e933dc39160fd36666268f688f82e024', 'df5f6868977b9543d367a07ff6a844c6'].join('');
+// Schema v2 hash (#1481 items 8 and 17); a change here is a scoring-contract change.
+const CONTRACT_SHA256 = ['42731f194bf77ac471e56c9cac2f2fe6', '8ab5853a917f9cdbc7d679072cef5a08'].join('');
 
 describe('#1481 follow-up: changes that move no score', () => {
 	it('canonical scoring-contract hash is unchanged', async () => {
 		const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonicalScoringContractJson()));
 		const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
 		expect(hex).toBe(CONTRACT_SHA256);
+	});
+
+	it('a tierSplit or CATEGORY_TIERS change changes the canonical hash', async () => {
+		const sha = async (c: unknown) => {
+			const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonicalScoringContractJson(c)));
+			return Array.from(new Uint8Array(d), (b) => b.toString(16).padStart(2, '0')).join('');
+		};
+		const base = await sha(SCORING_CONTRACT);
+		expect(SCORING_CONTRACT.schemaVersion).toBe(2);
+		expect(await sha(structuredClone(SCORING_CONTRACT))).toBe(base);
+		const split = structuredClone(SCORING_CONTRACT) as { tierSplit: { core: number } };
+		split.tierSplit.core -= 1;
+		expect(await sha(split)).not.toBe(base);
+		const tiers = structuredClone(SCORING_CONTRACT) as { categoryTiers: Record<string, string> };
+		tiers.categoryTiers.dmarc = tiers.categoryTiers.dmarc === 'core' ? 'protective' : 'core';
+		expect(await sha(tiers)).not.toBe(base);
 	});
 
 	it('mutating the exported contract cannot move a live weight', () => {
