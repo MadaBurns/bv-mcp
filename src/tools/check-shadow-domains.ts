@@ -709,7 +709,11 @@ interface BrandHeldMatch {
 /** Cap on candidate registration lookups per run — bounds the RDAP fan-out. */
 const BRAND_HELD_RDAP_CAP = 8;
 
-/** Wall-clock budget for the registration lookups, from the resolver's creation. */
+/**
+ * Wall-clock budget for the registration lookups, from the FIRST lookup. The
+ * lookups run after the DNS probe phases, so a budget counted from before those
+ * phases was already spent when the first lookup started.
+ */
 const BRAND_HELD_BUDGET_MS = 4000;
 
 const stripDot = (h: string): string => h.toLowerCase().replace(/\.$/, '');
@@ -726,13 +730,14 @@ function makeBrandHeldResolver(seedDomain: string, seedNs: string[], seedMx: str
 	const eligible = seedNsHosts.length > 0 && seedNsHosts.some(isEnterpriseGatedNsHost);
 	let seedRegistration: Promise<RdapProbeResult> | null = null;
 	let lookups = 0;
-	const deadline = Date.now() + BRAND_HELD_BUDGET_MS;
+	let deadline: number | null = null;
 	return async (probe: VariantProbeResult): Promise<BrandHeldMatch | null> => {
 		if (!eligible || probe.ns.length === 0 || lookups >= BRAND_HELD_RDAP_CAP) return null;
 		const candidateNsHosts = probe.ns.map(stripDot);
 		// Nothing to corroborate unless the candidate is on a gated host too.
 		if (!candidateNsHosts.some(isEnterpriseGatedNsHost)) return null;
 		lookups++;
+		deadline ??= Date.now() + BRAND_HELD_BUDGET_MS;
 		seedRegistration ??= probePrimaryRegistration(seedDomain, { deadlineMs: deadline });
 		const [seedReg, candidateReg] = await Promise.all([seedRegistration, probePrimaryRegistration(probe.variant, { deadlineMs: deadline })]);
 		const held = isBrandHeldRegistration({

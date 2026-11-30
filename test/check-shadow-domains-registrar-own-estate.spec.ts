@@ -54,16 +54,29 @@ describe('checkShadowDomains — the registrar platform estate (#1291)', () => {
 		};
 	}
 
-	async function runFixture(candidates: Record<string, Host>, seed: Host) {
+	async function runFixture(candidates: Record<string, Host>, seed: Host, variantProbeClockJumpMs = 0) {
 		const { setupFetchMock, createDohResponse, nxdomainResponse } = await import('./helpers/dns-mock');
 		const { restore } = setupFetchMock();
-		restoreThisTest = restore;
+		// The clock jumps once, when the first variant is probed: the seed's own
+		// lookups are done by then and no registration lookup has started.
+		const realNow = Date.now;
+		let clockOffsetMs = 0;
+		let jumped = false;
+		Date.now = () => realNow() + clockOffsetMs;
+		restoreThisTest = () => {
+			Date.now = realNow;
+			restore();
+		};
 		const hosts: Record<string, Host> = { 'contoso.com': seed, ...candidates };
 		globalThis.fetch = (async (input: string | URL | Request) => {
 			const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
 			if (url.includes('cloudflare-dns.com') || url.includes('dns.google')) {
 				const parsed = new URL(url);
 				const name = (parsed.searchParams.get('name') ?? '').replace(/\.$/, '');
+				if (!jumped && name !== 'contoso.com' && !name.endsWith('.contoso.com')) {
+					jumped = true;
+					clockOffsetMs = variantProbeClockJumpMs;
+				}
 				const type = parsed.searchParams.get('type') ?? '';
 				const host = hosts[name];
 				if (host === undefined) return nxdomainResponse(name);
@@ -114,6 +127,18 @@ describe('checkShadowDomains — the registrar platform estate (#1291)', () => {
 			expect(f.detail).not.toContain('could not be attributed to the scanned organisation');
 			expect(f.detail).not.toMatch(/report it|takedown/i);
 			expect(f.detail).toContain('Confirm against your own domain portfolio');
+		}
+	});
+
+	it('variant probing that outlasts the lookup budget still reads the registrar ID', async () => {
+		// The DNS phases run before any registration lookup. A budget counted from
+		// before them was spent by the time the first lookup ran.
+		const result = await runFixture({ 'contoso.org': { ns: GTLD_PAIR, mx: [PLATFORM_MX], ianaId: '299' } }, seedHost, 5000);
+		const fs = forVariant(result, 'contoso.org');
+		expect(fs.length).toBeGreaterThan(0);
+		for (const f of fs) {
+			expect(f.metadata?.brandHeldRegistration).toBe(true);
+			expect(f.metadata?.sharedRegistrarIanaId).toBe('299');
 		}
 	});
 
