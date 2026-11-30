@@ -181,7 +181,7 @@ export function classifyDmarc(facts: DmarcFacts): Finding[] {
 		//      2026-08-20 subject-data incident is why) consumed by
 		//      `findingsIndicatePartialEnforcement` → `partialEnforcementCeiling` (94). A mail
 		//      domain that is enforcing but not at full reject tops out at NIST display A,
-		//      never A+ ("Hardened across every dimension"). NZ SGE (Oct 2026), US BOD 18-01
+		//      never NIST display A+ (the 9-band grade can; "Hardened across every dimension"). NZ SGE (Oct 2026), US BOD 18-01
 		//      and BSI TR-03182 all name p=reject as the end state.
 		//
 		// Deliberately NOT `missingControl`: quarantine IS enforcement (spoofed mail is

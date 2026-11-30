@@ -40,7 +40,7 @@ export interface DmarcParityFixture {
 }
 
 /** Must equal the package version (asserted by both repos' version-lock). */
-export const PARITY_CORPUS_VERSION = '2.6.0';
+export const PARITY_CORPUS_VERSION = '2.7.0';
 
 /**
  * MX parity fixture. No-MX scoring is SPF-context (NIST SP 800-177r1 §4.4.2):
@@ -316,7 +316,7 @@ export const DMARC_PARITY_FIXTURES: DmarcParityFixture[] = [
 		// 100 − 5 (no sp=) − 15 (pct<100) − 5 (relaxed adkim) = 75 (70 before model 2.3.0,
 		// when an absent ruf= still cost 5). What the
 		// fixture pins is the `partialEnforcement` declaration riding on the pct finding — the
-		// engine's 94 ceiling arms on it, so p=reject;pct=50 can never print A+.
+		// engine's 94 ceiling arms on it, so p=reject;pct=50 can never print NIST display A+ (the 9-band grade can).
 		name: 'p=reject; pct=50; rua',
 		query: '_dmarc.example.com',
 		records: { '_dmarc.example.com': ['v=DMARC1; p=reject; pct=50; rua=mailto:d@example.com'] },

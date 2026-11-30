@@ -2,6 +2,17 @@
 
 All notable changes to `@blackveil/dns-checks` are documented here. The format is based on [Keep a Changelog](https://keepachangelog.com/), and this package adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.7.0]
+
+### Changed (no score, severity, `passed` or grade moves; #1481)
+
+- The scoring contract (`SCORING_CONTRACT`, schema version 2) now also carries `tierSplit`, `thresholds`, the 9-band `grades` table and `categoryTiers`, so a change to any of them changes the canonical contract hash. `gradeThresholds` stays and is the NIST display scale. The contract is a deep-frozen copy and no longer shares objects with the live weight tables.
+- The build shares code between entry points (`splitting: true`): `@blackveil/dns-checks` and `@blackveil/dns-checks/scoring` now use one `CATEGORY_TIERS` object. The tarball adds shared `dist/chunk-*.js` files; the exports map is unchanged.
+- `parseScoringConfig` warns when `tierSplit.hardening` is above 0, because no category belongs to the hardening tier.
+- `detectDomainContext` accepts an optional config so its `weights` follow `profileWeights`.
+- Deprecated, not removed: `computeScanScore` without a context, `scoringPolicyVersion`, `CATEGORY_DISPLAY_WEIGHTS` (with `CORE_WEIGHTS`, `PROTECTIVE_WEIGHTS`, `providerDkimConfidence`) and `GenericScanScore.providerModifier`.
+- Scoring comments and the README now state the shipped defaults and check counts. `PARITY_CORPUS_VERSION` is `2.7.0`; no `*_PARITY_FIXTURES` expected score changed.
+
 ## [2.6.0]
 
 ### Added (observational; no score, severity, `passed` or grade moves)

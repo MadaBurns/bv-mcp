@@ -191,6 +191,8 @@ export function compareBaseline(scan: ScanDomainResult, baseline: PolicyBaseline
 			inconclusiveRules.push('grade');
 		} else {
 			checkedRules++;
+			// Policy scale is the 9-band grade, which CAN be A+ under partial DMARC enforcement (the 94
+			// ceiling only keeps the NIST display grade below A+).
 			if (gradeWorseThan(scan.score.grade, baseline.grade)) {
 				const shown = displayGradeFor(scan.score);
 				const note = shown !== null && shown !== scan.score.grade ? `; scan_domain displays this score as ${shown}` : '';

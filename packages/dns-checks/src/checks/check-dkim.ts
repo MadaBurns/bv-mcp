@@ -519,7 +519,7 @@ export async function checkDKIM(
 					// `inferFindingConfidence` — a prose defence against a prose trigger. `dkim` is
 					// a critical category in `mail_enabled`/`enterprise_mail`, so an accidental
 					// reword would have zeroed the category AND capped those domains at the 64
-					// critical-gap ceiling (grade D).
+					// critical-gap ceiling (prints C on `ScanScore.grade`, D on the NIST scale).
 					//
 					// `false` is the correct value on the merits, not just the safe one: DKIM is
 					// INFERRED here from a selector wordlist plus a provider guess, never
