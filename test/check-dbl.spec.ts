@@ -307,7 +307,7 @@ describe('checkDbl', () => {
 		});
 	}
 
-	it('#1197(a): counts a URIBL rate-limit stub like the Spamhaus one — low, quotaError, bounded claim', async () => {
+	it('#1197(a): counts a URIBL rate-limit stub like the Spamhaus one — info, quotaError, bounded claim', async () => {
 		mockZones({ spamhaus: null, uribl: '127.0.0.1', surbl: null });
 
 		const result = await run();
