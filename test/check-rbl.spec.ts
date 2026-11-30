@@ -399,6 +399,9 @@ describe('checkRbl', () => {
 				expect(result.findings.find((f) => f.title.startsWith('Listed on'))).toBeUndefined();
 				const refused = result.findings.find((f) => f.title === 'Barracuda query refused');
 				expect(refused).toBeDefined();
+				// A refusal is not a verdict, so it must not cost points of its own
+				expect(refused!.severity).toBe('info');
+				expect(result.score).toBe(95); // only the 'zones that answered' summary (low, 5) applies
 				expect(refused!.metadata).toMatchObject({ zone: 'b.barracudacentral.org', returnCode: code, quotaError: true });
 				expect(result.findings.find((f) => f.title.includes('IP reputation clean'))).toBeUndefined();
 				expect(result.findings.find((f) => f.title.includes('zones that answered'))!.metadata).toMatchObject({
