@@ -172,7 +172,6 @@ const KNOWN_ACRONYMS = new Set([
 	'txt',
 	'doh',
 	'rpm',
-	'dbl',
 	'rdap',
 	'nsec',
 ]);
@@ -571,13 +570,6 @@ const TOOL_DEFS = {
 	simulate_attack_paths: {
 		description:
 			'Analyze current DNS posture and enumerate specific attack paths an adversary could exploit, with severity, feasibility, steps, and mitigations.',
-		schema: BaseDomainArgs,
-		group: 'intelligence',
-		scanIncluded: false,
-	},
-	check_dbl: {
-		description:
-			'Check domain reputation against DNS-based Domain Block Lists (Spamhaus DBL, URIBL, SURBL). Returns listing status with decoded return codes.',
 		schema: BaseDomainArgs,
 		group: 'intelligence',
 		scanIncluded: false,
