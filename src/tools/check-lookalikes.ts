@@ -44,7 +44,12 @@ import {
 } from './lookalike-analysis';
 import { calibrateLookalikeSeverity, type LookalikeSignals } from './lookalike-severity';
 import { attributionConfidence, classifyOwnership, type LabelCohortMember, type OwnershipAssessment } from '../lib/ownership-attribution';
-import { isEnterpriseGatedNsHost, isPooledSharedNsHost, isSharedNsHost } from '../tenants/discovery/shared-ns-hosts';
+import {
+	enterpriseGatedPlatformOf,
+	isEnterpriseGatedNsHost,
+	isPooledSharedNsHost,
+	isSharedNsHost,
+} from '../tenants/discovery/shared-ns-hosts';
 import { extractBrandName } from '../lib/public-suffix';
 import {
 	detectWildcardParents,
@@ -72,7 +77,7 @@ import {
 	isSameEntityOrgMatch,
 	refineOwnershipBySeedAuthorisation,
 } from './lookalike-attribution';
-import type { DefensiveReason } from '../lib/brand-defensive-registration';
+import type { BrandHeldReason } from './lookalike-attribution';
 import {
 	applyOwnershipGate,
 	buildBrandHeldFinding,
@@ -577,7 +582,10 @@ async function checkLookalikesCore(
 	 * corroborated via the enterprise-gated NS-set leg instead of a shared IANA
 	 * registrar ID — RDAP published no such ID for either side.
 	 */
-	const brandHeldMatches = new Map<string, { registrarIanaId: string | null; registrarName: string | null; reason: DefensiveReason }>();
+	const brandHeldMatches = new Map<
+		string,
+		{ registrarIanaId: string | null; registrarName: string | null; reason: BrandHeldReason; sameEnterpriseGatedPlatform?: true }
+	>();
 	for (const candidateDomain of sameEntityCandidates) {
 		const candidateOrg = enrichment.get(candidateDomain)?.registrantOrg ?? null;
 		if (candidateOrg !== null && isSameEntityOrgMatch(primaryRegistrantOrg, candidateOrg)) {
@@ -615,12 +623,15 @@ async function checkLookalikesCore(
 			seedNsHosts: primaryNsList,
 			isEnterpriseGatedNsHost,
 			candidateHttpRedirectLocation: corroborators?.httpRedirectLocation,
+			seedMxExchanges: primaryMxList,
+			enterpriseGatedPlatformOf,
 		});
 		if (brandHeld.brandHeld) {
 			brandHeldMatches.set(candidateDomain, {
 				registrarIanaId: brandHeld.registrarIanaId,
 				registrarName: corroborators?.registrarName ?? null,
 				reason: brandHeld.reason,
+				...(brandHeld.sameEnterpriseGatedPlatform ? { sameEnterpriseGatedPlatform: true as const } : {}),
 			});
 		}
 	}

@@ -47,7 +47,12 @@
 
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { setupFetchMock, createDohResponse } from './helpers/dns-mock';
-import { isEnterpriseGatedNsHost, isPooledSharedNsHost, isSharedNsHost } from '../src/tenants/discovery/shared-ns-hosts';
+import {
+	enterpriseGatedPlatformOf,
+	isEnterpriseGatedNsHost,
+	isPooledSharedNsHost,
+	isSharedNsHost,
+} from '../src/tenants/discovery/shared-ns-hosts';
 import { isBrandHeldRegistration } from '../src/tools/lookalike-attribution';
 import { buildBrandHeldFinding } from '../src/tools/lookalike-findings';
 import type { RegistrationState } from '../src/lib/registration-state';
@@ -330,26 +335,44 @@ describe('isBrandHeldRegistration — enterprise-gated NS set as leg 1 when RDAP
 		expect(result).toEqual({ brandHeld: false });
 	});
 
+	// Production arguments (check-lookalikes.ts passes `enterpriseGatedPlatformOf` and the seed's MX set), on
+	// synthetic hosts of the brand-protection registrar's platform: different pairs, shared customer exchange.
+	// #1291 changed two expectations: the platform form and the platform-mail shape now run in production.
+	const NEW_HELD = { brandHeld: true as const };
 	it.each([
-		{ registrarId: '299', redirect: 'https://www.brand.example/', expected: true },
-		{ registrarId: '299', redirect: undefined, expected: false },
-		{ registrarId: null, redirect: 'https://www.brand.example/', expected: false },
+		{
+			registrarId: '299',
+			redirect: 'https://www.brand.example/',
+			expected: { ...NEW_HELD, registrarIanaId: '299', reason: 'redirect-to-target' },
+		},
+		// #1291: was false (no platform-mail shape reached in production); the shared exchange now counts because
+		// leg 1 matched through the same registrar ID on both sides.
+		{ registrarId: '299', redirect: undefined, expected: { ...NEW_HELD, registrarIanaId: '299', reason: 'seed-platform-mail' } },
+		// #1291: was false (platform form not injected); a different pair on the registrar platform now satisfies leg 1.
+		{
+			registrarId: null,
+			redirect: 'https://www.brand.example/',
+			expected: { ...NEW_HELD, registrarIanaId: null, reason: 'redirect-to-target', sameEnterpriseGatedPlatform: true },
+		},
+		// A platform match without a shared registrar ID never lets a shared exchange stand in for the shape leg.
+		{ registrarId: null, redirect: undefined, expected: { brandHeld: false } },
 	])(
-		'different enterprise NS pairs with shared mail: registrar=$registrarId redirect=$redirect -> $expected (#1291)',
+		'different enterprise NS pairs with shared mail: registrar=$registrarId redirect=$redirect (#1291)',
 		({ registrarId, redirect, expected }) => {
 			const result = isBrandHeldRegistration({
 				seedDomain: SEED_DOMAIN,
 				candidateDomain: CANDIDATE_DOMAIN,
 				seedRegistrarIanaId: registrarId,
 				candidateRegistrarIanaId: registrarId,
-				candidateMxExchanges: ['mail.platform.example.test'],
-				candidateNsHosts: ['dns1.platform.example.test', 'dns2.platform.example.test'],
-				seedNsHosts: ['udns1.platform.example.test', 'udns2.platform.example.test'],
-				isEnterpriseGatedNsHost: (host) => host.endsWith('.platform.example.test'),
+				candidateMxExchanges: ['custmx.cscdns.net'],
+				seedMxExchanges: ['custmx.cscdns.net'],
+				candidateNsHosts: ['dns1.cscdns.net', 'dns2.cscdns.net'],
+				seedNsHosts: ['udns1.cscudns.com', 'udns2.cscudns.org'],
+				isEnterpriseGatedNsHost,
+				enterpriseGatedPlatformOf,
 				candidateHttpRedirectLocation: redirect,
 			});
-			expect(result.brandHeld).toBe(expected);
-			if (expected) expect(result).toEqual({ brandHeld: true, registrarIanaId: '299', reason: 'redirect-to-target' });
+			expect(result).toEqual(expected);
 		},
 	);
 
@@ -408,6 +431,17 @@ describe('buildBrandHeldFinding — D4 wording for the no-IANA-ID enterprise-gat
 		expect(finding.detail).not.toContain('registered to a different organisation');
 		expect(finding.metadata?.sharedRegistrarIanaId).toBe('299');
 		expect(finding.metadata?.sharedEnterpriseGatedNsSet).toBeUndefined();
+	});
+
+	it('a different pair on the same platform sets sharedEnterpriseGatedNsSet false and sameEnterpriseGatedPlatform true (#1291)', () => {
+		const finding = buildBrandHeldFinding(fakeResult, 'brand.example', fakeOwnership, {
+			registrarIanaId: null,
+			registrarName: null,
+			reason: 'no-mx',
+			sameEnterpriseGatedPlatform: true,
+		});
+		expect(finding.metadata?.sharedEnterpriseGatedNsSet).toBe(false);
+		expect(finding.metadata?.sameEnterpriseGatedPlatform).toBe(true);
 	});
 });
 

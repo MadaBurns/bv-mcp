@@ -51,7 +51,7 @@
  * 8's cross-cutting audit) key on the exact literals, never on wording.
  */
 
-import type { DefensiveReason } from '../lib/brand-defensive-registration';
+import type { BrandHeldReason } from './lookalike-attribution';
 import {
 	attributionConfidence,
 	buildNonOwnedGateFinding,
@@ -67,7 +67,7 @@ import type { ParkingSignal, RegistrationLookupOutcome, WebPresenceReading } fro
 export type LookalikeFindingAxis = 'attribution' | 'threat_observation' | 'scan_status';
 
 /**
- * Human phrasing for a {@link DefensiveReason} token. Internal enum values are
+ * Human phrasing for a {@link BrandHeldReason} token. Internal enum values are
  * meaningless in a customer-facing report about a named organisation — the
  * same rule `UNKNOWN_REASON_PHRASES` exists for in `registration-state.ts`.
  *
@@ -77,10 +77,12 @@ export type LookalikeFindingAxis = 'attribution' | 'threat_observation' | 'scan_
  * high-severity finding ZEROES the whole category score — the one way a
  * wording change in this file could move a number. Pinned by a boundary test.
  */
-export const DEFENSIVE_REASON_PHRASES: Record<DefensiveReason, string> = {
+export const DEFENSIVE_REASON_PHRASES: Record<BrandHeldReason, string> = {
 	'redirect-to-target': 'its web root redirects back to the scanned domain',
 	'parked-ns': 'its nameservers are at a domain-parking provider',
 	'no-mx': 'it carries no active mail service',
+	'seed-platform-mail':
+		'its mail is delivered to the same exchange the scanned domain uses, on a platform that does not offer self-service registration',
 };
 
 /**
@@ -266,7 +268,12 @@ export function buildBrandHeldFinding(
 	result: LookalikeResult,
 	seedDomain: string,
 	ownership: OwnershipAssessment,
-	brandHeld: { registrarIanaId: string | null; registrarName: string | null; reason: DefensiveReason },
+	brandHeld: {
+		registrarIanaId: string | null;
+		registrarName: string | null;
+		reason: BrandHeldReason;
+		sameEnterpriseGatedPlatform?: boolean;
+	},
 ): Finding {
 	const viaRegistrar = brandHeld.registrarIanaId !== null;
 	const registrarLabel = brandHeld.registrarName
@@ -277,7 +284,7 @@ export function buildBrandHeldFinding(
 		: `Confusable domain on the same enterprise-gated nameserver platform: ${result.domain}`;
 	const corroborationSentence = viaRegistrar
 		? `the registry publishes the SAME brand-protection registrar for both (${registrarLabel})`
-		: `both delegate to an identical, complete nameserver set on a DNS platform that does not offer self-service registration — a squatter cannot buy onto it, so this is a registrant-grade signal even though neither domain's registration record publishes an IANA registrar ID`;
+		: `both delegate entirely to nameservers on one DNS platform that does not offer self-service registration — a squatter cannot buy onto it, so this is a registrant-grade signal even though neither domain's registration record publishes an IANA registrar ID`;
 	const notProofClause = viaRegistrar ? 'one such registrar serves many brands' : 'that platform serves many enterprise brands';
 	return createFinding(
 		'lookalikes',
@@ -289,7 +296,11 @@ export function buildBrandHeldFinding(
 			hasA: result.hasA,
 			hasMX: result.hasMX,
 			brandHeldRegistration: true,
-			...(viaRegistrar ? { sharedRegistrarIanaId: brandHeld.registrarIanaId } : { sharedEnterpriseGatedNsSet: true }),
+			...(viaRegistrar
+				? { sharedRegistrarIanaId: brandHeld.registrarIanaId }
+				: brandHeld.sameEnterpriseGatedPlatform
+					? { sharedEnterpriseGatedNsSet: false, sameEnterpriseGatedPlatform: true }
+					: { sharedEnterpriseGatedNsSet: true }),
 			defensiveReason: brandHeld.reason,
 			// Ruling A holds: neither corroborator form manufactures
 			// `owned_by_seed`. The STRUCTURAL verdict travels unchanged.
@@ -468,7 +479,7 @@ function describeRegistrantNote(seedDomain: string, sharedRegistrantOrg: string 
 function describeBrandHeldAttribution(seedDomain: string, brandHeld: BrandHeldRegistration): string {
 	return brandHeld.registrarIanaId !== null
 		? `the registry publishes the same brand-protection registrar for it as for ${seedDomain}, so it is most likely the scanned organisation's own defensive registration`
-		: `it delegates to the same complete nameserver set as ${seedDomain} on a DNS platform that does not offer self-service registration, so it is most likely the scanned organisation's own defensive registration`;
+		: `it delegates to nameservers on the same DNS platform as ${seedDomain}, one that does not offer self-service registration, so it is most likely the scanned organisation's own defensive registration`;
 }
 
 function describeAttribution(
