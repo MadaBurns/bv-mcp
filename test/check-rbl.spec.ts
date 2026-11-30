@@ -318,6 +318,25 @@ describe('checkRbl', () => {
 		const bounded = result.findings.find((f) => f.title.includes('zones that answered'));
 		expect(bounded).toBeDefined();
 		expect(bounded!.metadata).toMatchObject({ unansweredZones: 1, answeredZones: 5 });
+		// A lookup that errored still costs the coverage penalty
+		expect(bounded!.severity).toBe('low');
+		expect(result.score).toBe(95);
+	});
+
+	it('charges only for the errored zone when one zone errors and another refuses', async () => {
+		buildFetchMock({
+			mxEntries: [{ priority: 10, exchange: 'mail.example.com' }],
+			mxIps: { 'mail.example.com': ['203.0.113.1'] },
+			dnsErrors: new Set(['psbl.surriel.com']),
+			rblAnswers: { '1.113.0.203.b.barracudacentral.org': ['127.255.255.254'] },
+		});
+
+		const result = await run();
+		expect(result.findings.find((f) => f.title === 'Barracuda query refused')!.severity).toBe('info');
+		const bounded = result.findings.find((f) => f.title.includes('zones that answered'));
+		expect(bounded!.severity).toBe('low');
+		expect(bounded!.metadata).toMatchObject({ unansweredZones: 2, answeredZones: 4 });
+		expect(result.score).toBe(95);
 	});
 
 	it('should fall back to domain A records when no MX records', async () => {

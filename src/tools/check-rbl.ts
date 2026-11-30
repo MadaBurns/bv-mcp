@@ -236,7 +236,7 @@ export async function checkRbl(domain: string, dnsOptions?: QueryDnsOptions): Pr
 					createFinding(
 						CATEGORY,
 						`${result.rbl.name} query refused`,
-						// info: a refusal is not a verdict on the IP, so it costs no points — the same as a zone that errors
+						// info: a refusal is not a verdict on the IP, so it costs no points
 						'info',
 						`${result.rbl.name} returned ${result.returnIp} for ${ip}, refusing the query (rate limit, public-resolver or unregistered-resolver denial). This is not a listing. Results from this zone are unavailable.`,
 						{ ip, zone: result.rbl.zone, returnCode: result.returnIp, quotaError: true },
