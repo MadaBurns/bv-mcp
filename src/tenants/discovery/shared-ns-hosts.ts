@@ -336,8 +336,13 @@ export const POOLED_SHARED_NS_APEXES: ReadonlySet<string> = new Set(['akam.net']
  * ticket does not re-verify it.
  */
 export const ENTERPRISE_GATED_NS_APEXES: ReadonlySet<string> = new Set([
-	'cscdns.net', // corporate brand-protection registrar
+	'cscdns.net', // corporate brand-protection registrar (dns1/2, pdns1/2 and udns1 sets)
 	'cscdns.uk', // corporate brand-protection registrar (.uk half of the udns set)
+	// #1291 — the same registrar's udns1.cscudns.com + udns2.cscudns.org pair, which
+	// serves the registrar's own zones (cscdns.net itself delegates to it, measured
+	// 2026-11-30). Unlisted, a seed on this pair never matched its own platform.
+	'cscudns.com',
+	'cscudns.org',
 	'markmonitor.com',
 	'digital.govt.nz',
 	'ultradns.net',
@@ -346,6 +351,26 @@ export const ENTERPRISE_GATED_NS_APEXES: ReadonlySet<string> = new Set([
 	'ultradns.biz',
 	'ultradns.info',
 	'ultradns.co.uk',
+]);
+
+/**
+ * #1291 — which apexes in {@link ENTERPRISE_GATED_NS_APEXES} are ONE operator's
+ * platform. An operator hands different tenants (and one tenant's different
+ * zones) different nameserver pairs under several apexes, so "same platform"
+ * cannot be read off the apex string. Keyed by member apex; the value is the
+ * platform's representative apex. An apex absent here is its own platform.
+ */
+const ENTERPRISE_GATED_PLATFORM_BY_APEX: ReadonlyMap<string, string> = new Map([
+	['cscdns.net', 'cscdns.net'],
+	['cscdns.uk', 'cscdns.net'],
+	['cscudns.com', 'cscdns.net'],
+	['cscudns.org', 'cscdns.net'],
+	['ultradns.net', 'ultradns.net'],
+	['ultradns.org', 'ultradns.net'],
+	['ultradns.com', 'ultradns.net'],
+	['ultradns.biz', 'ultradns.net'],
+	['ultradns.info', 'ultradns.net'],
+	['ultradns.co.uk', 'ultradns.net'],
 ]);
 
 /**
@@ -392,4 +417,18 @@ export function isEnterpriseGatedNsHost(nsHost: string): boolean {
 	if (!nsHost) return false;
 	const apex = registeredApex(nsHost);
 	return ENTERPRISE_GATED_NS_APEXES.has(apex);
+}
+
+/**
+ * #1291 — the enterprise-gated PLATFORM a hostname (nameserver or mail
+ * exchanger) belongs to, as a stable key, or `null` when the host is not on one.
+ * Two hosts with the same non-null key are on one operator's non-self-service
+ * platform even when their apexes differ (`dns1.cscdns.net` vs
+ * `udns1.cscudns.com`).
+ */
+export function enterpriseGatedPlatformOf(host: string): string | null {
+	if (!host) return null;
+	const apex = registeredApex(host);
+	if (!ENTERPRISE_GATED_NS_APEXES.has(apex)) return null;
+	return ENTERPRISE_GATED_PLATFORM_BY_APEX.get(apex) ?? apex;
 }

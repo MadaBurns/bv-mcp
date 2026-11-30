@@ -179,6 +179,8 @@ const SHARED_NS_MUST_NOT_MATCH: ReadonlyArray<readonly [string, string]> = [
 	['dns1.cscdns.net', 'corporate brand-protection registrar — enterprise-gated, deliberately unlisted'],
 	['udns1.cscdns.net', 'corporate brand-protection registrar — enterprise-gated, deliberately unlisted'],
 	['udns2.cscdns.uk', 'corporate brand-protection registrar (.uk half of the udns set) — enterprise-gated, deliberately unlisted'],
+	['udns1.cscudns.com', 'corporate brand-protection registrar (seed-side udns pair) — enterprise-gated, deliberately unlisted'],
+	['udns2.cscudns.org', 'corporate brand-protection registrar (seed-side udns pair) — enterprise-gated, deliberately unlisted'],
 	['ns1.markmonitor.com', 'MarkMonitor — enterprise-gated, deliberately unlisted'],
 	['ns7.markmonitor.com', 'MarkMonitor — enterprise-gated, deliberately unlisted'],
 	['ns1.digital.govt.nz', 'digital.govt.nz — shared NZ-government platform, not self-service; deliberately unlisted'],
@@ -203,6 +205,8 @@ const SHARED_NS_MUST_NOT_MATCH: ReadonlyArray<readonly [string, string]> = [
 const ENTERPRISE_GATED_DELIBERATELY_UNLISTED: ReadonlyArray<readonly [string, string]> = [
 	['cscdns.net', 'corporate brand-protection registrar'],
 	['cscdns.uk', 'corporate brand-protection registrar (.uk half of the udns set)'],
+	['cscudns.com', 'corporate brand-protection registrar (seed-side udns pair, #1291)'],
+	['cscudns.org', 'corporate brand-protection registrar (seed-side udns pair, #1291)'],
 	['markmonitor.com', 'MarkMonitor'],
 	['digital.govt.nz', 'shared NZ-government DNS platform'],
 	['ultradns.net', 'UltraDNS'],

@@ -178,6 +178,18 @@ function redirectsBackToTarget(redirectLocation: string, targetDomain: string): 
 }
 
 /**
+ * True when the candidate's second-level label is within
+ * {@link MAX_LABEL_DISTANCE} Damerau-Levenshtein edits of the target's — the
+ * label bar every defensive-registration shape shares.
+ */
+export function isTypoCloseLabel(candidateDomain: string, targetDomain: string): boolean {
+	const candidateLabel = brandLabel(candidateDomain);
+	const targetLabel = brandLabel(targetDomain);
+	if (!candidateLabel || !targetLabel) return false;
+	return damerauLevenshtein(candidateLabel, targetLabel) <= MAX_LABEL_DISTANCE;
+}
+
+/**
  * Decide whether a candidate looks like a defensive registration.
  *
  * Returns `{ defensive: true, reason }` when ALL of:
@@ -201,12 +213,7 @@ function redirectsBackToTarget(redirectLocation: string, targetDomain: string): 
  * this returns the decision without DNS or fetch I/O.
  */
 export function evaluateDefensiveRegistration(input: DefensiveRegistrationInput): DefensiveRegistrationResult {
-	const candidateLabel = brandLabel(input.candidateDomain);
-	const targetLabel = brandLabel(input.targetDomain);
-	if (!candidateLabel || !targetLabel) return { defensive: false };
-
-	const distance = damerauLevenshtein(candidateLabel, targetLabel);
-	if (distance > MAX_LABEL_DISTANCE) return { defensive: false };
+	if (!isTypoCloseLabel(input.candidateDomain, input.targetDomain)) return { defensive: false };
 
 	// Reason precedence — redirect is the strongest declaration of intent.
 	if (input.httpRedirectLocation && redirectsBackToTarget(input.httpRedirectLocation, input.targetDomain)) {
