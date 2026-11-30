@@ -384,4 +384,68 @@ describe('checkRbl', () => {
 		expect(result.findings.find((f) => f.title === 'No valid public IPv4 addresses found')).toBeDefined();
 		expect(result.findings.find((f) => f.title.includes('clean'))).toBeUndefined();
 	});
+	describe('blocklist refusal codes', () => {
+		const mx = {
+			mxEntries: [{ priority: 10, exchange: 'mail.example.com' }],
+			mxIps: { 'mail.example.com': ['203.0.113.1'] },
+		};
+		const key = (zone: string) => `1.113.0.203.${zone}`;
+
+		it.each(['127.255.255.252', '127.255.255.254', '127.255.255.255', '127.0.0.1'])(
+			'does not report refusal code %s as a listing',
+			async (code) => {
+				buildFetchMock({ ...mx, rblAnswers: { [key('b.barracudacentral.org')]: [code] } });
+				const result = await run();
+				expect(result.findings.find((f) => f.title.startsWith('Listed on'))).toBeUndefined();
+				const refused = result.findings.find((f) => f.title === 'Barracuda query refused');
+				expect(refused).toBeDefined();
+				expect(refused!.metadata).toMatchObject({ zone: 'b.barracudacentral.org', returnCode: code, quotaError: true });
+				expect(result.findings.find((f) => f.title.includes('IP reputation clean'))).toBeUndefined();
+				expect(result.findings.find((f) => f.title.includes('zones that answered'))!.metadata).toMatchObject({
+					unansweredZones: 1,
+					answeredZones: 5,
+				});
+			},
+		);
+
+		it('still reports 127.0.0.2 as a listing', async () => {
+			buildFetchMock({ ...mx, rblAnswers: { [key('bl.spamcop.net')]: ['127.0.0.2'] } });
+			const result = await run();
+			const listed = result.findings.find((f) => f.title === 'Listed on SpamCop');
+			expect(listed).toBeDefined();
+			expect(listed!.metadata).toMatchObject({ returnCode: '127.0.0.2' });
+		});
+
+		it('is inconclusive and uncached when every zone refuses', async () => {
+			const rblAnswers: Record<string, string[]> = {};
+			for (const z of RBL_ZONES) rblAnswers[key(z)] = ['127.255.255.254'];
+			buildFetchMock({ ...mx, rblAnswers });
+			const result = await run();
+			expect(result).toMatchObject({ score: 0, passed: false, checkStatus: 'error', partial: true });
+			expect(result.findings.find((f) => f.title.startsWith('Listed on'))).toBeUndefined();
+			expect(result.findings.find((f) => /clean/i.test(f.title))).toBeUndefined();
+			const note = result.findings.find((f) => f.title.startsWith('RBL not assessed'));
+			expect(note!.metadata).toMatchObject({ inconclusive: true, errorKind: 'dns_error' });
+			expect(note!.metadata).not.toHaveProperty('missingControl');
+		});
+
+		it('does not turn a secondary resolver refusal into a listing', async () => {
+			// Primary answers empty for the Barracuda name; the secondary (Google DoH) answers 127.255.255.254.
+			const zone = 'b.barracudacentral.org';
+			let primaryCalls = 0;
+			buildFetchMock({ ...mx });
+			const base = globalThis.fetch as unknown as (i: string | URL | Request) => Promise<Response>;
+			globalThis.fetch = vi.fn().mockImplementation((input: string | URL | Request) => {
+				const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+				if (url.includes(zone)) {
+					if (url.startsWith('https://dns.google/')) return Promise.resolve(aResponse(key(zone), ['127.255.255.254']));
+					primaryCalls++;
+				}
+				return base(input);
+			});
+			const result = await run();
+			expect(primaryCalls).toBeGreaterThan(0);
+			expect(result.findings.find((f) => f.title.startsWith('Listed on'))).toBeUndefined();
+		});
+	});
 });
