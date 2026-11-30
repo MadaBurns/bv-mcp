@@ -237,7 +237,7 @@ function unsignedZoneFinding(target: string): Finding {
 	// "no … record", "missing" and "not found" so `scoreIndicatesMissingControl`'s regex
 	// could not auto-zero the finding. Nothing enforced that, and `dnssec` is a critical
 	// category in EVERY profile, so a reword would not merely have zeroed the category: it
-	// would have capped the whole domain at `criticalGapCeiling` (64 → grade D). The
+	// would have capped the whole domain at `criticalGapCeiling` (64 → C on `ScanScore.grade`, D on the NIST scale). The
 	// declaration outranks the prose (scoring/model.ts `findingsIndicateMissingControl`),
 	// so the sentence below is now ordinary, editable prose.
 	return createFinding(
@@ -255,13 +255,13 @@ function islandOfTrustFinding(target: string): Finding {
 	// origin authentication, but answers do not fail validation solely because the
 	// parent has not anchored the child. Grade it like an unsigned zone (60) and
 	// declare `missingControl: false`, since asserting the control absent would zero
-	// this critical category and cap the entire domain at grade D.
+	// this critical category and cap the entire domain at the 64 ceiling (C on `ScanScore.grade`, D on the NIST scale).
 	//
 	// ⚠️ The `!dsQueryFailed` gate (isIslandOfTrust) is LOAD-BEARING. A DS probe that
 	// THREW leaves `dsRecords` empty, which is structurally indistinguishable here from a
 	// measured "the parent holds no DS" — and this branch's missingControl zeroes
 	// the category. Because `dnssec` is a critical category in every profile, that
-	// zero also caps the ENTIRE domain at `criticalGapCeiling` (64 → grade D). So
+	// zero also caps the ENTIRE domain at `criticalGapCeiling` (64 → C on `ScanScore.grade`, D on the NIST scale). So
 	// without this gate a single transient DS timeout re-grades a correctly signed
 	// domain to D off a delegation nobody observed. Unmeasured probes route to the
 	// inconclusive lane (buildChainUnmeasuredResult) instead (#638 law: `inconclusive` +

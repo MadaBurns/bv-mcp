@@ -5,16 +5,16 @@
  *
  * Accepts string keys (not concrete `CheckCategory`) so any consumer can plug in
  * their own check vocabulary. The existing `computeScanScore` (which uses `CheckResult[]`
- * and `CheckCategory`) will later become a wrapper around this function.
+ * and `CheckCategory`) is already a thin wrapper around this function.
  *
  * Three-tier formula:
- * - **Core** (default 70 pts): Weighted accumulation. `missingControls[key]=true` zeros the contribution.
- * - **Protective** (default 20 pts): Weighted accumulation. No missing control zeroing.
- * - **Hardening** (default 10 pts): Binary pass/fail from `hardeningPassed` map. Only submitted keys count.
- * - **Email bonus**: default +5/+3/+2 based on DMARC quality (configurable keys).
+ * - **Core** (default 75 pts): Weighted accumulation. `missingControls[key]=true` zeros the contribution.
+ * - **Protective** (default 25 pts): Weighted accumulation. No missing control zeroing.
+ * - **Hardening** (default 0 pts, retired in model 2.0.0): Binary pass/fail from `hardeningPassed` map. Only submitted keys count.
+ * - **Email bonus**: default 0 (+5/+3/+2 by DMARC quality only when configured; configurable keys).
  * - **Provider modifier**: Average of providerConfidence values, centered at 0.5, clamped to -2..+2.
  *   Computed and returned for analytics only — NEVER applied to the overall score.
- * - **Critical penalty**: -criticalOverallPenalty (default 15) if findingSeverityCounts.critical > 0.
+ * - **Critical penalty**: -criticalOverallPenalty (default 0) if findingSeverityCounts.critical > 0.
  * - **Critical gap ceiling**: If any non-transient criticalCategories key has missingControls=true,
  *   cap at criticalGapCeiling (default 64).
  * - **Partial-enforcement ceiling**: If any non-transient criticalCategories key has

@@ -362,7 +362,12 @@ export interface ScanScore {
 	evidenceNote?: string;
 }
 
-/** Display/UI weight distribution for categories. NOT used in scoring — see IMPORTANCE_WEIGHTS for actual scoring weights. Exists for category registry and display purposes only. */
+/**
+ * Display/UI weights for the category registry. NOT used in scoring, and NOT a distribution:
+ * the values sum to 1.32, not 1. They do not match any live profile; the score weights come
+ * from `PROFILE_WEIGHTS` (profiles.ts). `IMPORTANCE_WEIGHTS` (engine.ts) is a separate table
+ * that only orders findings in a fix plan. Neither is a scoring weight.
+ */
 export const CATEGORY_DISPLAY_WEIGHTS: Record<CheckCategory, number> = {
 	spf: 0.15,
 	dmarc: 0.15,

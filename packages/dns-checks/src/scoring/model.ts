@@ -334,7 +334,7 @@ export function declaredMissingControl(finding: Finding): boolean | undefined {
  *   "deliberately avoids 'no … record / missing / not found'". An unsigned zone is a graded
  *   −40 deficiency (category 60), NOT a zero — but nothing except that sentence enforced it,
  *   and `dnssec` is a critical category in every profile, so a reword would have capped whole
- *   domains at the 64 ceiling (grade D).
+ *   domains at the 64 ceiling (prints C on `ScanScore.grade`, D only on the NIST scale).
  * - `check-dkim.ts`'s "No DKIM records found among tested selectors" MATCHES the regex; it was
  *   held back only by its `confidence: 'heuristic'` metadata, with a literal in
  *   {@link inferFindingConfidence} standing by as a second, prose-shaped defence.

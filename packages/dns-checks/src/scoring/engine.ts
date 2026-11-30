@@ -38,6 +38,9 @@ interface ImportanceProfile {
  * to the core/protective weight constants below — was doubly wrong: this table is live, and the
  * two it pointed at are the dead ones.
  *
+ * Its values are a ranking aid only: they match neither the live profile weights nor
+ * `CATEGORY_DISPLAY_WEIGHTS` (types.ts), which is likewise display-only.
+ *
  * Left un-renamed deliberately: it is a published npm export with an external call site.
  */
 export const IMPORTANCE_WEIGHTS: Record<CheckCategory, ImportanceProfile> = {

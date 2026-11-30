@@ -23,12 +23,13 @@ export interface ScoringConfig {
 	/**
 	 * Flat per-category weights.
 	 *
-	 * @deprecated NOT read at runtime. No scoring path consumes this field: the profile-aware
-	 * scorer weights every category from {@link ScoringConfig.profileWeights} (via
-	 * `getProfileWeights`). The ONLY code that reads it is the legacy migration inside
-	 * {@link parseScoringConfig}, which partitions a legacy `weights` override into
-	 * `coreWeights`/`protectiveWeights` — themselves also unread by the scan path (see below).
-	 * Retained because `ScoringConfig` is a published npm surface. Set `profileWeights` instead.
+	 * @deprecated Not read by the profile-aware scan path: that scorer weights every category
+	 * from {@link ScoringConfig.profileWeights} (via `getProfileWeights`). It is NOT inert
+	 * everywhere, though: {@link parseScoringConfig} migrates a legacy `weights` override into
+	 * `coreWeights`/`protectiveWeights`, and the context-less `computeScanScore(results)` path
+	 * reads those, so a `weights` override does move that score. The scan path never
+	 * reaches that branch (see below). Retained because `ScoringConfig` is a published npm
+	 * surface. Set `profileWeights` instead.
 	 */
 	weights: Record<CheckCategory, number>;
 
@@ -363,7 +364,7 @@ function warnOnInertConfigKeys(parsed: Record<string, unknown>, onWarn: ((messag
 	const plural = inert.length > 1 ? 's' : '';
 	emit(
 		`[dns-checks] SCORING_CONFIG sets ${keyList} — key${plural} that no profile-aware scan reads, ` +
-			`so this override changes no score. Set \`${EFFECTIVE_WEIGHT_KEY}.<profile>.<category>\` instead ` +
+			`so this override changes no profile-aware score. Set \`${EFFECTIVE_WEIGHT_KEY}.<profile>.<category>\` instead ` +
 			`(all 6 profiles: mail_enabled, enterprise_mail, non_mail, web_only, minimal, authoritative_dns_infra). ` +
 			`The parsed config still carries the value${plural} verbatim; only direct context-less ` +
 			`computeScanScore(results) callers consume coreWeights/protectiveWeights.`,
