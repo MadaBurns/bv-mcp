@@ -218,8 +218,9 @@ export async function checkDbl(domain: string, dnsOptions?: QueryDnsOptions): Pr
 		if (zone.zone === 'dbl.spamhaus.org' && /^127\.255\.255\./.test(ip)) {
 			quotaLimited++;
 			const { stubKind, detail } = describeSpamhausStub(ip);
+			// info: a refusal is not a verdict on the domain, so it costs no points
 			findings.push(
-				createFinding(CATEGORY, `${zone.name} query rate-limited`, 'low', detail, {
+				createFinding(CATEGORY, `${zone.name} query rate-limited`, 'info', detail, {
 					zone: zone.zone,
 					returnCode: ip,
 					quotaError: true,
@@ -238,7 +239,8 @@ export async function checkDbl(domain: string, dnsOptions?: QueryDnsOptions): Pr
 					createFinding(
 						CATEGORY,
 						`${zone.name} query rate-limited`,
-						'low',
+						// info: a refusal is not a verdict on the domain, so it costs no points
+						'info',
 						`URIBL returned ${ip}, indicating the querier is rate-limited or blocked. This is not a listing. Results from this zone are unavailable.`,
 						{ zone: zone.zone, returnCode: ip, quotaError: true },
 					),
@@ -325,13 +327,14 @@ export async function checkDbl(domain: string, dnsOptions?: QueryDnsOptions): Pr
 				{ zonesChecked: checkedCount },
 			),
 		);
-	} else if (listedCount === 0 && findings.every((f) => f.severity === 'low')) {
-		// Only errors/quota/unrecognised codes — bound the claim to the zones that gave a usable verdict
+	} else if (listedCount === 0) {
+		// Only errors/refusals/unrecognised codes — bound the claim to the zones that gave a usable verdict
 		findings.push(
 			createFinding(
 				CATEGORY,
 				'No listings on the zones that answered',
-				'low',
+				// low only when a lookup errored or returned an unrecognised code. A zone that refused gave no verdict and costs no points.
+				zoneErrors > 0 || unrecognized > 0 ? 'low' : 'info',
 				`${domain} was not found on the ${usable} blocklist(s) that returned a usable answer; ${zoneErrors} errored, ${quotaLimited} were rate-limited and ${unrecognized} returned an unrecognised code.`,
 				{ zonesChecked: usable, unansweredZones: zoneErrors, quotaLimited, unrecognizedResponses: unrecognized },
 			),

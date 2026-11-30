@@ -20,6 +20,9 @@ function emptyResponse(name: string) {
 	return createDohResponse([{ name, type: 1 }], []);
 }
 
+/** Score of a clean domain with one errored zone: that finding and the low summary. */
+const EXPECTED_ERRORED_SCORE = 90;
+
 describe('checkDbl', () => {
 	async function run(domain = 'example.com') {
 		const { checkDbl } = await import('../src/tools/check-dbl');
@@ -253,6 +256,45 @@ describe('checkDbl', () => {
 		expect(bounded!.metadata).toMatchObject({ zonesChecked: 2, unansweredZones: 0, quotaLimited: 1 });
 	});
 
+	it('a refusing zone with the others clean costs no points and keeps the summary at info', async () => {
+		mockZones({ spamhaus: '127.255.255.254', uribl: null, surbl: null });
+
+		const result = await run();
+		expect(result.findings.find((f) => f.title === 'Spamhaus DBL query rate-limited')!.severity).toBe('info');
+		const bounded = result.findings.find((f) => f.title === 'No listings on the zones that answered');
+		expect(bounded!.severity).toBe('info');
+		expect(result.score).toBe(100);
+	});
+
+	it('a zone whose lookup errored still costs the coverage penalty', async () => {
+		globalThis.fetch = vi.fn().mockImplementation((input: string | URL | Request) => {
+			const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+			if (url.includes('multi.surbl.org')) return Promise.reject(new Error('DNS timeout'));
+			return Promise.resolve(emptyResponse('example.com'));
+		});
+
+		const result = await run();
+		const bounded = result.findings.find((f) => f.title === 'No listings on the zones that answered');
+		expect(bounded!.severity).toBe('low');
+		expect(result.score).toBe(EXPECTED_ERRORED_SCORE);
+	});
+
+	it('charges only for the errored zone when one zone errors and another refuses', async () => {
+		globalThis.fetch = vi.fn().mockImplementation((input: string | URL | Request) => {
+			const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+			if (url.includes('multi.surbl.org')) return Promise.reject(new Error('DNS timeout'));
+			if (url.includes('dbl.spamhaus.org')) return Promise.resolve(aResponse('example.com.dbl.spamhaus.org', ['127.255.255.254']));
+			return Promise.resolve(emptyResponse('example.com'));
+		});
+
+		const result = await run();
+		expect(result.findings.find((f) => f.title === 'Spamhaus DBL query rate-limited')!.severity).toBe('info');
+		expect(result.findings.find((f) => f.title === 'SURBL lookup error')!.severity).toBe('low');
+		const bounded = result.findings.find((f) => f.title === 'No listings on the zones that answered');
+		expect(bounded!.severity).toBe('low');
+		expect(result.score).toBe(EXPECTED_ERRORED_SCORE);
+	});
+
 	/** Mock the three zones; `null` = empty answer (not listed), a string = that A-record answer. */
 	function mockZones(answers: { spamhaus: string | null; uribl: string | null; surbl: string | null }) {
 		const respond = (name: string, ip: string | null) => Promise.resolve(ip === null ? emptyResponse(name) : aResponse(name, [ip]));
@@ -270,7 +312,7 @@ describe('checkDbl', () => {
 
 		const result = await run();
 		const stub = result.findings.find((f) => f.metadata?.zone === 'multi.uribl.com');
-		expect(stub).toMatchObject({ severity: 'low', metadata: { quotaError: true, returnCode: '127.0.0.1' } });
+		expect(stub).toMatchObject({ severity: 'info', metadata: { quotaError: true, returnCode: '127.0.0.1' } });
 		// An info-only rate-limit note used to leave NO listing statement at all.
 		expect(result.findings.some((f) => f.title === 'Domain not listed on any blocklist')).toBe(false);
 		const bounded = result.findings.find((f) => f.title === 'No listings on the zones that answered');
@@ -314,7 +356,7 @@ describe('checkDbl', () => {
 
 		const result = await run();
 		const stub = result.findings.find((f) => f.metadata?.zone === 'dbl.spamhaus.org');
-		expect(stub).toMatchObject({ severity: 'low', metadata: { quotaError: true, returnCode: code, stubKind } });
+		expect(stub).toMatchObject({ severity: 'info', metadata: { quotaError: true, returnCode: code, stubKind } });
 		expect(stub!.detail).toMatch(wording);
 		expect(stub!.detail).toMatch(/not a listing/i);
 	});
