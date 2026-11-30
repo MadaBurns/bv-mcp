@@ -54,6 +54,16 @@ function isMailspikePositive(ip: string): boolean {
 }
 
 /**
+ * A DNSBL answers with an A record when it refuses the querier, not only when an IP is listed:
+ * Spamhaus-style 127.255.255.x (typo / public resolver / excess volume) and 127.0.0.1 (URIBL/SURBL
+ * style "querier blocked", Barracuda's unregistered-resolver denial). None of these is a verdict on
+ * the IP, so none may be reported as a listing. Real listings start at 127.0.0.2.
+ */
+function isRefusalCode(ip: string): boolean {
+	return ip === '127.0.0.1' || /^127\.255\.255\.\d{1,3}$/.test(ip);
+}
+
+/**
  * Check MX server IPs against 6 DNS-based Real-time Blocklists.
  * Falls back to domain A records if no MX records exist.
  *
@@ -153,6 +163,8 @@ export async function checkRbl(domain: string, dnsOptions?: QueryDnsOptions): Pr
 	// zero measurements.
 	let zoneQueries = 0;
 	let zoneQueryErrors = 0;
+	/** Zones that answered with a refusal code: a response, but not a verdict. */
+	let zoneRefusals = 0;
 
 	for (const ip of ips) {
 		if (isPrivateIP(ip)) {
@@ -178,6 +190,10 @@ export async function checkRbl(domain: string, dnsOptions?: QueryDnsOptions): Pr
 					if (answers.length === 0) return { rbl, listed: false };
 
 					const returnIp = answers[0];
+
+					// Refusal of the querier: not a listing and not a verdict. An answer that came from the
+					// secondary resolver confirmation arrives here too, so it is classified the same way.
+					if (isRefusalCode(returnIp)) return { rbl, listed: false, refused: true, returnIp };
 
 					// Mailspike positive reputation
 					if (rbl.zone === 'bl.mailspike.net' && isMailspikePositive(returnIp)) {
@@ -212,6 +228,20 @@ export async function checkRbl(domain: string, dnsOptions?: QueryDnsOptions): Pr
 
 			if (result.error) {
 				zoneQueryErrors++;
+				continue;
+			}
+			if (result.refused) {
+				zoneRefusals++;
+				findings.push(
+					createFinding(
+						CATEGORY,
+						`${result.rbl.name} query refused`,
+						// info: a refusal is not a verdict on the IP, so it costs no points
+						'info',
+						`${result.rbl.name} returned ${result.returnIp} for ${ip}, refusing the query (rate limit, public-resolver or unregistered-resolver denial). This is not a listing. Results from this zone are unavailable.`,
+						{ ip, zone: result.rbl.zone, returnCode: result.returnIp, quotaError: true },
+					),
+				);
 				continue;
 			}
 			if (!result.listed) continue;
@@ -255,15 +285,30 @@ export async function checkRbl(domain: string, dnsOptions?: QueryDnsOptions): Pr
 	} else if (zoneQueries > 0 && zoneQueryErrors === zoneQueries) {
 		// Every zone lookup for every checked IP failed: nothing was measured, so nothing passed.
 		return buildDnsErrorResult(CATEGORY, 'RBL', new Error(`DNS query failed: all ${zoneQueries} blocklist lookups for ${domain} errored`)) as CheckResult;
+	} else if (zoneQueries > 0 && zoneQueryErrors + zoneRefusals === zoneQueries && totalListings === 0) {
+		// Every zone either errored or refused: nothing was measured. Same abstention as check_dbl — the
+		// per-zone findings stay to say why, and `partial` keeps the non-answer out of the cache.
+		findings.push(
+			createFinding(
+				CATEGORY,
+				'RBL not assessed — no blocklist returned a usable verdict',
+				'info',
+				`All ${zoneQueries} blocklist lookups for ${domain} either failed or were refused (${zoneRefusals} refused, ${zoneQueryErrors} errored), so no zone gave a verdict. This is not evidence that the IPs are clean or listed.`,
+				{ inconclusive: true, errorKind: 'dns_error', zonesChecked: 0, unansweredZones: zoneQueryErrors, quotaLimited: zoneRefusals },
+			),
+		);
+		return { ...buildCheckResult(CATEGORY, findings), score: 0, passed: false, checkStatus: 'error', partial: true } as CheckResult;
 	} else if (totalListings === 0 && !findings.some((f) => f.title.includes('Listed'))) {
-		if (zoneQueryErrors > 0) {
+		const unanswered = zoneQueryErrors + zoneRefusals;
+		if (unanswered > 0) {
 			findings.push(
 				createFinding(
 					CATEGORY,
 					'No RBL listings on the zones that answered',
-					'low',
-					`${zoneQueryErrors} of ${zoneQueries} blocklist lookups for ${domain} failed, so clean reputation could not be established on every zone. No listings were returned by the ${zoneQueries - zoneQueryErrors} zones that did answer.`,
-					{ ips, unansweredZones: zoneQueryErrors, answeredZones: zoneQueries - zoneQueryErrors },
+					// low only when a lookup errored. A zone that refused gave no verdict and costs no points.
+					zoneQueryErrors > 0 ? 'low' : 'info',
+					`${unanswered} of ${zoneQueries} blocklist lookups for ${domain} failed or were refused, so clean reputation could not be established on every zone. No listings were returned by the ${zoneQueries - unanswered} zones that did answer.`,
+					{ ips, unansweredZones: unanswered, answeredZones: zoneQueries - unanswered },
 				),
 			);
 		} else {
