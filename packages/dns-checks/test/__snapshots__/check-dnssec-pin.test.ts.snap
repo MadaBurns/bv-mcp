@@ -29,7 +29,6 @@ exports[`checkDNSSEC output pin > DNSKEY SERVFAIL with an empty answer is an unm
     "raw A example.com",
     "withRcode DNSKEY example.com",
     "withRcode DS example.com",
-    "queryDNS NSEC3PARAM example.com",
   ],
   "result": {
     "category": "dnssec",
@@ -232,7 +231,6 @@ exports[`checkDNSSEC output pin > NXDOMAIN on both legs is a conclusive absence 
     "raw A example.com",
     "withRcode DNSKEY example.com",
     "withRcode DS example.com",
-    "queryDNS NSEC3PARAM example.com",
   ],
   "result": {
     "category": "dnssec",
@@ -319,7 +317,6 @@ exports[`checkDNSSEC output pin > both DS and DNSKEY lookups throw 1`] = `
     "raw A example.com",
     "withRcode DNSKEY example.com",
     "withRcode DS example.com",
-    "queryDNS NSEC3PARAM example.com",
   ],
   "result": {
     "category": "dnssec",
@@ -448,7 +445,6 @@ exports[`checkDNSSEC output pin > no rawQueryDNS on an unsigned zone 1`] = `
   "calls": [
     "withRcode DNSKEY example.com",
     "withRcode DS example.com",
-    "queryDNS NSEC3PARAM example.com",
   ],
   "result": {
     "category": "dnssec",
@@ -777,7 +773,6 @@ exports[`checkDNSSEC output pin > unsigned zone with a transient AD=true is stil
     "raw A example.com",
     "withRcode DNSKEY example.com",
     "withRcode DS example.com",
-    "queryDNS NSEC3PARAM example.com",
   ],
   "result": {
     "category": "dnssec",
@@ -808,7 +803,6 @@ exports[`checkDNSSEC output pin > unsigned zone: DNSSEC not enabled with penalty
     "raw A example.com",
     "withRcode DNSKEY example.com",
     "withRcode DS example.com",
-    "queryDNS NSEC3PARAM example.com",
   ],
   "result": {
     "category": "dnssec",
@@ -1013,7 +1007,6 @@ exports[`checkDNSSEC output pin > zone context > inherited label on an unsigned 
     "raw A example.com",
     "withRcode DNSKEY example.com",
     "withRcode DS example.com",
-    "queryDNS NSEC3PARAM example.com",
   ],
   "result": {
     "category": "dnssec",

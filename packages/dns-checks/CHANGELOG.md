@@ -2,6 +2,15 @@
 
 All notable changes to `@blackveil/dns-checks` are documented here. The format is based on [Keep a Changelog](https://keepachangelog.com/), and this package adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.8.0]
+
+### Changed (scoring model 2.4.0: `dane_https` moves up for domains with no web address)
+
+- `checkDANEHTTPS` no longer sends the TLSA lookup at `_443._tcp.<domain>` when the domain has no web address. The raw A lookup the check already makes must conclude (NOERROR or NXDOMAIN) with no A record, and one AAAA lookup must conclude with no AAAA record. The result is then a completed `info` finding, "DANE for HTTPS not applicable (no web address)", which says the TLSA lookup was not made; the score is 100 and `recordPresent` is undefined. It replaces "No DANE TLSA for HTTPS" (`low`, 95), so `dane_https` moves 95 → 100 for these domains. Some parked-domain nameservers never answer TLSA, and the check used to wait for them until the scan deadline.
+- Anything short of a concluded answer keeps the TLSA lookup and today's result: a thrown A or AAAA lookup, a SERVFAIL or REFUSED answer, a response with no `Status`, a domain with an A or AAAA record, or no `rawQueryDNS` at all. A consumer whose `rawQueryDNS` does not return `Status` sees no change.
+- `checkDNSSEC` no longer sends the NSEC3PARAM lookup when the DNSKEY and DS record sets are both empty. It is still sent when either returned a record. Findings and score are unchanged ("DNSSEC not enabled", 60).
+- No `*_PARITY_FIXTURES` expected score changed: the DANE-HTTPS fixtures supply no `Status`, so they keep sending the TLSA lookup. `PARITY_CORPUS_VERSION` is `2.8.0`.
+
 ## [2.7.0]
 
 ### Changed (no score, severity, `passed` or grade moves; #1481)

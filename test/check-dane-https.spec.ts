@@ -13,6 +13,31 @@ function emptyResponse(name: string, type: number) {
 	return createDohResponse([{ name, type }], []);
 }
 
+function requestUrl(input: string | URL | Request): string {
+	return typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+}
+
+/** The DoH query's `name` and `type` parameters. */
+function dohQuestion(url: string): { name: string | null; type: string | null } {
+	const params = new URL(url).searchParams;
+	return { name: params.get('name'), type: params.get('type') };
+}
+
+/**
+ * A domain WITH a web address (an A record) whose TLSA lookup answers with `tlsa`. Since dns-checks
+ * 2.8.0 a domain with no A and no AAAA record skips the TLSA lookup, so specs about how a TLSA
+ * answer is read must give the domain an address.
+ */
+function addressedDomainWithTlsa(tlsa: () => Promise<Response>) {
+	globalThis.fetch = vi.fn().mockImplementation((input: string | URL | Request) => {
+		const url = requestUrl(input);
+		if (url.includes('_443._tcp.example.com') && (url.includes('type=TLSA') || url.includes('type=52'))) return tlsa();
+		const question = dohQuestion(url);
+		if (question.name === 'example.com' && question.type === 'A') return Promise.resolve(dnssecResponse('example.com', false));
+		return Promise.resolve(emptyResponse('example.com', 1));
+	});
+}
+
 describe('checkDaneHttps', () => {
 	async function run(domain = 'example.com') {
 		const { checkDaneHttps } = await import('../src/tools/check-dane-https');
@@ -134,13 +159,7 @@ describe('checkDaneHttps', () => {
 	// SQ-573: HTTP 200 + SERVFAIL/REFUSED is an EMPTY answer set on the wire shape the check reads,
 	// byte-identical to a name that publishes no TLSA. It must abstain, not file "No DANE TLSA".
 	it.each(UNANSWERED_RCODES)('abstains rather than reporting "No DANE TLSA" when the TLSA lookup answers $label', async ({ status }) => {
-		globalThis.fetch = vi.fn().mockImplementation((input: string | URL | Request) => {
-			const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-			if (url.includes('_443._tcp.example.com') && (url.includes('type=TLSA') || url.includes('type=52'))) {
-				return Promise.resolve(createDohResponse([{ name: '_443._tcp.example.com', type: 52 }], [], { status }));
-			}
-			return Promise.resolve(emptyResponse('example.com', 1));
-		});
+		addressedDomainWithTlsa(() => Promise.resolve(createDohResponse([{ name: '_443._tcp.example.com', type: 52 }], [], { status })));
 
 		const result = await run();
 		expectRcodeAbstention(result, 'dane_https');
@@ -149,7 +168,7 @@ describe('checkDaneHttps', () => {
 	});
 
 	it('an answered NOERROR with no TLSA keeps the "No DANE TLSA" finding and score exactly', async () => {
-		globalThis.fetch = vi.fn().mockImplementation(() => Promise.resolve(emptyResponse('example.com', 1)));
+		addressedDomainWithTlsa(() => Promise.resolve(emptyResponse('_443._tcp.example.com', 52)));
 
 		const result = await run();
 		expect(result.checkStatus).toBeUndefined();
@@ -160,17 +179,44 @@ describe('checkDaneHttps', () => {
 	});
 
 	it('an answered NXDOMAIN for _443._tcp is still a measured absence, not an abstention', async () => {
+		addressedDomainWithTlsa(() => Promise.resolve(createDohResponse([{ name: '_443._tcp.example.com', type: 52 }], [], { status: 3 })));
+
+		const result = await run();
+		expect(result.checkStatus).toBeUndefined();
+		expect(result.recordPresent).toBe(false);
+		expect(result.findings.map((f) => f.title)).toEqual(['No DANE TLSA for HTTPS']);
+		expect(result.score).toBe(95);
+	});
+
+	// dns-checks 2.8.0: the wrapper passes the DNS response code through, so a domain whose A and
+	// AAAA lookups both conclude with no address skips the TLSA lookup and reports not applicable.
+	it('a domain with no A and no AAAA record is not applicable, and the TLSA lookup is not sent', async () => {
+		const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(emptyResponse('example.com', 1)));
+		globalThis.fetch = fetchMock;
+
+		const result = await run();
+
+		const questions = fetchMock.mock.calls.map((c) => dohQuestion(requestUrl(c[0])));
+		expect(questions.some((q) => q.type === 'TLSA')).toBe(false);
+		expect(questions.some((q) => q.name === 'example.com' && q.type === 'AAAA')).toBe(true);
+		expect(result.checkStatus).toBeUndefined();
+		expect(result.recordPresent).toBeUndefined();
+		expect(result.findings.map((f) => f.title)).toEqual(['DANE for HTTPS not applicable (no web address)']);
+		expect(result.findings[0].severity).toBe('info');
+		expect(result.score).toBe(100);
+		expect(result.passed).toBe(true);
+	});
+
+	it('an A lookup answering SERVFAIL is not "no address": the TLSA lookup still runs', async () => {
 		globalThis.fetch = vi.fn().mockImplementation((input: string | URL | Request) => {
-			const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-			if (url.includes('_443._tcp.example.com') && (url.includes('type=TLSA') || url.includes('type=52'))) {
-				return Promise.resolve(createDohResponse([{ name: '_443._tcp.example.com', type: 52 }], [], { status: 3 }));
+			const question = dohQuestion(requestUrl(input));
+			if (question.name === 'example.com' && question.type === 'A') {
+				return Promise.resolve(createDohResponse([{ name: 'example.com', type: 1 }], [], { status: 2 }));
 			}
 			return Promise.resolve(emptyResponse('example.com', 1));
 		});
 
 		const result = await run();
-		expect(result.checkStatus).toBeUndefined();
-		expect(result.recordPresent).toBe(false);
 		expect(result.findings.map((f) => f.title)).toEqual(['No DANE TLSA for HTTPS']);
 		expect(result.score).toBe(95);
 	});
