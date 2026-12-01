@@ -50,6 +50,9 @@ if [ -z "$command_str" ]; then
 	exit 0
 fi
 
+# Fast path: a command that never mentions push cannot trigger this guard.
+case "$command_str" in *git*push*) ;; *) exit 0 ;; esac
+
 # Evaluate one shell statement: does it invoke `git push` with a force flag or a
 # force refspec? Tolerates leading env assignments, `command`, and git global options.
 stmt_is_force_push() {
@@ -65,7 +68,7 @@ stmt_is_force_push() {
 			i=$((i + 1))
 			continue
 		fi
-		if printf '%s' "$w" | grep -Eq '^[A-Za-z_][A-Za-z_0-9]*='; then
+		if [[ $w =~ ^[A-Za-z_][A-Za-z_0-9]*= ]]; then
 			i=$((i + 1))
 			continue
 		fi
@@ -118,7 +121,8 @@ matches_force_push() {
 	stmts="$(printf '%s' "$cmd" | sed -E 's/(\|\||&&|;|\||&)/\n/g')"
 	while IFS= read -r stmt; do
 		# Trim leading whitespace and common subshell openers `$(`, `` ` ``, `(`.
-		stmt="$(printf '%s' "$stmt" | sed -E 's/^[[:space:]]*//; s/^(\$\(|`|\()//')"
+		stmt="${stmt#"${stmt%%[![:space:]]*}"}"
+		case "$stmt" in '$('*) stmt="${stmt#??}" ;; '`'*|'('*) stmt="${stmt#?}" ;; esac
 		[ -n "$stmt" ] || continue
 		if stmt_is_force_push "$stmt"; then
 			return 0

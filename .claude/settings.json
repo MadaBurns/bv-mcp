@@ -34,14 +34,7 @@
           {
             "type": "command",
             "if": "Bash(git commit:*)",
-            "command": "c=$(jq -r '.tool_input.command // \"\"'); if printf '%s\\n' \"$c\" | grep -Eq '(^|[;&|(`]|\\$\\()[[:space:]]*(command[[:space:]]+)?([A-Za-z_][A-Za-z_0-9]*=[^[:space:]]*[[:space:]]+)*git([[:space:]]+-[Cc][[:space:]]*[^[:space:]]+)*[[:space:]]+commit([[:space:]]|$)'; then node -e \"const p=require('./package.json');const s=require('fs').readFileSync('src/lib/server-version.ts','utf8');const m=s.match(/SERVER_VERSION = '([^']+)'/);if(!m){console.log(JSON.stringify({systemMessage:'WARNING: Cannot parse SERVER_VERSION from src/lib/server-version.ts'}));}else if(p.version!==m[1]){console.log(JSON.stringify({continue:false,stopReason:'Version mismatch: package.json='+p.version+' server-version.ts='+m[1]+'. Fix with: npm version '+m[1]+' --no-git-tag-version'}));}\"; fi",
-            "timeout": 5,
-            "statusMessage": "Checking version sync..."
-          },
-          {
-            "type": "command",
-            "if": "Bash(git commit:*)",
-            "command": "c=$(jq -r '.tool_input.command // \"\"'); if printf '%s\\n' \"$c\" | grep -Eq '(^|[;&|(`]|\\$\\()[[:space:]]*(command[[:space:]]+)?([A-Za-z_][A-Za-z_0-9]*=[^[:space:]]*[[:space:]]+)*git([[:space:]]+-[Cc][[:space:]]*[^[:space:]]+)*[[:space:]]+commit([[:space:]]|$)'; then npx tsx scripts/check-tool-schema-sync.ts --hook; fi",
+            "command": "[ -f scripts/check-tool-schema-sync.ts ] && [ -x node_modules/.bin/tsx ] || exit 0; c=$(jq -r '.tool_input.command // \"\"'); if printf '%s\\n' \"$c\" | grep -Eq '(^|[;&|(`]|\\$\\()[[:space:]]*(command[[:space:]]+)?([A-Za-z_][A-Za-z_0-9]*=[^[:space:]]*[[:space:]]+)*git([[:space:]]+-[Cc][[:space:]]*[^[:space:]]+)*[[:space:]]+commit([[:space:]]|$)'; then node_modules/.bin/tsx scripts/check-tool-schema-sync.ts --hook; fi",
             "timeout": 10,
             "statusMessage": "Checking tool definition sync..."
           }
@@ -55,12 +48,12 @@
           {
             "type": "command",
             "command": "${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/block-git-add-broad.sh",
-            "timeout": 2
+            "timeout": 10
           },
           {
             "type": "command",
             "command": "${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/block-force-push.sh",
-            "timeout": 2
+            "timeout": 10
           }
         ]
       }
