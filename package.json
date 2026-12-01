@@ -1,6 +1,6 @@
 {
 	"name": "blackveil-dns",
-	"version": "3.122.2",
+	"version": "3.123.0",
 	"license": "BUSL-1.1",
 	"type": "module",
 	"bin": {
