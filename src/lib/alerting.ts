@@ -229,7 +229,7 @@ export function buildDigestPayload(rows: TierDigestRow[], days: number, extraLin
 		return `  ${tier}: ${calls} calls, ${domains} domains, ${keys} keys, err=${errRate}, p50=${latency}`;
 	});
 
-	const totalCalls = rows.reduce((sum, r) => sum + (r.total_calls ?? 0), 0);
+	const totalCalls = rows.reduce((sum, r) => sum + (Number(r.total_calls) || 0), 0);
 	const text = `${header}\nTotal: ${totalCalls} calls across ${rows.length} tier(s)\n\n${tierLines.join('\n')}\n\n${checks}${timestamp}`;
 
 	return { text, content: text };

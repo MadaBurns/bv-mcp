@@ -281,6 +281,16 @@ describe('daily digest positive control (#896)', () => {
 		return digest!.text.split('\n').find((line) => line.includes('client_ip_audit:')) ?? '';
 	};
 
+	it('buildDigestPayload adds string-typed call counts as numbers', () => {
+		const rows = [
+			{ tier: 'free', total_calls: '34' },
+			{ tier: 'developer', total_calls: '3' },
+			{ tier: 'agent', total_calls: '2' },
+		] as unknown as Parameters<typeof buildDigestPayload>[0];
+		const text = buildDigestPayload(rows, 1).text;
+		expect(text).toContain('Total: 39 calls');
+	});
+
 	it('buildDigestPayload renders extra lines in BOTH the empty and the populated branch', () => {
 		expect(buildDigestPayload([], 1, ['client_ip_audit: unknown (0/0, last 24h)']).text).toContain(
 			'Checks:\n  client_ip_audit: unknown (0/0, last 24h)',

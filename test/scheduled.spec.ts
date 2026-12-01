@@ -153,6 +153,44 @@ describe('handleScheduled', () => {
 		expect(webhookCall?.body).toContain('upstream_timeout=3');
 	});
 
+	it('sums outcome counts numerically when the analytics API returns them as strings', async () => {
+		const fetchCalls: Array<{ url: string; body: string }> = [];
+		globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : (input as Request).url;
+			const body = init?.body as string;
+			fetchCalls.push({ url, body });
+			if (url.includes('analytics_engine/sql')) {
+				if (body.includes('blob16 AS outcome_reason')) {
+					return new Response(
+						JSON.stringify({
+							data: [
+								{ outcome_reason: 'upstream_timeout', total_calls: '2' },
+								{ outcome_reason: 'upstream_rate_limited', total_calls: '1' },
+							],
+						}),
+					);
+				}
+				if (body.includes("index1 = 'tool_call'")) {
+					return new Response(JSON.stringify({ data: [{ total_calls: 100, error_count: 0, error_pct: 0, p95_ms: 500 }] }));
+				}
+				return new Response(JSON.stringify({ data: [] }));
+			}
+			return new Response('ok');
+		}) as typeof fetch;
+
+		const { handleScheduled } = await import('../src/scheduled');
+		await handleScheduled({
+			CF_ACCOUNT_ID: 'test-account',
+			CF_ANALYTICS_TOKEN: 'test-token',
+			SCAN_CANARY_ENABLED: 'false',
+			ALERT_WEBHOOK_URL: 'https://hooks.slack.com/test',
+		});
+
+		const webhookCall = fetchCalls.find((call) => call.url.includes('hooks.slack.com'));
+		expect(webhookCall?.body).toContain('Tool timeouts/aborts: 3');
+		expect(webhookCall?.body).not.toContain('021');
+	});
+
 	it('sends an async-path failure alert when queue_batch failures cross the threshold', async () => {
 		const fetchCalls: Array<{ url: string; body: string }> = [];
 		globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
