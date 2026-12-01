@@ -8,6 +8,8 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.124.0] - 2026-12-02
+
 ### Changed
 
 - Scoring model 2.4.0 (dns-checks 2.8.0): `check_dane_https` reports "DANE for HTTPS not applicable (no web address)" (`info`, score 100) for a domain whose A and AAAA lookups both conclude with no address, and does not send the TLSA lookup. Before, the same domain got "No DANE TLSA for HTTPS" (`low`, 95), or a timeout when its nameservers never answered TLSA. Scores move up only: +5 on `dane_https` for every domain with no A and no AAAA record. A failed or SERVFAIL/REFUSED address lookup keeps today's behaviour. The `check_dane_https` raw resolver now passes the DNS response code through, which the rule needs.
