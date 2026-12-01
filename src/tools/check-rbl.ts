@@ -286,7 +286,7 @@ export async function checkRbl(domain: string, dnsOptions?: QueryDnsOptions): Pr
 		// Every zone lookup for every checked IP failed: nothing was measured, so nothing passed.
 		return buildDnsErrorResult(CATEGORY, 'RBL', new Error(`DNS query failed: all ${zoneQueries} blocklist lookups for ${domain} errored`)) as CheckResult;
 	} else if (zoneQueries > 0 && zoneQueryErrors + zoneRefusals === zoneQueries && totalListings === 0) {
-		// Every zone either errored or refused: nothing was measured. Same abstention as check_dbl — the
+		// Every zone either errored or refused: nothing was measured. Nothing was measured, so abstain: the
 		// per-zone findings stay to say why, and `partial` keeps the non-answer out of the cache.
 		findings.push(
 			createFinding(

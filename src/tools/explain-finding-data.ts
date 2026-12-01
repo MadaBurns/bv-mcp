@@ -552,17 +552,6 @@ export const EXPLANATIONS: Record<string, ExplanationTemplate> = {
 		references: ['https://datatracker.ietf.org/doc/html/rfc9460'],
 	},
 	// --- Intelligence tools ---
-	DBL_LISTED: {
-		title: 'Domain Listed on Blocklist',
-		severity: 'high',
-		explanation:
-			'The domain appears on one or more DNS-based Domain Block Lists (DBLs), indicating it has been flagged for spam, phishing, or malware distribution.',
-		impact: 'Listed domains may have email deliverability issues and are often blocked by recipient mail servers.',
-		adverseConsequences: 'Legitimate email from this domain may be silently dropped or quarantined.',
-		recommendation:
-			'Investigate the listing reason. For Spamhaus DBL, check https://check.spamhaus.org/. Request delisting after resolving the underlying issue.',
-		references: ['https://www.spamhaus.org/dbl/', 'https://uribl.com/', 'https://www.surbl.org/'],
-	},
 	RBL_LISTED: {
 		title: 'IP Listed on Real-time Blocklist',
 		severity: 'high',
@@ -1142,10 +1131,6 @@ export const CATEGORY_FALLBACK_IMPACT: Record<string, ImpactNarrative> = {
 	RBL: {
 		impact: 'Mail server IPs are listed on one or more DNS blocklists, likely degrading email deliverability.',
 		adverseConsequences: 'Outbound email may be silently dropped or quarantined by recipient servers.',
-	},
-	DBL: {
-		impact: 'Domain is flagged on DNS-based domain blocklists, indicating prior spam or abuse association.',
-		adverseConsequences: 'Domain reputation is damaged. Email and web traffic may be blocked by security tools.',
 	},
 	FAST_FLUX: {
 		impact: 'DNS resolution shows fast-flux patterns — rapidly rotating IPs with low TTLs.',

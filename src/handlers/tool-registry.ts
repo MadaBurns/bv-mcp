@@ -27,7 +27,6 @@ import { checkMxReputation } from '../tools/check-mx-reputation';
 import { checkSrv } from '../tools/check-srv';
 import { checkZoneHygiene } from '../tools/check-zone-hygiene';
 import { checkSubdomailing } from '../tools/check-subdomailing';
-import { checkDbl } from '../tools/check-dbl';
 import { checkRbl } from '../tools/check-rbl';
 import { checkCymruAsn } from '../tools/check-cymru-asn';
 import { checkRdapLookup, RDAP_LOOKUP_SYNC_BUDGET_MS } from '../tools/check-rdap-lookup';
@@ -258,7 +257,6 @@ export const TOOL_REGISTRY: Record<string, ToolRegistryEntry> = {
 	check_srv: { cacheKey: () => 'srv', execute: (d, _args, ro) => checkSrv(d, buildDnsOptions(ro)) },
 	check_zone_hygiene: { cacheKey: () => 'zone_hygiene', execute: (d, _args, ro) => checkZoneHygiene(d, buildDnsOptions(ro)) },
 	check_subdomailing: { cacheKey: () => 'subdomailing', execute: (d, _args, ro) => checkSubdomailing(d, buildDnsOptions(ro)) },
-	check_dbl: { cacheKey: () => 'dbl', execute: (d, _args, ro) => checkDbl(d, buildDnsOptions(ro)), cacheTtlSeconds: 3600 },
 	check_rbl: { cacheKey: () => 'rbl', execute: (d, _args, ro) => checkRbl(d, buildDnsOptions(ro)), cacheTtlSeconds: 3600 },
 	cymru_asn: {
 		cacheKey: (_a, ro) => (ro?.reconBinding ? 'asn:recon' : 'asn'),

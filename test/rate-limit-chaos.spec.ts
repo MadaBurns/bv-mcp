@@ -338,7 +338,6 @@ describe('rate-limit chaos tests', () => {
 				'check_authoritative_dns_infra',
 				'check_mx_reputation',
 				'check_resolver_consistency',
-				'check_dbl',
 				'check_rbl',
 				'check_nsec_walkability',
 				'check_dnssec_chain',

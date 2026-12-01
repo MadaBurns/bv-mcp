@@ -170,7 +170,6 @@ ${TOOL_COUNT} MCP tools, including ${CHECK_TOOL_COUNT} \`check_*\` tools and \`s
 | \`check_srv\` | SRV | Service footprint via SRV records |
 | \`check_zone_hygiene\` | Zone Hygiene | SOA consistency, sensitive subdomain detection |
 | \`check_resolver_consistency\` | Resolver Consistency | DNS consistency across public resolvers |
-| \`check_dbl\` | Domain Blocklists | Domain reputation across DBLs |
 | \`check_rbl\` | Realtime Blocklists | MX IP reputation across RBLs |
 | \`cymru_asn\` | ASN Mapping | Team Cymru ASN/prefix attribution |
 | \`rdap_lookup\` | Registration | RDAP registrar/status/domain-age lookup |

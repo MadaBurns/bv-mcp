@@ -87,7 +87,7 @@ export function toolRequiresDomain(name: string): boolean {
  * Deliberately NOT gated: tools whose subject is the non-existence itself or whose
  * input is not the apex's own posture — `check_lookalikes` / `check_shadow_domains`
  * (NXDOMAIN permutations/siblings ARE the measurement), `rdap_lookup` (registration
- * data exists independently of DNS delegation), `check_dbl` / `check_rbl` /
+ * data exists independently of DNS delegation), `check_rbl` /
  * `check_realtime_threat_feed` / `check_fast_flux` (reputation of the NAME, listed or
  * not, whether or not it currently resolves), and the rest of the registry, which #1128
  * observed already abstaining or staying neutral on an NXDOMAIN. `check_mta_sts`,

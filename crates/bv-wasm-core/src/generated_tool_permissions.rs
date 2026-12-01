@@ -22,7 +22,6 @@ pub fn required_mode_for_tool(tool: &str) -> PermissionMode {
         "check_caa" => PermissionMode::ReadOnly,
         "check_dane" => PermissionMode::ReadOnly,
         "check_dane_https" => PermissionMode::ReadOnly,
-        "check_dbl" => PermissionMode::ReadOnly,
         "check_dkim" => PermissionMode::ReadOnly,
         "check_dmarc" => PermissionMode::ReadOnly,
         "check_dnskey_strength" => PermissionMode::ReadOnly,

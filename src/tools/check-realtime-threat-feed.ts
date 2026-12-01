@@ -3,7 +3,7 @@
  * Realtime threat-feed check. Wraps bv-recon's intelligence
  * /osint/scan?type=REALTIME_THREAT_FEED endpoint via the BV_RECON binding.
  * Fail-soft: when the binding is absent (BSL self-hosts), returns an info
- * result flagged unprovisioned. Distinct from DNSBL checks (check_dbl/check_rbl)
+ * result flagged unprovisioned. Distinct from DNSBL checks (check_rbl)
  * — returns curated intel-gateway threat-feed signal.
  */
 import { buildCheckResult, createFinding } from '../lib/scoring';

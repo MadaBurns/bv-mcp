@@ -398,7 +398,6 @@ export const FREE_TOOL_DAILY_LIMITS: Record<string, number> = {
 	// no public free-tier quota (tool-quota-coverage audit exempts internal-only tools).
 	prioritize_portfolio_leads: 0,
 	simulate_attack_paths: 0,
-	check_dbl: 5,
 	check_rbl: 5,
 	cymru_asn: 5,
 	rdap_lookup: 5,
@@ -1050,7 +1049,6 @@ export const INTENTIONALLY_PARTNER_FLAT_TOOLS: ReadonlySet<string> = new Set<Too
 	// discover_brand_domains). Listed here to record the CURRENT effective value,
 	// NOT to endorse it — lowering a live partner-tier limit is user-visible and
 	// needs an operator decision (#746 "NEEDS PRODUCT DECISION").
-	'check_dbl',
 	'check_rbl',
 	'cymru_asn',
 	'rdap_lookup',

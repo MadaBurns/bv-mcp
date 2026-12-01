@@ -204,10 +204,6 @@ const CORPUS: Array<{ ask: string; label: string }> = [
 	{ ask: 'who is the registrar for this domain?', label: 'rdap_lookup' },
 	{ ask: 'fetch the RDAP / WHOIS registration data for example.com', label: 'rdap_lookup' },
 
-	// intelligence — check_dbl
-	{ ask: 'is this domain listed on Spamhaus DBL?', label: 'check_dbl' },
-	{ ask: 'check domain reputation on DNS block lists', label: 'check_dbl' },
-
 	// intelligence — check_rbl
 	{ ask: 'is our mail server IP blacklisted on SpamCop or UCEProtect?', label: 'check_rbl' },
 

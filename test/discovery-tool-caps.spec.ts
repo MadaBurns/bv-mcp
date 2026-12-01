@@ -10,7 +10,6 @@ const RECON_TOOLS = [
 	'simulate_attack_paths',
 	'check_fast_flux',
 	'analyze_drift',
-	'check_dbl',
 	'check_rbl',
 	'rdap_lookup',
 	'cymru_asn',
