@@ -160,6 +160,83 @@ describe('checkDNSSEC', () => {
 		expect(result.findings.some((f) => f.title.includes('Deprecated DNSKEY algorithm'))).toBe(true);
 	});
 
+	describe('NSEC3PARAM lookup is skipped only for a zone with no DNSSEC material', () => {
+		function recordingDNS(answers: Partial<Record<string, string[]>>): { queryDNS: DNSQueryFunction; types: string[] } {
+			const types: string[] = [];
+			const queryDNS: DNSQueryFunction = vi.fn(async (_domain: string, type: string) => {
+				types.push(type);
+				return answers[type] ?? [];
+			});
+			return { queryDNS, types };
+		}
+
+		it('does not send NSEC3PARAM when neither DNSKEY nor DS is published, and grades the zone as before', async () => {
+			// Some parked-domain nameservers never answer NSEC3PARAM, so the lookup used to sit
+			// until the scan deadline. With no DNSKEY and no DS the zone is unsigned and an
+			// NSEC3PARAM answer cannot change the verdict.
+			const { queryDNS, types } = recordingDNS({});
+			const rawQueryDNS: RawDNSQueryFunction = vi.fn(async () => ({ AD: false }));
+
+			const result = await checkDNSSEC('example.com', queryDNS, { rawQueryDNS });
+
+			expect(types).toEqual(['DNSKEY', 'DS']);
+			expect(result.findings.map((f) => f.title)).toEqual(['DNSSEC not enabled']);
+			expect(result.score).toBe(60);
+			expect(result.passed).toBe(true);
+			expect(result.checkStatus).toBeUndefined();
+			expect(result.recordPresent).toBe(false);
+			expect(result.controlPresent).toBe(false);
+		});
+
+		it.each([
+			{ failed: 'DNSKEY', leg: 'DNSKEY' },
+			{ failed: 'DS', leg: 'DS' },
+		])('does not send NSEC3PARAM when the $failed lookup throws and the other leg is empty, and still abstains', async ({ failed, leg }) => {
+			// A failed leg leaves its record set empty too, so the zone shows no DNSSEC material and
+			// NSEC3PARAM is skipped. The result is the same chain-unmeasured abstention as before the
+			// skip: NSEC3PARAM can only add audit findings when it returns records.
+			const types: string[] = [];
+			const queryDNS: DNSQueryFunction = vi.fn(async (_domain: string, type: string) => {
+				types.push(type);
+				if (type === failed) throw new Error('DNS query timeout');
+				return [];
+			});
+			const rawQueryDNS: RawDNSQueryFunction = vi.fn(async () => ({ AD: false }));
+
+			const result = await checkDNSSEC('example.com', queryDNS, { rawQueryDNS });
+
+			expect(types).toEqual(['DNSKEY', 'DS']);
+			expect(result.findings.map((f) => f.title)).toEqual(['DNSSEC chain of trust not assessable']);
+			expect(result.findings[0].detail).toContain(`The ${leg} lookup for example.com did not complete`);
+			expect(result.findings[0].metadata).toMatchObject({ inconclusive: true, errorKind: 'dns_error' });
+			expect(result).toMatchObject({ checkStatus: 'error', score: 0, passed: false, partial: true });
+			expect(result.recordPresent).toBeUndefined();
+			expect(result.controlPresent).toBeUndefined();
+		});
+
+		it('still sends NSEC3PARAM when a DNSKEY is published without a DS', async () => {
+			const { queryDNS, types } = recordingDNS({ DNSKEY: ['257 3 13 base64key...'] });
+			const rawQueryDNS: RawDNSQueryFunction = vi.fn(async () => ({ AD: false }));
+
+			const result = await checkDNSSEC('example.com', queryDNS, { rawQueryDNS });
+
+			expect(types).toEqual(['DNSKEY', 'DS', 'NSEC3PARAM']);
+			expect(result.findings.some((f) => f.title === 'DNSSEC island of trust')).toBe(true);
+			expect(result.score).toBe(60);
+		});
+
+		it('still sends NSEC3PARAM when a DS is published without a DNSKEY', async () => {
+			const { queryDNS, types } = recordingDNS({ DS: ['12345 13 2 abcdef...'] });
+			const rawQueryDNS: RawDNSQueryFunction = vi.fn(async () => ({ AD: true }));
+
+			const result = await checkDNSSEC('example.com', queryDNS, { rawQueryDNS });
+
+			expect(types).toEqual(['DNSKEY', 'DS', 'NSEC3PARAM']);
+			expect(result.findings.some((f) => f.title === 'DNSSEC chain of trust incomplete')).toBe(true);
+			expect(result.score).toBe(0);
+		});
+	});
+
 	it('marks a non-apex unknown zone walk inconclusive without querying DNSSEC', async () => {
 		const queryDNS: DNSQueryFunction = vi.fn(async () => ['257 3 13 base64key...']);
 		const rawQueryDNS: RawDNSQueryFunction = vi.fn(async () => ({ AD: true }));

@@ -8,9 +8,9 @@
  * Licensed under BUSL-1.1
  */
 
-import type { CheckResult, DNSQueryFunction, Finding, RawDNSQueryFunction } from '../types';
+import type { CheckResult, DNSQueryFunction, Finding, RawDNSQueryFunction, RawDNSResponse } from '../types';
 import { buildCheckResult, buildNotAssessedResult, createFinding } from '../check-utils';
-import { buildRcodeAbstentionResult, isInconclusiveRcode, queryWithRcode } from '../dns-rcode';
+import { buildRcodeAbstentionResult, isConclusiveRcode, isInconclusiveRcode, queryWithRcode } from '../dns-rcode';
 import { analyzeTlsaRecords, DANE_PIN_NOT_ASSESSED_REASONS, isTransientDanePinReason } from './dane-analysis';
 import type { TlsaVerificationContext } from './dane-analysis';
 
@@ -34,6 +34,10 @@ export interface CheckDaneHttpsOptions extends TlsaVerificationContext {
  * With a served certificate (or a `resolveServedCertificate` source) the pinned data is
  * VERIFIED against it — see `analyzeTlsaRecords` for the verdict ladder. Without one
  * (every BSL self-host) the result is the 1.18.0 "present, not verified" posture.
+ *
+ * A domain whose A and AAAA lookups both concluded with no address gets the completed "not
+ * applicable" result and no TLSA lookup (dns-checks 2.8.0). This needs `rawQueryDNS` with a
+ * response code; without it the TLSA lookup runs as before.
  */
 export async function checkDANEHTTPS(domain: string, queryDNS: DNSQueryFunction, options?: CheckDaneHttpsOptions): Promise<CheckResult> {
 	const timeout = options?.timeout ?? 5000;
@@ -42,12 +46,14 @@ export async function checkDANEHTTPS(domain: string, queryDNS: DNSQueryFunction,
 	let hasDnssec = false;
 	// True when the AD lookup THREW (transport error / timeout): DNSSEC status was never measured.
 	let dnssecLookupFailed = false;
+	// The answered raw A lookup, kept to decide whether the domain has any web address.
+	let aResponse: RawDNSResponse | undefined;
 
 	// Step 1: Check DNSSEC status for the domain
 	if (rawQueryDNS) {
 		try {
-			const resp = await rawQueryDNS(domain, 'A', true, { timeout });
-			hasDnssec = resp.AD === true;
+			aResponse = await rawQueryDNS(domain, 'A', true, { timeout });
+			hasDnssec = aResponse.AD === true;
 		} catch {
 			// A THROWN AD lookup never got a resolver's answer, so DNSSEC status is UNKNOWN — not
 			// "unsigned". It must not reach `analyzeTlsaRecords` as `hasDnssec: false`, which would
@@ -57,8 +63,16 @@ export async function checkDANEHTTPS(domain: string, queryDNS: DNSQueryFunction,
 		}
 	}
 
-	// Step 2: Query TLSA records at _443._tcp.{domain}
 	const tlsaName = `_443._tcp.${domain}`;
+
+	// Step 1b: a domain with no A and no AAAA record has no HTTPS endpoint to pin, so the TLSA
+	// lookup is not sent (some parked-domain nameservers never answer it, which held the check
+	// until the scan deadline). Only a concluded answer counts as "no address": see `hasNoWebAddress`.
+	if (rawQueryDNS && aResponse && (await hasNoWebAddress(domain, aResponse, rawQueryDNS, timeout))) {
+		return noWebAddressResult(domain, tlsaName);
+	}
+
+	// Step 2: Query TLSA records at _443._tcp.{domain}
 	const lookup = await lookupTlsaOrAbstain(domain, tlsaName, queryDNS, timeout);
 	if ('abstain' in lookup) return lookup.abstain;
 	const tlsaRecords = lookup.records;
@@ -126,6 +140,54 @@ export async function checkDANEHTTPS(domain: string, queryDNS: DNSQueryFunction,
 	);
 	// A failed AD lookup likewise keeps the half-measured result out of the cache so it is re-tried.
 	return retryable || (dnssecLookupFailed && hasHttpsTlsa) ? { ...result, partial: true } : result;
+}
+
+const DNS_TYPE_A = 1;
+const DNS_TYPE_AAAA = 28;
+
+/**
+ * `true` when a resolver CONCLUDED (NOERROR or NXDOMAIN) and returned no record of `type`.
+ * A missing `Status` (an adapter with no rcode channel) or any other rcode (SERVFAIL, REFUSED)
+ * concluded nothing, and an empty answer set under it is not evidence of absence.
+ */
+function concludedWithoutRecord(resp: RawDNSResponse, type: number): boolean {
+	return isConclusiveRcode(resp.Status) && !(resp.Answer ?? []).some((answer) => answer.type === type);
+}
+
+/**
+ * Whether the domain has neither an A nor an AAAA record, read from the answered A lookup and
+ * confirmed by one AAAA lookup (sent only when the A lookup concluded empty). A thrown or
+ * unconcluded AAAA lookup is NOT "no address": the TLSA lookup then runs as before.
+ */
+async function hasNoWebAddress(domain: string, aResponse: RawDNSResponse, rawQueryDNS: RawDNSQueryFunction, timeout: number): Promise<boolean> {
+	if (!concludedWithoutRecord(aResponse, DNS_TYPE_A)) return false;
+	try {
+		return concludedWithoutRecord(await rawQueryDNS(domain, 'AAAA', false, { timeout }), DNS_TYPE_AAAA);
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * NOT APPLICABLE — the domain has no web address, so there is no HTTPS endpoint for DANE to pin.
+ * Same shape as check-dane's "SMTP DANE not applicable (no inbound mail)": a completed result with
+ * one `info` finding (score 100). The TLSA lookup was not made, so `recordPresent` stays undefined
+ * ("not determined") and the "No DANE TLSA for HTTPS" absence finding is never filed.
+ */
+function noWebAddressResult(domain: string, tlsaName: string): CheckResult {
+	return buildCheckResult(
+		'dane_https',
+		[
+			createFinding(
+				'dane_https',
+				'DANE for HTTPS not applicable (no web address)',
+				'info',
+				`${domain} has no A or AAAA record, so it serves no HTTPS endpoint for DANE to pin. The TLSA lookup at ${tlsaName} was not made, so nothing is reported about DANE for this domain.`,
+			),
+		],
+		undefined,
+		undefined,
+	);
 }
 
 /**

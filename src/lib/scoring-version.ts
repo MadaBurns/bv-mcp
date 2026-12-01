@@ -884,8 +884,22 @@
  *   the medium invalid-`ruf=`-URI and invalid-`fo=` findings are unchanged. The affected population is
  *   UNMEASURED against the corpus. No weight, tier, grade band, `SEVERITY_PENALTIES` entry,
  *   missing-control rule or profile-detection rule changed.
+ * - 2.4.0 — HTTPS DANE is not applicable to a domain with no web address (dns-checks 2.8.0).
+ *   SCORE-BEARING, direction UP only. When the A lookup and a confirming AAAA lookup both CONCLUDE
+ *   (NOERROR or NXDOMAIN) with no address, `check_dane_https` does not send the TLSA lookup and
+ *   returns a completed `info` "DANE for HTTPS not applicable (no web address)" (score 100,
+ *   `recordPresent` undefined) in place of "No DANE TLSA for HTTPS" (`low`, 95): +5 on `dane_https`
+ *   for every domain with no A and no AAAA record. Domains whose TLSA lookup used to time out (some
+ *   parked-domain nameservers never answer it) move from excluded/incomplete to completed at 100.
+ *   `dane_https` has importance 2 in mail_enabled, enterprise_mail, non_mail and web_only and 0 in
+ *   minimal and authoritative_dns_infra, so the overall score moves only through that weight. A thrown
+ *   or SERVFAIL/REFUSED A or AAAA lookup, an answer with no `Status`, or a domain with any address
+ *   keeps the TLSA lookup and today's result. The same release stops sending DNSSEC's NSEC3PARAM
+ *   lookup when DNSKEY and DS are both empty; that part is score-neutral. The affected population is
+ *   UNMEASURED against the corpus. No weight, tier, grade band, `SEVERITY_PENALTIES` entry,
+ *   missing-control rule or profile-detection rule changed.
  */
-export const SCORING_MODEL_VERSION = '2.3.0';
+export const SCORING_MODEL_VERSION = '2.4.0';
 
 /** Marker returned for an unset / default (un-overridden) scoring config. */
 const DEFAULT_CONFIG_MARKER = 'default';

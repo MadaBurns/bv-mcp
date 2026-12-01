@@ -44,6 +44,8 @@ interface DnssecLookups {
  *
  * Phases, in the original (query-order-significant) sequence: zone gate → AD probe →
  * DNSKEY → DS → NSEC3PARAM → findings → result. Do not reorder, parallelise or add queries.
+ * The one approved change to that sequence: NSEC3PARAM is skipped when DNSKEY and DS both
+ * returned no record (see `fetchDnssecLookups`).
  */
 export async function checkDNSSEC(
 	domain: string,
@@ -143,11 +145,20 @@ async function lookupNsec3Param(queryDNS: DNSQueryFunction, target: string, time
 	}
 }
 
-/** Query DNSKEY, DS, and NSEC3PARAM records independently, in that order; default to empty on failure. */
+/**
+ * Query DNSKEY, DS, and NSEC3PARAM records independently, in that order; default to empty on failure.
+ *
+ * NSEC3PARAM is sent only when DNSKEY or DS returned a record. With both record sets empty the
+ * zone carries no DNSSEC material, NSEC3PARAM can feed nothing but the NSEC3 audit (which runs
+ * only on records), and some parked-domain nameservers never answer it, so asking would hold the
+ * check until the scan deadline for no information. The skipped lookup is recorded as an empty
+ * set, which no finding reads as a measured absence.
+ */
 async function fetchDnssecLookups(target: string, queryDNS: DNSQueryFunction, timeout: number): Promise<DnssecLookups> {
 	const dnskey = await lookupRrset(queryDNS, target, 'DNSKEY', timeout);
 	const ds = await lookupRrset(queryDNS, target, 'DS', timeout);
-	const nsec3ParamRecords = await lookupNsec3Param(queryDNS, target, timeout);
+	const anyDnssecMaterial = dnskey.records.length > 0 || ds.records.length > 0;
+	const nsec3ParamRecords = anyDnssecMaterial ? await lookupNsec3Param(queryDNS, target, timeout) : [];
 	return {
 		dnskeyRecords: dnskey.records,
 		dsRecords: ds.records,

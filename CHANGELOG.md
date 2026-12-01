@@ -8,6 +8,12 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+### Changed
+
+- Scoring model 2.4.0 (dns-checks 2.8.0): `check_dane_https` reports "DANE for HTTPS not applicable (no web address)" (`info`, score 100) for a domain whose A and AAAA lookups both conclude with no address, and does not send the TLSA lookup. Before, the same domain got "No DANE TLSA for HTTPS" (`low`, 95), or a timeout when its nameservers never answered TLSA. Scores move up only: +5 on `dane_https` for every domain with no A and no AAAA record. A failed or SERVFAIL/REFUSED address lookup keeps today's behaviour. The `check_dane_https` raw resolver now passes the DNS response code through, which the rule needs.
+- Same release: `check_dnssec` no longer sends the NSEC3PARAM lookup when the zone has no DNSKEY and no DS. Findings and score are unchanged.
+- `scoringModelVersion` and `dnsChecksPackageVersion` both change, so stored scores from before and after are not one series for affected domains. How many scanned domains are affected has not been measured.
+
 ## [3.123.0] - 2026-12-01
 
 3.122.2 was version-bumped and never tagged or deployed: this release carries its changes and the removal below, and is the first deployed version after v3.122.1.
