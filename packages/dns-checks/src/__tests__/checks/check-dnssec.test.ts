@@ -188,6 +188,32 @@ describe('checkDNSSEC', () => {
 			expect(result.controlPresent).toBe(false);
 		});
 
+		it.each([
+			{ failed: 'DNSKEY', leg: 'DNSKEY' },
+			{ failed: 'DS', leg: 'DS' },
+		])('does not send NSEC3PARAM when the $failed lookup throws and the other leg is empty, and still abstains', async ({ failed, leg }) => {
+			// A failed leg leaves its record set empty too, so the zone shows no DNSSEC material and
+			// NSEC3PARAM is skipped. The result is the same chain-unmeasured abstention as before the
+			// skip: NSEC3PARAM can only add audit findings when it returns records.
+			const types: string[] = [];
+			const queryDNS: DNSQueryFunction = vi.fn(async (_domain: string, type: string) => {
+				types.push(type);
+				if (type === failed) throw new Error('DNS query timeout');
+				return [];
+			});
+			const rawQueryDNS: RawDNSQueryFunction = vi.fn(async () => ({ AD: false }));
+
+			const result = await checkDNSSEC('example.com', queryDNS, { rawQueryDNS });
+
+			expect(types).toEqual(['DNSKEY', 'DS']);
+			expect(result.findings.map((f) => f.title)).toEqual(['DNSSEC chain of trust not assessable']);
+			expect(result.findings[0].detail).toContain(`The ${leg} lookup for example.com did not complete`);
+			expect(result.findings[0].metadata).toMatchObject({ inconclusive: true, errorKind: 'dns_error' });
+			expect(result).toMatchObject({ checkStatus: 'error', score: 0, passed: false, partial: true });
+			expect(result.recordPresent).toBeUndefined();
+			expect(result.controlPresent).toBeUndefined();
+		});
+
 		it('still sends NSEC3PARAM when a DNSKEY is published without a DS', async () => {
 			const { queryDNS, types } = recordingDNS({ DNSKEY: ['257 3 13 base64key...'] });
 			const rawQueryDNS: RawDNSQueryFunction = vi.fn(async () => ({ AD: false }));
