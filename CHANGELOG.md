@@ -8,6 +8,17 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.122.2] - 2026-11-30
+
+### Fixed
+
+- `check_rbl` no longer reports a blocklist's refusal as a listing. A zone that answers `127.0.0.1` or `127.255.255.x` is refusing the query (rate limit, public resolver or unregistered resolver), so it is now shown as "query refused" at `info` and costs no points. When every zone refuses or errors, the result is "not assessed" and is not cached. Other `127.x` answers are still listings. `check_rbl` is not part of `scan_domain`, so no scan score or grade moves.
+- `check_lookalikes` and `check_shadow_domains` no longer describe a brand-protection registrar's own defensive registrations as an outside party's when the scanned domain sits on that registrar's own DNS platform (#1291). The platform's nameserver pairs under its four apexes count as one platform, and a typo-close name whose mail goes only to the scanned domain's own exchange there reads as brand-held when both carry the same registrar ID. Those findings say to confirm against your own portfolio and give no takedown advice. The ownership verdict stays `third_party` and no severity or score changes. `check_shadow_domains` looks up registration data only for a scanned domain on such a platform, at most 8 lookups inside a 4 second budget.
+
+### Changed
+
+- Ships dns-checks 2.7.0 (#1481), which moves no score, severity, `passed` or grade. The scoring contract is schema version 2 and also carries `tierSplit`, `thresholds`, the 9-band `grades` table and `categoryTiers`, so its canonical hash changes. The package build now shares code between its entry points. `parseScoringConfig` warns when `tierSplit.hardening` is above 0, and `detectDomainContext` accepts an optional config. Scoring comments and the package README now state the shipped defaults and check counts.
+
 ## [3.122.1] - 2026-11-29
 
 v3.122.0 was tagged and never deployed: this release carries its changes and the fix below, and is the first deployed version after v3.121.1.
