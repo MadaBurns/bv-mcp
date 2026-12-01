@@ -55,7 +55,7 @@ for the area, by pointing at the skill rather than restating it:
 | Landing the resulting PRs | `bv-mcp-merge-queue` |
 
 Tell the prompt that this repo is public: own words only, no copied vendor text, no
-customer names (`.claude/rules/no-third-party-ip.md`).
+customer names (CONTRIBUTING.md, "Third-party intellectual property").
 
 ## 5. Show it, then run it
 
