@@ -1,6 +1,6 @@
 ---
 name: bv-mcp-improvement-pass
-description: Use when asked to review this MCP and write a prompt that improves it, then run it — "write a prompt to improve this mcp and run it", "ensure this mcp is production ready", "review the server as a security engineer and fix what you find", "do a general improvement pass". The focus (production readiness, a security persona, a broad review, or anything else) comes from the request. Covers reading recent work first so the prompt does not redo shipped changes, showing the prompt, then running it through the normal sidequest flow.
+description: Use when asked to review this MCP and write a prompt that improves it, then run it — "write a prompt to improve this mcp and run it", "ensure this mcp is production ready", "do a general improvement pass". The focus (production readiness, a security persona, a broad review, or anything else) comes from the request. Covers reading recent work first so the prompt does not redo shipped changes, showing the prompt, then running it through the normal sidequest flow.
 ---
 
 # bv-mcp-improvement-pass — review, write the prompt, run it
