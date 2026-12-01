@@ -865,7 +865,7 @@ export async function handleScheduled(env: ScheduledEnv): Promise<void> {
 			'internal_error',
 		]);
 		const actionableOutcomes = toolOutcomeRows.filter((row) => row.outcome_reason && actionableReasons.has(row.outcome_reason));
-		const outcomeCount = actionableOutcomes.reduce((sum, row) => sum + (row.total_calls ?? 0), 0);
+		const outcomeCount = actionableOutcomes.reduce((sum, row) => sum + (Number(row.total_calls) || 0), 0);
 		if (outcomeCount >= toolOutcomeThreshold) {
 			const breakdown = actionableOutcomes.map((row) => `${row.outcome_reason ?? 'unknown'}=${row.total_calls ?? 0}`).join(' · ');
 			await sendAlert(
@@ -897,7 +897,7 @@ export async function handleScheduled(env: ScheduledEnv): Promise<void> {
 					queryBindingDegradation(lookback, dataset),
 				)) as BindingDegradationRow[],
 		);
-		const totalDegradations = degradationRows.reduce((sum, r) => sum + (r.event_count ?? 0), 0);
+		const totalDegradations = degradationRows.reduce((sum, r) => sum + (Number(r.event_count) || 0), 0);
 
 		if (totalDegradations >= bindingDegradationThreshold) {
 			const components = [...new Set(degradationRows.map((r) => r.component ?? 'unknown'))].join(', ');
@@ -939,8 +939,8 @@ export async function handleScheduled(env: ScheduledEnv): Promise<void> {
 					queryQueueFailures(lookback, dataset),
 				)) as QueueFailureRow[],
 		);
-		const totalQueueFailures = queueFailureRows.reduce((sum, r) => sum + (r.failure_count ?? 0), 0);
-		const totalErrorBatches = queueFailureRows.reduce((sum, r) => sum + (r.error_batch_count ?? 0), 0);
+		const totalQueueFailures = queueFailureRows.reduce((sum, r) => sum + (Number(r.failure_count) || 0), 0);
+		const totalErrorBatches = queueFailureRows.reduce((sum, r) => sum + (Number(r.error_batch_count) || 0), 0);
 
 		if (totalQueueFailures >= queueFailureThreshold || totalErrorBatches > 0) {
 			const handlers = [...new Set(queueFailureRows.map((r) => r.handler ?? 'unknown'))].join(', ');
@@ -973,7 +973,7 @@ export async function handleScheduled(env: ScheduledEnv): Promise<void> {
 					queryTailExceptions(lookback, dataset),
 				)) as TailExceptionRow[],
 		);
-		const tailExceptionCount = tailExceptionRows[0]?.exception_count ?? 0;
+		const tailExceptionCount = Number(tailExceptionRows[0]?.exception_count) || 0;
 
 		if (tailExceptionCount >= tailExceptionThreshold) {
 			await sendAlert(
