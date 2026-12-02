@@ -9,8 +9,10 @@
  * `handleBrandAuditQueue` and `handleToolsCall` are replaced (hoisted vi.mock — the Workers
  * pool caches module namespaces) so no D1 / DNS work happens: only the wiring is under test.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrandAuditConsumerDeps } from '../src/queue/brand-audit-consumer';
+
+type Worker = (typeof import('../src'))['default'];
 
 const mocks = vi.hoisted(() => ({
 	handleToolsCall: vi.fn(),
@@ -40,8 +42,16 @@ function brandAuditBatch(): MessageBatch<unknown> {
 	} as unknown as MessageBatch<unknown>;
 }
 
+/**
+ * Loaded once in `beforeAll`, never inside a test. The cold import of the whole Worker takes
+ * about 3s on an idle machine and more under load; inside a test body it ate the 15s test budget
+ * on a contended run, and the timed-out case's still-pending import then resumed after the next
+ * case's `beforeEach` reset, so its `worker.queue` call landed in the next case's mock count
+ * ("called 2 times, expected 1").
+ */
+let worker: Worker;
+
 async function capturedDeps(envOverrides: Record<string, unknown>): Promise<BrandAuditConsumerDeps> {
-	const { default: worker } = await import('../src');
 	const env = { BRAND_AUDIT_DB: { prepare: vi.fn() }, ...envOverrides } as unknown as Parameters<NonNullable<typeof worker.queue>>[1];
 	await worker.queue!(brandAuditBatch(), env, executionContext());
 	expect(mocks.handleBrandAuditQueue).toHaveBeenCalledTimes(1);
@@ -49,6 +59,10 @@ async function capturedDeps(envOverrides: Record<string, unknown>): Promise<Bran
 }
 
 describe('Worker queue entry — brand-audit internalCall closure', () => {
+	beforeAll(async () => {
+		({ default: worker } = await import('../src'));
+	}, 60_000);
+
 	beforeEach(() => {
 		mocks.handleToolsCall.mockReset();
 		mocks.handleBrandAuditQueue.mockReset();
