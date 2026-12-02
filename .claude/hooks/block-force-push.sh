@@ -75,7 +75,7 @@ stmt_is_force_push() {
 		break
 	done
 	[ "$i" -lt "$n" ] || return 1
-	[ "${words[$i]}" = "git" ] || return 1
+	case "${words[$i]}" in git | */git) ;; *) return 1 ;; esac
 	i=$((i + 1))
 	# Skip git global options before the subcommand (-C <path>, -c <key=val>, ...).
 	while [ "$i" -lt "$n" ]; do
@@ -101,6 +101,8 @@ stmt_is_force_push() {
 		case "$w" in
 		-f | --force | --force-with-lease | --force-with-lease=* | --force-if-includes) return 0 ;;
 		+*) return 0 ;;                                     # refspec force, e.g. +main
+		:?*) return 0 ;;                                    # remote ref deletion, e.g. :refs/heads/x
+		--mirror | --mirror=* | --delete | -d) return 0 ;;  # mirror overwrite / delete remote refs
 		--) ;;                                              # separator — keep scanning
 		--*) ;;                                             # other long options — not force
 		-[A-Za-z]*)                                         # combined short flags, e.g. -uf

@@ -71,7 +71,7 @@ stmt_is_broad_git_add() {
 		break
 	done
 	[ "$i" -lt "$n" ] || return 1
-	[ "${words[$i]}" = "git" ] || return 1
+	case "${words[$i]}" in git | */git) ;; *) return 1 ;; esac
 	i=$((i + 1))
 	# Skip git global options before the subcommand (-C <path>, -c <key=val>, ...).
 	while [ "$i" -lt "$n" ]; do
@@ -99,11 +99,11 @@ stmt_is_broad_git_add() {
 		w="${words[$i]}"
 		case "$w" in
 		. | ./ | :/ | \*) return 0 ;;                       # whole-tree pathspecs / glob
-		-A | --all) return 0 ;;                             # explicit all flags
+		-A | --all | -u | --update) return 0 ;;             # explicit all / tracked-only-all flags
 		--) ;;                                              # pathspec separator — keep scanning
 		--*) ;;                                             # other long options — not broad
 		-[A-Za-z]*)                                         # combined short flags, e.g. -Av
-			case "$w" in *A*) return 0 ;; esac
+			case "$w" in *A* | *u*) return 0 ;; esac
 			;;
 		esac
 		i=$((i + 1))
