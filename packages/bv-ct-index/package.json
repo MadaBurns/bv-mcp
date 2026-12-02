@@ -13,7 +13,7 @@
 		"deploy": "cf deploy"
 	},
 	"dependencies": {
-		"tldts": "^7.5.5"
+		"tldts": "^7.6.0"
 	},
 	"devDependencies": {
 		"@cloudflare/vitest-plugin": "^1.8.5",
