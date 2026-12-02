@@ -10,6 +10,10 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [3.124.1] - 2026-12-02
 
+### Security
+
+- Hono is raised to 4.13.23, which closes three medium-severity advisories the Hono project published on 2026-11-26. Hono is the HTTP framework in front of the Worker, so deploying this release is what picks up the fix. No tool, scoring or response behaviour changes.
+
 ### Fixed
 
 - The 15-minute alert check and the daily tier digest now add analytics counts as numbers. The analytics SQL API returns counts as JSON strings, so the sums were joined as text: two events read `outcome_count: 011` and tiers with 34, 3 and 2 calls read `Total: 03432 calls`. Whether an alert fires is unchanged in the cases seen, but titles, severity cut-offs and totals are now correct.
