@@ -8,6 +8,17 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.125.0] - 2026-12-03
+
+### Added
+
+- The DKIM check now publishes the key type and size of every DKIM key record it finds, healthy keys included, as `metadata.dkimKeys` on the check result (dns-checks 2.9.0). Each entry is `{ selector, status: 'assessed', keyType, bits }`. A key that cannot be measured (revoked, no key material, unknown key type, truncated or unparseable) gets `{ selector, status: 'not-assessed', reason }` with no size, so it is never read as a small key. Before, a key size appeared only inside the finding for a weak or unusual key. No score, severity, finding text or check status changes.
+
+### Changed
+
+- Runtime dependencies: `tldts` is raised to 7.6.0 and `marked` to 18.3.0. No tool, scoring or response behaviour changes are intended.
+- Development and CI only: `typescript-eslint` 8.74.0, `@types/node` 26.6.11, and the CodeQL action 4.39.5.
+
 ## [3.124.1] - 2026-12-02
 
 ### Security
