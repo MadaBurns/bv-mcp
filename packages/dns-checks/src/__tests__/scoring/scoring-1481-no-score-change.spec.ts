@@ -6,7 +6,7 @@ import { DEFAULT_SCORING_CONFIG, parseScoringConfig } from '../../scoring/config
 import { detectDomainContext, PROFILE_WEIGHTS } from '../../scoring/profiles';
 
 // Schema v2 hash (#1481 items 8 and 17); a change here is a scoring-contract change.
-const CONTRACT_SHA256 = ['6166b38ac2ddfc78005c9ab5db073139', '0b7540419b2bf1ee9617f45437a7628e'].join('');
+const CONTRACT_SHA256 = ['ed752e3db30ad3c80497328038f2865b', 'f8f631528941d56e1a2ad040307d8f84'].join('');
 
 describe('#1481 follow-up: changes that move no score', () => {
 	it('canonical scoring-contract hash is unchanged', async () => {

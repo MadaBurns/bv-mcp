@@ -196,6 +196,48 @@ export function analyzeKeyStrength(publicKeyBase64: string | undefined, declared
 }
 
 /**
+ * Why a published DKIM key record carries no measured type/size. A distinct value, so a
+ * consumer never reads an unmeasured key as a small (or zero-bit) one.
+ */
+export type DkimKeyNotAssessedReason =
+	| 'revoked'
+	| 'no-key-material'
+	| 'unknown-key-type'
+	| 'truncated-key'
+	| 'unparseable-key';
+
+/**
+ * One entry of the structured key inventory at `CheckResult.metadata.dkimKeys`: one per
+ * published key record, healthy or not. Score-neutral and additive — nothing in scoring
+ * reads it. `bits` is present only on an `assessed` entry (Ed25519 is 256 by construction).
+ */
+export type DkimKeyInventoryEntry =
+	| { selector: string; status: 'assessed'; keyType: 'rsa' | 'ed25519'; bits: number }
+	| { selector: string; status: 'not-assessed'; reason: DkimKeyNotAssessedReason };
+
+/**
+ * Describe one key record for the inventory, reusing the exact classification the findings
+ * use (`analyzeKeyStrength`). `declaredKeyTypeTag` is the raw `k=` value, `undefined` when absent.
+ */
+export function describeDkimKey(
+	selector: string,
+	publicKey: string | undefined,
+	declaredKeyTypeTag: string | undefined,
+): DkimKeyInventoryEntry {
+	const notAssessed = (reason: DkimKeyNotAssessedReason): DkimKeyInventoryEntry => ({ selector, status: 'not-assessed', reason });
+	if (publicKey === undefined) return notAssessed('no-key-material');
+	if (publicKey === '') return notAssessed('revoked');
+
+	const declared = declaredKeyTypeTag ? declaredKeyTypeTag.toLowerCase() : null;
+	if (declared !== null && declared !== 'rsa' && declared !== 'ed25519') return notAssessed('unknown-key-type');
+
+	const analysis = analyzeKeyStrength(publicKey, declared ?? 'rsa-default');
+	if (analysis.keyType === 'rsa-malformed') return notAssessed('truncated-key');
+	if (analysis.keyType === 'unknown' || analysis.bits === null) return notAssessed('unparseable-key');
+	return { selector, status: 'assessed', keyType: analysis.keyType, bits: analysis.bits };
+}
+
+/**
  * Modulus size of a complete RSA key (≥350 base64 chars) with no recognised SPKI header.
  *
  * Complete-key base64 lengths, measured from generated keys (PKCS#1 / SubjectPublicKeyInfo):

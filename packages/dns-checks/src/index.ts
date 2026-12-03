@@ -67,6 +67,8 @@ export type {
 // a probe miss hard-floors the dkim category at 50, drift is scored as a real
 // finding on a domain whose email auth is fine).
 export { COMMON_DKIM_SELECTORS } from './checks/dkim-selectors';
+// Shape of `CheckResult.metadata.dkimKeys` (additive, score-neutral key type/size inventory).
+export type { DkimKeyInventoryEntry, DkimKeyNotAssessedReason } from './checks/dkim-analysis';
 
 // Check implementations
 export {

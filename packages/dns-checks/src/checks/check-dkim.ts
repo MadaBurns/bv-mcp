@@ -12,11 +12,14 @@ import type { CheckResult, DNSQueryFunction, Finding } from '../types';
 import { buildCheckResult, buildNotAssessedResult, createFinding } from '../check-utils';
 import { isInconclusiveRcode, queryWithRcode } from '../dns-rcode';
 import { SUBJECT_TERMS_METADATA_KEY } from '../scoring/model';
+import { sanitizeStructuredString } from '../scoring/metadata-sanitize';
 import {
 	analyzeHashRestriction,
 	analyzeKeyStrength,
 	analyzeServiceTypes,
 	consolidateSelectorProbeKeyStrengthFindings,
+	describeDkimKey,
+	type DkimKeyInventoryEntry,
 	getDkimTagValue,
 	parseDkimFlags,
 } from './dkim-analysis';
@@ -101,6 +104,9 @@ export async function checkDKIM(
 	const selectorsToCheck = selector ? [selector] : [...COMMON_DKIM_SELECTORS];
 	const foundSelectors: string[] = [];
 	let hasValidKey = false;
+	// Structured key type/size for every published key record (result.metadata.dkimKeys).
+	// Observational only: nothing below reads it, so it cannot move a score or a finding.
+	const keyInventory: DkimKeyInventoryEntry[] = [];
 
 	// Check each selector in parallel (TXT + CNAME chain for SaaS attribution)
 	const results = await Promise.all(
@@ -155,6 +161,7 @@ export async function checkDKIM(
 				// only the second is an administrative act, so they are reported separately and
 				// only real key material counts as a valid key.
 				const hasKeyMaterial = publicKey !== undefined && publicKey !== '';
+				keyInventory.push(describeDkimKey(sanitizeStructuredString(result.selector), publicKey, getDkimTagValue(record, 'k')));
 
 				// Check for empty public key (revoked)
 				if (isRevoked) {
@@ -559,7 +566,13 @@ export async function checkDKIM(
 	// controlPresent: an ACTIVE DKIM key was observed. All-revoked (empty p=) selectors count as
 	// absent for profile detection — a revoked key is not a working hardening signal.
 	const dkimControlPresent = foundSelectors.length > 0 && hasValidKey;
-	const result = buildCheckResult('dkim', findings, dkimControlPresent);
+	const result = buildCheckResult(
+		'dkim',
+		findings,
+		dkimControlPresent,
+		undefined,
+		keyInventory.length > 0 ? { dkimKeys: keyInventory } : undefined,
+	);
 
 	// Defect E — score floor on probe miss.
 	// A HIGH "No DKIM records found" finding scores 75 by default (100 - 25),
