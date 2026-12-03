@@ -2,6 +2,15 @@
 
 All notable changes to `@blackveil/dns-checks` are documented here. The format is based on [Keep a Changelog](https://keepachangelog.com/), and this package adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.9.0]
+
+### Added (no score, severity, finding text or check status moves)
+
+- `checkDKIM` now publishes the key type and size of every key record it finds, healthy ones included, at `result.metadata.dkimKeys`: one entry per record, `{ selector, status: 'assessed', keyType: 'rsa' | 'ed25519', bits }`. Before, a size appeared only inside a weak or unusual key's finding. Ed25519 reads 256 bits by construction; an RSA record with no `k=` tag reads as RSA, the RFC 6376 default.
+- A record whose key cannot be measured gets `{ selector, status: 'not-assessed', reason }` with no `bits` at all, so it can never be read as a small key. Reasons: `revoked` (empty `p=`), `no-key-material` (no `p=` tag), `unknown-key-type` (a `k=` other than `rsa` or `ed25519`), `truncated-key` (the key is cut short in DNS) and `unparseable-key`.
+- The field is optional and absent when no key record was found. Nothing in scoring reads it. The types are `DkimKeyInventoryEntry` and `DkimKeyNotAssessedReason`.
+- No `*_PARITY_FIXTURES` expected score changed. `PARITY_CORPUS_VERSION` is `2.9.0`.
+
 ## [2.8.0]
 
 ### Changed (scoring model 2.4.0: `dane_https` moves up for domains with no web address)

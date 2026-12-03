@@ -1,0 +1,124 @@
+[
+ {
+  "name": "healthy 2048-bit RSA",
+  "txt": "v=DKIM1; k=rsa; p=${REAL_2048}",
+  "score": 100,
+  "passed": true,
+  "controlPresent": true,
+  "findings": [
+   {
+    "severity": "info",
+    "title": "DKIM configured",
+    "detail": "DKIM records found for selectors: sel",
+    "metadata": {
+     "signalType": "dkim",
+     "selectorsChecked": [
+      "sel"
+     ],
+     "selectorsFound": [
+      "sel"
+     ],
+     "confidence": "deterministic"
+    }
+   }
+  ]
+ },
+ {
+  "name": "1024-bit RSA",
+  "txt": "v=DKIM1; k=rsa; p=${KEY_1024}",
+  "score": 85,
+  "passed": true,
+  "controlPresent": true,
+  "findings": [
+   {
+    "severity": "medium",
+    "title": "Legacy RSA key: sel",
+    "detail": "DKIM RSA key for \"sel\" is legacy (1024 bits). RFC 8301 §3.2 requires at least 1024-bit RSA and recommends at least 2048 bits. Plan an upgrade to 2048-bit RSA or Ed25519 where supported; if your mail provider manages this key, ask about its supported key sizes.",
+    "metadata": {
+     "estimatedBits": 1024,
+     "keyType": "rsa",
+     "selector": "sel",
+     "subjectTerms": [
+      "sel"
+     ],
+     "confidence": "deterministic"
+    }
+   }
+  ]
+ },
+ {
+  "name": "Ed25519",
+  "txt": "v=DKIM1; k=ed25519; p=${ED25519}",
+  "score": 100,
+  "passed": true,
+  "controlPresent": true,
+  "findings": [
+   {
+    "severity": "info",
+    "title": "Ed25519 key detected: sel",
+    "detail": "DKIM selector \"sel\" uses Ed25519, a strong elliptic-curve key type.",
+    "metadata": {
+     "keyType": "ed25519",
+     "selector": "sel",
+     "confidence": "deterministic"
+    }
+   },
+   {
+    "severity": "info",
+    "title": "DKIM configured",
+    "detail": "DKIM records found for selectors: sel",
+    "metadata": {
+     "signalType": "dkim",
+     "selectorsChecked": [
+      "sel"
+     ],
+     "selectorsFound": [
+      "sel"
+     ],
+     "confidence": "deterministic"
+    }
+   }
+  ]
+ },
+ {
+  "name": "revoked key (empty p=)",
+  "txt": "v=DKIM1; k=rsa; p=",
+  "score": 75,
+  "passed": true,
+  "controlPresent": false,
+  "findings": [
+   {
+    "severity": "high",
+    "title": "Revoked DKIM key: sel",
+    "detail": "DKIM selector \"sel\" has an empty public key (p=), indicating the key has been revoked.",
+    "metadata": {
+     "confidence": "deterministic"
+    }
+   }
+  ]
+ },
+ {
+  "name": "no key-type tag",
+  "txt": "v=DKIM1; p=${REAL_2048}",
+  "score": 100,
+  "passed": true,
+  "controlPresent": true,
+  "findings": [
+   {
+    "severity": "info",
+    "title": "DKIM configured",
+    "detail": "DKIM records found for selectors: sel",
+    "metadata": {
+     "signalType": "dkim",
+     "selectorsChecked": [
+      "sel"
+     ],
+     "selectorsFound": [
+      "sel"
+     ],
+     "confidence": "deterministic"
+    }
+   }
+  ]
+ }
+]

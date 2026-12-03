@@ -1,6 +1,6 @@
 {
 	"name": "@blackveil/dns-checks",
-	"version": "2.8.0",
+	"version": "2.9.0",
 	"description": "Runtime-agnostic DNS and email security checks (17 checks, 16 of them scored, 6 non-scoring checks, plus the scoring engine) for BlackVeil Security",
 	"license": "BUSL-1.1",
 	"type": "module",
