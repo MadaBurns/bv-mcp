@@ -135,8 +135,6 @@
 		"ws": "8.23.1",
 		"sharp": "0.35.5",
 		"undici": "^7.30.2",
-		"miniflare": "5.20261201.0-beta",
-		"zod": "$zod",
-		"@cloudflare/runtime-types": "0.1.38"
+		"zod": "$zod"
 	}
 }

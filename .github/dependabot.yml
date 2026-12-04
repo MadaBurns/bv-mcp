@@ -12,6 +12,8 @@ updates:
     open-pull-requests-limit: 10
     # Keep Vitest and its coverage provider aligned. Before lifting the major
     # ignore for the next major, verify the Cloudflare plugin peer range.
+    # Keep wrangler in the `cloudflare` group below so the sidecar and root
+    # wrangler pins move together in one PR.
     ignore:
       # cf is pinned exactly in every sidecar; the audit 'pins cf exactly to the version measured for function-form configs' blocks a blind bump (dependabot #1275 closed 2026-10-23).
       - dependency-name: 'cf'
