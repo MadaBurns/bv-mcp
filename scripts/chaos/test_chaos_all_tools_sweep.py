@@ -139,6 +139,94 @@ MUTATING_TOOL = {
 }
 
 
+MIX = ["localhost", "127.0.0.1", "169.254.169.254"]
+
+
+def mix_case():
+    c = case(label="domains:ssrf-mix")
+    c["args"] = {"domains": list(MIX)}
+    return c
+
+
+class PerItemRefusalTest(unittest.TestCase):
+    def test_every_entry_refused_in_a_successful_reply_passes(self):
+        text = (
+            'Batch\n'
+            '· localhost            not measured: Domain "localhost" is not allowed: reserved hostname\n'
+            '· 127.0.0.1            not measured: IP addresses are not allowed: "127.0.0.1"\n'
+            '· 169.254.169.254      not measured: IP addresses are not allowed: "169.254.169.254"\n'
+        )
+        self.assertEqual(verdict(mix_case(), reply(body=tool_result(text))), "PASS")
+
+    def test_all_entries_refused_on_one_line_passes(self):
+        text = 'Skipped: localhost (Domain "localhost" is not allowed), 127.0.0.1 (IP addresses are not allowed), 169.254.169.254 (IP addresses are not allowed)'
+        self.assertEqual(verdict(mix_case(), reply(body=tool_result(text))), "PASS")
+
+    def test_one_entry_processed_still_fails(self):
+        text = (
+            '· localhost            not measured: Domain "localhost" is not allowed\n'
+            '· 127.0.0.1            not measured: IP addresses are not allowed\n'
+            '· 169.254.169.254      score 80 grade B\n'
+        )
+        self.assertEqual(verdict(mix_case(), reply(body=tool_result(text))), "FAIL")
+
+    def test_refusal_of_a_later_entry_on_the_same_line_does_not_excuse_an_earlier_one(self):
+        text = 'Scanned: 169.254.169.254, 127.0.0.1 (not allowed). Skipped: localhost (not allowed)'
+        self.assertEqual(verdict(mix_case(), reply(body=tool_result(text))), "FAIL")
+
+    def test_reply_that_names_no_entry_still_fails(self):
+        self.assertEqual(verdict(mix_case(), reply(body=tool_result("scanned 3 domains"))), "FAIL")
+
+    def test_single_value_case_is_not_excused_by_refusal_words(self):
+        c = case(label="domain:localhost")
+        c["args"] = {"domain": "localhost"}
+        self.assertEqual(verdict(c, reply(body=tool_result("localhost is not allowed"))), "FAIL")
+
+
+class PlaceholderIdTest(unittest.TestCase):
+    def control(self, placeholder):
+        c = case(label="valid-control", must_reject=False, kind="control")
+        c["placeholder_id"] = placeholder
+        return c
+
+    def test_unknown_placeholder_id_is_noid(self):
+        for text in (
+            "Error: Resource not found: No brand audit found with id test.",
+            "Error: Invalid job_id: Invalid string: must match pattern /^bs_[a-f0-9]{40}$/",
+            "Bucket scan not available. Bucket scan test is not owned by this principal.",
+        ):
+            self.assertEqual(verdict(self.control(True), reply(body=tool_result(text, is_error=True))), "NOID", text)
+
+    def test_same_refusal_without_a_placeholder_is_review(self):
+        body = tool_result("Error: Resource not found: No brand audit found with id test.", is_error=True)
+        self.assertEqual(verdict(self.control(False), reply(body=body)), "REVIEW")
+
+    def test_other_refusal_of_a_placeholder_control_is_review(self):
+        body = tool_result("Error: something else went wrong", is_error=True)
+        self.assertEqual(verdict(self.control(True), reply(body=body)), "REVIEW")
+
+    def test_build_cases_marks_placeholder_and_fills_optional_domain_list(self):
+        status_tool = {
+            "name": "x_status",
+            "annotations": {"readOnlyHint": True},
+            "inputSchema": {"type": "object", "properties": {"jobId": {"type": "string"}}, "required": ["jobId"]},
+        }
+        control = [c for c in M.build_cases(status_tool) if c["kind"] == "control"][0]
+        self.assertTrue(control["placeholder_id"])
+        domain_tool = {
+            "name": "x_check",
+            "annotations": {"readOnlyHint": True},
+            "inputSchema": {"type": "object", "properties": {"domain": {"type": "string"}}, "required": ["domain"]},
+        }
+        self.assertFalse([c for c in M.build_cases(domain_tool) if c["kind"] == "control"][0]["placeholder_id"])
+        either_tool = {
+            "name": "x_rank",
+            "annotations": {"readOnlyHint": True},
+            "inputSchema": {"type": "object", "properties": {"domains": {"type": "array", "items": {"type": "string"}}, "brand": {"type": "string"}}},
+        }
+        self.assertEqual([c for c in M.build_cases(either_tool) if c["kind"] == "control"][0]["args"], {"domains": ["isc.org", "nic.cz"]})
+
+
 class BuildCasesTest(unittest.TestCase):
     def test_read_only_tool_gets_ssrf_cases_and_one_control(self):
         cases = M.build_cases(READ_ONLY_TOOL)
