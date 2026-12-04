@@ -103,26 +103,26 @@
 		"@streamparser/json-whatwg": "^0.0.26",
 		"@typesafe-ai/sdk": "^0.7.0",
 		"drizzle-orm": "0.45.4",
-		"marked": "^18.3.0",
+		"marked": "^18.4.0",
 		"pdf-lib": "^1.17.1",
 		"punycode": "^2.3.1",
-		"tldts": "^7.6.0",
+		"tldts": "^7.6.4",
 		"zod": "4.6.7"
 	},
 	"devDependencies": {
-		"@cloudflare/vitest-plugin": "^1.9.2",
+		"@cloudflare/vitest-plugin": "^1.10.3",
 		"@types/node": "26.6.11",
 		"@types/punycode": "^2.1.4",
 		"drizzle-kit": "^0.31.11",
-		"eslint": "10.15.0",
+		"eslint": "10.16.0",
 		"hono": "4.13.23",
-		"miniflare": "5.20261123.1-beta",
-		"playwright": "^1.65.1",
+		"miniflare": "5.20261201.0-beta",
+		"playwright": "^1.65.2",
 		"tsup": "9.0.0",
 		"typescript": "6.0.3",
 		"typescript-eslint": "8.74.0",
 		"vitest": "4.1.12",
-		"wrangler": "4.168.0"
+		"wrangler": "4.171.0"
 	},
 	"pnpm": {
 		"overrides": {
@@ -134,7 +134,7 @@
 		"ws": "8.23.0",
 		"sharp": "0.35.5",
 		"undici": "^7.30.1",
-		"miniflare": "5.20261123.1-beta",
+		"miniflare": "5.20261201.0-beta",
 		"wrangler@4.155.0": {
 			"miniflare": {
 				".": "5.20261023.2-beta",
