@@ -108,6 +108,23 @@ code change. Re-run before concluding.
 
 `test/wasm-integration.test.ts` fails to **LOAD** with `No such module …bv_wasm_core_bg.wasm`, and the run reports **0 test failures**. `crates/bv-wasm-core/pkg/` is produced only by `npm run build:wasm` (wasm-pack), which **neither `scripts/worktree-setup.sh` nor `npm ci` runs** — CI builds it separately with a cached wasm-pack binary. Distinguish it from a real failure by that shape: a *suite-load* error alongside `N passed, 0 failed`. Run `npm run build:wasm` once per worktree for a fully green local run. Confirmed independently by two agents on unrelated branches (2026-08-03). **Do not "fix" it by editing the spec.**
 
+## Checking a dependency change in a network-cut container
+
+A dependency, lockfile or CI change runs in a throwaway container, not on the host. Use a real `git clone` of the branch, not the worktree.
+
+1. Create: `docker create --pull never --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp:exec,size=2g --pids-limit 4096 --memory 10g --cpus 6 -e HOME=/cache -e CI=1 -v /work -v /cache -w /work node:22-bookworm sleep 14400`, then `docker start`. Behind a TLS-inspecting proxy, copy the proxy's CA file in and add `-e NODE_EXTRA_CA_CERTS=/cache/ca.pem`.
+2. Copy the clone in: `COPYFILE_DISABLE=1 tar -c --no-xattrs --no-mac-metadata --no-acls --uid 0 --gid 0 -C <clone> . | docker cp - <id>:/work`.
+3. With the network still on: `git config --global --add safe.directory /work`, `npm ci --ignore-scripts`, `npm audit --audit-level=high`.
+4. Cut the network with `docker network disconnect bridge <id>`, and prove it with a `curl` that fails.
+5. Run `scripts/ci/local-preflight.sh --base <origin/main sha>`, `npm run typecheck`, `npm run typecheck:tests`, `npm run audit:oss-safety`, the Cloudflare config audit and `npm test`.
+6. Remove it: `docker rm -f -v <id>`.
+
+`docker exec` needs `-i` to read a heredoc; without it the commands do not run and nothing says so.
+
+Three files fail in that container on `main` and are not caused by the change under test: `test/asset-discovery-integration.spec.ts` (live network), the "capped at 25/day" case in `test/index.spec.ts`, and `test/wasm-integration.test.ts` (the image has no Rust toolchain). Re-run any other failure alone before calling it a flake: `test/request-correlation-id.spec.ts` timed out at 15s once under full-suite load and passed four re-runs (2026-12-04).
+
+After regenerating the lockfile, search it for `packages/*/node_modules/ws`: raising the `ws` override or a sidecar wrangler pin has pulled a vulnerable nested `ws` in, and `npm audit` then fails.
+
 ## Known full-suite flake — don't chase it
 
 A full run ending with `workerd ... WebSocket peer disconnected` plus ~10 "failures" is **pool-teardown noise, not real**. To confirm a failure is genuine, **re-run the named spec(s) in isolation** — if they pass alone, it was teardown noise.
