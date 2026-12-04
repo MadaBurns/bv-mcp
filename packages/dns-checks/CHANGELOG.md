@@ -2,6 +2,12 @@
 
 All notable changes to `@blackveil/dns-checks` are documented here. The format is based on [Keep a Changelog](https://keepachangelog.com/), and this package adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- Emit declarations with TypeScript 7. The package and parity corpus versions advance to `2.9.1`. Scoring behavior and fixture expectations are unchanged.
+
 ## [2.9.0]
 
 ### Added (no score, severity, finding text or check status moves)
