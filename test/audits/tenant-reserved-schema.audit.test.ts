@@ -34,8 +34,8 @@
  * namespace (`Object.values(registry)`), and SQL assembled from fragments. Those
  * are code-review territory. The fixtures below are in-memory strings, never files.
  *
- * Runs in the Workers pool: the sources arrive via Vite `import.meta.glob(?raw)`,
- * so no filesystem is needed. CHANGELOG.md is not scanned (a historical record
+ * The Node project loads source text via Vite `import.meta.glob(?raw)`.
+ * CHANGELOG.md is not scanned (a historical record
  * that legitimately names the tables); `docs/**` is, minus the gitignored
  * `docs/{plans,code-review,superpowers}` local-notes directories.
  */

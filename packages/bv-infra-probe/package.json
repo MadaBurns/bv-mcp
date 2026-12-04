@@ -6,14 +6,13 @@
 	"private": true,
 	"type": "module",
 	"scripts": {
-		"typecheck": "tsc --noEmit",
+		"typecheck": "node ../../node_modules/typescript-native/bin/tsc --noEmit",
 		"build": "cf build",
 		"deploy": "cf deploy"
 	},
 	"devDependencies": {
-		"@cloudflare/workers-types": "^5.20261024.1",
-		"cf": "1.0.0-beta.21",
-		"typescript": "^6.0.0",
-		"wrangler": "4.155.0"
+		"@cloudflare/workers-types": "^5.20261202.1",
+		"cf": "1.0.0-rc.7",
+		"wrangler": "4.170.0"
 	}
 }

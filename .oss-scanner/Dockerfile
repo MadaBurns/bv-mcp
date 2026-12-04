@@ -9,12 +9,8 @@
 # Mirrors .github/workflows/ci.yml: `preflight` (build:wasm) + `test-shard`
 # (npm ci, build dns-checks, vitest wrapper).
 
-# node:22-bookworm-slim over debian:bookworm + NodeSource: package.json
-# requires node >=22.13.0, and the official image pins a known-good Node 22
-# without a third-party apt repo or a curl|bash step. -slim (not the full
-# buildpack-deps variant) saves ~0.8 GB; the toolchain it lacks is installed
-# explicitly below.
-FROM node:22-bookworm-slim
+# Match the Node LTS major used by CI. Install the native build tools below.
+FROM node:26-bookworm-slim
 
 ENV DEBIAN_FRONTEND=noninteractive \
     CI=true \
@@ -36,7 +32,7 @@ ENV RUSTUP_HOME=/usr/local/rustup \
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
       | sh -s -- -y --profile minimal --default-toolchain stable \
     && rustup target add wasm32-unknown-unknown \
-    && cargo install wasm-pack --version 0.13.1 --locked \
+    && cargo install wasm-pack --version 0.15.1 --locked \
     && rm -rf "$CARGO_HOME/registry/cache" "$CARGO_HOME/git"
 
 # scanner contract: the checkout lives inside the image, at /src

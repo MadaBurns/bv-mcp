@@ -62,6 +62,12 @@ export const NODE_POOL_AUDIT_TESTS = [
 	// `git ls-files` + real node:fs (the PolinRider repository-poisoning campaign).
 	'test/audits/supply-chain-poisoning.audit.test.ts',
 	'test/audits/vitest-workerd-stderr-filter.node.test.ts',
+	// Eager raw-source imports caused workerd exits in full-suite runs under Vitest 5.
+	'test/audits/measured-vs-unmeasured-metadata.audit.test.ts',
+	'test/audits/no-tracked-secrets.audit.test.ts',
+	'test/audits/tenant-reserved-schema.audit.test.ts',
+	'test/audits/typesafe-scan-path-isolation.audit.test.ts',
+	'test/deploy-dns-checks-build.spec.ts',
 ];
 
 /**

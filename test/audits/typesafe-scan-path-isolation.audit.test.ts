@@ -24,11 +24,8 @@
  * SCAN_CATEGORIES. A future edit completing that wiring would otherwise silently
  * pull an inference dependency into the score.
  *
- * Implementation note: `node:fs` is not reliable in the Cloudflare Workers test
- * pool. `import.meta.glob` with `query: '?raw'` is resolved by Vite at transform
- * time against the real filesystem and works inside the Workers runtime without
- * executing the imported modules — the same mechanism as
- * `deprecated-shim-absence.audit.test.ts`.
+ * Vite uses `import.meta.glob` with `query: '?raw'` to load source text
+ * without executing imported modules.
  */
 
 import { describe, it, expect } from 'vitest';

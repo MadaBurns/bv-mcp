@@ -1,7 +1,7 @@
 {
 	"$comment": "Ratchet baseline for `npm run typecheck:tests` (issue #645). Per-file tsc error counts for the test trees, which no other gate typechecks. An INCREASE fails CI; a decrease is reported and should be banked by re-running with `-- --update`. Regenerate deliberately — never to silence a new error.",
 	"generatedBy": "scripts/ci/typecheck-tests.mjs --update",
-	"typescript": "6.0.3",
+	"typescript": "7.0.2",
 	"total": 0,
 	"projects": {
 		"test/tsconfig.json": {},

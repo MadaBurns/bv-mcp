@@ -8,10 +8,7 @@
 // match a generic pattern. A first-class audit makes the BV-key shape itself a
 // hard fail regardless of surrounding heuristics.
 //
-// Implementation: tests run in the `@cloudflare/vitest-plugin` runtime,
-// which has no `node:fs` / `node:child_process`. We use Vite's bulk `?raw`
-// import via `import.meta.glob` — the file list is resolved at transform time
-// (host Node) and the contents are bundled into the test module.
+// Vite loads the files as raw text for the Node test project.
 //
 // This is not a strict equivalent of `git ls-files`: glob respects the
 // filesystem, not git. We mitigate by (a) scoping to source-bearing extensions
@@ -70,13 +67,7 @@ function isAllowlisted(rel: string): boolean {
 }
 
 // Bulk-load source-bearing files from known-tracked top-level directories.
-// Worker bundles have a memory ceiling, so we scope by extension + directory.
-// `eager: true` resolves at transform time on the host (Node) — works inside
-// the Workers test pool because the strings are baked into the bundle.
-//
-// Globs are split per-directory both for clarity and to keep each glob's
-// expansion bounded (avoids the unhandled-error worker crash we saw with a
-// single broad `/**/*` pattern).
+// Scope each glob by extension and directory to bound the files it loads.
 const FILE_GROUPS: ReadonlyArray<Record<string, unknown>> = [
 	import.meta.glob(['/.mcp.json', '/.gitignore', '/.npmrc', '/server.json', '/smithery.yaml'], { query: '?raw', eager: true }),
 	import.meta.glob('/*.{json,jsonc,yml,yaml,toml,md,mjs,cjs,js,ts}', { query: '?raw', eager: true }),

@@ -91,7 +91,7 @@ const GLOBAL_ERROR_LINE = /^error (TS\d+): (.*)$/;
  * @returns {{ counts: Record<string, number>, lines: Record<string, string[]>, raw: string }}
  */
 function runProject(project) {
-	const tsc = path.join(REPO_ROOT, 'node_modules', 'typescript', 'bin', 'tsc');
+	const tsc = path.join(REPO_ROOT, 'node_modules', 'typescript-native', 'bin', 'tsc');
 	if (!existsSync(tsc)) {
 		fail(`typescript is not installed at ${tsc} — run \`npm ci\` first.`);
 	}
@@ -298,7 +298,7 @@ if (update) {
 		$comment:
 			'Ratchet baseline for `npm run typecheck:tests` (issue #645). Per-file tsc error counts for the test trees, which no other gate typechecks. An INCREASE fails CI; a decrease is reported and should be banked by re-running with `-- --update`. Regenerate deliberately — never to silence a new error.',
 		generatedBy: 'scripts/ci/typecheck-tests.mjs --update',
-		typescript: JSON.parse(readFileSync(path.join(REPO_ROOT, 'node_modules', 'typescript', 'package.json'), 'utf8')).version,
+		typescript: JSON.parse(readFileSync(path.join(REPO_ROOT, 'node_modules', 'typescript-native', 'package.json'), 'utf8')).version,
 		total: currentTotal,
 		projects: results.projects,
 	};
@@ -333,7 +333,7 @@ for (const project of PROJECTS) {
 	}
 }
 
-const installedTs = JSON.parse(readFileSync(path.join(REPO_ROOT, 'node_modules', 'typescript', 'package.json'), 'utf8')).version;
+const installedTs = JSON.parse(readFileSync(path.join(REPO_ROOT, 'node_modules', 'typescript-native', 'package.json'), 'utf8')).version;
 
 console.log('typecheck:tests — test-tree type errors (ratchet, issue #645)');
 for (const project of PROJECTS) {

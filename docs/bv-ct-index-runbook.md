@@ -6,7 +6,7 @@ replaces the third-party-backed `BV_CERTSTREAM` source for `discover_subdomains`
 works: [`packages/bv-ct-index/README.md`](../packages/bv-ct-index/README.md). The short deploy reference:
 [`packages/bv-ct-index/DEPLOY.md`](../packages/bv-ct-index/DEPLOY.md).
 
-Run every command from the **repo root**. Node 22 and `npm ci` at the root first.
+Run every command from the **repo root**. Start with `nvm use` and `npm ci`.
 
 ## Historical provisioning record (2026-10-17)
 

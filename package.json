@@ -71,7 +71,7 @@
 		"pretest": "npm -w packages/dns-checks run build",
 		"test": "node scripts/vitest-filter-workerd.mjs",
 		"pretypecheck": "npm -w packages/dns-checks run build",
-		"typecheck": "wrangler types && tsc --noEmit",
+		"typecheck": "wrangler types && node node_modules/typescript-native/bin/tsc --noEmit",
 		"typecheck:tests": "node scripts/ci/typecheck-tests.mjs",
 		"lint": "eslint .",
 		"lint:fix": "eslint . --fix",
@@ -119,9 +119,10 @@
 		"miniflare": "5.20261201.0-beta",
 		"playwright": "^1.65.2",
 		"tsup": "9.0.0",
-		"typescript": "6.0.3",
+		"typescript": "npm:@typescript/typescript6@6.0.2",
 		"typescript-eslint": "8.74.0",
-		"vitest": "4.1.12",
+		"typescript-native": "npm:typescript@7.0.2",
+		"vitest": "5.1.2",
 		"wrangler": "4.171.0"
 	},
 	"pnpm": {
@@ -131,30 +132,11 @@
 	},
 	"overrides": {
 		"esbuild": "0.28.2",
-		"ws": "8.23.0",
+		"ws": "8.23.1",
 		"sharp": "0.35.5",
-		"undici": "^7.30.1",
+		"undici": "^7.30.2",
 		"miniflare": "5.20261201.0-beta",
-		"wrangler@4.155.0": {
-			"miniflare": {
-				".": "5.20261023.2-beta",
-				"ws": "8.23.0"
-			}
-		},
-		"cf@1.0.0-beta.21": {
-			"miniflare": {
-				".": "5.20261019.2-beta",
-				"undici": "7.30.1",
-				"ws": "8.23.0"
-			}
-		},
-		"@cloudflare/runtime-types@0.1.15": {
-			"miniflare": {
-				".": "5.20261019.2-beta",
-				"undici": "7.30.1",
-				"ws": "8.23.0"
-			}
-		},
-		"zod": "$zod"
+		"zod": "$zod",
+		"@cloudflare/runtime-types": "0.1.38"
 	}
 }
