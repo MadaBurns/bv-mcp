@@ -45,7 +45,7 @@ npm run generate:tool-surface               # Rewrite them from the registry (af
 npm run audit:oss-safety                    # The required "File hygiene check" gate
 npm run audit:docs-surface                  # The doc-prose audits (ci-docs.yml)
 git config core.hooksPath .githooks         # One-time hook setup
-scripts/worktree-setup.sh                   # New worktree: verify Node 22, npm ci, build dns-checks
+scripts/worktree-setup.sh                   # New worktree: verify Node against .nvmrc, npm ci, build dns-checks
 ```
 
 ⚠️ **Never symlink `node_modules`** into a new worktree — it resolves

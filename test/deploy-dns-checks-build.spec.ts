@@ -16,8 +16,7 @@
  * transitively (bv-infra-probe does, via src/lib/dns.ts → dns-transport.ts)
  * fails here without anyone having to remember to list it.
  *
- * Runs in the Workers pool, which has no filesystem — sources arrive via
- * `import.meta.glob(…, '?raw')`, the same mechanism the chokepoint audits use.
+ * The Node project loads source text with `import.meta.glob(…, '?raw')`.
  */
 
 import { describe, expect, it } from 'vitest';

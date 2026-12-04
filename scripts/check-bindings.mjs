@@ -145,7 +145,7 @@ async function main() {
 
 	warnIfScannerQueueMissingDlq(extractConfigPath(extraArgs));
 
-	const tscResult = await run('npx', ['tsc', '--noEmit']);
+	const tscResult = await run(process.execPath, ['node_modules/typescript-native/bin/tsc', '--noEmit']);
 	process.exitCode = tscResult.code ?? 1;
 }
 

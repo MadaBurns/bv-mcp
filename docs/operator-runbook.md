@@ -2,8 +2,8 @@
 
 Platform-level procedures for anyone operating the hosted deployment. Tenant-level
 operations (tenant D1 restore drills, erasure, quota sharding) live in
-[tenant-ops-runbook.md](./tenant-ops-runbook.md). All commands assume Node 22+ and
-repo root. Nothing here contains real IDs or hostnames — actual values live in the
+[tenant-ops-runbook.md](./tenant-ops-runbook.md). Run commands from the repo root
+with the Node version in `.nvmrc`. Actual IDs and hostnames live in the
 operator secret manager.
 
 Production load and capacity testing has a separate [capacity-testing runbook](./load-testing/README.md). If a test activates Cloudflare mitigation, it measures a mitigation or source-path boundary rather than the application ceiling.
@@ -12,7 +12,7 @@ Production load and capacity testing has a separate [capacity-testing runbook](.
 
 Prerequisites:
 
-1. `npm ci` on Node 22+.
+1. Run `nvm use` and `npm ci` from the repo root.
 2. `npx wrangler login` against the production Cloudflare account, and `cf auth login` for the `cf` CLI (device flow; it does not reuse the wrangler token).
 3. Reconstruct `.dev/wrangler.deploy.jsonc` (gitignored, machine-local). It is the
    private overlay merged over the public `wrangler.jsonc` by

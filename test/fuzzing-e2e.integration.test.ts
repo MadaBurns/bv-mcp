@@ -9,7 +9,7 @@
 // Anything finer-grained should live in unit/integration/contract tests.
 
 import { env, createExecutionContext, waitOnExecutionContext, SELF } from 'cloudflare:test';
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { FuzzingAlertSchema } from '../src/schemas/alerting';
 import worker from '../src';
 
@@ -67,6 +67,7 @@ describe('fuzzing detection — subcutaneous E2E', () => {
 		expect(initRes.status).toBe(200);
 		const sessionId = initRes.headers.get('mcp-session-id');
 		expect(sessionId).toBeTruthy();
+		await initRes.text();
 
 		// 2. Drive 30 unknown-tool requests through the dispatch path.
 		for (let i = 0; i < 30; i++) {
@@ -86,6 +87,15 @@ describe('fuzzing detection — subcutaneous E2E', () => {
 				}),
 			});
 			expect([200, 400, 401, 404]).toContain(res.status);
+			await res.text();
+			// Count each background KV write before sending the next request.
+			// Concurrent reads and writes to the same counter can lose increments.
+			await vi.waitFor(async () => {
+				const { keys } = await env.RATE_LIMIT.list({ prefix: 'fuzz:' });
+				const unknownToolKeys = keys.filter(({ name }) => name.endsWith(':unknown_tool'));
+				const counters = await Promise.all(unknownToolKeys.map(({ name }) => env.RATE_LIMIT.get(name)));
+				expect(counters.reduce((sum, count) => sum + Number(count), 0)).toBe(i + 1);
+			});
 		}
 
 		// 2. Run the scheduled handler. It should list the fuzz: keys, score, and post the alert.

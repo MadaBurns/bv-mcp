@@ -10,7 +10,7 @@
 #   1. Refuse unless tag vX.Y.Z exists on origin.
 #   2. Use (or create) a DETACHED worktree pinned to that tag at .worktrees/ship-vX.Y.Z. Refuse if an
 #      existing one is dirty or not at the tag. Copy in the gitignored .dev/wrangler.deploy.jsonc.
-#   3. Node 22 (via nvm when available); scripts/worktree-setup.sh if node_modules is absent.
+#   3. Node from the tagged worktree’s .nvmrc (via nvm when available); scripts/worktree-setup.sh if node_modules is absent.
 #   4. Refuse unless the tree's package.json version == X.Y.Z.
 #   5. npm run deploy:prod                       (skipped with --skip-deploy, e.g. a re-run after a
 #                                                 publish failure; the step-6 verify still runs)
@@ -78,13 +78,14 @@ mkdir -p "$WT/.dev" && cp "$MAIN/.dev/wrangler.deploy.jsonc" "$WT/.dev/wrangler.
 chmod 600 "$WT/.dev/wrangler.deploy.jsonc"
 cd "$WT" || die "cd $WT"
 
-step "3. Node 22 + dependencies"
-if [ "$(node -v | sed 's/^v//; s/\..*//')" != "22" ] && [ -s "${NVM_DIR:-$HOME/.nvm}/nvm.sh" ]; then
+NODE_TARGET="$(cat .nvmrc)" || die "read .nvmrc" 2
+step "3. Node $NODE_TARGET + dependencies"
+if [ "$(node -v | sed 's/^v//; s/\..*//')" != "$NODE_TARGET" ] && [ -s "${NVM_DIR:-$HOME/.nvm}/nvm.sh" ]; then
 	# shellcheck disable=SC1090,SC1091
 	. "${NVM_DIR:-$HOME/.nvm}/nvm.sh" >/dev/null 2>&1
-	nvm use 22 >/dev/null 2>&1 || die "nvm use 22" 2
+	nvm use >/dev/null 2>&1 || die "nvm use" 2
 fi
-[ "$(node -v | sed 's/^v//; s/\..*//')" = "22" ] || die "Node 22 required (found $(node -v))" 2
+[ "$(node -v | sed 's/^v//; s/\..*//')" = "$NODE_TARGET" ] || die "Node $NODE_TARGET required (found $(node -v))" 2
 echo "node $(node -v)"
 if [ ! -d node_modules ]; then
 	scripts/worktree-setup.sh || die "scripts/worktree-setup.sh"
@@ -95,7 +96,7 @@ PKG_VERSION="$(node -p "require('./package.json').version")"
 [ "$PKG_VERSION" = "$VERSION" ] || die "package.json is $PKG_VERSION, expected $VERSION"
 echo "package.json $PKG_VERSION"
 if [ "$DRY_RUN" = "1" ]; then
-	printf '\nDRY RUN OK for %s: tag, worktree (%s), Node 22 and version verified. Nothing deployed or published.\n' "$VERSION" "$WT"
+	printf '\nDRY RUN OK for %s: tag, worktree (%s), Node %s and version verified. Nothing deployed or published.\n' "$VERSION" "$WT" "$NODE_TARGET"
 	exit 0
 fi
 

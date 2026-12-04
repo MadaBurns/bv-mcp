@@ -2,7 +2,7 @@
 //
 // `npm run check:cf-binding-parity` — the operator's pre-deploy parity check for the wrangler -> cf cutover (US-8).
 //
-// It compares what `cf build --mode production` WILL deploy (packages/bv-dns-security-mcp/.cloudflare/output/v0/
+// It compares what `cf build --mode production` WILL deploy (packages/bv-dns-security-mcp/.cloudflare/output/v1/
 // workers/default/worker.config.json) against what the injector wrote for the legacy door (wrangler.production.jsonc),
 // after normalising both to the same shape:
 //   - bindings: a sorted list of { binding, type, resourceId, options }. cf keys `env` by BINDING NAME and wrangler
@@ -24,7 +24,7 @@ import { fileURLToPath } from 'node:url';
 import { parseJsonc } from '../lib/overlay-merge.mjs';
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
-export const DEFAULT_CF_CONFIG = join(repoRoot, 'packages/bv-dns-security-mcp/.cloudflare/output/v0/workers/default/worker.config.json');
+export const DEFAULT_CF_CONFIG = join(repoRoot, 'packages/bv-dns-security-mcp/.cloudflare/output/v1/workers/default/worker.config.json');
 export const DEFAULT_WRANGLER_CONFIG = join(repoRoot, 'wrangler.production.jsonc');
 
 /** Wrangler top-level keys that carry no binding/trigger/setting this script compares (deploy plumbing only). */

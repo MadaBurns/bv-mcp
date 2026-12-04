@@ -28,7 +28,7 @@ If a production-window measure misses its hard ceiling, that triggers the contra
 - **Pass `--env=""` for the default run and `--env smart` for the smart-placement run.** The config defines one extra environment, so if you leave `--env` out, wrangler warns.
 - **The in-Worker clock does not measure CPU.** A deployed Worker's clock only moves across I/O. Query times are dominated by D1 and R2 waits, so they are close to real. The merge's `mergeWallMs` is NOT CPU time. For the merge, take CPU from `wrangler tail` and wall time from `curl`.
 - The bench sets `limits.cpu_ms = 300000`. A slow merge then reports its time rather than being killed at 30 s, so the < 30 s bar is judged from the measurement.
-- Requires Node 22 and `npm ci` at the repo root.
+- Run `nvm use` and `npm ci` at the repo root.
 
 ## 1. Create the scratch resources
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Set up a fresh git worktree for bv-mcp: verify Node 22, install real
+# Set up a fresh git worktree for bv-mcp: verify the Node version in .nvmrc, install real
 # dependencies, and build the dns-checks workspace package (Worker code and
 # tests import the BUILT dist/, not src/).
 #
@@ -20,9 +20,7 @@ Usage: scripts/worktree-setup.sh [--help]
 Sets up a freshly created bv-mcp git worktree so it is ready to build and
 test:
 
-  1. Verifies the active Node.js major version is 22 (Wrangler 4.x
-     hard-fails below 22; sharp's postinstall source build fails above 22
-     on this repo's current toolchain).
+  1. Verifies the active Node.js major matches .nvmrc.
   2. Runs `npm ci --ignore-scripts` at the repo root (installs the npm
      workspace, including packages/dns-checks, without running lifecycle
      scripts).
@@ -55,9 +53,10 @@ fi
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
+NODE_TARGET="$(cat .nvmrc)"
 echo "==> Checking Node.js version"
 if ! command -v node >/dev/null 2>&1; then
-  echo "ERROR: node not found on PATH. Install Node 22 (e.g. via nvm) and re-run." >&2
+  echo "ERROR: node not found on PATH. Install Node $NODE_TARGET (e.g. via nvm) and re-run." >&2
   exit 1
 fi
 
@@ -65,12 +64,8 @@ NODE_VERSION="$(node -v)"
 NODE_MAJOR="${NODE_VERSION#v}"
 NODE_MAJOR="${NODE_MAJOR%%.*}"
 
-if [ "$NODE_MAJOR" -ne 22 ]; then
-  echo "ERROR: this repo requires Node 22 (found $NODE_VERSION)." >&2
-  echo "       Wrangler 4.x hard-fails below Node 22; sharp's postinstall" >&2
-  echo "       source build fails on Node versions newer than 22 with this" >&2
-  echo "       repo's current toolchain. Switch with 'nvm use 22' (or" >&2
-  echo "       equivalent) and re-run this script." >&2
+if [ "$NODE_MAJOR" != "$NODE_TARGET" ]; then
+  echo "ERROR: .nvmrc requires Node $NODE_TARGET (found $NODE_VERSION). Run nvm use." >&2
   exit 1
 fi
 echo "    Node $NODE_VERSION OK"
