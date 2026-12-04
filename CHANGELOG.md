@@ -8,6 +8,14 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.125.2] - 2026-12-04
+
+### Changed
+
+- Development and CI only: the toolchain moves to Node 26 LTS, TypeScript 7.0.2 (TypeScript 6 is kept for ESLint), Vitest 5.1.2, the `cf` CLI 1.0.0-rc.7 and wasm-pack 0.15.1. The sidecar Workers' build tooling moves with it. `.nvmrc` now names Node 26, and `scripts/worktree-setup.sh` and the release script read it. No tool, scoring or response behaviour changes are intended.
+- dns-checks 2.9.1: type declarations are now emitted by TypeScript 7. The exported types and scoring behaviour are unchanged; the scoring-contract hash moves only because it embeds the package version.
+- The offline chaos sweep now treats a list tool that refuses every entry inside a successful reply as a rejection, and reports a status or report tool that answers not-found for its placeholder id as having no id, instead of flagging it for review.
+
 ## [3.125.1] - 2026-12-04
 
 ### Changed
