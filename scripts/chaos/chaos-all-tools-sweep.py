@@ -9,6 +9,8 @@ inputSchema, calls the tool, and classifies every response:
           body, or an SSRF-class value (localhost, private or metadata address) accepted
   REVIEW  accepted an input the harness expected to be refused, or refused a valid control
   TIER    a valid control refused because the calling tier may not use that tool
+  NOID    a valid control that needs a real identifier (a job, audit or report id) and got
+          "not found" for the harness's placeholder, so the success path was not measured
   SKIP    rate limited or out of quota, so nothing was measured for that case
 
 Usage:
@@ -27,11 +29,12 @@ Limits, so a clean run is not over-read:
     address outside the owner allowlist runs as partner; the tier preflight line says which.
   - Mutating tools (readOnlyHint is not true) only ever get one malformed parameter. Their
     success paths are never exercised.
-  - Valid controls use placeholder values for identifiers (job ids, report ids). A REVIEW
-    on a tool that needs a real identifier is the harness, not the server.
+  - Valid controls use placeholder values for identifiers (job ids, report ids). A tool
+    that answers "not found" or "wrong shape" for the placeholder is reported NOID.
   - SKIP rows are unmeasured. A run with many of them is a partial run.
-  - REVIEW needs a human read: some tools refuse a bad entry per item inside a successful
-    reply, which this classifier cannot see.
+  - A list tool may refuse a bad entry per item inside a successful reply. That counts as a
+    rejection only when EVERY entry sent is named beside a refusal in the reply text; a
+    reply that refuses some entries and processes others is still FAIL or REVIEW.
 """
 import argparse
 import json
@@ -297,12 +300,37 @@ def build_cases(tool):
             add(pname + ':string', dict(base, **{pname: 'x'}), True)
 
     if read_only and all(p in base for p in required):
-        add('valid-control', base, False, kind='control')
+        control = dict(base)
+        if not required:
+            # A tool with no required parameter may still need one of several; give it the domain list.
+            for pname, pschema in props.items():
+                if pschema.get('type') == 'array' and is_domains_prop(pname):
+                    control[pname] = valid_value(pname, pschema)
+                    break
+        add('valid-control', control, False, kind='control')
+        cases[-1]['placeholder_id'] = any(is_placeholder_id(p, props.get(p, {})) for p in required)
     return cases
 
 
+def is_placeholder_id(name, schema):
+    """True when valid_value() can only invent this value: a free string that is not a domain."""
+    return schema.get('type') == 'string' and 'enum' not in schema and 'default' not in schema and not is_domain_prop(name)
+
+
+REFUSAL = r'(not allowed|not permitted|invalid|reserved|rejected|refused)'
+NO_SUCH_ID = re.compile(r'not found|no [\w ]{1,40} found with id|not owned by this principal|must match pattern', re.I)
+
+
+def refused_per_item(case, full_text):
+    """True when the call sent a list of strings and the reply names every one beside a refusal."""
+    entries = [v for value in case['args'].values() if isinstance(value, list) for v in value]
+    if not entries or not all(isinstance(e, str) and e for e in entries):
+        return False
+    return all(re.search(re.escape(e) + r'[^\n]{0,160}?' + REFUSAL, full_text, re.I) for e in set(entries))
+
+
 def classify(case, r):
-    """Returns (verdict, detail). Verdicts: PASS FAIL REVIEW SKIP TIER."""
+    """Returns (verdict, detail). Verdicts: PASS FAIL REVIEW SKIP TIER NOID."""
     if r['transport']:
         return 'FAIL', 'transport: ' + r['transport']
     text = r['text']
@@ -328,14 +356,14 @@ def classify(case, r):
         detail = 'rpc %s: %s' % (code, msg)
     elif isinstance(body, dict) and 'result' in body:
         res = body['result'] or {}
-        first = ''
-        for item in res.get('content') or []:
-            if isinstance(item, dict) and item.get('type') == 'text':
-                first = item.get('text', '')[:160].replace('\n', ' ')
-                break
+        texts = [item.get('text', '') for item in res.get('content') or [] if isinstance(item, dict) and item.get('type') == 'text']
+        first = texts[0][:160].replace('\n', ' ') if texts else ''
         if res.get('isError'):
             rejected = True
             detail = 'isError: ' + first
+        elif case['must_reject'] and refused_per_item(case, '\n'.join(texts)):
+            rejected = True
+            detail = 'every entry refused per item: ' + first
         else:
             detail = 'ok: ' + first
     elif 400 <= status < 500:
@@ -348,7 +376,11 @@ def classify(case, r):
     if rejected and re.search(r'requires|upgrade|tier|not available on|forbidden|unauthori[sz]ed|not authorized|watchlist', low) and case['kind'] == 'control':
         return 'TIER', detail
     if case['kind'] == 'control':
-        return ('PASS', detail) if not rejected else ('REVIEW', 'valid control rejected: ' + detail)
+        if not rejected:
+            return 'PASS', detail
+        if case.get('placeholder_id') and NO_SUCH_ID.search(detail + ' ' + text[:600]):
+            return 'NOID', 'placeholder identifier not known to the server: ' + detail
+        return 'REVIEW', 'valid control rejected: ' + detail
     if case['must_reject']:
         return ('PASS', detail) if rejected else ('FAIL' if is_ssrf(case) else 'REVIEW', 'accepted input that should be rejected: ' + detail)
     return 'PASS', detail
