@@ -8,6 +8,13 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.125.1] - 2026-12-04
+
+### Changed
+
+- Runtime dependencies: `tldts` is raised to 7.6.4 and `marked` to 18.4.0. No tool, scoring or response behaviour changes are intended.
+- Development and CI only: `wrangler` 4.171.0, `miniflare` 5.20261201.0-beta, `@cloudflare/vitest-plugin` 1.10.3, `eslint` 10.16.0 and `playwright` 1.65.2.
+
 ## [3.125.0] - 2026-12-03
 
 ### Added
