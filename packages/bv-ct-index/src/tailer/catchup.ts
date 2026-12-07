@@ -81,7 +81,7 @@
 
 import type { Env } from '../index';
 import { limiter } from '../indexer/blocks';
-import type { ObservationBatch, RunRow } from '../types';
+import type { CtLeaf, ObservationBatch, RunRow } from '../types';
 import { TILE_WIDTH, parseDataTile, precertTbsFromLeafInput, tilePath } from './ct';
 import { FLUSH_ROWS, HEADER_SLOTS, MAX_EMITTED, RFC6962_PAGE, describeError } from './index';
 import {
@@ -301,20 +301,20 @@ function together<T>(requests: Array<() => Promise<T>>): Array<Promise<T>> {
 }
 
 /** Parses one entry; an unexpired precert's names go into the row's observations. Never throws. */
-function observeEntry(run: Run, work: Work, readTbs: () => Uint8Array | null): void {
+function observeEntry(run: Run, work: Work, readLeaf: () => CtLeaf | null): void {
 	run.entries++;
 	work.entriesSince++;
 	try {
-		const tbs = readTbs();
-		if (!tbs) return;
+		const leaf = readLeaf();
+		if (!leaf) return;
 		run.precerts++;
-		const cert = parseTbsCertificate(tbs);
+		const cert = parseTbsCertificate(leaf.tbs);
 		if (cert.notAfter < run.nowSec) {
 			run.expired++;
 			work.expiredSince++;
 			return;
 		}
-		observeCert(cert, work.observations, run.skips, run.certDetails);
+		observeCert(cert, work.observations, run.skips, run.certDetails, leaf.loggedAtMs);
 	} catch {
 		run.badEntries++;
 	}
@@ -471,7 +471,7 @@ async function readEntries(run: Run, work: Work): Promise<void> {
 	}
 }
 
-async function getTile(run: Run, work: Work, tile: number): Promise<Array<Uint8Array | null>> {
+async function getTile(run: Run, work: Work, tile: number): Promise<Array<CtLeaf | null>> {
 	let body: ArrayBuffer;
 	try {
 		body = await get(run, work, `${work.row.url}tile/data/${tilePath(tile)}`, (response) => response.arrayBuffer());

@@ -82,12 +82,18 @@ describe('bv-ct-index query API over the real reader', () => {
 				obs('shop.example', { details: certDetails, firstSeen: issuedAt }),
 				obs('blog.example', { details: certDetails, firstSeen: issuedAt + 3 }),
 				// A third domain on its own certificate, issued far from the pair: the control for every signal.
+				// Its issuer differs, so its notBefore is on another CA's clock and co-issuance cannot be measured.
 				obs('unrelated.example', { firstSeen: issuedAt - 40 * 86_400, issuer: 'Other CA' }),
+				// The same control on the SUBJECT's own CA: one clock, so a far-apart miss is still measurable.
+				// Without this row the suite could not show that 'absent' is reachable at all.
+				obs('samecapart.example', { firstSeen: issuedAt - 40 * 86_400 }),
 			],
 			[sib('shop.example', 'blog.example')],
 		);
 
-		const body = await (await worker.fetch(authed('/correlate?domain=shop.example&against=blog.example,unrelated.example'), env)).json<CorrelateBody>();
+		const body = await (
+			await worker.fetch(authed('/correlate?domain=shop.example&against=blog.example,unrelated.example,samecapart.example'), env)
+		).json<CorrelateBody>();
 		expect(body.subject).toMatchObject({ domain: 'shop.example', apex: 'shop.example', names: 1, certificateDetails: true });
 
 		const linked = body.candidates?.[0];
@@ -97,14 +103,31 @@ describe('bv-ct-index query API over the real reader', () => {
 		expect(linked?.coIssuance).toMatchObject({ status: 'observed', nearestSeconds: 3, withinWindow: true });
 		expect(linked?.sharedIssuers).toEqual(['R11']);
 
-		// The control must come back negative on all three, and NOT 'not-assessed': the pages were complete.
+		// The cross-CA control: negative where it can be measured, and OPEN on co-issuance rather than negative.
+		// These rows carry no loggedAt, so the only clock left is notBefore, and the two sides are on different
+		// CAs' clocks -- so the honest answer is that the question cannot be settled, not that there is no link.
 		const control = body.candidates?.[1];
 		expect(control?.domain).toBe('unrelated.example');
 		expect(control?.sharedCertificate.status).toBe('not-assessed'); // it carries no details at all
 		expect(control?.sharedCertificate.reason).toBe('no-certificate-details');
 		expect(control?.siblingLink.status).toBe('absent');
-		expect(control?.coIssuance).toMatchObject({ status: 'absent', nearestSeconds: 40 * 86_400, withinWindow: false });
+		expect(control?.coIssuance).toMatchObject({
+			status: 'not-assessed',
+			reason: 'issuance-clocks-not-comparable',
+			basis: null,
+			nearestSeconds: null,
+		});
 		expect(control?.sharedIssuers).toEqual([]);
+
+		// The same-CA control, 40 days apart on ONE clock: a measured negative, with the basis named.
+		const sameCa = body.candidates?.[2];
+		expect(sameCa?.domain).toBe('samecapart.example');
+		expect(sameCa?.coIssuance).toMatchObject({
+			status: 'absent',
+			basis: 'not-before-same-issuer',
+			nearestSeconds: 40 * 86_400,
+			withinWindow: false,
+		});
 		expect(body.truncated).toBe(false);
 	});
 

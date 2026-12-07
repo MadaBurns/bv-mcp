@@ -27,9 +27,14 @@ const bytes = (base64: string) => Uint8Array.from(atob(base64), (c) => c.charCod
 const OCT_17 = Date.parse('2026-10-17T06:00:00Z');
 
 function onlyTbs(tileLeaf: string): Uint8Array {
-	const [tbs] = parseDataTile(bytes(tileLeaf));
-	if (!tbs) throw new Error('fixture is not a precert entry');
-	return tbs;
+	const [leaf] = parseDataTile(bytes(tileLeaf));
+	if (!leaf) throw new Error('fixture is not a precert entry');
+	return leaf.tbs;
+}
+
+/** The log timestamp read straight off the fixture bytes: `skip` header bytes, then 8 big-endian bytes (epoch ms). */
+function timestampAt(raw: Uint8Array, skip: number): number {
+	return Number(new DataView(raw.buffer, raw.byteOffset + skip, 8).getBigUint64(0));
 }
 
 function factsOf(expected: Omit<CertFacts, 'keyType'> & { keyType: string; apexes: string[] }) {
@@ -44,9 +49,9 @@ function cert(facts: Pick<CertFacts, 'names' | 'notBefore' | 'notAfter' | 'issue
 
 describe('parseTbsCertificate on real precert leaves', () => {
 	it('reads SAN dNSNames, validity and issuer CN from an RFC 6962 precert leaf, matching node:crypto', () => {
-		const tbs = precertTbsFromLeafInput(RFC6962_PRECERT_LEAF_INPUT);
-		expect(tbs).not.toBeNull();
-		expect(parseTbsCertificate(tbs!)).toEqual(factsOf(RFC6962_PRECERT_FACTS));
+		const leaf = precertTbsFromLeafInput(RFC6962_PRECERT_LEAF_INPUT);
+		expect(leaf).not.toBeNull();
+		expect(parseTbsCertificate(leaf!.tbs)).toEqual(factsOf(RFC6962_PRECERT_FACTS));
 	});
 
 	it('reads the same facts from a static-ct TileLeaf precert', () => {
@@ -68,7 +73,7 @@ describe('parseTbsCertificate on real precert leaves', () => {
 	});
 
 	it('throws on truncated DER rather than reading past it', () => {
-		const tbs = precertTbsFromLeafInput(RFC6962_PRECERT_LEAF_INPUT)!;
+		const { tbs } = precertTbsFromLeafInput(RFC6962_PRECERT_LEAF_INPUT)!;
 		expect(() => parseTbsCertificate(tbs.subarray(0, tbs.length - 40))).toThrow(RangeError);
 		expect(() => parseTbsCertificate(new Uint8Array([0x30, 0x84, 0xff, 0xff, 0xff, 0xff]))).toThrow(RangeError);
 	});
@@ -90,7 +95,24 @@ describe('RFC 6962 leaves and static-ct tiles', () => {
 		const tile = new Uint8Array([...bytes(STATIC_PRECERT_TILE_LEAF), ...bytes(STATIC_X509_TILE_LEAF), ...bytes(MULTI_APEX_TILE_LEAF)]);
 		const entries = parseDataTile(tile);
 		expect(entries.map((entry) => entry !== null)).toEqual([true, false, true]);
-		expect(parseTbsCertificate(entries[2]!).names).toHaveLength(MULTI_APEX_FACTS.nameCount);
+		expect(parseTbsCertificate(entries[2]!.tbs).names).toHaveLength(MULTI_APEX_FACTS.nameCount);
+	});
+
+	it('decodes the log timestamp (epoch ms) of an RFC 6962 precert leaf from bytes 2..10', () => {
+		const expected = timestampAt(bytes(RFC6962_PRECERT_LEAF_INPUT), 2);
+		expect(precertTbsFromLeafInput(RFC6962_PRECERT_LEAF_INPUT)!.loggedAtMs).toBe(expected);
+		// Captured 2026-10-17, so the log stamped it within that window (fixture header notes).
+		expect(expected).toBeGreaterThan(Date.parse('2026-10-17T00:00:00Z'));
+		expect(expected).toBeLessThan(Date.parse('2026-10-18T00:00:00Z'));
+	});
+
+	it('decodes the log timestamp (epoch ms) of each static-ct TileLeaf from its first 8 bytes', () => {
+		for (const leaf of [STATIC_PRECERT_TILE_LEAF, MULTI_APEX_TILE_LEAF]) {
+			const [entry] = parseDataTile(bytes(leaf));
+			expect(entry!.loggedAtMs).toBe(timestampAt(bytes(leaf), 0));
+		}
+		const mixed = new Uint8Array([...bytes(STATIC_X509_TILE_LEAF), ...bytes(STATIC_PRECERT_TILE_LEAF)]);
+		expect(parseDataTile(mixed)[1]!.loggedAtMs).toBe(timestampAt(bytes(STATIC_PRECERT_TILE_LEAF), 0));
 	});
 
 	it('throws on a tile that does not parse to its end', () => {
@@ -191,6 +213,9 @@ describe('observeCert', () => {
 				sibling: 'totallyrenewableyack.org.au',
 				firstSeen: notBefore,
 				notAfter,
+				// This certificate spans exactly these two apexes; a reader uses the count to tell a genuine
+				// two-party certificate from a bulk one that bundles unrelated tenants.
+				apexCount: 2,
 			},
 			{
 				key: siblingKey('totallyrenewableyack.org.au', 'bluemoonstudio.au'),
@@ -198,6 +223,7 @@ describe('observeCert', () => {
 				sibling: 'bluemoonstudio.au',
 				firstSeen: notBefore,
 				notAfter,
+				apexCount: 2,
 			},
 		]);
 		expect(skips).toEqual({ badNames: 0, noApex: 0 });
@@ -205,7 +231,7 @@ describe('observeCert', () => {
 
 	it('folds x and *.x into one row with wildcard set, and emits no siblings for a single apex', () => {
 		const set = newObservationSet();
-		observeCert(parseTbsCertificate(precertTbsFromLeafInput(RFC6962_PRECERT_LEAF_INPUT)!), set, { badNames: 0, noApex: 0 });
+		observeCert(parseTbsCertificate(precertTbsFromLeafInput(RFC6962_PRECERT_LEAF_INPUT)!.tbs), set, { badNames: 0, noApex: 0 });
 		expect([...set.names.values()]).toMatchObject([{ name: '4f6k.com', apex: '4f6k.com', wildcard: true }]);
 		expect(set.siblings.size).toBe(0);
 	});

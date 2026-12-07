@@ -15,6 +15,18 @@ export interface NameObservation {
 	notAfter: number /* epoch s, max seen */;
 	issuer: string;
 	wildcard: boolean;
+	/**
+	 * Epoch seconds of the EARLIEST CT log entry seen for this name (min across logs and certificates),
+	 * from the log leaf's own timestamp. Absent on rows written before the tailer captured it.
+	 *
+	 * THIS, never notBefore, is the sound basis for issuance-timing correlation. notBefore is set by the
+	 * issuing CA and every CA backdates differently (Let's Encrypt about an hour, some a full day, some
+	 * pin to midnight UTC), so comparing it across two CAs reads two clocks with two offsets: it invents
+	 * bursts that never happened and flattens ones that did. A measured case had four certificates issued
+	 * inside 21 minutes by log time stretch to 70 minutes by notBefore, and one notBefore predated the
+	 * registration of the domain it covered by 56 minutes. The log entry is a fact; notBefore is a CA's opinion.
+	 */
+	loggedAt?: number;
 	/** The certificate details of the certificate this row's notAfter and issuer came from; absent on rows written before them. */
 	details?: CertDetails;
 }
@@ -33,8 +45,33 @@ export interface SiblingObservation {
 	sibling: string;
 	firstSeen: number;
 	notAfter: number;
+	/**
+	 * Distinct registrable apexes on the certificate that linked this pair, minimised across the
+	 * certificates that link it. Absent on rows written before it was captured.
+	 *
+	 * Co-tenancy on a certificate implies common ownership only while the certificate is SMALL. Bulk
+	 * certificate services bundle unrelated tenants: in one measured sample 162 certificates carried
+	 * exactly 100 names (Let's Encrypt's SAN limit), and expanding on such a certificate hands you
+	 * somebody else's estate. The minimum is kept because the TIGHTEST certificate linking a pair is the
+	 * strongest evidence about it; a reader treats a high count as "shared host, proves nothing".
+	 */
+	apexCount?: number;
 }
-// merge rule (idempotent, order-free): firstSeen=min, notAfter=max, issuer=from the row with the larger notAfter; drop rows with notAfter < now on any rewrite
+// merge rule (idempotent, order-free): firstSeen=min, notAfter=max, loggedAt=min of the present values,
+// apexCount=min of the present values, issuer=from the row with the larger notAfter; drop rows with
+// notAfter < now on any rewrite. loggedAt and apexCount are mins so a row that gains either keeps the
+// earliest/tightest evidence whatever order the rows merge in.
+
+/**
+ * One indexable CT log entry: the precertificate's TBSCertificate bytes and when the log recorded it.
+ * `null` in place of this means an x509 entry, which the index does not read.
+ */
+export interface CtLeaf {
+	tbs: Uint8Array;
+	/** Epoch MILLISECONDS, from the leaf's own timestamp field (RFC 6962 section 3.4, uint64 ms). */
+	loggedAtMs: number;
+}
+
 /** A name row as queued. The tailer omits key and apex; the indexer derives both from name and checks any it is given (SQ-528/SQ-530). */
 export type QueuedName = Omit<NameObservation, 'key' | 'apex'> & Partial<Pick<NameObservation, 'key' | 'apex'>>;
 /** A sibling row as queued. The tailer omits key; the indexer derives it from apex and sibling. */

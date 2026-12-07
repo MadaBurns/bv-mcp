@@ -43,17 +43,40 @@ seconds (default 60, cap 86400). Three independent signals per candidate:
 | ------------------- | ------------------------------------------------------- | ------------------------------------------------- |
 | `sharedCertificate` | a `details.serial` carried by a name of both domains    | the same certificate covered both. Needs `CERT_DETAILS` |
 | `siblingLink`       | the candidate's apex in the subject apex's sibling set  | some certificate spanned both apexes              |
-| `coIssuance`        | the smallest gap between the two sides' `firstSeen`     | issuance in the same window ("the same ACME minute") |
+| `coIssuance`        | the smallest gap between the two sides' issuance times, on the `basis` it names | issuance in the same window ("the same ACME minute") |
 
-`firstSeen` IS the certificate's `notBefore` (`src/tailer/observations.ts`), so the issuance signal works whatever
-`CERT_DETAILS` is set to. The serial signal does not: with the flag off, no stored row carries a serial, and the
-signal reports `not-assessed`, never `absent`.
+`firstSeen` IS the certificate's `notBefore` (`src/tailer/observations.ts`), and every CA backdates it differently
+(about an hour, a full day, or midnight UTC), so two CAs' `notBefore` values are two clocks with two offsets. In a
+measured case four certificates issued within 21 minutes by log time spread to 70 minutes by `notBefore`. `coIssuance`
+therefore chooses its clock explicitly and reports it in `basis`:
+
+| `basis`                    | Measured on                                                              | When                                                      |
+| -------------------------- | ------------------------------------------------------------------------ | --------------------------------------------------------- |
+| `log-entry`                | `loggedAt`, the earliest CT log entry for the name (CA-independent)      | both sides have rows carrying `loggedAt`                  |
+| `not-before-same-issuer`   | `notBefore`, only between rows with one identical non-empty issuer       | no `loggedAt` on both sides, and the sides share an issuer |
+| `null`                     | nothing                                                                  | otherwise: `not-assessed`, reason `issuance-clocks-not-comparable` |
+
+Two empty issuer strings are not an identical issuer. Rows written before `loggedAt` existed never carry it and are
+never backfilled, so for them only the same-issuer basis is available, and a cross-CA pair reports `not-assessed`
+rather than a gap that two clocks cannot support. The signal works whatever `CERT_DETAILS` is set to; the serial
+signal does not: with the flag off, no stored row carries a serial, and it reports `not-assessed`, never `absent`.
+
+`siblingLink` also carries `apexCount` when the sibling row has it: the distinct apexes on the certificate that
+linked the pair (minimum across linking certificates). It is context, not a status. A high count means a bulk
+certificate bundling unrelated tenants (162 certificates in one sample carried exactly 100 names, Let's Encrypt's
+SAN limit), so discount the link. It is omitted, never defaulted, on rows that predate it.
 
 **Every signal is a status, never a boolean**: `observed`, `absent`, or `not-assessed` with a `reason`
-(`no-certificate-details`, `page-limit-reached`, `no-rows`, `subject-has-no-apex`). A question the evidence could
+(`no-certificate-details`, `page-limit-reached`, `no-rows`, `subject-has-no-apex`, `issuance-clocks-not-comparable`,
+`issuance-population-incomplete`). A question the evidence could
 not settle must not read as a measured negative — an investigation that takes `absent` for "we looked and there is
 nothing" draws a conclusion the data does not carry. A page limit reached on either side turns a *miss* into
 `not-assessed`; a *hit* stays measured, because unread rows could only add matches or closer issuance times.
+
+The same rule covers rows the chosen basis could not examine, for the same reason: on the `log-entry` basis when
+only some rows carry `loggedAt`, and on the `not-before-same-issuer` basis when a second issuer is present, the
+comparison ran over part of the population, so a *miss* reports `not-assessed` with reason
+`issuance-population-incomplete` rather than `absent`. A *hit* still stands on the rows that were compared.
 
 `sharedIssuers` carries no status: most of the web is one of three CAs, so it is context, not a signal.
 
@@ -84,8 +107,21 @@ the tailer beside the name rows. Volume is roughly one row per certificate rathe
 cheaper than indexing name rows by time, but it still changes stored bytes and touches the tailer, the codec, the
 compactor and the read path's run-kind test. It needs an operator decision on storage, not just a PR.
 
-**`CERT_DETAILS` is off.** The var appears in neither `wrangler.jsonc` nor `cloudflare.config.ts`, so the
-deployed tailer writes name rows without `notBefore`, `serial`, `keyType`, `keyBits`, `sigAlg` or `sanCount`.
-`/cert-meta` returns those as null today, and `/correlate`'s `sharedCertificate` reports `not-assessed`. Turning
-it on is a config change plus a deploy, and it only enriches rows written after that — rows already stored keep
-no serial, so the strongest correlation signal starts from the moment the flag goes on.
+**Co-issuance on a log-entry basis covers new rows only.** `loggedAt` is captured by the tailer from the change
+that added it; earlier rows are not backfilled. Until a domain's rows are rewritten with it, cross-CA co-issuance
+for that domain reads `not-assessed`. When a side has some rows with `loggedAt` and some without, the measurement
+uses only the rows that carry it and a miss reports `issuance-population-incomplete`, so the gap is never passed
+off as covering the older rows.
+
+**The cross-CA refusal is deliberately conservative, and could be tightened.** A cross-CA `notBefore` pair is
+refused however far apart it is, yet CA backdating is bounded in practice (hours, at most about a day): a pair
+days apart is outside any plausible window whichever clock it is read on. A sounder rule would compare the gap
+against `window + MAX_BACKDATING_SKEW` and refuse only inside that band, which would restore a measured `absent`
+for obviously-unrelated domains. Not done here: it needs a defended value for the skew bound, measured across
+CAs rather than assumed, and that measurement is the unlock — not a code change.
+
+**`CERT_DETAILS` is on** (`wrangler.jsonc` and `packages/bv-ct-index/cloudflare.config.ts` both carry `"on"`;
+parity is held by `test/audits/infra-probe-wrangler.audit.test.ts`), so the tailer writes `notBefore`, `serial`,
+`keyType`, `keyBits`, `sigAlg` and `sanCount` on rows it indexes from then on. It enriches only rows written
+after the flag went on: rows stored before it carry no serial, and for them `sharedCertificate` still reports
+`not-assessed`. There is no backfill, so the serial signal's coverage grows forward only.

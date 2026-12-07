@@ -278,11 +278,19 @@ function laterOf(a: RunRow, b: RunRow): RunRow {
 	return a;
 }
 
+/** The smaller of the values that are present; undefined when neither is. Never feeds undefined to Math.min. */
+function minPresent(a: number | undefined, b: number | undefined): number | undefined {
+	if (a === undefined) return b;
+	if (b === undefined) return a;
+	return Math.min(a, b);
+}
+
 /**
  * Merges two rows with the same key: firstSeen = min, notAfter = max, issuer (and the other fields) from
  * the row with the larger notAfter, ties broken by field order. `wildcard` is ORed: a cert listing both
- * x and *.x yields two observations of x, and the wildcard must survive the fold. Every field is a
- * min, a max or an OR over a total order, so the merge is idempotent, commutative and associative.
+ * x and *.x yields two observations of x, and the wildcard must survive the fold. `loggedAt` (names) and
+ * `apexCount` (siblings) are the min of the values present, and stay absent when neither row has one. Every
+ * field is a min, a max or an OR over a total order, so the merge is idempotent, commutative and associative.
  * Returns a new row holding only the contract fields.
  */
 export function mergeObservations(a: NameObservation, b: NameObservation): NameObservation;
@@ -292,9 +300,7 @@ export function mergeObservations(a: RunRow, b: RunRow): RunRow {
 	if (a.key !== b.key) throw new RangeError(`cannot merge rows with different keys: ${JSON.stringify(a.key)}, ${JSON.stringify(b.key)}`);
 	const later = laterOf(a, b);
 	const firstSeen = Math.min(a.firstSeen, b.firstSeen);
-	if (isSiblingRow(later)) {
-		return { key: later.key, apex: later.apex, sibling: later.sibling, firstSeen, notAfter: later.notAfter };
-	}
+	if (isSiblingRow(later)) return mergeSiblings(later, firstSeen, minPresent((a as SiblingObservation).apexCount, (b as SiblingObservation).apexCount));
 	const wildcard = (a as NameObservation).wildcard || (b as NameObservation).wildcard;
 	const merged: NameObservation = {
 		key: later.key,
@@ -305,8 +311,16 @@ export function mergeObservations(a: RunRow, b: RunRow): RunRow {
 		issuer: later.issuer,
 		wildcard,
 	};
+	const loggedAt = minPresent((a as NameObservation).loggedAt, (b as NameObservation).loggedAt);
+	if (loggedAt !== undefined) merged.loggedAt = loggedAt;
 	// Details describe one certificate, so they come whole from the later row, like the issuer, or not at all.
 	if (later.details) merged.details = later.details;
+	return merged;
+}
+
+function mergeSiblings(later: SiblingObservation, firstSeen: number, apexCount: number | undefined): SiblingObservation {
+	const merged: SiblingObservation = { key: later.key, apex: later.apex, sibling: later.sibling, firstSeen, notAfter: later.notAfter };
+	if (apexCount !== undefined) merged.apexCount = apexCount;
 	return merged;
 }
 
@@ -364,23 +378,36 @@ function parseDetails(f: readonly string[], line: string): CertDetails {
 	};
 }
 
+/** One trailing optional epoch column: no column at all when absent, so an absent value never reads back as 0. */
+function optionalEpoch(value: number | undefined): string[] {
+	return value === undefined ? [] : [epochText(value)];
+}
+
+function siblingFields(row: SiblingObservation): string[] {
+	return [row.key, row.apex, row.sibling, epochText(row.firstSeen), epochText(row.notAfter), ...optionalEpoch(row.apexCount)];
+}
+
+function nameFields(row: NameObservation): string[] {
+	return [
+		row.key,
+		row.name,
+		row.apex,
+		epochText(row.firstSeen),
+		epochText(row.notAfter),
+		row.issuer,
+		row.wildcard ? '1' : '0',
+		...(row.details ? detailFields(row.details) : []),
+		...optionalEpoch(row.loggedAt),
+	];
+}
+
 /**
- * Name rows have 7 columns, or 13 with certificate details; sibling rows 5. The key comes first so the TSV text
- * sorts by key. A reader takes both name-row widths, so runs written before the details stay readable.
+ * Name rows have 7 columns, or 13 with certificate details, plus one trailing column (8 or 14) when `loggedAt` is
+ * present. Sibling rows have 5, or 6 with `apexCount`. The key comes first so the TSV text sorts by key. New
+ * columns are only ever appended, and a reader takes every width, so runs written before them stay readable.
  */
 function rowLine(row: RunRow): string {
-	const fields = isSiblingRow(row)
-		? [row.key, row.apex, row.sibling, epochText(row.firstSeen), epochText(row.notAfter)]
-		: [
-				row.key,
-				row.name,
-				row.apex,
-				epochText(row.firstSeen),
-				epochText(row.notAfter),
-				row.issuer,
-				row.wildcard ? '1' : '0',
-				...(row.details ? detailFields(row.details) : []),
-			];
+	const fields = isSiblingRow(row) ? siblingFields(row) : nameFields(row);
 	return `${fields.map(escapeField).join('\t')}\n`;
 }
 
@@ -388,16 +415,24 @@ function parseRow(line: string): RunRow {
 	const f = line.split('\t').map(unescapeField);
 	const key = f[0]!;
 	if (key.startsWith(SIBLING_PREFIX)) {
-		if (f.length !== 5) throw new RangeError(`sibling row needs 5 columns, got ${f.length}`);
-		return { key, apex: f[1]!, sibling: f[2]!, firstSeen: parseEpoch(f[3]!), notAfter: parseEpoch(f[4]!) };
+		return parseSiblingRow(f);
 	}
 	return parseNameRow(f, line);
 }
 
-const NAME_ROW_WIDTHS = new Set([7, 13]);
-const WILDCARD_FLAGS = new Set(['0', '1']);
+function parseSiblingRow(f: readonly string[]): SiblingObservation {
+	if (f.length !== 5 && f.length !== 6) throw new RangeError(`sibling row needs 5 or 6 columns, got ${f.length}`);
+	const row: SiblingObservation = { key: f[0]!, apex: f[1]!, sibling: f[2]!, firstSeen: parseEpoch(f[3]!), notAfter: parseEpoch(f[4]!) };
+	if (f.length === 6) row.apexCount = parseEpoch(f[5]!);
+	return row;
+}
 
-/** A name row of either width: 7 columns, or 13 with certificate details. */
+const NAME_ROW_WIDTHS = new Set([7, 8, 13, 14]);
+const WILDCARD_FLAGS = new Set(['0', '1']);
+const DETAILS_WIDTH = 13;
+const BASE_WIDTH = 7;
+
+/** A name row: 7 columns, or 13 with certificate details, plus a trailing `loggedAt` column when present. */
 function parseNameRow(f: readonly string[], line: string): NameObservation {
 	if (!NAME_ROW_WIDTHS.has(f.length) || !WILDCARD_FLAGS.has(f[6]!)) throw new RangeError(`malformed name row: ${JSON.stringify(line)}`);
 	const row: NameObservation = {
@@ -409,7 +444,10 @@ function parseNameRow(f: readonly string[], line: string): NameObservation {
 		issuer: f[5]!,
 		wildcard: f[6] === '1',
 	};
-	if (f.length === 13) row.details = parseDetails(f.slice(7), line);
+	const detailed = f.length >= DETAILS_WIDTH;
+	if (detailed) row.details = parseDetails(f.slice(BASE_WIDTH, DETAILS_WIDTH), line);
+	const loggedAtAt = detailed ? DETAILS_WIDTH : BASE_WIDTH;
+	if (f.length > loggedAtAt) row.loggedAt = parseEpoch(f[loggedAtAt]!);
 	return row;
 }
 

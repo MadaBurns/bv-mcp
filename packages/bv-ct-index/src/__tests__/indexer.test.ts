@@ -9,7 +9,7 @@ import worker from '../index';
 import { runCompactionJob } from '../indexer/compact';
 import { COMPACTION_CRON, runCompactionCron } from '../indexer/plan';
 import { createReader } from '../indexer/read';
-import { KILLED_RETRY_DELAY_SECONDS, indexEntries } from '../indexer/write';
+import { KILLED_RETRY_DELAY_SECONDS, MIN_LOGGED_AT, indexEntries } from '../indexer/write';
 import { toBatches } from '../tailer/observations';
 import type { NameObservation, SiblingObservation } from '../types';
 import {
@@ -24,6 +24,7 @@ import {
 	ingest,
 	objectKeys,
 	obs,
+	scanAll,
 	sib,
 	testEnv,
 	withFault,
@@ -271,6 +272,49 @@ describe('kill switch', () => {
 		expect((await ingest(env, nextDay, [obs('new.example.com')])).ackedAll).toBe(false);
 		await env.CURSORS.prepare('UPDATE ops_ledger SET killed = 0').run();
 		expect((await ingest(env, nextDay, [obs('new.example.com')])).ackedAll).toBe(true);
+	});
+});
+
+describe('queued loggedAt and apexCount', () => {
+	// Each pair below differs ONLY in the field under test, so a pass proves the indexer's validation rather
+	// than the fixture. The negative half matters most: if a bad value were stored instead of dropped, the
+	// codec's MIN merge would make it the row's permanent "earliest log entry" and no later, correct
+	// observation could displace it.
+	it('stores a plausible loggedAt and DROPS one from before CT existed, without costing the row its names', async () => {
+		const env = testEnv();
+		const logged = T_S - 5 * DAY_S;
+		await indexEntries(
+			fakeBatch('bv-ct-index-entries', [
+				batchBody([obs('kept.example.com', { loggedAt: logged }), obs('dropped.example.com', { loggedAt: MIN_LOGGED_AT - 1 })]),
+			]),
+			env,
+			T
+		);
+
+		const rows = await scanAll(createReader(env, () => T), 'example.com');
+		const byName = new Map(rows.map((row) => [row.name, row]));
+		expect(byName.get('kept.example.com')?.loggedAt).toBe(logged);
+		// Dropped, not zeroed: the key is absent, and the name itself is still indexed.
+		expect(byName.get('dropped.example.com')).toBeDefined();
+		expect(byName.get('dropped.example.com')?.loggedAt).toBeUndefined();
+		expect(Object.keys(byName.get('dropped.example.com')!)).not.toContain('loggedAt');
+	});
+
+	it('stores an apexCount of two or more and DROPS one below it, without costing the sibling row', async () => {
+		const env = testEnv();
+		await indexEntries(
+			fakeBatch('bv-ct-index-entries', [
+				batchBody([], [sib('example.com', 'other.org', { apexCount: 9 }), sib('example.com', 'third.org', { apexCount: 1 })]),
+			]),
+			env,
+			T
+		);
+
+		const { siblings } = await createReader(env, () => T).siblings('example.com', { limit: 10 });
+		const byName = new Map(siblings.map((row) => [row.sibling, row]));
+		expect(byName.get('other.org')?.apexCount).toBe(9);
+		expect(byName.get('third.org')).toBeDefined();
+		expect(byName.get('third.org')?.apexCount).toBeUndefined();
 	});
 });
 

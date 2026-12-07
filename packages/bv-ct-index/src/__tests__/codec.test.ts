@@ -311,6 +311,118 @@ describe('certificate details', () => {
 	});
 });
 
+describe('loggedAt and apexCount', () => {
+	const cert: CertDetails = { notBefore: NOW - DAY, serial: 'ab', keyType: 'ec', keyBits: 256, sigAlg: 'ecdsa-with-SHA256', sanCount: 2 };
+	const roundTrip = async (row: RunRow) => (await decodeBlock((await encodeRun([row] as NameObservation[])).bytes))[0]!;
+
+	it('round-trips a name row with loggedAt, with and without details', async () => {
+		const plain = obs('a.example.com', { loggedAt: NOW - 5 * DAY });
+		const detailed = obs('b.example.com', { loggedAt: NOW - 6 * DAY, details: cert });
+		expect(await roundTrip(plain)).toEqual(plain);
+		expect(await roundTrip(detailed)).toEqual(detailed);
+	});
+
+	it('keeps an absent loggedAt absent, never 0', async () => {
+		for (const row of [obs('a.example.com'), obs('b.example.com', { details: cert })]) {
+			const back = (await roundTrip(row)) as NameObservation;
+			expect(back.loggedAt).toBeUndefined();
+			expect('loggedAt' in back).toBe(false);
+		}
+	});
+
+	it('round-trips a sibling row with apexCount, and keeps an absent one absent', async () => {
+		const counted = sib('example.com', 'example.net', { apexCount: 3 });
+		expect(await roundTrip(counted)).toEqual(counted);
+		const bare = (await roundTrip(sib('example.com', 'example.org'))) as SiblingObservation;
+		expect(bare.apexCount).toBeUndefined();
+		expect('apexCount' in bare).toBe(false);
+	});
+
+	it('round-trips a run mixing rows with and without the fields', async () => {
+		const rows = [obs('a.example.com', { loggedAt: NOW }), obs('b.example.com'), obs('c.example.com', { details: cert, loggedAt: NOW - 1 })];
+		expect(await decodeBlock((await encodeRun(rows)).bytes)).toEqual([...rows].sort(byKey));
+	});
+
+	it('appends the new column: 8 and 14 columns for names, 6 for siblings, older widths unchanged', async () => {
+		const widths = async (row: NameObservation | SiblingObservation) =>
+			(await inflateText((await encodeRun([row] as NameObservation[])).bytes)).trimEnd().split('\t').length;
+		expect(await widths(obs('a.example.com'))).toBe(7);
+		expect(await widths(obs('a.example.com', { loggedAt: NOW }))).toBe(8);
+		expect(await widths(obs('a.example.com', { details: cert }))).toBe(13);
+		expect(await widths(obs('a.example.com', { details: cert, loggedAt: NOW }))).toBe(14);
+		expect(await widths(sib('example.com', 'example.net'))).toBe(5);
+		expect(await widths(sib('example.com', 'example.net', { apexCount: 2 }))).toBe(6);
+	});
+
+	it('reads a 13-column row written before loggedAt, and a 5-column sibling before apexCount', async () => {
+		const old = obs('a.example.com', { details: cert });
+		expect(await decodeBlock((await encodeRun([old])).bytes)).toEqual([old]);
+		const s = sib('example.com', 'example.net');
+		const line = [s.key, s.apex, s.sibling, s.firstSeen, s.notAfter].join('\t');
+		const [back] = (await decodeBlock(await deflateText(`${line}\n`))) as SiblingObservation[];
+		expect(back).toEqual(s);
+		expect(back!.apexCount).toBeUndefined();
+	});
+
+	it('refuses a non-integer loggedAt column and a sibling with 7 columns', async () => {
+		const plain = obs('a.example.com');
+		const line = [plain.key, plain.name, plain.apex, plain.firstSeen, plain.notAfter, plain.issuer, '0', 'soon'].join('\t');
+		await expect(decodeBlock(await deflateText(`${line}\n`))).rejects.toThrow(RangeError);
+		const s = sib('example.com', 'example.net');
+		const wide = [s.key, s.apex, s.sibling, s.firstSeen, s.notAfter, 1, 2].join('\t');
+		await expect(decodeBlock(await deflateText(`${wide}\n`))).rejects.toThrow(RangeError);
+	});
+
+	it('merges loggedAt to the smaller value in either order', () => {
+		const early = obs('a.example.com', { loggedAt: 100 });
+		const late = obs('a.example.com', { loggedAt: 200 });
+		expect(mergeObservations(early, late).loggedAt).toBe(100);
+		expect(mergeObservations(late, early).loggedAt).toBe(100);
+	});
+
+	it('keeps the one present loggedAt when only one row has it, in either order', () => {
+		const has = obs('a.example.com', { loggedAt: 100, notAfter: NOW });
+		const lacks = obs('a.example.com', { notAfter: NOW + DAY });
+		expect(mergeObservations(has, lacks).loggedAt).toBe(100);
+		expect(mergeObservations(lacks, has).loggedAt).toBe(100);
+	});
+
+	it('leaves loggedAt absent, not NaN or 0, when neither row has it', () => {
+		const merged = mergeObservations(obs('a.example.com'), obs('a.example.com', { issuer: 'E5' }));
+		expect(merged.loggedAt).toBeUndefined();
+		expect('loggedAt' in merged).toBe(false);
+	});
+
+	it('merges apexCount to the smaller value, keeps the only one present, else leaves it absent', () => {
+		const two = sib('example.com', 'example.net', { apexCount: 2 });
+		const nine = sib('example.com', 'example.net', { apexCount: 9, notAfter: NOW + 90 * DAY });
+		const bare = sib('example.com', 'example.net', { notAfter: NOW + 100 * DAY });
+		expect(mergeObservations(two, nine).apexCount).toBe(2);
+		expect(mergeObservations(nine, two).apexCount).toBe(2);
+		expect(mergeObservations(bare, nine).apexCount).toBe(9);
+		expect(mergeObservations(nine, bare).apexCount).toBe(9);
+		const none = mergeObservations(bare, sib('example.com', 'example.net'));
+		expect(none.apexCount).toBeUndefined();
+		expect('apexCount' in none).toBe(false);
+	});
+
+	it('takes the minimum from the earlier-expiring row too (min is independent of which row is later)', () => {
+		const lateRow = obs('a.example.com', { notAfter: NOW + 90 * DAY, loggedAt: 500 });
+		const earlyRow = obs('a.example.com', { notAfter: NOW + DAY, loggedAt: 50 });
+		expect(mergeObservations(lateRow, earlyRow).loggedAt).toBe(50);
+		expect(mergeObservations(lateRow, earlyRow).issuer).toBe(lateRow.issuer);
+	});
+
+	it('is idempotent and survives a mergeSortedRuns fold', async () => {
+		const a = obs('a.example.com', { loggedAt: 100 });
+		expect(mergeObservations(a, a)).toEqual(a);
+		const run1 = await encodeRun([obs('a.example.com', { loggedAt: 300 })]);
+		const run2 = await encodeRun([obs('a.example.com', { loggedAt: 120 })]);
+		const merged = await collect(mergeSortedRuns([await decodeBlock(run1.bytes), await decodeBlock(run2.bytes)], NOW));
+		expect((merged[0] as NameObservation).loggedAt).toBe(120);
+	});
+});
+
 describe('encodeRun / decodeBlock', () => {
 	it('round-trips every row in key order across several ~64 KB blocks', async () => {
 		const rows = manyNames(3_000);
