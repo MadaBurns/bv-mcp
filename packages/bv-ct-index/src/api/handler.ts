@@ -9,6 +9,9 @@
  *   /cert-meta  src/tools/scan/post-processing.ts:203-233  an object with a non-empty string `issuer`, no truthy `error`
  * Every other field here is additive. Errors are `{ error: string }`, which bv-mcp reads as a failed source.
  *
+ * /correlate has no bv-mcp parser yet: it is new surface, so its shape is set here (see api/correlate.ts for
+ * the signals and for why each one reports a status rather than a boolean).
+ *
  * Fault rule: bv-mcp treats ANY non-null certstream answer as final, so a fault must never look like an
  * empty answer. A reader throw, a blown budget and a never-populated index all answer 503. Only a RangeError
  * (a bad domain or cursor) answers 400. An empty 200 means the index was read and holds nothing.
@@ -17,6 +20,7 @@
 import { apexOf, nameKey } from '../codec';
 import type { CertDetails, IndexReader, SiblingObservation } from '../types';
 import { authenticate, type ApiKeys } from './auth';
+import { correlateRows, parseCandidates, parseWindow, readCorrelationInputs } from './correlate';
 
 /** Page size, matching the 500-name display cap bv-mcp already applies. */
 export const PAGE_LIMIT = 500;
@@ -165,6 +169,29 @@ async function certMeta(reader: IndexReader, domain: string) {
 	};
 }
 
+/**
+ * /correlate?domain=&against=&window=. The candidates and the window are validated before any read, so a bad
+ * request costs nothing and answers 400 (RangeError) rather than 503.
+ */
+async function correlate(reader: IndexReader, domain: string, params: URLSearchParams) {
+	const candidates = parseCandidates(params.get('against'), domain, parseDomain);
+	const windowSeconds = parseWindow(params.get('window'));
+	const [inputs, meta] = await Promise.all([readCorrelationInputs(reader, domain, candidates), reader.meta()]);
+	populated(meta);
+	const report = correlateRows(domain, inputs.subject, inputs.siblings, inputs.candidates, windowSeconds);
+	const truncated = report.subject.truncated || report.candidates.some((candidate) => candidate.truncated);
+	return {
+		domain,
+		window: windowSeconds,
+		subject: report.subject,
+		candidates: report.candidates,
+		timedOut: false,
+		cached: false,
+		truncated,
+		coverage: coverageOf(meta, truncated),
+	};
+}
+
 function withBudget<T>(work: Promise<T>, ms: number): Promise<T> {
 	let timer: number | null = null;
 	const deadline = new Promise<never>((_, reject) => {
@@ -186,7 +213,7 @@ function faultResponse(route: string, error: unknown): Response {
 	return failure(503, 'ct_index_unavailable');
 }
 
-const ROUTES = new Set(['/enumerate', '/sans', '/cert-meta']);
+const ROUTES = new Set(['/enumerate', '/sans', '/cert-meta', '/correlate']);
 
 /** Auth, routing and fault mapping for every path except /health (index.ts answers that one, unauthenticated). */
 export async function handleApiRequest(request: Request, env: ApiKeys, deps: ApiDeps): Promise<Response> {
@@ -207,7 +234,9 @@ export async function handleApiRequest(request: Request, env: ApiKeys, deps: Api
 				? enumerate(reader, domain, url.searchParams.get('cursor'))
 				: route === '/sans'
 					? sans(reader, domain)
-					: certMeta(reader, domain);
+					: route === '/correlate'
+						? correlate(reader, domain, url.searchParams)
+						: certMeta(reader, domain);
 		return Response.json(await withBudget(work, budgetMs));
 	} catch (error) {
 		return faultResponse(route, error);
