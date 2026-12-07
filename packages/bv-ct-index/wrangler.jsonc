@@ -13,6 +13,13 @@
 		"global_fetch_strictly_public"
 	],
 	"upload_source_maps": true,
+	// 'on' makes the tailer carry each certificate's own details (notBefore, serial, key type and bits, signature
+	// algorithm, SAN count) on every name row it writes: 13-column rows instead of 7. Only rows written from here on
+	// gain them, so /cert-meta and /correlate's shared-certificate signal answer from the moment this went on, never
+	// about earlier rows. Kept in step with cloudflare.config.ts by test/audits/infra-probe-wrangler.audit.test.ts.
+	"vars": {
+		"CERT_DETAILS": "on"
+	},
 	// Compaction jobs need more than the 30 s default CPU (a first T3 merge reads a whole day of T2), and 5 min is the
 	// queue-consumer maximum. It applies Worker-wide; the planner's job caps (src/indexer/plan.ts) keep T1/T2 jobs far below it.
 	"limits": {

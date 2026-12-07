@@ -181,6 +181,14 @@ describe('infra probe wrangler wiring', () => {
 			expect(cfCrons).toEqual(ctIndexConfig.triggers?.crons);
 		});
 
+		it("sets CERT_DETAILS to 'on' in BOTH configs, so the tailer's certificate details cannot drift off one of them", () => {
+			// The tailer tests `env.CERT_DETAILS === 'on'` (packages/bv-ct-index/src/tailer/index.ts), so any other value,
+			// or the var missing from the DEPLOY config, silently stops serial/notBefore being written -- and /cert-meta
+			// and /correlate's shared-certificate signal then answer null forever for rows written while it was off.
+			expect(ctIndexConfig.vars?.CERT_DETAILS).toBe('on');
+			expect(one(/\bCERT_DETAILS:\s*bindings\.text\(\s*['"]([^'"]+)['"]\s*\)/)).toEqual(['on']);
+		});
+
 		it('binds the same R2 bucket, D1 database (id injected at deploy time) and queue producers as the test config', () => {
 			expect(ctIndexConfig.r2_buckets).toEqual([{ binding: 'INDEX', bucket_name: 'bv-ct-index' }]);
 			expect(one(/\bINDEX:\s*bindings\.r2\(\{\s*name:\s*['"]([^'"]+)['"]/)).toEqual(['bv-ct-index']);

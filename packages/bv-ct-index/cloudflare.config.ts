@@ -53,6 +53,12 @@ export default defineConfig({
 			TAIL: bindings.queue({ name: 'bv-ct-index-tail' }),
 			// The bounded catch-up reader's dispatch (src/tailer/catchup.ts): one message per row.
 			CATCHUP: bindings.queue({ name: 'bv-ct-index-catchup' }),
+			// 'on' makes the tailer carry each certificate's own details (notBefore, serial, key type and bits,
+			// signature algorithm, SAN count) on every name row: 13-column rows instead of 7, so runs and queue
+			// messages grow. Only rows written from here on gain them -- /cert-meta and /correlate's
+			// shared-certificate signal stay null for everything indexed before this deploy. Same value in
+			// wrangler.jsonc; the parity audit holds the two together.
+			CERT_DETAILS: bindings.text('on'),
 			CT_INDEX_ADMIN_KEY: bindings.secret(),
 		},
 	},
