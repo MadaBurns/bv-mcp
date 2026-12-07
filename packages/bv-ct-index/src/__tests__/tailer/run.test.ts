@@ -11,7 +11,7 @@ import cursorsSql from '../../../migrations/0001_log_cursors.sql?raw';
 import catalogSql from '../../../migrations/0002_catalog.sql?raw';
 import cursorErrorsSql from '../../../migrations/0003_cursor_errors.sql?raw';
 import type { Env } from '../../index';
-import { LOG_LIST_URL, TILE_WIDTH, tilePath } from '../../tailer/ct';
+import { LOG_LIST_URL, TILE_WIDTH, precertTbsFromLeafInput, tilePath } from '../../tailer/ct';
 import {
 	HEADER_SLOTS,
 	LAG_REPORT_THRESHOLD,
@@ -40,6 +40,8 @@ import {
 } from './fixtures';
 
 const db = (env as unknown as Env).CURSORS;
+/** The fixture leaf's own log timestamp, in seconds: the value the tailer must put on every row it yields. */
+const LEAF_LOGGED_AT = Math.floor(precertTbsFromLeafInput(RFC6962_PRECERT_LEAF_INPUT)!.loggedAtMs / 1000);
 const NOW = Date.parse('2026-10-17T06:00:00Z');
 const DAY = '2026-10-17';
 const RFC = { log_id: 'rfc-log-id=', url: 'https://rfc.ct.test/2027h1/' };
@@ -212,8 +214,13 @@ describe('runTailer', () => {
 				notAfter: RFC6962_PRECERT_FACTS.notAfter,
 				issuer: RFC6962_PRECERT_FACTS.issuer,
 				wildcard: true,
+				// Derived from the fixture leaf, not hardcoded: this is the log's own timestamp, in seconds.
+				loggedAt: LEAF_LOGGED_AT,
 			},
 		]);
+		// Why this field exists, on real bytes: the CA dated this certificate more than six hours before the log
+		// recorded it. Comparing two CAs' notBefore values compares two such offsets; the log entry has none.
+		expect(LEAF_LOGGED_AT - RFC6962_PRECERT_FACTS.notBefore).toBeGreaterThan(6 * 3_600);
 		const staticBatches = queue.sent.filter((batch) => batch.logId === STATIC.log_id);
 		expect(staticBatches.every((batch) => batch.startIndex === 3 * TILE_WIDTH + 2 && batch.endIndex === 5 * TILE_WIDTH)).toBe(true);
 		const staticNames = staticBatches.flatMap((batch) => batch.names);

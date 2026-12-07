@@ -57,8 +57,13 @@ function detailsOf(cert: CertFacts): CertDetails {
  * notBefore), and, when the cert spans 2..32 distinct apexes, a SiblingObservation for each ordered pair.
  * With `withDetails`, each name row also carries the certificate's details (the CERT_DETAILS switch).
  */
-export function observeCert(cert: CertFacts, into: ObservationSet, skips: SkipCounts, withDetails = false): void {
-	const base = { firstSeen: cert.notBefore, notAfter: cert.notAfter, issuer: cert.issuer.slice(0, MAX_ISSUER_LENGTH) };
+export function observeCert(cert: CertFacts, into: ObservationSet, skips: SkipCounts, withDetails = false, loggedAtMs?: number): void {
+	const base = {
+		firstSeen: cert.notBefore,
+		notAfter: cert.notAfter,
+		issuer: cert.issuer.slice(0, MAX_ISSUER_LENGTH),
+		...(loggedAtMs === undefined ? {} : { loggedAt: Math.floor(loggedAtMs / 1000) }),
+	};
 	const details = withDetails ? detailsOf(cert) : undefined;
 	const apexes = new Set<string>();
 	for (const raw of cert.names) {
@@ -72,7 +77,7 @@ export function observeCert(cert: CertFacts, into: ObservationSet, skips: SkipCo
 }
 
 /** One SAN name as a row, or null (counted in `skips`) when the codec refuses it or it has no registrable apex. */
-function nameRow(raw: string, base: Pick<NameObservation, 'firstSeen' | 'notAfter' | 'issuer'>, skips: SkipCounts): NameObservation | null {
+function nameRow(raw: string, base: Pick<NameObservation, 'firstSeen' | 'notAfter' | 'issuer' | 'loggedAt'>, skips: SkipCounts): NameObservation | null {
 	let folded: ReturnType<typeof nameKey>;
 	try {
 		folded = nameKey(raw);
@@ -92,7 +97,7 @@ function addSiblings(into: ObservationSet, apexes: ReadonlySet<string>, cert: Ce
 	for (const apex of apexes) {
 		for (const sibling of apexes) {
 			if (apex === sibling) continue;
-			put(into.siblings, { key: siblingKey(apex, sibling), apex, sibling, firstSeen: cert.notBefore, notAfter: cert.notAfter });
+			put(into.siblings, { key: siblingKey(apex, sibling), apex, sibling, firstSeen: cert.notBefore, notAfter: cert.notAfter, apexCount: apexes.size });
 		}
 	}
 }

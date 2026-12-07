@@ -75,8 +75,8 @@ interface CandidateBody {
 	names: number;
 	truncated: boolean;
 	sharedCertificate: { status: string; serials: string[]; reason?: string };
-	siblingLink: { status: string; firstSeen: string | null; notAfter: string | null; reason?: string };
-	coIssuance: { status: string; nearestSeconds: number | null; withinWindow: boolean; subjectName: string | null; candidateName: string | null; reason?: string };
+	siblingLink: { status: string; firstSeen: string | null; notAfter: string | null; apexCount?: number; reason?: string };
+	coIssuance: { status: string; basis: string | null; nearestSeconds: number | null; withinWindow: boolean; subjectName: string | null; candidateName: string | null; reason?: string };
 	sharedIssuers: string[];
 }
 
@@ -163,6 +163,17 @@ describe('/correlate signals', () => {
 		});
 	});
 
+	it('passes apexCount through on the sibling link, and leaves it undefined when the row predates it', async () => {
+		const rows = { 'a.example': [row('a.example')], 'b.example': [row('b.example')] };
+		const withCount = await get('domain=a.example&against=b.example', fakeReader({ rows, siblings: [{ ...sibling('a.example', 'b.example'), apexCount: 100 }] }));
+		expect(withCount.body.candidates?.[0]?.siblingLink.apexCount).toBe(100);
+
+		const without = await get('domain=a.example&against=b.example', fakeReader({ rows, siblings: [sibling('a.example', 'b.example')] }));
+		expect(without.body.candidates?.[0]?.siblingLink.status).toBe('observed');
+		expect(without.body.candidates?.[0]?.siblingLink.apexCount).toBeUndefined();
+		expect(Object.keys(without.body.candidates![0]!.siblingLink)).not.toContain('apexCount');
+	});
+
 	it('matches a sibling row by the candidate apex when the candidate is a subdomain', async () => {
 		const reader = fakeReader({
 			rows: { 'a.example': [row('a.example')], 'mail.b.example': [row('mail.b.example')] },
@@ -192,6 +203,7 @@ describe('/correlate signals', () => {
 		expect(body.window).toBe(DEFAULT_WINDOW_SECONDS);
 		expect(body.candidates?.[0]?.coIssuance).toEqual({
 			status: 'observed',
+			basis: 'not-before-same-issuer',
 			nearestSeconds: 4,
 			withinWindow: true,
 			subjectName: 'a.example',
@@ -242,11 +254,92 @@ describe('/correlate signals', () => {
 		expect(body.candidates?.[0]?.names).toBe(0);
 		expect(body.candidates?.[0]?.coIssuance).toEqual({
 			status: 'not-assessed',
+			basis: null,
 			nearestSeconds: null,
 			withinWindow: false,
 			subjectName: null,
 			candidateName: null,
 			reason: 'no-rows',
+		});
+	});
+
+	describe('co-issuance basis', () => {
+		/** Two names issued 4 s apart by notBefore; only the fields under test differ between cases. */
+		async function coIssuanceOf(subject: Partial<NameObservation>, candidate: Partial<NameObservation>) {
+			const reader = fakeReader({
+				rows: {
+					'a.example': [row('a.example', { firstSeen: ISSUED, ...subject })],
+					'b.example': [row('b.example', { firstSeen: ISSUED + 4, ...candidate })],
+				},
+			});
+			const { body } = await get('domain=a.example&against=b.example', reader);
+			return body.candidates![0]!.coIssuance;
+		}
+
+		it("measures on the log entry time when both sides carry it, even across two issuers", async () => {
+			const signal = await coIssuanceOf(
+				{ issuer: "Let's Encrypt R11", loggedAt: ISSUED + 1_000 },
+				{ issuer: 'Google Trust Services WE1', loggedAt: ISSUED + 1_020 },
+			);
+			expect(signal.basis).toBe('log-entry');
+			expect(signal.nearestSeconds).toBe(20);
+		});
+
+		it('does not take the log-entry basis when only one side carries loggedAt', async () => {
+			const signal = await coIssuanceOf({ loggedAt: ISSUED + 1_000 }, {});
+			expect(signal.basis).toBe('not-before-same-issuer');
+			expect(signal.nearestSeconds).toBe(4);
+		});
+
+		it('falls back to notBefore when both sides share one non-empty issuer and carry no loggedAt', async () => {
+			const signal = await coIssuanceOf({ issuer: 'DigiCert G2' }, { issuer: 'DigiCert G2' });
+			expect(signal).toMatchObject({ status: 'observed', basis: 'not-before-same-issuer', nearestSeconds: 4 });
+		});
+
+		it("says 'not-assessed' when there is no loggedAt and the two issuers differ", async () => {
+			const signal = await coIssuanceOf({ issuer: "Let's Encrypt R11" }, { issuer: 'Google Trust Services WE1' });
+			expect(signal).toMatchObject({ status: 'not-assessed', basis: null, nearestSeconds: null, reason: 'issuance-clocks-not-comparable' });
+		});
+
+		it("says 'not-assessed' when there is no loggedAt and both issuers are empty", async () => {
+			const signal = await coIssuanceOf({ issuer: '' }, { issuer: '' });
+			expect(signal).toMatchObject({ status: 'not-assessed', basis: null, reason: 'issuance-clocks-not-comparable' });
+		});
+
+		it('compares notBefore only inside one issuer, never across the two', async () => {
+			const reader = fakeReader({
+				rows: {
+					'a.example': [row('a.example', { firstSeen: ISSUED, issuer: 'CA One' }), row('x.a.example', { firstSeen: ISSUED + 9_000, issuer: 'CA Two' })],
+					'b.example': [row('b.example', { firstSeen: ISSUED + 3, issuer: 'CA Three' }), row('y.b.example', { firstSeen: ISSUED + 9_100, issuer: 'CA Two' })],
+				},
+			});
+			const { body } = await get('domain=a.example&against=b.example&window=10', reader);
+			const signal = body.candidates![0]!.coIssuance;
+			// 100s, the gap within the one shared issuer (CA Two) -- NOT the 3s gap between 'CA One' and
+			// 'CA Three', which is two clocks with two backdating offsets and must never be compared.
+			expect(signal.nearestSeconds).toBe(100);
+			expect(signal.basis).toBe('not-before-same-issuer');
+			// Three issuers are in play and only one is shared, so the rows on the other two could not be
+			// compared at all: a miss over part of the population is 'not-assessed', never a measured 'absent'.
+			expect(signal.status).toBe('not-assessed');
+			expect(signal.reason).toBe('issuance-population-incomplete');
+		});
+
+		it('reports a measured absent when ONE issuer covers every row on both sides', async () => {
+			// The same shape as above with the unshared issuers removed: now the whole population was compared,
+			// so the miss is evidence. This is the pair that proves the rule above is about scope, not the gap.
+			const reader = fakeReader({
+				rows: {
+					'a.example': [row('a.example', { firstSeen: ISSUED, issuer: 'CA Two' })],
+					'b.example': [row('b.example', { firstSeen: ISSUED + 100, issuer: 'CA Two' })],
+				},
+			});
+			const { body } = await get('domain=a.example&against=b.example&window=10', reader);
+			const signal = body.candidates![0]!.coIssuance;
+			expect(signal.nearestSeconds).toBe(100);
+			expect(signal.basis).toBe('not-before-same-issuer');
+			expect(signal.status).toBe('absent');
+			expect(signal.reason).toBeUndefined();
 		});
 	});
 

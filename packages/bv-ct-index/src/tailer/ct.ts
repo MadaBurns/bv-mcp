@@ -4,6 +4,8 @@
  * static-ct-api checkpoints and data tiles. Pure functions over bytes and JSON; no I/O.
  */
 
+import type { CtLeaf } from '../types';
+
 export const LOG_LIST_URL = 'https://www.gstatic.com/ct/log_list/v3/log_list.json';
 /** Entries per full static-ct data tile. */
 export const TILE_WIDTH = 256;
@@ -81,7 +83,7 @@ class Reader {
 		this.pos += length;
 		return at;
 	}
-	uint(width: 1 | 2 | 3): number {
+	uint(width: 1 | 2 | 3 | 8): number {
 		const at = this.take(width);
 		let value = 0;
 		for (let i = 0; i < width; i++) value = value * 256 + this.bytes[at + i]!;
@@ -102,31 +104,34 @@ const X509_ENTRY = 0;
 const PRECERT_ENTRY = 1;
 
 /**
- * The TBSCertificate of an RFC 6962 get-entries `leaf_input` (a MerkleTreeLeaf, RFC 6962 section 3.4), or
- * null for an x509_entry. Only the 12-byte header is decoded for an x509 entry.
+ * The TBSCertificate of an RFC 6962 get-entries `leaf_input` (a MerkleTreeLeaf, RFC 6962 section 3.4) with the
+ * log's own timestamp, or null for an x509_entry. Only the 12-byte header is decoded for an x509 entry.
+ *
+ * The timestamp is kept because notBefore is set by the issuing CA and every CA backdates differently, so
+ * comparing it across two CAs reads two clocks with two offsets. The log's timestamp is CA-independent.
  */
-export function precertTbsFromLeafInput(leafInput: string): Uint8Array | null {
+export function precertTbsFromLeafInput(leafInput: string): CtLeaf | null {
 	// version(1) leaf_type(1) timestamp(8) entry_type(2): 12 bytes, exactly 16 base64 characters.
 	const header = new Reader(fromBase64(leafInput.slice(0, 16)));
 	if (header.uint(1) !== 0 || header.uint(1) !== 0) throw new RangeError('not a v1 timestamped_entry leaf');
-	header.skip(8);
+	const loggedAtMs = header.uint(8);
 	const entryType = header.uint(2);
 	if (entryType === X509_ENTRY) return null;
 	if (entryType !== PRECERT_ENTRY) throw new RangeError(`unknown CT entry type ${entryType}`);
 	const leaf = new Reader(fromBase64(leafInput));
 	leaf.skip(12 + 32); // header, issuer_key_hash
-	return leaf.vector(3);
+	return { tbs: leaf.vector(3), loggedAtMs };
 }
 
 /**
  * The entries of a static-ct-api data tile (c2sp.org/static-ct-api, TileLeaf): each precert entry's
- * TBSCertificate, or null for an x509 entry. Throws if the tile does not parse to the end.
+ * TBSCertificate and log timestamp, or null for an x509 entry. Throws if the tile does not parse to the end.
  */
-export function parseDataTile(tile: Uint8Array): Array<Uint8Array | null> {
+export function parseDataTile(tile: Uint8Array): Array<CtLeaf | null> {
 	const reader = new Reader(tile);
-	const entries: Array<Uint8Array | null> = [];
+	const entries: Array<CtLeaf | null> = [];
 	while (reader.pos < tile.length) {
-		reader.skip(8); // timestamp
+		const loggedAtMs = reader.uint(8);
 		const entryType = reader.uint(2);
 		if (entryType === X509_ENTRY) {
 			reader.vector(3); // certificate
@@ -139,7 +144,7 @@ export function parseDataTile(tile: Uint8Array): Array<Uint8Array | null> {
 			reader.vector(2); // extensions
 			reader.vector(3); // pre_certificate
 			reader.vector(2); // chain fingerprints
-			entries.push(tbs);
+			entries.push({ tbs, loggedAtMs });
 		} else {
 			throw new RangeError(`unknown CT entry type ${entryType} in data tile`);
 		}

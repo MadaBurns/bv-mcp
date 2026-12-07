@@ -45,6 +45,34 @@ const SERIAL = /^[0-9a-f]{0,128}$/;
 const MAX_SIG_ALG_LENGTH = 64;
 const count = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0;
 
+/**
+ * Certificate Transparency began in 2013, so a `loggedAt` earlier than this is a parse error wearing a
+ * timestamp, not evidence. The floor matters because loggedAt merges by MIN: one bogus 0 would become the
+ * row's permanent "earliest log entry" and no later, correct observation could ever displace it.
+ */
+export const MIN_LOGGED_AT = 1_356_998_400; // 2013-01-01T00:00:00Z
+/** A sibling row exists only because one certificate spanned two apexes, so its apexCount cannot be below 2. */
+export const MIN_SIBLING_APEXES = 2;
+
+/**
+ * `{ [field]: value }` when the value survived validation, else `{}`. An absent or malformed optional field
+ * stays ABSENT rather than becoming 0: a reader must be able to tell "not captured" from "captured as zero",
+ * and these fields are absent on every row written before they existed.
+ */
+function optional<K extends string>(field: K, value: number | undefined): Partial<Record<K, number>> {
+	return value === undefined ? {} : ({ [field]: value } as Record<K, number>);
+}
+
+/** A queued `loggedAt` (epoch seconds), or undefined when absent or not a plausible CT log timestamp. */
+function loggedAt(value: unknown): number | undefined {
+	return Number.isSafeInteger(value) && (value as number) >= MIN_LOGGED_AT ? (value as number) : undefined;
+}
+
+/** A queued `apexCount`, or undefined when absent or below the two apexes a sibling row implies. */
+function apexCount(value: unknown): number | undefined {
+	return Number.isSafeInteger(value) && (value as number) >= MIN_SIBLING_APEXES ? (value as number) : undefined;
+}
+
 /** One check per CertDetails field; a queued details object is kept only when every field passes. */
 const DETAIL_CHECKS: Record<keyof CertDetails, (value: unknown) => boolean> = {
 	notBefore: Number.isSafeInteger,
@@ -137,7 +165,18 @@ function nameObservation(o: unknown): NameObservation | null {
 	const derived = derivedNameFields(o);
 	if (!derived) return null;
 	const { name, issuer, wildcard } = o;
-	return withDetails({ ...derived, name, firstSeen: o.firstSeen as number, notAfter: o.notAfter as number, issuer, wildcard }, o.details);
+	return withDetails(
+		{
+			...derived,
+			name,
+			firstSeen: o.firstSeen as number,
+			notAfter: o.notAfter as number,
+			issuer,
+			wildcard,
+			...optional('loggedAt', loggedAt(o.loggedAt)),
+		},
+		o.details
+	);
 }
 
 /** A queued host that is its own registrable apex, in the codec's folded form, or null. */
@@ -169,7 +208,14 @@ function siblingFields(o: Fields): { key: string; apex: string; sibling: string 
 function siblingObservation(o: unknown): SiblingObservation | null {
 	if (!isFields(o) || !epochs(o)) return null;
 	const fields = siblingFields(o);
-	return fields ? { ...fields, firstSeen: o.firstSeen as number, notAfter: o.notAfter as number } : null;
+	return fields
+		? {
+				...fields,
+				firstSeen: o.firstSeen as number,
+				notAfter: o.notAfter as number,
+				...optional('apexCount', apexCount(o.apexCount)),
+			}
+		: null;
 }
 
 async function putRun(

@@ -36,7 +36,7 @@
 
 import type { Env } from '../index';
 import { limiter } from '../indexer/blocks';
-import type { ObservationBatch, RunRow } from '../types';
+import type { CtLeaf, ObservationBatch, RunRow } from '../types';
 import {
 	LOG_LIST_URL,
 	TILE_WIDTH,
@@ -336,13 +336,13 @@ async function readHead(tick: Tick, log: TailedLog): Promise<number> {
 }
 
 /** Parses one entry; a precert's names go into the log's observations. Never throws. */
-function observeEntry(tick: Tick, state: LogState, readTbs: () => Uint8Array | null): void {
+function observeEntry(tick: Tick, state: LogState, readLeaf: () => CtLeaf | null): void {
 	tick.entries++;
 	try {
-		const tbs = readTbs();
-		if (!tbs) return;
+		const leaf = readLeaf();
+		if (!leaf) return;
 		tick.precerts++;
-		observeCert(parseTbsCertificate(tbs), state.observations, tick.skips, tick.certDetails);
+		observeCert(parseTbsCertificate(leaf.tbs), state.observations, tick.skips, tick.certDetails, leaf.loggedAtMs);
 	} catch {
 		tick.badEntries++;
 	}
@@ -453,7 +453,7 @@ async function hasEntries(page: Promise<unknown[]> | undefined): Promise<boolean
 	);
 }
 
-async function getTile(tick: Tick, state: LogState, tile: number): Promise<Array<Uint8Array | null>> {
+async function getTile(tick: Tick, state: LogState, tile: number): Promise<Array<CtLeaf | null>> {
 	let body: ArrayBuffer;
 	try {
 		body = await get(tick, `${state.log.url}tile/data/${tilePath(tile)}`, (response) => response.arrayBuffer(), state);

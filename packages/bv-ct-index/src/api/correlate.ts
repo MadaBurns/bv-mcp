@@ -15,9 +15,11 @@
  *                      both apexes. Weaker than a shared serial (it names no certificate) but needs no details,
  *                      and the writers add both ordered pairs, so one lookup settles the pair either way.
  *   coIssuance         the smallest gap, in seconds, between a subject name's issuance time and a candidate's.
- *                      `firstSeen` IS the certificate's notBefore (tailer/observations.ts), so issuance time is
- *                      in every row whatever CERT_DETAILS is set to. Certificates requested in the same minute
- *                      by one ACME client sit within a few seconds of each other; `window` sets the tolerance.
+ *                      `firstSeen` IS the certificate's notBefore, which each CA backdates differently (an hour,
+ *                      a day, midnight UTC), so it is NOT comparable across CAs. The signal therefore names its
+ *                      `basis`: the CT log entry time (`loggedAt`) when both sides carry it; else notBefore
+ *                      between rows of one identical issuer; else 'not-assessed'. Rows written before `loggedAt`
+ *                      existed never carry it. `window` sets the tolerance.
  *
  * Fail-closed reporting rule, which is the point of the route. Every signal is a status, never a bare boolean:
  * 'observed', 'absent' or 'not-assessed'. A signal is 'not-assessed' when the evidence could not settle it --
@@ -58,6 +60,12 @@ export interface SiblingLinkSignal {
 	/** The certificate's own validity window, as the sibling row recorded it. */
 	firstSeen: string | null;
 	notAfter: string | null;
+	/**
+	 * Distinct apexes on the linking certificate (minimum across linking certificates). Context, not a status: a high
+	 * count (100 is Let's Encrypt's SAN limit) is a bulk certificate bundling unrelated tenants, so discount the link.
+	 * Absent when the row predates the field.
+	 */
+	apexCount?: number;
 	reason?: 'subject-has-no-apex';
 }
 
@@ -70,8 +78,15 @@ export interface CoIssuanceSignal {
 	/** The two names that are nearest, so the caller can re-check the pair itself. */
 	subjectName: string | null;
 	candidateName: string | null;
-	reason?: 'no-rows' | 'page-limit-reached';
+	/**
+	 * Which clock nearestSeconds was measured on. 'log-entry': the CT log entry time, CA-independent. 'not-before-same-issuer':
+	 * notBefore, compared only between rows of one identical issuer. null: nothing was measured.
+	 */
+	basis: CoIssuanceBasis;
+	reason?: 'no-rows' | 'page-limit-reached' | 'issuance-clocks-not-comparable' | 'issuance-population-incomplete';
 }
+
+export type CoIssuanceBasis = 'log-entry' | 'not-before-same-issuer' | null;
 
 export interface CandidateReport {
 	domain: string;
@@ -138,7 +153,12 @@ function siblingLink(subjectApex: string | null, siblings: readonly SiblingObser
 	const candidateApex = apexOf(candidate);
 	const row = siblings.find((sibling) => sibling.sibling === candidateApex || sibling.sibling === candidate);
 	if (row === undefined) return { status: 'absent', firstSeen: null, notAfter: null };
-	return { status: 'observed', firstSeen: isoOf(row.firstSeen), notAfter: isoOf(row.notAfter) };
+	return {
+		status: 'observed',
+		firstSeen: isoOf(row.firstSeen),
+		notAfter: isoOf(row.notAfter),
+		...(row.apexCount !== undefined ? { apexCount: row.apexCount } : {}),
+	};
 }
 
 /**
@@ -148,36 +168,96 @@ function siblingLink(subjectApex: string | null, siblings: readonly SiblingObser
 function nearestIssuance(
 	subject: readonly NameObservation[],
 	candidate: readonly NameObservation[],
+	timeOf: (row: NameObservation) => number,
 ): { seconds: number; subjectName: string; candidateName: string } | null {
 	if (subject.length === 0 || candidate.length === 0) return null;
-	const byTime = (rows: readonly NameObservation[]) => [...rows].sort((a, b) => a.firstSeen - b.firstSeen);
+	const byTime = (rows: readonly NameObservation[]) => [...rows].sort((a, b) => timeOf(a) - timeOf(b));
 	const mine = byTime(subject);
 	const theirs = byTime(candidate);
 	let best: { seconds: number; subjectName: string; candidateName: string } | null = null;
 	let j = 0;
 	for (const row of mine) {
-		while (j + 1 < theirs.length && Math.abs(theirs[j + 1]!.firstSeen - row.firstSeen) <= Math.abs(theirs[j]!.firstSeen - row.firstSeen)) j++;
-		const seconds = Math.abs(theirs[j]!.firstSeen - row.firstSeen);
+		while (j + 1 < theirs.length && Math.abs(timeOf(theirs[j + 1]!) - timeOf(row)) <= Math.abs(timeOf(theirs[j]!) - timeOf(row))) j++;
+		const seconds = Math.abs(timeOf(theirs[j]!) - timeOf(row));
 		if (best === null || seconds < best.seconds) best = { seconds, subjectName: row.name, candidateName: theirs[j]!.name };
 	}
 	return best;
 }
 
-function coIssuance(subject: DomainRows, candidate: DomainRows, windowSeconds: number): CoIssuanceSignal {
-	const nearest = nearestIssuance(subject.names, candidate.names);
-	if (nearest === null) {
-		return { status: 'not-assessed', nearestSeconds: null, withinWindow: false, subjectName: null, candidateName: null, reason: 'no-rows' };
+type Nearest = { seconds: number; subjectName: string; candidateName: string };
+/**
+ * `complete` is true when EVERY row on both sides was eligible for the basis used. When it is false the basis
+ * compared a subset, so a miss says nothing about the rows it skipped and must not be reported as 'absent' --
+ * the same rule as a truncated page, for the same reason.
+ */
+type Measurement = { basis: CoIssuanceBasis; nearest: Nearest | null; complete: boolean };
+
+const loggedOnly = (rows: readonly NameObservation[]) => rows.filter((row) => row.loggedAt !== undefined);
+
+function closer(a: Nearest | null, b: Nearest | null): Nearest | null {
+	return a === null || (b !== null && b.seconds < a.seconds) ? b : a;
+}
+
+/** The nearest pair among rows sharing one non-empty issuer; one CA's notBefore is one clock, one offset. */
+function nearestWithinIssuers(subject: readonly NameObservation[], candidate: readonly NameObservation[]): Nearest | null {
+	const issuers = new Set(subject.map((row) => row.issuer).filter((issuer) => issuer.length > 0));
+	let best: Nearest | null = null;
+	for (const issuer of [...issuers].sort()) {
+		const pair = [subject, candidate].map((rows) => rows.filter((row) => row.issuer === issuer));
+		best = closer(best, nearestIssuance(pair[0]!, pair[1]!, (row) => row.firstSeen));
 	}
+	return best;
+}
+
+/**
+ * True when one identical non-empty issuer covers every row on both sides, so the notBefore basis compared the
+ * whole population on one clock. With a second issuer in play some rows could not be compared at all.
+ */
+function shareOneIssuer(subject: readonly NameObservation[], candidate: readonly NameObservation[]): boolean {
+	const issuers = new Set([...subject, ...candidate].map((row) => row.issuer));
+	return issuers.size === 1 && !issuers.has('');
+}
+
+/**
+ * Which clock the two sides' issuance times are compared on. notBefore is set by each CA with its own backdating,
+ * so across two CAs it reads two clocks. Order: the CT log entry time (CA-independent) when both sides have rows
+ * carrying it; else notBefore, but only between rows of one identical non-empty issuer; else no basis, and the
+ * caller reports 'not-assessed'. Two empty issuers are not an identical issuer.
+ */
+function measureIssuance(subject: readonly NameObservation[], candidate: readonly NameObservation[]): Measurement {
+	const loggedSubject = loggedOnly(subject);
+	const loggedCandidate = loggedOnly(candidate);
+	if (loggedSubject.length > 0 && loggedCandidate.length > 0) {
+		return {
+			basis: 'log-entry',
+			nearest: nearestIssuance(loggedSubject, loggedCandidate, (row) => row.loggedAt ?? row.firstSeen),
+			// Rows written before loggedAt existed are never backfilled, so a mixed estate is the common case.
+			complete: loggedSubject.length === subject.length && loggedCandidate.length === candidate.length,
+		};
+	}
+	const sameIssuer = nearestWithinIssuers(subject, candidate);
+	if (sameIssuer !== null) return { basis: 'not-before-same-issuer', nearest: sameIssuer, complete: shareOneIssuer(subject, candidate) };
+	return { basis: null, nearest: null, complete: false };
+}
+
+function coIssuance(subject: DomainRows, candidate: DomainRows, windowSeconds: number): CoIssuanceSignal {
+	const none = { nearestSeconds: null, withinWindow: false, subjectName: null, candidateName: null, basis: null } as const;
+	if (subject.names.length === 0 || candidate.names.length === 0) return { status: 'not-assessed', ...none, reason: 'no-rows' };
+	const { basis, nearest, complete } = measureIssuance(subject.names, candidate.names);
+	if (nearest === null) return { status: 'not-assessed', ...none, reason: 'issuance-clocks-not-comparable' };
 	const withinWindow = nearest.seconds <= windowSeconds;
-	// A truncated page can only bring the pair CLOSER, so a hit stands and only a miss stays open.
-	const open = !withinWindow && (subject.truncated || candidate.truncated);
+	// Unread or unexamined rows can only bring the pair CLOSER, so a hit stands on what we did read and only a
+	// miss stays open: a miss over part of the population is not evidence about the whole of it.
+	const truncated = subject.truncated || candidate.truncated;
+	const open = !withinWindow && (truncated || !complete);
 	return {
 		status: open ? 'not-assessed' : withinWindow ? 'observed' : 'absent',
+		basis,
 		nearestSeconds: nearest.seconds,
 		withinWindow,
 		subjectName: nearest.subjectName,
 		candidateName: nearest.candidateName,
-		...(open ? { reason: 'page-limit-reached' as const } : {}),
+		...(open ? { reason: truncated ? ('page-limit-reached' as const) : ('issuance-population-incomplete' as const) } : {}),
 	};
 }
 
