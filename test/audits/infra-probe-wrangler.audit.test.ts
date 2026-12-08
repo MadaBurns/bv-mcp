@@ -19,6 +19,7 @@ interface WranglerConfig {
 	compatibility_flags?: string[];
 	workers_dev?: boolean;
 	preview_urls?: boolean;
+	vars?: Record<string, unknown>;
 	services?: Array<{ binding?: string; service?: string; entrypoint?: string }>;
 	kv_namespaces?: Array<{ binding?: string; id?: string }>;
 	main?: string;
