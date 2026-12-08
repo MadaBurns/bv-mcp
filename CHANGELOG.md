@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 _Entries for released versions below were edited on 2026-09-09 to remove a third-party vendor name. Tool, view, file and type identifiers in those entries are shown under their current (post-rename) names; at the versions listed they shipped under earlier names. A further edit on 2026-09-23 redacted client domain names cited as fact-check examples in historical entries, shown as `<redacted>` or a neutral brand description; no scoring, detection, or behavioral semantics changed._
 
+## [3.125.3] - 2026-12-08
+
+### Added
+
+- The CT index can correlate certificate issuance across a supplied set of domains. Newly indexed rows retain certificate details to support that comparison.
+- The DMARC Worker can use a dedicated internal credential for single-call SPF enrichment.
+
+### Fixed
+
+- CT correlation compares issuance by log observation time so certificates with matching validity start dates alone do not count as shared issuance.
+
 ## [Unreleased]
 
 ## [3.125.2] - 2026-12-04
