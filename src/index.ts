@@ -209,6 +209,7 @@ type BvMcpEnv = Env & {
 	BV_MCP_EMA_ADMIN_KEY?: string;
 	BV_MCP_TOOL_DELEGATION_KEY?: string;
 	BV_MCP_WATCH_CLEANUP_KEY?: string;
+	BV_MCP_DMARC_ENRICHMENT_KEY?: string;
 	/** Dedicated outbound capability for the exact bv-web Brand Drift receiver. */
 	BV_MCP_BRAND_WEBHOOK_KEY?: string;
 	/** OPTIONAL server secret deriving per-watch HMAC keys that sign caller-URL watch webhooks. Unset = unsigned. */

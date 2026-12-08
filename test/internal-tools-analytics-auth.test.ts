@@ -14,6 +14,7 @@ import worker from '../src';
 
 const TEST_INTERNAL_KEY = 'tools-analytics-internal-key-32-bytes';
 const TEST_OAUTH_MINT_KEY = 'oauth-mint-internal-key-32-bytes-minimum';
+const DMARC_KEY = 'dmarc-enrichment-test-key-32-bytes-minimum';
 
 type TestEnv = typeof env & { BV_WEB_INTERNAL_KEY?: string; BV_MCP_OAUTH_MINT_KEY?: string; REQUIRE_INTERNAL_AUTH?: string };
 
@@ -148,11 +149,40 @@ describe('internal tools+analytics auth gate', () => {
 		expect([400, 200]).toContain(res.status);
 	});
 
-	// SQ-471: a defined-but-invalid OPTIONAL capability (TOOL_DELEGATION / WATCH_CLEANUP) must
+	describe.each([undefined, 'false'])('DMARC enrichment capability (REQUIRE_INTERNAL_AUTH=%s)', (requireAuth) => {
+		const customEnv = { ...env, BV_WEB_INTERNAL_KEY: TEST_INTERNAL_KEY, BV_MCP_DMARC_ENRICHMENT_KEY: DMARC_KEY, REQUIRE_INTERNAL_AUTH: requireAuth };
+		const post = (path: string, body: unknown, otherHeaders: Record<string, string> = {}) =>
+			send(new Request<unknown, IncomingRequestCfProperties>(`https://example.test${path}`, {
+				method: 'POST',
+				headers: { 'content-type': 'application/json', authorization: `Bearer ${DMARC_KEY}`, ...otherHeaders },
+				body: JSON.stringify(body),
+			}), customEnv);
+		const spf = { name: 'resolve_spf_chain', arguments: { domain: 'example.com' } };
+
+		it('resolves SPF with the structured caller contract', async () => {
+			const { mockTxtRecords } = await import('./helpers/dns-mock');
+			mockTxtRecords(['v=spf1 ip4:192.0.2.10 -all']);
+			const result = await post('/internal/tools/call?format=structured', spf, { 'x-bv-caller': 'dmarc-ingest' });
+			expect(result.status).toBe(200);
+			expect(await result.json()).toMatchObject({ result: { domain: 'example.com', tree: { record: 'v=spf1 ip4:192.0.2.10 -all' } } });
+		});
+
+		it('rejects other tools, batch, and tenant context', async () => {
+			const otherTool = await post('/internal/tools/call', { ...spf, name: 'check_spf' }, { 'x-bv-caller': 'agent-chat' });
+			expect(otherTool.status).toBe(403);
+			expect(await otherTool.json()).toEqual({ error: 'dmarc_enrichment_tool_not_allowed' });
+			expect((await post('/internal/tools/batch', { tool: spf.name, domains: ['example.test'] })).status).toBe(401);
+			const tenant = await post('/internal/tools/call', spf, { 'x-tenant': 'synthetic-tenant', 'x-auth-tier': 'enterprise' });
+			expect(tenant.status).toBe(403);
+			expect(await tenant.json()).toEqual({ error: 'tenant_context_not_allowed' });
+		});
+	});
+
+	// SQ-471: a defined-but-invalid OPTIONAL capability must
 	// disable only itself. It used to 503 every caller of /internal/tools/*, including the valid
 	// BV_WEB_INTERNAL_KEY path. The gate's primary credential keeps its fail-closed 503.
 	describe('defined-but-invalid optional capabilities disable only themselves', () => {
-		const OPTIONAL_KEYS = ['BV_MCP_TOOL_DELEGATION_KEY', 'BV_MCP_WATCH_CLEANUP_KEY'] as const;
+		const OPTIONAL_KEYS = ['BV_MCP_TOOL_DELEGATION_KEY', 'BV_MCP_WATCH_CLEANUP_KEY', 'BV_MCP_DMARC_ENRICHMENT_KEY'] as const;
 		const toolCall = (token: string, extra: Record<string, string> = {}, path = '/internal/tools/call') =>
 			new Request<unknown, IncomingRequestCfProperties>(`http://example.com${path}`, {
 				method: 'POST',
