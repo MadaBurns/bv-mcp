@@ -178,6 +178,8 @@ type InternalEnv = Partial<Record<McpSecurityCriticalSecretKey, string | undefin
 	BV_MCP_TOOL_DELEGATION_KEY?: string;
 	/** Ops-only capability for tenant-scoped Brand Watch list/delete cleanup. */
 	BV_MCP_WATCH_CLEANUP_KEY?: string;
+	/** DMARC ingest capability for the SPF inventory fallback. */
+	BV_MCP_DMARC_ENRICHMENT_KEY?: string;
 	/** Dedicated M365 read capability; referenced here only to reject secret reuse. */
 	BV_MCP_M365_KEY?: string;
 	/** Outbound Brand Drift capability; comparison-only on inbound internal doors. */
@@ -257,7 +259,7 @@ type InternalEnv = Partial<Record<McpSecurityCriticalSecretKey, string | undefin
 	ENFORCE_CONTRACT_FLAG_GATE?: string;
 };
 
-type InternalPrincipal = 'web' | 'mobile' | 'tenant' | 'tenant-tool' | 'watch-cleanup' | 'network';
+type InternalPrincipal = 'web' | 'mobile' | 'tenant' | 'tenant-tool' | 'watch-cleanup' | 'dmarc-enrichment' | 'network';
 type InternalAppEnv = { Bindings: InternalEnv; Variables: { internalPrincipal: InternalPrincipal } };
 
 /** Printable, non-whitespace HTTP token bounded before it reaches strong state. */
@@ -315,6 +317,7 @@ const INTERNAL_TOOL_AUTHORITY: Record<InternalPrincipal, { capabilityAuthenticat
 	tenant: { capabilityAuthenticated: true, fullAuthority: false },
 	'tenant-tool': { capabilityAuthenticated: true, fullAuthority: false },
 	'watch-cleanup': { capabilityAuthenticated: true, fullAuthority: false },
+	'dmarc-enrichment': { capabilityAuthenticated: true, fullAuthority: false },
 };
 
 /**
@@ -580,7 +583,7 @@ internalRoutes.use('*', async (c, next) => {
 	return next();
 });
 
-type OptionalDedicatedCapability = 'BV_MCP_TOOL_DELEGATION_KEY' | 'BV_MCP_WATCH_CLEANUP_KEY';
+type OptionalDedicatedCapability = 'BV_MCP_TOOL_DELEGATION_KEY' | 'BV_MCP_WATCH_CLEANUP_KEY' | 'BV_MCP_DMARC_ENRICHMENT_KEY';
 
 /**
  * Optional dedicated capabilities of the lenient gate. A defined-but-invalid one (empty,
@@ -588,7 +591,7 @@ type OptionalDedicatedCapability = 'BV_MCP_TOOL_DELEGATION_KEY' | 'BV_MCP_WATCH_
  * 503 callers presenting a valid primary credential.
  */
 const isOptionalDedicatedCapability = (name: string): name is OptionalDedicatedCapability =>
-	name === 'BV_MCP_TOOL_DELEGATION_KEY' || name === 'BV_MCP_WATCH_CLEANUP_KEY';
+	name === 'BV_MCP_TOOL_DELEGATION_KEY' || name === 'BV_MCP_WATCH_CLEANUP_KEY' || name === 'BV_MCP_DMARC_ENRICHMENT_KEY';
 
 const warnedOptionalCapabilities = new Set<OptionalDedicatedCapability>();
 
@@ -642,11 +645,21 @@ function warnOptionalCapabilityDisabledOnce(env: InternalEnv, name: OptionalDedi
  */
 const internalLenientAuthGate = (
 	acceptedKeys: ReadonlyArray<
-		'BV_WEB_INTERNAL_KEY' | 'BV_MOBILE_INTERNAL_KEY' | 'BV_MCP_TENANT_KEY' | 'BV_MCP_TOOL_DELEGATION_KEY' | 'BV_MCP_WATCH_CLEANUP_KEY'
+		'BV_WEB_INTERNAL_KEY' | 'BV_MOBILE_INTERNAL_KEY' | 'BV_MCP_TENANT_KEY' | OptionalDedicatedCapability
 	>,
 ): import('hono').MiddlewareHandler<InternalAppEnv> => {
 	return async (c, next) => {
+		const header = c.req.header('authorization');
 		if (c.env.REQUIRE_INTERNAL_AUTH === 'false') {
+			// An explicitly presented DMARC capability retains its scope during a network-only migration.
+			const dmarcKey = dedicatedCapability(c.env, 'BV_MCP_DMARC_ENRICHMENT_KEY');
+			if (dmarcKey && (await isAuthorizedRequest(header, dmarcKey))) {
+				if (!acceptedKeys.includes('BV_MCP_DMARC_ENRICHMENT_KEY')) {
+					return c.json({ error: 'unauthorized' }, 401, { 'Cache-Control': 'no-store' });
+				}
+				c.set('internalPrincipal', 'dmarc-enrichment');
+				return next();
+			}
 			// Explicitly opted out — rely on the network guard (cf-connecting-ip) alone.
 			c.set('internalPrincipal', 'network');
 			return next();
@@ -671,7 +684,6 @@ const internalLenientAuthGate = (
 			// Misconfig: gate is active but no key configured for this route group — fail closed.
 			return c.json({ error: 'internal_auth_not_configured' }, 503, { 'Cache-Control': 'no-store' });
 		}
-		const header = c.req.header('authorization');
 		// Every candidate is evaluated (no `||` short-circuit) so the number of constant-time
 		// comparisons performed does not vary with WHICH key matched.
 		const matches = await Promise.all(expected.map((entry) => isAuthorizedRequest(header, entry.key)));
@@ -689,7 +701,9 @@ const internalLenientAuthGate = (
 					? 'tenant-tool'
 					: matchedNames.includes('BV_MCP_WATCH_CLEANUP_KEY')
 						? 'watch-cleanup'
-						: 'web';
+						: matchedNames.includes('BV_MCP_DMARC_ENRICHMENT_KEY')
+							? 'dmarc-enrichment'
+							: 'web';
 		c.set('internalPrincipal', principal);
 		return next();
 	};
@@ -698,6 +712,7 @@ const webOnlyGate = internalLenientAuthGate(['BV_WEB_INTERNAL_KEY']);
 const webAndTenantToolGate = internalLenientAuthGate(['BV_MCP_TOOL_DELEGATION_KEY', 'BV_MCP_WATCH_CLEANUP_KEY', 'BV_WEB_INTERNAL_KEY']);
 const webMobileAndTenantToolGate = internalLenientAuthGate([
 	'BV_MOBILE_INTERNAL_KEY',
+	'BV_MCP_DMARC_ENRICHMENT_KEY',
 	'BV_MCP_TOOL_DELEGATION_KEY',
 	'BV_MCP_WATCH_CLEANUP_KEY',
 	'BV_WEB_INTERNAL_KEY',
@@ -786,6 +801,9 @@ internalRoutes.post('/tools/call', async (c) => {
 	}
 	const normalizedToolName = normalizeToolName(body.name);
 	const principal = c.get('internalPrincipal');
+	if (principal === 'dmarc-enrichment' && normalizedToolName !== 'resolve_spf_chain') {
+		return c.json({ error: 'dmarc_enrichment_tool_not_allowed' }, 403, { 'Cache-Control': 'no-store' });
+	}
 	if (principal === 'tenant-tool' && !TENANT_DELEGATED_TOOLS.has(normalizedToolName)) {
 		return c.json({ error: 'tenant_tool_not_allowed' }, 403, { 'Cache-Control': 'no-store' });
 	}
