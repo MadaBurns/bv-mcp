@@ -61,6 +61,7 @@ export const DIRECT_DISPATCH_TOOLS: Set<string> = new Set<ToolName>([
 	'analyze_drift',
 	'resolve_spf_chain',
 	'discover_subdomains',
+	'list_certificates_issued',
 	'map_compliance',
 	'sge_quickscan',
 	'map_registrar_products',

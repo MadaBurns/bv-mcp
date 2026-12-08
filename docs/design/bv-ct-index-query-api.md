@@ -24,6 +24,15 @@ Additive fields (bv-mcp reads `coverage`, `truncated` and `entries[]` since SQ-3
 { "source": "bv-ct-index", "indexStartedAt": "...", "freshThrough": "...", "historyWindow": "forward-from", "truncated": false }
 ```
 
+- `/enumerate?domain=d&since=&until=` keeps only names issued in the window and answers `window: { since, until, status, note }`.
+  `since` is inclusive, `until` exclusive; both take an ISO date or timestamp, and a bare `until` date runs to the end of
+  that UTC day. A name matches when its earliest `notBefore` (`firstSeen`) or the `notBefore` of its newest certificate
+  (`details`, `matchedOn: ["latestCertificate"]`) falls inside. One request reads up to 8 raw pages and answers with a
+  `cursor` and `truncated: true` when more remain, so a page can be empty while later pages still match; keep paging
+  until `cursor` is null. `window.status` is `covered`, `partly-covered` or `not-covered` against `indexStartedAt` and
+  `freshThrough`: the index is forward-only, so an empty window that is not `covered` means not looked at, never none
+  issued. A bad `since`/`until` (or `since` not before `until`) answers 400. Searching all domains by window is the
+  separate unbuilt key space under "Not done here".
 - `/enumerate` pages with `&cursor=<cursor from the previous page>`. A wildcard row (the index folds `*.x` into `x`
   with `wildcard: true`) is listed as both `x` and `*.x`. `certificateCount` is the number of distinct names read.
 - A public suffix such as `govt.nz` is a plain range scan on `/enumerate`. On `/sans` it has no registrable apex, so

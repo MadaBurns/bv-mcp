@@ -18,7 +18,7 @@
  */
 
 import { apexOf, nameKey } from '../codec';
-import type { CertDetails, IndexReader, SiblingObservation } from '../types';
+import type { CertDetails, IndexReader, NameObservation, SiblingObservation } from '../types';
 import { authenticate, type ApiKeys } from './auth';
 import { correlateRows, parseCandidates, parseWindow, readCorrelationInputs } from './correlate';
 
@@ -84,28 +84,144 @@ export function parseDomain(raw: string | null): string | null {
 	return domain;
 }
 
-async function enumerate(reader: IndexReader, domain: string, cursor: string | null) {
-	const [page, meta] = await Promise.all([reader.scan(domain, { limit: PAGE_LIMIT, cursor }), reader.meta()]);
+/** Raw index pages one windowed request may read before it hands back a cursor (each page is up to PAGE_LIMIT rows). */
+export const WINDOW_MAX_RAW_PAGES = 8;
+/** A windowed request stops reading once this much of its budget is spent, so it answers with a cursor rather than a 503. */
+const WINDOW_READ_SHARE = 0.6;
+
+/** A parsed since/until pair, as epoch seconds. `since` is inclusive and `until` exclusive. */
+export interface IssuanceWindow {
+	since: number | null;
+	until: number | null;
+}
+
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+const DAY_SECONDS = 86_400;
+
+function parseInstant(name: string, raw: string, endOfDay: boolean): number {
+	const value = raw.trim();
+	const ms = DATE_ONLY.test(value) ? Date.parse(`${value}T00:00:00.000Z`) : /^\d{4}-\d{2}-\d{2}T/.test(value) ? Date.parse(value) : Number.NaN;
+	if (Number.isNaN(ms)) throw new RangeError(`${name} must be an ISO date (2026-11-01) or timestamp (2026-11-01T00:00:00Z)`);
+	// A bare date names a whole UTC day, so as an upper bound it runs to the end of that day.
+	return Math.floor(ms / 1000) + (endOfDay && DATE_ONLY.test(value) ? DAY_SECONDS : 0);
+}
+
+/** `since` and `until` from the query, validated before any read. Both absent means no window. */
+export function parseIssuanceWindow(params: URLSearchParams): IssuanceWindow | null {
+	const rawSince = params.get('since');
+	const rawUntil = params.get('until');
+	if (rawSince === null && rawUntil === null) return null;
+	const since = rawSince === null ? null : parseInstant('since', rawSince, false);
+	const until = rawUntil === null ? null : parseInstant('until', rawUntil, true);
+	if (since !== null && until !== null && since >= until) throw new RangeError('since must be earlier than until');
+	return { since, until };
+}
+
+const inWindow = (instant: number | undefined, window: IssuanceWindow): boolean =>
+	instant !== undefined && (window.since === null || instant >= window.since) && (window.until === null || instant < window.until);
+
+/**
+ * Which of a row's two issuance times fall in the window. `firstSeen` is the EARLIEST notBefore the index holds for the
+ * name; `latestCertificate` is the notBefore of the certificate the row's issuer and notAfter come from, which differs
+ * after a renewal. The index keeps one row per name, so these two are all it can say about when a name was issued for.
+ */
+function issuedIn(row: NameObservation, window: IssuanceWindow): Array<'firstSeen' | 'latestCertificate'> {
+	const matched: Array<'firstSeen' | 'latestCertificate'> = [];
+	if (inWindow(row.firstSeen, window)) matched.push('firstSeen');
+	if (row.details && row.details.notBefore !== row.firstSeen && inWindow(row.details.notBefore, window)) matched.push('latestCertificate');
+	return matched;
+}
+
+type WindowCoverage = 'covered' | 'partly-covered' | 'not-covered';
+
+/**
+ * Whether the index can answer for the window. It is forward-only: it holds certificates logged since
+ * `indexStartedAt` and not yet expired, so a window before that start, or past `freshThrough`, is not covered and an
+ * empty answer there means "not looked at", never "none issued". An unknown edge is treated as open, not as a gap.
+ */
+function windowCoverage(window: IssuanceWindow, meta: ReaderMeta): { status: WindowCoverage; note: string } {
+	const from = meta.indexStartedAt === null ? null : Date.parse(meta.indexStartedAt) / 1000;
+	const through = meta.freshThrough === null ? null : Date.parse(meta.freshThrough) / 1000;
+	const startsAfter = window.until !== null && from !== null && window.until <= from;
+	const endsBefore = window.since !== null && through !== null && window.since >= through;
+	const reachesBefore = window.since === null || (from !== null && window.since < from);
+	const reachesAfter = window.until === null || (through !== null && window.until > through);
+	const status: WindowCoverage = startsAfter || endsBefore ? 'not-covered' : reachesBefore || reachesAfter ? 'partly-covered' : 'covered';
+	const forwardOnly = `The index is forward-only: it holds certificates logged since ${meta.indexStartedAt} and not yet expired, with no backfill before that.`;
+	const note =
+		status === 'not-covered'
+			? `${forwardOnly} This window lies outside what the index has read, so an empty result is NOT covered, not evidence that no certificate was issued.`
+			: status === 'partly-covered'
+				? `${forwardOnly} Part of this window lies outside what the index has read, so a missing certificate there is not covered.`
+				: `${forwardOnly} This window lies inside it. A certificate already expired, or not yet read by the tailer (see coverage.entriesBehind), is not listed.`;
+	return { status, note };
+}
+
+/**
+ * The windowed read: pages through the domain's range, keeping rows issued in the window. Up to WINDOW_MAX_RAW_PAGES
+ * raw pages (or the time share) per request; when the range holds more, `cursor` continues it and `truncated` says so,
+ * so a window is never silently cut short. A page can come back empty with a cursor while later pages still match.
+ */
+async function windowedScan(reader: IndexReader, domain: string, cursor: string | null, window: IssuanceWindow, budgetMs: number) {
+	const started = Date.now();
+	const rows: Array<{ row: NameObservation; matchedOn: Array<'firstSeen' | 'latestCertificate'> }> = [];
+	let next = cursor;
+	let more = false;
+	for (let page = 0; page < WINDOW_MAX_RAW_PAGES; page++) {
+		const read = await reader.scan(domain, { limit: PAGE_LIMIT, cursor: next });
+		for (const row of read.names) {
+			const matchedOn = issuedIn(row, window);
+			if (matchedOn.length > 0) rows.push({ row, matchedOn });
+		}
+		next = read.cursor;
+		more = read.truncated;
+		if (!more || rows.length >= PAGE_LIMIT || Date.now() - started > budgetMs * WINDOW_READ_SHARE) break;
+	}
+	return { rows, cursor: more ? next : null, truncated: more };
+}
+
+async function enumerate(reader: IndexReader, domain: string, cursor: string | null, window: IssuanceWindow | null, budgetMs: number) {
+	const [page, meta] = await Promise.all([
+		window === null
+			? reader.scan(domain, { limit: PAGE_LIMIT, cursor }).then((read) => ({
+					rows: read.names.map((row) => ({ row, matchedOn: undefined })),
+					cursor: read.cursor,
+					truncated: read.truncated,
+				}))
+			: windowedScan(reader, domain, cursor, window, budgetMs),
+		reader.meta(),
+	]);
 	populated(meta);
 	// The index folds `*.x` into x with wildcard: true. bv-mcp counts wildcards from the `*.` prefix, so each
 	// wildcard row also lists `*.x`; x itself stays listed because a cert may carry both.
-	const subdomains = page.names.flatMap((row) => (row.wildcard ? [row.name, `*.${row.name}`] : [row.name]));
+	const subdomains = page.rows.flatMap(({ row }) => (row.wildcard ? [row.name, `*.${row.name}`] : [row.name]));
 	return {
 		domain,
 		subdomains,
 		// Distinct names read, not certificates: the index keeps one row per name.
-		certificateCount: page.names.length,
+		certificateCount: page.rows.length,
 		timedOut: false,
 		cached: false,
 		truncated: page.truncated,
 		cursor: page.cursor,
-		entries: page.names.map((row) => ({
+		entries: page.rows.map(({ row, matchedOn }) => ({
 			name: row.name,
 			firstSeen: isoOf(row.firstSeen),
 			notAfter: isoOf(row.notAfter),
 			issuer: row.issuer,
 			wildcard: row.wildcard,
+			// Present only on a windowed read: which issuance time put the name in the window.
+			...(matchedOn ? { notBefore: row.details ? isoOf(row.details.notBefore) : null, matchedOn } : {}),
 		})),
+		...(window === null
+			? {}
+			: {
+					window: {
+						since: window.since === null ? null : isoOf(window.since),
+						until: window.until === null ? null : isoOf(window.until),
+						...windowCoverage(window, meta),
+					},
+				}),
 		coverage: coverageOf(meta, page.truncated),
 	};
 }
@@ -231,7 +347,7 @@ export async function handleApiRequest(request: Request, env: ApiKeys, deps: Api
 	try {
 		const work: Promise<object> =
 			route === '/enumerate'
-				? enumerate(reader, domain, url.searchParams.get('cursor'))
+				? enumerate(reader, domain, url.searchParams.get('cursor'), parseIssuanceWindow(url.searchParams), budgetMs)
 				: route === '/sans'
 					? sans(reader, domain)
 					: route === '/correlate'

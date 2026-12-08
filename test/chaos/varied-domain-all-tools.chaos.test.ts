@@ -256,6 +256,15 @@ function makeCertstreamBinding(): { fetch: typeof fetch } {
 					cached: true,
 				});
 			}
+			if (new URL(url).searchParams.has('since')) {
+				return jsonResponse({
+					domain,
+					entries: [{ name: `www.${domain}`, firstSeen: '2026-11-02T00:00:00.000Z', notAfter: '2027-02-01T00:00:00.000Z', issuer: 'R11', wildcard: false, matchedOn: ['firstSeen'] }],
+					truncated: false,
+					cursor: null,
+					window: { since: '2026-11-01T00:00:00.000Z', until: '2026-12-01T00:00:00.000Z', status: 'covered', note: 'forward-only' },
+				});
+			}
 			return jsonResponse({
 				domain,
 				subdomains: [`www.${domain}`, `api.${domain}`, `staging.${domain}`, `*.wild.${domain}`],
@@ -339,6 +348,7 @@ function makeToolCases(): ToolCase[] {
 		{ name: 'validate_fix', arguments: { domain: nextDomain(), check: 'dmarc', expected: 'v=DMARC1', format: 'compact' } },
 		{ name: 'resolve_spf_chain', arguments: domainArgs() },
 		{ name: 'discover_subdomains', arguments: domainArgs() },
+		{ name: 'list_certificates_issued', arguments: { ...domainArgs(), since: '2026-11-01', until: '2026-11-30' } },
 		{ name: 'map_compliance', arguments: domainArgs() },
 		{ name: 'sge_quickscan', arguments: domainArgs() },
 		{ name: 'map_registrar_products', arguments: domainArgs() },

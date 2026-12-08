@@ -165,6 +165,32 @@ export const GetDomainRankArgs = z
 	})
 	.strict();
 
+/** list_certificates_issued */
+export const ListCertificatesIssuedArgs = z
+	.object({
+		domain: DomainSchema.describe('Domain whose certificates to list (e.g., example.com). Names under it are included.'),
+		since: z
+			.string()
+			.min(10)
+			.max(40)
+			.optional()
+			.describe('Window start, inclusive: ISO date (2026-11-01) or UTC timestamp. Give since, until or both.'),
+		until: z
+			.string()
+			.min(10)
+			.max(40)
+			.optional()
+			.describe('Window end, exclusive: ISO timestamp, or a bare date that includes that whole UTC day.'),
+		cursor: z
+			.string()
+			.min(1)
+			.max(512)
+			.optional()
+			.describe('nextCursor of the previous page, with the same domain, since and until. Omit for page one.'),
+		format: SHARED_FORMAT,
+	})
+	.strict();
+
 /** get_benchmark */
 export const GetBenchmarkArgs = z
 	.object({
@@ -723,6 +749,7 @@ export const TOOL_SCHEMA_MAP: Record<string, z.ZodTypeAny> = {
 	analyze_drift: AnalyzeDriftArgs,
 	resolve_spf_chain: BaseDomainArgs,
 	discover_subdomains: BaseDomainArgs,
+	list_certificates_issued: ListCertificatesIssuedArgs,
 	map_compliance: BaseDomainArgs,
 	sge_quickscan: BaseDomainArgs,
 	map_registrar_products: MapRegistrarProductsArgs,

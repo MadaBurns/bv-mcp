@@ -68,6 +68,7 @@ pub fn required_mode_for_tool(tool: &str) -> PermissionMode {
         "get_domain_rank" => PermissionMode::ReadOnly,
         "get_provider_insights" => PermissionMode::ReadOnly,
         "list_brand_audit_watches" => PermissionMode::ReadOnly,
+        "list_certificates_issued" => PermissionMode::ReadOnly,
         "map_compliance" => PermissionMode::ReadOnly,
         "map_registrar_products" => PermissionMode::ReadOnly,
         "map_supply_chain" => PermissionMode::ReadOnly,
