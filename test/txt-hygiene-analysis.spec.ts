@@ -6,7 +6,13 @@ import type { VerificationCategory, VerificationPattern } from '../src/tools/txt
 
 describe('VERIFICATION_PATTERNS', () => {
 	it('has the expected number of entries', () => {
-		expect(VERIFICATION_PATTERNS).toHaveLength(39);
+		expect(VERIFICATION_PATTERNS).toHaveLength(41);
+	});
+
+	it('names Anthropic and Cloudflare dashboard SSO verification records', () => {
+		const byPrefix = (p: string) => VERIFICATION_PATTERNS.find((v) => v.prefix === p);
+		expect(byPrefix('anthropic-domain-verification-')?.service).toBe('Anthropic');
+		expect(byPrefix('cloudflare_dashboard_sso=')?.service).toBe('Cloudflare');
 	});
 
 	it('every entry has required fields: prefix, service, category', () => {

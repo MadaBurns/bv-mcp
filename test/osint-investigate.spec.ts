@@ -122,6 +122,31 @@ describe('osint investigation tools', () => {
 		expect(JSON.stringify(meta).length).toBeLessThan(12_000);
 	});
 
+	it('report: keeps the citation fields query, rawAnswer and observedAt, still drops rawData', async () => {
+		const m = await import('../src/tools/osint-investigate');
+		const upstream = {
+			total: 1,
+			findings: [
+				{
+					type: 'domain_dns',
+					title: 'TXT record',
+					query: 'TXT acme.com',
+					rawAnswer: 'v=spf1 -all',
+					observedAt: '2026-12-08T00:00:00Z',
+					rawData: 'Z'.repeat(5000),
+					evidenceR2Key: 'k',
+				},
+			],
+		};
+		const r = await m.osintInvestigationReport('inv_cit', { ...owned('inv_cit'), reconBinding: binding(upstream), reconAuthToken: 't' });
+		const shaped = (r.findings[0]!.metadata!.findings as Array<Record<string, unknown>>)[0]!;
+		expect(shaped.query).toBe('TXT acme.com');
+		expect(shaped.rawAnswer).toBe('v=spf1 -all');
+		expect(shaped.observedAt).toBe('2026-12-08T00:00:00Z');
+		expect(shaped.rawData).toBeUndefined();
+		expect(shaped.evidenceR2Key).toBeUndefined();
+	});
+
 	it('report: shapes findings (drops heavy rawData), caps count, preserves summary', async () => {
 		const m = await import('../src/tools/osint-investigate');
 		const upstream = {
@@ -471,6 +496,29 @@ describe('osint deep_infrastructure report composes discover_subdomains', () => 
 		expect((meta.findings as unknown[]).length).toBe(2);
 	});
 
+	it('report: a supply_chain investigation composes discover_subdomains for its domain too', async () => {
+		const m = await import('../src/tools/osint-investigate');
+		const kv = kvStub();
+		await m.osintInvestigateSupplyChainStart('acme.com', {
+			reconBinding: binding({ investigationId: 'inv_sc1' }),
+			reconAuthToken: 't',
+			reconJobKv: kv,
+			principalId: 'p1',
+		});
+		expect(kv.map.get('osint-investigation-target:inv_sc1')).toBe(JSON.stringify({ type: 'supply_chain', domain: 'acme.com' }));
+		const discover = vi.fn(async () => discoveryResult(['www.acme.com', 'vpn.acme.com']));
+		const r = await m.osintInvestigationReport('inv_sc1', {
+			reconBinding: binding({ total: 0, findings: [] }),
+			reconAuthToken: 't',
+			reconJobKv: kv,
+			principalId: 'p1',
+			ctDiscovery: { discover },
+		});
+		expect(discover).toHaveBeenCalledTimes(1);
+		const ct = r.findings[0]!.metadata!.ctDiscovery as Record<string, unknown>;
+		expect(ct.totalSubdomains).toBe(2);
+	});
+
 	it('report: a floor count is worded "at least N", never a ">=" the sanitiser would strip', async () => {
 		const m = await import('../src/tools/osint-investigate');
 		const kv = kvStub();
@@ -499,7 +547,7 @@ describe('osint deep_infrastructure report composes discover_subdomains', () => 
 		const m = await import('../src/tools/osint-investigate');
 		const kv = kvStub();
 		const discover = vi.fn(async () => discoveryResult(['x.acme.com']));
-		await m.osintInvestigateSupplyChainStart('acme.com', {
+		await m.osintInvestigateDomainStart('acme.com', {
 			reconBinding: binding({ investigationId: 'inv_s1' }),
 			reconAuthToken: 't',
 			reconJobKv: kv,

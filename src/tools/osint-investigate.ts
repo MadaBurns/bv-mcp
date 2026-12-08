@@ -229,6 +229,9 @@ function targetKey(id: string): string {
 	return `osint-investigation-target:${id}`;
 }
 
+/** Investigation types whose report composes `discover_subdomains` for the target domain. */
+const CT_DISCOVERY_TYPES: ReadonlySet<ReconInvestigationType> = new Set<ReconInvestigationType>(['deep_infrastructure', 'supply_chain']);
+
 interface RememberedTarget {
 	type: ReconInvestigationType;
 	domain: string;
@@ -256,7 +259,7 @@ function putWithOneRetry(put: () => Promise<unknown>): Promise<boolean> {
  * IPs and org names for this type too, and `discover_subdomains` must never see those.
  */
 function rememberableDomain(type: ReconInvestigationType, query: string): string | undefined {
-	if (type !== 'deep_infrastructure' || !validateDomain(query).valid) return undefined;
+	if (!CT_DISCOVERY_TYPES.has(type) || !validateDomain(query).valid) return undefined;
 	try {
 		return sanitizeDomain(query) || undefined;
 	} catch {
@@ -297,7 +300,7 @@ async function readInvestigationTarget(id: string, options: ReconToolOptions): P
 	if (!raw) return null;
 	try {
 		const parsed = JSON.parse(raw) as Partial<RememberedTarget> | null;
-		if (parsed && typeof parsed.domain === 'string' && parsed.type === 'deep_infrastructure') {
+		if (parsed && typeof parsed.domain === 'string' && parsed.type && CT_DISCOVERY_TYPES.has(parsed.type)) {
 			return { type: parsed.type, domain: parsed.domain };
 		}
 	} catch {
@@ -562,6 +565,10 @@ const FINDING_KEEP_KEYS = [
 	'platformCategory',
 	'url',
 	'createdAt',
+	// Citation fields: the lookup that was made, what it returned, and when.
+	'query',
+	'rawAnswer',
+	'observedAt',
 ] as const;
 
 /** Hard cap on findings returned in a single report response, to stay under the MCP token cap. */

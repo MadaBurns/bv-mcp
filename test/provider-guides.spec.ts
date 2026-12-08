@@ -27,6 +27,16 @@ describe('provider-guides', () => {
 			expect(result).toContainEqual(expect.objectContaining({ name: 'Microsoft 365', role: 'mail' }));
 		});
 
+		it('names Amazon SES from its regional inbound MX host and from no other amazonaws.com host', () => {
+			expect(matchProviderForMxHost('inbound-smtp.us-east-1.amazonaws.com')).toBe('AWS SES');
+			expect(matchProviderForMxHost('inbound-smtp.ap-southeast-2.amazonaws.com')).toBe('AWS SES');
+			expect(matchProviderForMxHost('mail.us-east-1.amazonaws.com')).toBeNull();
+			expect(matchProviderForMxHost('inbound-smtp.us-east-1.amazonaws.com.evil.example')).toBeNull();
+			expect(matchProviderForMxHost('evil-inbound-smtp.us-east-1.amazonaws.com')).toBeNull();
+			const result = detectProviders({ mxHosts: ['inbound-smtp.us-east-1.amazonaws.com'], spfIncludes: [], nsHosts: [] });
+			expect(result).toContainEqual(expect.objectContaining({ name: 'AWS SES' }));
+		});
+
 		it('detects Cloudflare from NS records', () => {
 			const result = detectProviders({
 				mxHosts: [],

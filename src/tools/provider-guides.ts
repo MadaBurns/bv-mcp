@@ -177,6 +177,9 @@ const DETECTION_RULES: DetectionRule[] = [
 		name: 'AWS SES',
 		role: 'sending',
 		patterns: {
+			// SES inbound mail endpoint, `inbound-smtp.<region>.amazonaws.com`; no other
+			// amazonaws.com host is SES.
+			mx: /^inbound-smtp\.[a-z]{2}(?:-[a-z]+)+-\d+\.amazonaws\.com$/i,
 			spf: /amazonses\.com$/i,
 		},
 		signal: 'spf:amazonses.com',
