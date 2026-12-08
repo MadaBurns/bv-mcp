@@ -31,6 +31,7 @@ import { normalizeDriftBaselineInput, savedScanDomain } from '../lib/drift-basel
 import { computeDrift, formatDriftReport, isUsableDriftBaseline } from '../tools/analyze-drift';
 import { resolveSpfChain, formatSpfChain } from '../tools/resolve-spf-chain';
 import { discoverSubdomains, formatSubdomainDiscovery, DISCOVER_SUBDOMAINS_SYNC_BUDGET_MS } from '../tools/discover-subdomains';
+import { listCertificatesIssued, formatCertificatesIssued } from '../tools/list-certificates-issued';
 import { mapCompliance, formatCompliance } from '../tools/map-compliance';
 import { sgeQuickscan, formatSgeQuickscan } from '../tools/sge-quickscan';
 import { mapRegistrarProducts, formatRegistrarProducts } from '../tools/map-registrar-products';
@@ -660,6 +661,26 @@ export async function dispatchDirectTool(c: DirectDispatchContext): Promise<McpT
 			}
 			logToolSuccess({ ...ctx(), status: 'pass', logResult, logDetails, severity: 'info' });
 			return buildToolResult(formatSubdomainDiscovery(result, effectiveFormat), result, effectiveFormat);
+		}
+		case 'list_certificates_issued': {
+			const since = typeof validatedArgs.since === 'string' ? validatedArgs.since : undefined;
+			const until = typeof validatedArgs.until === 'string' ? validatedArgs.until : undefined;
+			if (!since && !until) return buildToolErrorResult('Missing required parameter: give since, until or both');
+			const result = await listCertificatesIssued(validDomain, runtimeOptions?.certstream, runtimeOptions?.certstreamAuthToken, {
+				since,
+				until,
+				...(typeof validatedArgs.cursor === 'string' && { cursor: validatedArgs.cursor }),
+				signal: AbortSignal.timeout(DISCOVER_SUBDOMAINS_SYNC_BUDGET_MS),
+			});
+			logResult = result.status === 'ok' ? `${result.returned} names (${result.window?.status})` : 'index unavailable';
+			logDetails = { status: result.status, returned: result.returned, truncated: result.truncated, window: result.window?.status ?? null };
+			// A failed lookup is not an empty window: mark it an error so a machine consumer cannot read it as "none issued".
+			if (result.status === 'unavailable') {
+				logToolSuccess({ ...ctx(), status: 'fail', logResult, logDetails, severity: 'warn', outcomeReason: 'internal_error' });
+				return { ...buildToolResult(formatCertificatesIssued(result, effectiveFormat), result, effectiveFormat), isError: true };
+			}
+			logToolSuccess({ ...ctx(), status: 'pass', logResult, logDetails, severity: 'info' });
+			return buildToolResult(formatCertificatesIssued(result, effectiveFormat), result, effectiveFormat);
 		}
 		case 'map_compliance': {
 			const forceRefresh = extractForceRefresh(validatedArgs);

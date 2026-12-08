@@ -14,6 +14,7 @@ import {
 	ExplainFindingArgs,
 	CompareBaselineArgs,
 	GetDomainRankArgs,
+	ListCertificatesIssuedArgs,
 	GetBenchmarkArgs,
 	GetProviderInsightsArgs,
 	ValidateFixArgs,
@@ -539,6 +540,13 @@ const TOOL_DEFS = {
 		group: 'intelligence',
 		scanIncluded: false,
 	},
+	list_certificates_issued: {
+		description:
+			'List names on certificates issued for a domain between two dates (since inclusive, until exclusive), from the owned CT index, paged by cursor with no silent cap. The index is forward-only (from 2026-10-17): `window.status` says if the window is covered, and an empty result outside coverage is not looked at, never none issued. Names are not certificates.',
+		schema: ListCertificatesIssuedArgs,
+		group: 'intelligence',
+		scanIncluded: false,
+	},
 	map_compliance: {
 		description:
 			'Map scan findings to compliance frameworks: NIST 800-177, PCI DSS 4.0, SOC 2, CIS Controls. Shows pass/fail/partial status per control.',
@@ -919,6 +927,7 @@ export const NON_CHECK_RESULT_TOOLS = new Set<string>([
 	'validate_fix',
 	'resolve_spf_chain',
 	'discover_subdomains',
+	'list_certificates_issued',
 	'map_compliance',
 	// Custom shape: an SgeEvaluation (six three-state controls + evidence), not a
 	// CheckResult. Publishing the CheckResult outputSchema would advertise a
