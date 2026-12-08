@@ -22,7 +22,7 @@ import {
 import { sanitizeOutputText } from '../lib/output-sanitize';
 import { getIcannRegistrableDomain } from '../lib/public-suffix';
 import { logEvent } from '../lib/log';
-import { detectProviders, matchProviderForNsHost, matchProviderForSpfInclude, matchProviderForMxHost } from './provider-guides';
+import { detectProviders, matchProviderForNsHost, matchProviderForSpfInclude, matchProviderForMxHost, matchBounceRouteForMxHost } from './provider-guides';
 import { detectCdnFromAsn, detectHostingFromAsn } from '../lib/cdn-asn-detection';
 import { VERIFICATION_PATTERNS, SERVICE_SPF_DOMAINS } from './txt-hygiene-analysis';
 import { SRV_PREFIXES } from './srv-analysis';
@@ -166,6 +166,8 @@ function sourceToRole(source: string): string {
 			return 'email-sending';
 		case 'mx':
 			return 'email-receiving';
+		case 'mx-bounce':
+			return 'email-bounce-route';
 		case 'cdn':
 			return 'cdn';
 		case 'hosting':
@@ -508,6 +510,14 @@ export async function mapSupplyChain(domain: string, options: MapSupplyChainOpti
 	const detectedMxHosts = new Set<string>();
 	const mxProviderNames = new Set<string>();
 	for (const host of mxHosts) {
+		// A bounce (MAIL FROM) route belongs to the service that sends the domain's
+		// mail, not to whoever receives it: record it under its own role.
+		const bounceFor = matchBounceRouteForMxHost(host);
+		if (bounceFor !== null) {
+			addDependency(bounceFor, 'mx-bounce');
+			detectedMxHosts.add(host);
+			continue;
+		}
 		const matched = matchProviderForMxHost(host);
 		if (matched !== null) {
 			addDependency(matched, 'mx');

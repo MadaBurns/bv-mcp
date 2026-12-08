@@ -188,6 +188,33 @@ describe('mapSupplyChain', () => {
 		expect(digicertDep!.roles).toContain('certificate-authority');
 	});
 
+	it('names Akamai for akam.net nameservers instead of the bare domain', async () => {
+		mockDnsResponses({ nsHosts: ['a1-97.akam.net', 'a3-67.akam.net'] });
+		const result = await run();
+		const akamai = result.dependencies.find((d) => d.provider === 'Akamai');
+		expect(akamai).toBeDefined();
+		expect(akamai!.roles).toContain('dns-hosting');
+		expect(result.dependencies.find((d) => d.provider === 'akam.net')).toBeUndefined();
+	});
+
+	it('records an SES bounce route as a bounce route, not as email receiving', async () => {
+		mockDnsResponses({ mxRecords: [{ pref: 10, host: 'feedback-smtp.ap-southeast-2.amazonses.com' }] });
+		const result = await run();
+		const ses = result.dependencies.find((d) => d.provider === 'AWS SES');
+		expect(ses).toBeDefined();
+		expect(ses!.roles).toEqual(['email-bounce-route']);
+		expect(ses!.roles).not.toContain('email-receiving');
+		expect(result.dependencies.find((d) => d.provider === 'amazonses.com')).toBeUndefined();
+	});
+
+	it('still records the SES inbound MX shape as email receiving', async () => {
+		mockDnsResponses({ mxRecords: [{ pref: 10, host: 'inbound-smtp.ap-southeast-2.amazonaws.com' }] });
+		const result = await run();
+		const ses = result.dependencies.find((d) => d.provider === 'AWS SES');
+		expect(ses).toBeDefined();
+		expect(ses!.roles).toContain('email-receiving');
+	});
+
 	it('resolves AutoSPF via *.autospf.email SPF includes (mit.edu pattern)', async () => {
 		mockDnsResponses({ spf: 'v=spf1 include:_s00430413.autospf.email -all', domain: 'mit.edu' });
 		const result = await run('mit.edu');
@@ -580,8 +607,8 @@ describe('mapSupplyChain', () => {
 
 		// Bug: registry suffix must not appear as a provider.
 		expect(result.dependencies.find((d) => d.provider === 'co.nz')).toBeUndefined();
-		// Akamai (via akam.net parent) is the actual third-party DNS host.
-		const akam = result.dependencies.find((d) => d.provider === 'akam.net');
+		// Akamai (its akam.net nameservers) is the actual third-party DNS host.
+		const akam = result.dependencies.find((d) => d.provider === 'Akamai');
 		expect(akam).toBeDefined();
 		expect(akam!.sources).toContain('ns');
 		expect(akam!.roles).toContain('dns-hosting');

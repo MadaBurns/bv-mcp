@@ -467,7 +467,7 @@ const TOOL_DEFS = {
 	},
 	get_benchmark: {
 		description:
-			"Get industry benchmark data: shows what percentile a domain's security score ranks at within its sector or country cohort, the mean score, and the most common DNS security failures across the industry. Use when asked how a score compares to the industry average, what percentile a score is in, or what the most common security failures are in an industry or sector.",
+			"Get benchmark data for one scoring profile (default mail_enabled): the score distribution with cumulative percentiles, mean and median score, and the most common failing check categories across scanned domains of that profile. Takes no domain, sector or country, so it does not rank a given domain. Use for a profile's average score or its most common failures.",
 		schema: GetBenchmarkArgs,
 		group: 'intelligence',
 		scanIncluded: false,

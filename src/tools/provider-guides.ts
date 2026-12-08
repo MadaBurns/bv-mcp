@@ -38,6 +38,8 @@ interface DetectionRule {
 		ns?: RegExp;
 	};
 	signal: string;
+	/** MX host shape that is a bounce (MAIL FROM) route for the sending service, not an inbound mailbox host. */
+	bounceMx?: RegExp;
 }
 
 /** Static detection rules with regex patterns for MX, SPF, and NS matching. */
@@ -148,6 +150,17 @@ const DETECTION_RULES: DetectionRule[] = [
 		signal: 'ns:ultradns',
 	},
 	{
+		// Akamai authoritative DNS. Nameservers are pooled hosts such as
+		// `a1-97.akam.net`; `akamaitech.net` and `akamaiedge.net` are the other
+		// Akamai suffixes the brand-audit nameserver normaliser already names Akamai.
+		name: 'Akamai',
+		role: 'dns',
+		patterns: {
+			ns: /\.(akam\.net|akamaitech\.net|akamaiedge\.net)$/i,
+		},
+		signal: 'ns:akam.net',
+	},
+	{
 		// NS1 (IBM, since 2024). Multi-TLD vendor — authoritative DNS is served
 		// from both `*.ns1.com` and `*.nsone.net`. Many large customers carry NS
 		// hosts on both sibling TLDs for redundancy; without this collapse the
@@ -183,6 +196,9 @@ const DETECTION_RULES: DetectionRule[] = [
 			spf: /amazonses\.com$/i,
 		},
 		signal: 'spf:amazonses.com',
+		// The MAIL FROM / bounce route a sending identity publishes: bounces for mail sent
+		// THROUGH SES return here. It is not where the domain receives its own mail.
+		bounceMx: /^feedback-smtp\.[a-z]{2}(?:-[a-z]+)+-\d+\.amazonses\.com$/i,
 	},
 	{
 		name: 'SendGrid',
@@ -507,6 +523,20 @@ export function matchProviderForSpfInclude(spfInclude: string): string | null {
 export function matchProviderForNsHost(nsHost: string): string | null {
 	for (const rule of DETECTION_RULES) {
 		if (rule.patterns.ns && rule.patterns.ns.test(nsHost)) {
+			return rule.name;
+		}
+	}
+	return null;
+}
+
+/**
+ * Resolve an MX exchange host to the sending service whose bounce (MAIL FROM)
+ * route it is, if any. A bounce route receives the bounces for mail sent through
+ * that service; it is not an inbound mail provider for the domain.
+ */
+export function matchBounceRouteForMxHost(mxHost: string): string | null {
+	for (const rule of DETECTION_RULES) {
+		if (rule.bounceMx && rule.bounceMx.test(mxHost)) {
 			return rule.name;
 		}
 	}
