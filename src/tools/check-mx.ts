@@ -13,6 +13,7 @@ import { makeQueryDNS } from '../lib/dns-query-adapter';
 import type { QueryDnsOptions } from '../lib/dns-types';
 import { detectProviderMatches, loadProviderSignatures } from '../lib/provider-signatures';
 import { logEvent } from '../lib/log';
+import { matchBounceRouteForMxHost } from './provider-guides';
 
 export interface CheckMxOptions {
 	providerSignaturesUrl?: string;
@@ -59,7 +60,36 @@ export async function checkMx(domain: string, options?: CheckMxOptions, dnsOptio
 				allowedHosts: options?.providerSignaturesAllowedHosts,
 				expectedSha256: options?.providerSignaturesSha256,
 			});
-			const inboundMatches = detectProviderMatches(mxTargets, providerSignatures.inbound);
+			// A bounce (MAIL FROM) route receives bounces for mail sent through a service; it is
+			// not where the domain receives mail, so it never counts as an inbound provider.
+			const bounceRoutes = new Map<string, string[]>();
+			const inboundTargets: string[] = [];
+			for (const target of mxTargets) {
+				const service = matchBounceRouteForMxHost(target);
+				if (service === null) {
+					inboundTargets.push(target);
+					continue;
+				}
+				bounceRoutes.set(service, [...(bounceRoutes.get(service) ?? []), target]);
+			}
+			const inboundMatches = detectProviderMatches(inboundTargets, providerSignatures.inbound);
+
+			if (bounceRoutes.size > 0) {
+				const serviceNames = [...bounceRoutes.keys()].join(', ');
+				const evidence = [...bounceRoutes].map(([service, hosts]) => `${service}: ${hosts.join(', ')}`).join('; ');
+				findings.push(
+					createFinding(
+						'mx',
+						'Bounce route for a sending service detected',
+						'info',
+						`Bounce route for mail sent through: ${serviceNames}. Evidence: ${evidence}. This is where bounces return, not where the domain receives mail.`,
+						{
+							detectionType: 'bounce',
+							providers: [...bounceRoutes].map(([service, hosts]) => ({ name: service, matches: hosts })),
+						},
+					) as (typeof findings)[0],
+				);
+			}
 
 			if (inboundMatches.length > 0) {
 				const providerNames = inboundMatches.map((m) => m.provider).join(', ');

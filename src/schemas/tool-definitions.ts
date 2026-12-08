@@ -467,7 +467,7 @@ const TOOL_DEFS = {
 	},
 	get_benchmark: {
 		description:
-			"Get industry benchmark data: shows what percentile a domain's security score ranks at within its sector or country cohort, the mean score, and the most common DNS security failures across the industry. Use when asked how a score compares to the industry average, what percentile a score is in, or what the most common security failures are in an industry or sector.",
+			'Get benchmark data for one scoring profile (default mail_enabled): score distribution with cumulative percentiles, mean and median, and the most common failing check categories. Takes no domain, sector or country, so it does not rank a domain itself. Use when asked how a score compares to the industry average, what percentile a score falls in, or the most common security failures.',
 		schema: GetBenchmarkArgs,
 		group: 'intelligence',
 		scanIncluded: false,
@@ -835,7 +835,7 @@ const TOOL_DEFS = {
 	},
 	osint_investigation_report: {
 		description:
-			'Retrieve the final report of a completed OSINT investigation by investigationId. For a deep_infrastructure investigation the report also composes discover_subdomains for the target (a cached CT sample under `ctDiscovery`, never an inventory). Operator-deploy only; degrades to info when unprovisioned or not yet complete.',
+			'Retrieve the final report of a completed OSINT investigation by investigationId. For a deep_infrastructure or supply_chain investigation the report also composes discover_subdomains for the target (a cached CT sample under `ctDiscovery`, never an inventory). Operator-deploy only; degrades to info when unprovisioned or not yet complete.',
 		schema: OsintInvestigationIdArgs,
 		group: 'intelligence',
 		scanIncluded: false,

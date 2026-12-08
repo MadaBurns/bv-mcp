@@ -4,6 +4,7 @@ import {
 	getProviderFixSteps,
 	matchProviderForSpfInclude,
 	matchProviderForNsHost,
+	matchBounceRouteForMxHost,
 	matchProviderForMxHost,
 } from '../src/tools/provider-guides';
 
@@ -25,6 +26,28 @@ describe('provider-guides', () => {
 				nsHosts: [],
 			});
 			expect(result).toContainEqual(expect.objectContaining({ name: 'Microsoft 365', role: 'mail' }));
+		});
+
+		it('names Amazon SES from its regional inbound MX host and from no other amazonaws.com host', () => {
+			expect(matchProviderForMxHost('inbound-smtp.us-east-1.amazonaws.com')).toBe('AWS SES');
+			expect(matchProviderForMxHost('inbound-smtp.ap-southeast-2.amazonaws.com')).toBe('AWS SES');
+			expect(matchProviderForMxHost('mail.us-east-1.amazonaws.com')).toBeNull();
+			expect(matchProviderForMxHost('inbound-smtp.us-east-1.amazonaws.com.evil.example')).toBeNull();
+			expect(matchProviderForMxHost('evil-inbound-smtp.us-east-1.amazonaws.com')).toBeNull();
+			const result = detectProviders({ mxHosts: ['inbound-smtp.us-east-1.amazonaws.com'], spfIncludes: [], nsHosts: [] });
+			expect(result).toContainEqual(expect.objectContaining({ name: 'AWS SES' }));
+		});
+
+		it('treats the SES feedback-smtp host as a bounce route, not an inbound provider', () => {
+			expect(matchBounceRouteForMxHost('feedback-smtp.ap-southeast-2.amazonses.com')).toBe('AWS SES');
+			expect(matchBounceRouteForMxHost('feedback-smtp.us-east-1.amazonses.com.evil.example')).toBeNull();
+			expect(matchBounceRouteForMxHost('inbound-smtp.us-east-1.amazonaws.com')).toBeNull();
+			expect(matchProviderForMxHost('feedback-smtp.ap-southeast-2.amazonses.com')).toBeNull();
+		});
+
+		it('names Akamai from its akam.net nameservers', () => {
+			const result = detectProviders({ mxHosts: [], spfIncludes: [], nsHosts: ['a1-97.akam.net', 'a3-67.akam.net'] });
+			expect(result).toContainEqual(expect.objectContaining({ name: 'Akamai', role: 'dns' }));
 		});
 
 		it('detects Cloudflare from NS records', () => {

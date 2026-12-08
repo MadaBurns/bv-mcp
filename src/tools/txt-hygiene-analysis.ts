@@ -36,6 +36,9 @@ export const VERIFICATION_PATTERNS: VerificationPattern[] = [
 	{ prefix: 'cisco-ci-domain-verification=', service: 'Cisco', category: 'identity_auth' },
 	{ prefix: 'teamviewer-sso-verification=', service: 'TeamViewer', category: 'identity_auth' },
 	{ prefix: 'zoom-domain-verification=', service: 'Zoom', category: 'identity_auth' },
+	// The record name carries a per-domain suffix before the `=`, so the prefix stops at the dash.
+	{ prefix: 'anthropic-domain-verification-', service: 'Anthropic', category: 'identity_auth' },
+	{ prefix: 'cloudflare_dashboard_sso=', service: 'Cloudflare Dashboard SSO', category: 'identity_auth' },
 
 	// Collaboration
 	{ prefix: 'miro-verification=', service: 'Miro', category: 'collaboration' },

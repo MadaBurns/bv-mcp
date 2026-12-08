@@ -62,6 +62,18 @@ describe('checkMx', () => {
 		expect(infoFinding!.metadata?.providers).toBeDefined();
 	});
 
+	it('reports an SES bounce route as a bounce route, never as an inbound provider', async () => {
+		mockMxRecords('bounce.example', ['10 feedback-smtp.ap-southeast-2.amazonses.com.']);
+		const result = await run('bounce.example');
+		expect(result.findings.some((f) => f.title === 'Managed email provider detected')).toBe(false);
+		expect(result.findings.some((f) => f.metadata?.detectionType === 'inbound' && /Amazon SES/.test(f.detail))).toBe(false);
+		const bounce = result.findings.find((f) => f.metadata?.detectionType === 'bounce');
+		expect(bounce).toBeDefined();
+		expect(bounce!.title).toMatch(/Bounce route/i);
+		expect(bounce!.detail).toContain('AWS SES');
+		expect(bounce!.detail).toContain('feedback-smtp.ap-southeast-2.amazonses.com');
+	});
+
 	it('should avoid false positive suffix matches for provider detection', async () => {
 		mockMxRecords('boundary.com', ['10 mail.evilgoogle.com.']);
 		const result = await run('boundary.com');
