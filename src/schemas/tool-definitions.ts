@@ -467,7 +467,7 @@ const TOOL_DEFS = {
 	},
 	get_benchmark: {
 		description:
-			"Get benchmark data for one scoring profile (default mail_enabled): the score distribution with cumulative percentiles, mean and median score, and the most common failing check categories across scanned domains of that profile. Takes no domain, sector or country, so it does not rank a given domain itself. Use when asked how a score compares to the industry average, what percentile a score would fall in (read the score against the returned distribution), or what the most common security failures are.",
+			'Get benchmark data for one scoring profile (default mail_enabled): score distribution with cumulative percentiles, mean and median, and the most common failing check categories. Takes no domain, sector or country, so it does not rank a domain itself. Use when asked how a score compares to the industry average, what percentile a score falls in, or the most common security failures.',
 		schema: GetBenchmarkArgs,
 		group: 'intelligence',
 		scanIncluded: false,
