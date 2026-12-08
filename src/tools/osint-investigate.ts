@@ -587,10 +587,20 @@ function projectStatusMeta(s: Record<string, unknown>): Record<string, unknown> 
 	return out;
 }
 
+/** A quoted answer is evidence, not a payload: long enough to check, short enough for the token cap. */
+const RAW_ANSWER_MAX_CHARS = 512;
+
+function clampRawAnswer(value: unknown): unknown {
+	return typeof value === 'string' && value.length > RAW_ANSWER_MAX_CHARS
+		? `${value.slice(0, RAW_ANSWER_MAX_CHARS)}…`
+		: value;
+}
+
 function shapeFinding(f: unknown): Record<string, unknown> {
 	const src = (f && typeof f === 'object' ? f : {}) as Record<string, unknown>;
 	const out: Record<string, unknown> = {};
 	for (const k of FINDING_KEEP_KEYS) if (k in src) out[k] = src[k];
+	if ('rawAnswer' in out) out.rawAnswer = clampRawAnswer(out.rawAnswer);
 	return out;
 }
 

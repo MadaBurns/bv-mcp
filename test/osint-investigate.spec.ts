@@ -147,6 +147,18 @@ describe('osint investigation tools', () => {
 		expect(shaped.evidenceR2Key).toBeUndefined();
 	});
 
+	it('report: cuts an oversized rawAnswer to a fixed length', async () => {
+		const m = await import('../src/tools/osint-investigate');
+		const upstream = { total: 1, findings: [{ type: 'domain_dns', title: 'TXT record', rawAnswer: 'a'.repeat(4000) }] };
+		const r = await m.osintInvestigationReport('inv_long', { ...owned('inv_long'), reconBinding: binding(upstream), reconAuthToken: 't' });
+		const shaped = (r.findings[0]!.metadata!.findings as Array<Record<string, unknown>>)[0]!;
+		// The shared finding sanitiser rewrites the ellipsis, so assert the cut, not the marker.
+		const cut = String(shaped.rawAnswer);
+		expect(cut.startsWith('a'.repeat(512))).toBe(true);
+		expect(cut.replace(/^a+/, '').length).toBeGreaterThan(0);
+		expect(cut.length).toBeLessThanOrEqual(515);
+	});
+
 	it('report: shapes findings (drops heavy rawData), caps count, preserves summary', async () => {
 		const m = await import('../src/tools/osint-investigate');
 		const upstream = {
