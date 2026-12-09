@@ -300,6 +300,32 @@ describe('queued loggedAt and apexCount', () => {
 		expect(Object.keys(byName.get('dropped.example.com')!)).not.toContain('loggedAt');
 	});
 
+	it('stores a lastIssued between firstSeen and notAfter and DROPS one outside them, without costing the row its names', async () => {
+		const env = testEnv();
+		const firstSeen = T_S - 10 * DAY_S;
+		const notAfter = T_S + 80 * DAY_S;
+		await indexEntries(
+			fakeBatch('bv-ct-index-entries', [
+				batchBody([
+					obs('kept.example.com', { firstSeen, notAfter, lastIssued: firstSeen + DAY_S }),
+					obs('early.example.com', { firstSeen, notAfter, lastIssued: firstSeen - 1 }),
+					obs('late.example.com', { firstSeen, notAfter, lastIssued: notAfter + 1 }),
+					obs('text.example.com', { firstSeen, notAfter, lastIssued: 'soon' as unknown as number }),
+				]),
+			]),
+			env,
+			T
+		);
+
+		const rows = await scanAll(createReader(env, () => T), 'example.com');
+		const byName = new Map(rows.map((row) => [row.name, row]));
+		expect(byName.get('kept.example.com')?.lastIssued).toBe(firstSeen + DAY_S);
+		for (const name of ['early.example.com', 'late.example.com', 'text.example.com']) {
+			expect(byName.get(name)).toBeDefined();
+			expect(Object.keys(byName.get(name)!)).not.toContain('lastIssued');
+		}
+	});
+
 	it('stores an apexCount of two or more and DROPS one below it, without costing the sibling row', async () => {
 		const env = testEnv();
 		await indexEntries(

@@ -68,6 +68,20 @@ function isoOf(epochSeconds: number): string | null {
 	return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
+/**
+ * A name's latest issue date (the latest notBefore seen for it), as a status. A row written before the index
+ * recorded it is 'not-assessed' with a reason: it is never reported as the first date, which would read as "issued
+ * once", and never left out, which a caller could read the same way.
+ */
+export type LastIssuedReport =
+	| { status: 'observed'; at: string | null }
+	| { status: 'not-assessed'; at: null; reason: 'row-predates-last-issued' };
+
+function lastIssuedOf(row: NameObservation): LastIssuedReport {
+	if (row.lastIssued === undefined) return { status: 'not-assessed', at: null, reason: 'row-predates-last-issued' };
+	return { status: 'observed', at: isoOf(row.lastIssued) };
+}
+
 const LABEL = /^[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?$/;
 
 /** A lowercase hostname with no wildcard, no trailing dot, labels of at most 63 characters; null when it is not one. */
@@ -210,6 +224,7 @@ async function enumerate(reader: IndexReader, domain: string, cursor: string | n
 			notAfter: isoOf(row.notAfter),
 			issuer: row.issuer,
 			wildcard: row.wildcard,
+			lastIssued: lastIssuedOf(row),
 			// Present only on a windowed read: which issuance time put the name in the window.
 			...(matchedOn ? { notBefore: row.details ? isoOf(row.details.notBefore) : null, matchedOn } : {}),
 		})),
@@ -269,6 +284,7 @@ async function certMeta(reader: IndexReader, domain: string) {
 			domain,
 			issuer: null,
 			firstSeen: null,
+			lastIssued: null,
 			notAfter: null,
 			wildcard: false,
 			...detailsOf(undefined),
@@ -278,6 +294,7 @@ async function certMeta(reader: IndexReader, domain: string) {
 		domain,
 		issuer: exact.issuer || null,
 		firstSeen: isoOf(exact.firstSeen),
+		lastIssued: lastIssuedOf(exact),
 		notAfter: isoOf(exact.notAfter),
 		wildcard: exact.wildcard,
 		...detailsOf(exact.details),

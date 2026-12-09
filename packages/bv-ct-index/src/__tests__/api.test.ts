@@ -123,6 +123,7 @@ describe('GET /enumerate', () => {
 			notAfter: '2027-01-15T08:00:00.000Z',
 			issuer: 'R10',
 			wildcard: true,
+			lastIssued: { status: 'not-assessed', at: null, reason: 'row-predates-last-issued' },
 		});
 		expect(body.coverage).toEqual({
 			source: 'bv-ct-index',
@@ -132,6 +133,15 @@ describe('GET /enumerate', () => {
 			historyWindow: 'forward-from',
 			truncated: false,
 		});
+	});
+
+	it('gives each entry its latest issue date, observed on a new row and not-assessed on one written before it', async () => {
+		const { reader } = fakeReader({ names: [row('a.example.com', { lastIssued: FIRST_SEEN + 2 * 86_400 }), row('b.example.com')] });
+		const { body } = await call(reader, '/enumerate?domain=example.com');
+		expect(body.entries?.map((entry) => entry.lastIssued)).toEqual([
+			{ status: 'observed', at: '2026-09-23T14:13:20.000Z' },
+			{ status: 'not-assessed', at: null, reason: 'row-predates-last-issued' },
+		]);
 	});
 
 	it('serves a public suffix (govt.nz) as a plain range scan', async () => {
@@ -238,6 +248,19 @@ describe('GET /cert-meta', () => {
 		const without = await call(fakeReader({ names: [row('example.com')] }).reader, '/cert-meta?domain=example.com');
 		expect(without.body).toMatchObject({ notBefore: null, serial: null, keyType: null, keyBits: null, sigAlg: null, sanCount: null });
 		expect(without.body).toMatchObject({ issuer: "Let's Encrypt R11" });
+	});
+
+	it('reports the latest issue date as observed, and as not-assessed with a reason on a row written before it', async () => {
+		const fresh = await call(fakeReader({ names: [row('example.com', { lastIssued: FIRST_SEEN + 86_400 })] }).reader, '/cert-meta?domain=example.com');
+		expect(fresh.body).toMatchObject({
+			firstSeen: '2026-09-21T14:13:20.000Z',
+			lastIssued: { status: 'observed', at: '2026-09-22T14:13:20.000Z' },
+		});
+		const old = await call(fakeReader({ names: [row('example.com')] }).reader, '/cert-meta?domain=example.com');
+		// Never the first date, and never a measured "not re-issued": the row cannot say.
+		expect(old.body).toMatchObject({ lastIssued: { status: 'not-assessed', at: null, reason: 'row-predates-last-issued' } });
+		const unseen = await call(fakeReader({ names: [] }).reader, '/cert-meta?domain=example.com');
+		expect(unseen.body).toMatchObject({ issuer: null, lastIssued: null });
 	});
 
 	it('gives no issuer when only a child name was seen (the first row is not the exact name)', async () => {

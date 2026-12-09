@@ -211,6 +211,7 @@ describe('runTailer', () => {
 				// queued without key and apex: the indexer derives both (SQ-530)
 				name: '4f6k.com',
 				firstSeen: RFC6962_PRECERT_FACTS.notBefore,
+				lastIssued: RFC6962_PRECERT_FACTS.notBefore,
 				notAfter: RFC6962_PRECERT_FACTS.notAfter,
 				issuer: RFC6962_PRECERT_FACTS.issuer,
 				wildcard: true,

@@ -48,6 +48,30 @@ describe('observeCert loggedAt', () => {
 	});
 });
 
+describe('observeCert lastIssued', () => {
+	it('sets lastIssued to the certificate notBefore on every name row', () => {
+		for (const row of observe(['example.com', 'www.example.com']).names.values()) {
+			expect(row.firstSeen).toBe(NOT_BEFORE);
+			expect(row.lastIssued).toBe(NOT_BEFORE);
+		}
+	});
+
+	it('folds two certificates for one name with different issue dates into one row: first the earlier, latest the later', () => {
+		const reissued = NOT_BEFORE + 5 * 86_400;
+		for (const order of [
+			[NOT_BEFORE, reissued],
+			[reissued, NOT_BEFORE],
+		]) {
+			const set = newObservationSet();
+			for (const notBefore of order) observeCert({ ...certOf(['example.com']), notBefore }, set, { badNames: 0, noApex: 0 });
+			expect(set.names.size).toBe(1);
+			const [row] = [...set.names.values()];
+			expect(row!.firstSeen).toBe(NOT_BEFORE);
+			expect(row!.lastIssued).toBe(reissued);
+		}
+	});
+});
+
 describe('observeCert apexCount', () => {
 	it('sets apexCount 2 on both rows of a two-apex certificate', () => {
 		const set = observe(['example.com', 'www.example.com', 'example.org']);

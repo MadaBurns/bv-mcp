@@ -38,6 +38,12 @@ Additive fields (bv-mcp reads `coverage`, `truncated` and `entries[]` since SQ-3
 - A public suffix such as `govt.nz` is a plain range scan on `/enumerate`. On `/sans` it has no registrable apex, so
   the answer is a healthy empty list.
 - `/cert-meta` returns `issuer: null` (HTTP 200) when the exact name was never seen; bv-mcp reads that as no answer.
+- `lastIssued` on each `/enumerate` entry and on `/cert-meta` is the latest `notBefore` of any certificate seen for the
+  name, beside `firstSeen`, the earliest, so a re-issue on an incident day shows even when the first certificate is old.
+  It is a status: `{ "status": "observed", "at": "<ISO>" }`, or `{ "status": "not-assessed", "at": null, "reason":
+  "row-predates-last-issued" }` for a row written before the index recorded it. Such rows are never backfilled, and the
+  value is never reported as equal to `firstSeen` or as "not re-issued". When an old row merges with a newer one, the
+  value comes from the newer certificates only. `/cert-meta` gives `lastIssued: null` when the name was never seen.
 
 ## Correlation
 

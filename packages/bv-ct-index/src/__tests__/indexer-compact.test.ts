@@ -212,6 +212,22 @@ describe('tiered compaction', () => {
 		expect((await catalog()).filter((run) => run.tier === 1)).toEqual(swapped);
 		expect((await readAll(at(0, 3, 17))).names).toEqual(expectedRows(names, Math.floor(at(0, 3, 17) / 1000)));
 	});
+
+	it('compacting a row written before lastIssued with a new row keeps the first date and takes the latest from the new row only', async () => {
+		const env = testEnv();
+		// The old row carries no lastIssued, so the codec writes it in the pre-change 8-column form.
+		const old = obs('example.com', { firstSeen: T_S - 40 * DAY_S, notAfter: T_S + 50 * DAY_S, loggedAt: T_S - 40 * DAY_S });
+		const fresh = obs('example.com', { firstSeen: T_S - DAY_S, lastIssued: T_S - DAY_S, notAfter: T_S + 89 * DAY_S, loggedAt: T_S - DAY_S });
+		expect((await ingest(env, at(0, 1, 5), [old])).ackedAll).toBe(true);
+		expect((await ingest(env, at(0, 1, 30), [fresh])).ackedAll).toBe(true);
+		expect((await cronAndDrain(env, at(0, 3, 17), SMALL)).outcomes).toEqual(['applied']);
+		expect((await catalog()).map((run) => run.tier)).toEqual([1]);
+
+		const [row] = (await createReader(env, () => at(0, 3, 17)).scan('example.com', { limit: 10 })).names;
+		expect(row!.firstSeen).toBe(old.firstSeen);
+		expect(row!.lastIssued).toBe(fresh.lastIssued);
+		expect(row!.loggedAt).toBe(old.loggedAt);
+	});
 });
 
 describe('planner', () => {

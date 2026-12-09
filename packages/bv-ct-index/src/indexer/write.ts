@@ -68,6 +68,17 @@ function loggedAt(value: unknown): number | undefined {
 	return Number.isSafeInteger(value) && (value as number) >= MIN_LOGGED_AT ? (value as number) : undefined;
 }
 
+/**
+ * A queued `lastIssued`, or undefined when absent or outside [firstSeen, notAfter]. It is a notBefore, so it can be
+ * neither before the earliest one nor after the latest expiry. The bound matters because lastIssued merges by MAX:
+ * one bogus far-future value would become the row's permanent latest issue date.
+ */
+function lastIssued(o: Fields): number | undefined {
+	const value = o.lastIssued;
+	if (!Number.isSafeInteger(value)) return undefined;
+	return (value as number) >= (o.firstSeen as number) && (value as number) <= (o.notAfter as number) ? (value as number) : undefined;
+}
+
 /** A queued `apexCount`, or undefined when absent or below the two apexes a sibling row implies. */
 function apexCount(value: unknown): number | undefined {
 	return Number.isSafeInteger(value) && (value as number) >= MIN_SIBLING_APEXES ? (value as number) : undefined;
@@ -174,6 +185,7 @@ function nameObservation(o: unknown): NameObservation | null {
 			issuer,
 			wildcard,
 			...optional('loggedAt', loggedAt(o.loggedAt)),
+			...optional('lastIssued', lastIssued(o)),
 		},
 		o.details
 	);
