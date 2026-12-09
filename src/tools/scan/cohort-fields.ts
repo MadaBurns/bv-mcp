@@ -15,7 +15,6 @@
  */
 
 import type { CheckResult } from '../../lib/scoring';
-import { isSatisfiedControl } from '../../lib/control-presence';
 import { isCompletedCheck, normalizeCheckStatus } from '../../lib/ungraded-display';
 
 /** Why a cohort field carries no measurement. */
@@ -43,11 +42,17 @@ export type DmarcPolicyValue = 'none' | 'quarantine' | 'reject' | 'no_record' | 
 /**
  * `detected` names the inbound provider(s) from MX signature matches. `unrecognized` means MX
  * records exist and none matched an inbound signature (a bounce route for a sending service
- * never counts as inbound). `no_inbound_mail` means the domain publishes no MX or a null MX.
+ * never counts as inbound). `no_inbound_mail` means the domain publishes no MX, a null MX, or an
+ * MX set whose every exchange is invalid.
  */
 export type MailProviderValue = { kind: 'detected'; providers: string[] } | { kind: 'unrecognized' } | { kind: 'no_inbound_mail' };
 
-/** `broken` is DNSSEC material published but not forming a validating chain (island of trust, incomplete chain, validation failing). */
+/**
+ * `broken` is DNSSEC material published but not forming a validating chain (island of trust,
+ * incomplete chain, validation failing). The check exposes no structured signal separating a
+ * DNSKEY with a measured empty DS from an anchored chain that fails (only the finding title does),
+ * so the two are not split here.
+ */
 export type DnssecStateValue = 'signed' | 'unsigned' | 'broken';
 
 export type DmarcPolicyField = CohortField<DmarcPolicyValue>;
@@ -61,6 +66,8 @@ export interface CohortFields {
 }
 
 const ENFORCEMENT_TOKENS = new Set(['none', 'quarantine', 'reject']);
+/** How the DMARC check's metadata marks a tag the published record omits. */
+const SP_ABSENT = 'not-specified';
 
 function notAssessed(reason: CohortNotAssessedReason): { status: 'not_assessed'; reason: CohortNotAssessedReason } {
 	return { status: 'not_assessed', reason };
@@ -79,11 +86,13 @@ function dmarcPolicyField(check: CheckResult | undefined): DmarcPolicyField {
 
 	const meta = check.metadata as { dmarcPolicy?: unknown; dmarcSubdomainPolicy?: unknown; dmarcInheritedFromParent?: unknown } | undefined;
 	if (typeof meta?.dmarcPolicy === 'string') {
-		// A name that inherits its record from the org domain is governed by the org domain's `sp`,
-		// falling back to `p`, matching the policy the check itself evaluated.
+		// A name that inherits its record from the org domain is governed by the org domain's `sp`
+		// whatever its value (a bad `sp` is the policy in force, so it reads `invalid`), falling back
+		// to `p` only when `sp` is absent. The check marks an absent or empty tag `not-specified`,
+		// which is not a value.
 		const inherited = meta.dmarcInheritedFromParent === true;
 		const sp = typeof meta.dmarcSubdomainPolicy === 'string' ? meta.dmarcSubdomainPolicy : undefined;
-		const tag = inherited && sp !== undefined && ENFORCEMENT_TOKENS.has(sp) ? sp : meta.dmarcPolicy;
+		const tag = inherited && sp !== undefined && sp !== SP_ABSENT ? sp : meta.dmarcPolicy;
 		return { status: 'assessed', value: ENFORCEMENT_TOKENS.has(tag) ? (tag as DmarcPolicyValue) : 'invalid' };
 	}
 	// No metadata: the tree walk concluded with no record only when the check says so explicitly.
@@ -128,9 +137,9 @@ function dnssecStateField(check: CheckResult | undefined): DnssecStateField {
 	if (check.recordPresent === undefined) return notAssessed('indeterminate');
 	if (check.recordPresent === false) return { status: 'assessed', value: 'unsigned' };
 	if (check.controlPresent === true) return { status: 'assessed', value: 'signed' };
-	// Without a raw resolver the check cannot observe the AD flag and leaves controlPresent unset;
-	// the shared satisfied-control reader then separates a clean chain from a deficiency finding.
-	if (check.controlPresent === undefined && isSatisfiedControl(check)) return { status: 'assessed', value: 'signed' };
+	// Without a raw resolver the AD flag is never observed and the check leaves controlPresent
+	// unset: published material then neither proves a validating chain nor a failing one.
+	if (check.controlPresent === undefined) return notAssessed('indeterminate');
 	return { status: 'assessed', value: 'broken' };
 }
 

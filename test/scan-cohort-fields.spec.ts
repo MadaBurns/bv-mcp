@@ -53,10 +53,16 @@ async function mxCheck(domain: string, targets: string[]): Promise<CheckResult> 
 	return checkMx(domain);
 }
 
-async function dnssecCheck(opts: { dnskey: string[]; ds: string[]; ad: boolean }): Promise<CheckResult> {
+async function dnssecCheck(opts: { dnskey: string[]; ds: string[]; ad: boolean; rawResolver?: boolean }): Promise<CheckResult> {
 	const queryDNS = vi.fn(async (_name: string, type: string) => (type === 'DNSKEY' ? opts.dnskey : type === 'DS' ? opts.ds : []));
 	const rawQueryDNS = vi.fn(async () => ({ AD: opts.ad }));
-	return (await checkDNSSEC('example.com', queryDNS, { rawQueryDNS } as never)) as CheckResult;
+	const options = opts.rawResolver === false ? {} : { rawQueryDNS };
+	return (await checkDNSSEC('example.com', queryDNS, options as never)) as CheckResult;
+}
+
+async function inheritedDmarcCheck(orgRecord: string): Promise<CheckResult> {
+	const queryDNS = vi.fn(async (name: string) => (name === '_dmarc.example.com' ? [orgRecord] : []));
+	return (await checkDMARC('sub.example.com', queryDNS)) as CheckResult;
 }
 
 const DNSKEY = '257 3 13 mdsswUyr3DPW132mOi8V9xESWE8jTo0dxCjjnopKl+GqJxpVXckHAeF+KkxLbxILfDLUT0rAK9iUzy1L53eKGQ==';
@@ -100,6 +106,28 @@ describe('dmarcPolicy', () => {
 	it('decides on completion status, not score: a zero-scored completed check is still measured', async () => {
 		const check = await dmarcCheck(['v=DMARC1; p=none']);
 		expect(buildStructuredScanResult(scanOf([{ ...check, score: 0 }])).dmarcPolicy).toEqual({ status: 'assessed', value: 'none' });
+	});
+});
+
+describe('dmarcPolicy on an inherited record', () => {
+	it('reports a bad sp as invalid, because sp is the policy in force for the subdomain', async () => {
+		const check = await inheritedDmarcCheck('v=DMARC1; p=reject; sp=bogus');
+		expect(buildStructuredScanResult(scanOf([check])).dmarcPolicy).toEqual({ status: 'assessed', value: 'invalid' });
+	});
+
+	it('uses a valid sp over p', async () => {
+		const check = await inheritedDmarcCheck('v=DMARC1; p=reject; sp=quarantine');
+		expect(buildStructuredScanResult(scanOf([check])).dmarcPolicy).toEqual({ status: 'assessed', value: 'quarantine' });
+	});
+
+	it('falls back to p when sp is absent', async () => {
+		const check = await inheritedDmarcCheck('v=DMARC1; p=reject');
+		expect(buildStructuredScanResult(scanOf([check])).dmarcPolicy).toEqual({ status: 'assessed', value: 'reject' });
+	});
+
+	it('does not read p when the queried name publishes its own record', async () => {
+		const check = await dmarcCheck(['v=DMARC1; p=reject; sp=none']);
+		expect(buildStructuredScanResult(scanOf([check])).dmarcPolicy).toEqual({ status: 'assessed', value: 'reject' });
 	});
 });
 
@@ -158,7 +186,12 @@ describe('dnssecState', () => {
 		expect(s.dnssecState).toEqual({ status: 'assessed', value: 'unsigned' });
 	});
 
-	it('reads published but failing material as broken, never signed or unsigned', async () => {
+	it('is not assessed, never signed or broken, when DNSKEY and DS are published but no raw resolver observed the AD flag', async () => {
+		const s = buildStructuredScanResult(scanOf([await dnssecCheck({ dnskey: [DNSKEY], ds: [DS], ad: true, rawResolver: false })]));
+		expect(s.dnssecState).toEqual({ status: 'not_assessed', reason: 'indeterminate' });
+	});
+
+	it('reads an anchored chain that fails validation as broken, never signed or unsigned', async () => {
 		const s = buildStructuredScanResult(scanOf([await dnssecCheck({ dnskey: [DNSKEY], ds: [DS], ad: false })]));
 		expect(s.dnssecState).toEqual({ status: 'assessed', value: 'broken' });
 	});
