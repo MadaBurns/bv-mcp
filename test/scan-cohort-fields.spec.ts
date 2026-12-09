@@ -186,14 +186,14 @@ describe('dnssecState', () => {
 		expect(s.dnssecState).toEqual({ status: 'assessed', value: 'unsigned' });
 	});
 
-	it('is not assessed, never signed or broken, when DNSKEY and DS are published but no raw resolver observed the AD flag', async () => {
+	it('is not assessed, never signed or not_validating, when DNSKEY and DS are published but no raw resolver observed the AD flag', async () => {
 		const s = buildStructuredScanResult(scanOf([await dnssecCheck({ dnskey: [DNSKEY], ds: [DS], ad: true, rawResolver: false })]));
 		expect(s.dnssecState).toEqual({ status: 'not_assessed', reason: 'indeterminate' });
 	});
 
-	it('reads an anchored chain that fails validation as broken, never signed or unsigned', async () => {
+	it('reads an anchored chain that fails validation as not_validating, never signed or unsigned', async () => {
 		const s = buildStructuredScanResult(scanOf([await dnssecCheck({ dnskey: [DNSKEY], ds: [DS], ad: false })]));
-		expect(s.dnssecState).toEqual({ status: 'assessed', value: 'broken' });
+		expect(s.dnssecState).toEqual({ status: 'assessed', value: 'not_validating' });
 	});
 
 	it('is not assessed with a reason when the check did not complete, never unsigned', () => {

@@ -48,12 +48,12 @@ export type DmarcPolicyValue = 'none' | 'quarantine' | 'reject' | 'no_record' | 
 export type MailProviderValue = { kind: 'detected'; providers: string[] } | { kind: 'unrecognized' } | { kind: 'no_inbound_mail' };
 
 /**
- * `broken` is DNSSEC material published but not forming a validating chain (island of trust,
- * incomplete chain, validation failing). The check exposes no structured signal separating a
- * DNSKEY with a measured empty DS from an anchored chain that fails (only the finding title does),
- * so the two are not split here.
+ * `not_validating` is DNSSEC material published but not forming a validating chain. It covers two
+ * different cases: keys published with no DS at the parent (an island of trust), and an anchored
+ * chain that fails (incomplete chain, validation failing). The check exposes no structured signal
+ * separating them (only a finding title does), so they are not split here.
  */
-export type DnssecStateValue = 'signed' | 'unsigned' | 'broken';
+export type DnssecStateValue = 'signed' | 'unsigned' | 'not_validating';
 
 export type DmarcPolicyField = CohortField<DmarcPolicyValue>;
 export type MailProviderField = CohortField<MailProviderValue>;
@@ -140,7 +140,7 @@ function dnssecStateField(check: CheckResult | undefined): DnssecStateField {
 	// Without a raw resolver the AD flag is never observed and the check leaves controlPresent
 	// unset: published material then neither proves a validating chain nor a failing one.
 	if (check.controlPresent === undefined) return notAssessed('indeterminate');
-	return { status: 'assessed', value: 'broken' };
+	return { status: 'assessed', value: 'not_validating' };
 }
 
 /** Derive the three cohort fields from a scan's checks. Pure; reads no score. */

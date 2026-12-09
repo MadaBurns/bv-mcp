@@ -91,8 +91,8 @@ export interface StructuredScanResult {
 	 */
 	mailProvider: MailProviderField;
 	/**
-	 * DNSSEC state: `signed` (validating chain), `unsigned`, or `broken` (material published, chain
-	 * not validating). `not_assessed` with a reason when the check did not complete — never `unsigned`.
+	 * DNSSEC state: `signed` (validating chain), `unsigned`, or `not_validating` (keys published with
+	 * no DS at the parent, or an anchored chain that fails). `not_assessed` with a reason when the check did not complete — never `unsigned`.
 	 */
 	dnssecState: DnssecStateField;
 	/**
