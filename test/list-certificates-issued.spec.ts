@@ -19,14 +19,26 @@ describe('listCertificatesIssued', () => {
 	it('sends the window and cursor to the index and maps the entries', async () => {
 		const { fetch, spy } = binding({
 			entries: [
-				{ name: 'a.example.com', firstSeen: '2026-11-02T00:00:00.000Z', notBefore: '2026-11-02T00:00:00.000Z', notAfter: '2027-02-01T00:00:00.000Z', issuer: 'R11', wildcard: false, matchedOn: ['firstSeen'] },
+				{
+					name: 'a.example.com',
+					firstSeen: '2026-11-02T00:00:00.000Z',
+					notBefore: '2026-11-02T00:00:00.000Z',
+					notAfter: '2027-02-01T00:00:00.000Z',
+					issuer: 'R11',
+					wildcard: false,
+					matchedOn: ['firstSeen'],
+				},
 			],
 			truncated: true,
 			cursor: 'abc',
 			window: WINDOW_OK,
 			coverage: { indexStartedAt: '2026-10-17T00:00:00.000Z', historyWindow: 'forward-from' },
 		});
-		const result = await listCertificatesIssued('example.com', { fetch }, 'tok', { since: '2026-11-01', until: '2026-11-30', cursor: 'prev' });
+		const result = await listCertificatesIssued('example.com', { fetch }, 'tok', {
+			since: '2026-11-01',
+			until: '2026-11-30',
+			cursor: 'prev',
+		});
 		const [url, init] = spy.mock.calls[0] as unknown as [string, RequestInit];
 		const params = new URL(url).searchParams;
 		expect(new URL(url).pathname).toBe('/enumerate');
@@ -42,7 +54,12 @@ describe('listCertificatesIssued', () => {
 			entries: [],
 			truncated: false,
 			cursor: null,
-			window: { since: '2026-09-01T00:00:00.000Z', until: '2026-10-01T00:00:00.000Z', status: 'not-covered', note: 'The index is forward-only ... NOT covered' },
+			window: {
+				since: '2026-09-01T00:00:00.000Z',
+				until: '2026-10-01T00:00:00.000Z',
+				status: 'not-covered',
+				note: 'The index is forward-only ... NOT covered',
+			},
 		});
 		const result = await listCertificatesIssued('example.com', { fetch }, undefined, { since: '2026-09-01', until: '2026-09-30' });
 		expect(result).toMatchObject({ status: 'ok', returned: 0, truncated: false });
@@ -67,34 +84,57 @@ describe('listCertificatesIssued', () => {
 
 	it('names the cursor to continue with when a page is not the whole answer', () => {
 		const text = formatCertificatesIssued(
-			{ status: 'ok', domain: 'example.com', window: { ...WINDOW_OK, status: 'covered' }, names: [], returned: 0, truncated: true, nextCursor: 'NEXT' },
+			{
+				status: 'ok',
+				domain: 'example.com',
+				window: { ...WINDOW_OK, status: 'covered' },
+				names: [],
+				returned: 0,
+				truncated: true,
+				nextCursor: 'NEXT',
+			},
 			'compact',
 		);
 		expect(text).toContain('cursor "NEXT"');
 	});
 
-	it.each([
-		['an unbound index', undefined, 'not bound'],
-	])('is unavailable, never an empty window, for %s', async (_label, certstream, reason) => {
-		const result = await listCertificatesIssued('example.com', certstream, undefined, { since: '2026-11-01' });
-		expect(result).toMatchObject({ status: 'unavailable', returned: 0 });
-		expect(result.reason).toContain(reason);
-		expect(formatCertificatesIssued(result)).toContain('not an empty window');
-	});
+	it.each([['an unbound index', undefined, 'not bound']])(
+		'is unavailable, never an empty window, for %s',
+		async (_label, certstream, reason) => {
+			const result = await listCertificatesIssued('example.com', certstream, undefined, { since: '2026-11-01' });
+			expect(result).toMatchObject({ status: 'unavailable', returned: 0 });
+			expect(result.reason).toContain(reason);
+			expect(formatCertificatesIssued(result)).toContain('not an empty window');
+		},
+	);
 
 	it('is unavailable on a non-200, a thrown fetch, and a body with no window', async () => {
-		const http = await listCertificatesIssued('example.com', binding({ error: 'ct_index_unavailable' }, 503), undefined, { since: '2026-11-01' });
+		const http = await listCertificatesIssued('example.com', binding({ error: 'ct_index_unavailable' }, 503), undefined, {
+			since: '2026-11-01',
+		});
 		expect(http).toMatchObject({ status: 'unavailable' });
 		expect(http.reason).toContain('503');
-		const thrown = await listCertificatesIssued('example.com', { fetch: (async () => Promise.reject(new Error('x'))) as unknown as typeof fetch }, undefined, { since: '2026-11-01' });
+		const thrown = await listCertificatesIssued(
+			'example.com',
+			{ fetch: (async () => Promise.reject(new Error('x'))) as unknown as typeof fetch },
+			undefined,
+			{ since: '2026-11-01' },
+		);
 		expect(thrown.status).toBe('unavailable');
-		const legacy = await listCertificatesIssued('example.com', binding({ subdomains: ['a.example.com'], entries: [] }), undefined, { since: '2026-11-01' });
+		const legacy = await listCertificatesIssued('example.com', binding({ subdomains: ['a.example.com'], entries: [] }), undefined, {
+			since: '2026-11-01',
+		});
 		expect(legacy.status).toBe('unavailable');
 		expect(legacy.reason).toContain('without a window');
 	});
 
 	it('passes a 400 from the index on as the reason', async () => {
-		const result = await listCertificatesIssued('example.com', binding({ error: 'invalid_request: since must be earlier than until' }, 400), undefined, { since: '2026-12-01', until: '2026-11-01' });
+		const result = await listCertificatesIssued(
+			'example.com',
+			binding({ error: 'invalid_request: since must be earlier than until' }, 400),
+			undefined,
+			{ since: '2026-12-01', until: '2026-11-01' },
+		);
 		expect(result.status).toBe('unavailable');
 		expect(result.reason).toContain('since must be earlier than until');
 	});
@@ -104,5 +144,44 @@ describe('listCertificatesIssued', () => {
 		const result = await listCertificatesIssued('example.com', { fetch }, undefined, {});
 		expect(result.status).toBe('unavailable');
 		expect(spy).not.toHaveBeenCalled();
+	});
+});
+
+describe('reissue caveat and last-issued matches', () => {
+	const entry = {
+		name: 'a.example.com',
+		firstSeen: '2026-01-02T00:00:00.000Z',
+		notBefore: '2026-11-02T00:00:00.000Z',
+		notAfter: '2027-02-01T00:00:00.000Z',
+		issuer: 'R11',
+		wildcard: false,
+	};
+
+	it('surfaces window.reissueCaveat in the structure and the text, and labels a lastIssued match in plain words', async () => {
+		const caveat = 'A name reissued in the window may be missed: the index records its latest issue date only.';
+		const { fetch } = binding({
+			entries: [{ ...entry, matchedOn: ['lastIssued'] }],
+			truncated: false,
+			cursor: null,
+			window: { ...WINDOW_OK, reissueCaveat: caveat },
+		});
+		const result = await listCertificatesIssued('example.com', { fetch }, undefined, { since: '2026-11-01', until: '2026-11-30' });
+		expect(result.window?.reissueCaveat).toBe(caveat);
+		expect(result.names[0]!.matchedOn).toEqual(['lastIssued']);
+		for (const format of ['full', 'compact'] as const) {
+			const text = formatCertificatesIssued(result, format);
+			expect(text).toContain(caveat);
+			expect(text).toContain('latest recorded issue date');
+			expect(text).not.toContain('| lastIssued |');
+		}
+	});
+
+	it('behaves exactly as before when the index sends neither', async () => {
+		const { fetch } = binding({ entries: [{ ...entry, matchedOn: ['firstSeen'] }], truncated: false, cursor: null, window: WINDOW_OK });
+		const result = await listCertificatesIssued('example.com', { fetch }, undefined, { since: '2026-11-01' });
+		expect(result.window).not.toHaveProperty('reissueCaveat');
+		const text = formatCertificatesIssued(result);
+		expect(text).toContain('| firstSeen |');
+		expect(text).not.toContain('latest recorded issue date');
 	});
 });

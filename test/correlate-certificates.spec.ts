@@ -159,9 +159,9 @@ describe('formatCertificateCorrelation', () => {
 	it('names a failed lookup as such, with every signal not-assessed', async () => {
 		const result = await correlateCertificates('shop.example.com', ['b.example.org'], undefined, undefined, {});
 		const text = formatCertificateCorrelation(result);
-		expect(text).toContain('did not answer');
+		expect(text).toContain('failed lookup');
 		expect(text).toContain('not-assessed');
-		expect(text).not.toMatch(/\babsent\b/);
+		expect(text).not.toMatch(/: absent\b/);
 	});
 });
 
@@ -222,6 +222,78 @@ describe('correlate_certificates as a tool', () => {
 		);
 		expect(repeated.isError).toBe(true);
 		expect(repeated.content[0]!.text).toContain('subject domain cannot also be a candidate');
+		expect(spy).not.toHaveBeenCalled();
+	});
+});
+
+describe('what the text claims', () => {
+	it('says an absent shared-certificate result covers only certificates logged after 7 December 2026', async () => {
+		const body = indexAnswer(['blog.example.org']);
+		body.candidates[0]!.sharedCertificate = { status: 'absent', serials: [] } as never;
+		const { fetch } = binding(body);
+		const result = await correlateCertificates('shop.example.com', ['blog.example.org'], { fetch }, undefined, {});
+		expect(result.candidates[0]!.sharedCertificate.status).toBe('absent');
+		for (const format of ['full', 'compact'] as const) {
+			const text = formatCertificateCorrelation(result, format);
+			expect(text).toContain(
+				'Shared-certificate evidence exists only for certificates logged after 7 December 2026; an absent covers only those.',
+			);
+			expect(text).not.toContain('before that, the signal is not-assessed');
+		}
+		expect(formatCertificateCorrelation(result)).toContain('absent (none found among the rows the index holds)');
+	});
+
+	it('carries the certificate span with a sibling link so a bulk certificate is not read as strong', async () => {
+		const body = indexAnswer(['blog.example.org']);
+		body.candidates[0]!.siblingLink = { status: 'observed', firstSeen: null, notAfter: null, apexCount: 100 } as never;
+		const { fetch } = binding(body);
+		const result = await correlateCertificates('shop.example.com', ['blog.example.org'], { fetch }, undefined, {});
+		expect(result.candidates[0]!.siblingLink.apexCount).toBe(100);
+		expect(formatCertificateCorrelation(result)).toContain('sibling link: observed, on a certificate spanning 100 apexes');
+		const plain = indexAnswer(['blog.example.org']);
+		const again = await correlateCertificates('shop.example.com', ['blog.example.org'], binding(plain), undefined, {});
+		expect(formatCertificateCorrelation(again)).not.toContain('spanning');
+	});
+
+	it('says once that the index refused a bad request', async () => {
+		const result = await correlateCertificates(
+			'shop.example.com',
+			['b.example.org'],
+			binding({ error: 'invalid_request: window must be at most 86400 seconds' }, 400),
+			undefined,
+			{ windowSeconds: 90_000 },
+		);
+		const text = formatCertificateCorrelation(result);
+		expect(text).toContain('refused the request: invalid_request: window must be at most 86400 seconds');
+		expect(text).not.toContain('did not answer');
+		expect(text.match(/refused the request/g)).toHaveLength(1);
+	});
+});
+
+describe('a name with no registrable apex', () => {
+	it('is refused as a candidate and as the subject', () => {
+		expect(checkCorrelationRequest('example.com', ['co.uk'])).toBe(
+			'Invalid candidate_domains: co.uk is a public suffix with no registrable domain of its own; name a domain under it.',
+		);
+		expect(checkCorrelationRequest('co.uk', ['example.com'])).toBe(
+			'Invalid domain: co.uk is a public suffix with no registrable domain of its own; name a domain under it.',
+		);
+		expect(checkCorrelationRequest('example.com', ['shop.co.uk'])).toBeNull();
+	});
+
+	it('is refused by the tool before the index is called', async () => {
+		const { handleToolsCall } = await import('../src/handlers/tools');
+		const { fetch, spy } = binding(indexAnswer([]));
+		for (const args of [
+			{ domain: 'example.com', candidate_domains: ['co.uk'] },
+			{ domain: 'co.uk', candidate_domains: ['example.com'] },
+		]) {
+			const result = await handleToolsCall({ name: 'correlate_certificates', arguments: args }, undefined, {
+				certstream: { fetch },
+			} as never);
+			expect(result.isError).toBe(true);
+			expect(result.content[0]!.text).toContain('public suffix');
+		}
 		expect(spy).not.toHaveBeenCalled();
 	});
 });

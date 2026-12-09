@@ -17,9 +17,12 @@
 
 import { certstreamHeaders } from '../lib/certstream-headers';
 import { disposeUnreadResponseBody, readJsonResponseCapped } from '../lib/response-body';
+import { isPublicSuffixApex } from '../lib/public-suffix';
 import type { OutputFormat } from '../handlers/tool-args';
 
 const REQUEST_TIMEOUT_MS = 8_000;
+/** The caller's overall budget for one comparison: the index read plus a margin for the binding. */
+export const CORRELATE_CERTIFICATES_BUDGET_MS = 10_000;
 const MAX_BODY_BYTES = 1024 * 1024;
 
 /** The most candidates one call compares; the index refuses more. */
@@ -82,6 +85,12 @@ interface IndexCorrelateBody {
  * after lower-casing, which is how the index reads them.
  */
 export function checkCorrelationRequest(subject: string, candidates: readonly string[]): string | null {
+	const noApex = (name: string) => isPublicSuffixApex(name.trim().toLowerCase());
+	const suffixNote = (name: string) =>
+		`${name.trim().toLowerCase()} is a public suffix with no registrable domain of its own; name a domain under it.`;
+	if (noApex(subject)) return `Invalid domain: ${suffixNote(subject)}`;
+	const bare = candidates.find(noApex);
+	if (bare !== undefined) return `Invalid candidate_domains: ${suffixNote(bare)}`;
 	if (candidates.length === 0) return 'Invalid candidate_domains: give at least 1 domain to compare against the subject.';
 	if (candidates.length > MAX_CORRELATION_CANDIDATES) {
 		return `Invalid candidate_domains: give at most ${MAX_CORRELATION_CANDIDATES} domains to compare against the subject.`;
@@ -174,13 +183,9 @@ export async function correlateCertificates(
 		});
 		if (!response.ok) {
 			// A 400 names a bad window or candidate list in its body; every other status carries nothing a caller can use.
-			const detail =
-				response.status === 400
-					? await response.json().then(
-							(b: unknown) => (b as IndexCorrelateBody | null)?.error,
-							() => undefined,
-						)
-					: undefined;
+			const refused =
+				response.status === 400 ? await readJsonResponseCapped<IndexCorrelateBody>(response, MAX_BODY_BYTES).catch(() => null) : null;
+			const detail = typeof refused?.error === 'string' ? refused.error : undefined;
 			if (response.status !== 400) await disposeUnreadResponseBody(response);
 			return unavailable(
 				domain,
@@ -232,11 +237,17 @@ export async function correlateCertificates(
 
 const READING_NOTES = [
 	'not-assessed never means unrelated: it means the evidence could not settle the signal, so nothing can be said either way.',
-	'Shared-certificate evidence exists only for certificates logged after 7 December 2026; before that, the signal is not-assessed.',
+	'Shared-certificate evidence exists only for certificates logged after 7 December 2026; an absent covers only those.',
 ];
 
 function describeSignal(signal: CorrelationSignal): string {
 	return signal.reason ? `${signal.status} (${signal.reason})` : signal.status;
+}
+
+function describeSibling(signal: CorrelationSignal): string {
+	// A link through a bulk certificate (100 is Let's Encrypt's SAN limit) bundles unrelated tenants; say so beside the status.
+	const span = typeof signal.apexCount === 'number' ? `, on a certificate spanning ${signal.apexCount} apexes` : '';
+	return `${describeSignal(signal)}${span}`;
 }
 
 function describeCoIssuance(signal: CorrelationSignal): string {
@@ -253,10 +264,11 @@ function describeShared(signal: CorrelationSignal): string {
 export function formatCertificateCorrelation(result: CertificateCorrelationResult, format: OutputFormat = 'full'): string {
 	const lines = result.candidates.map(
 		(c) =>
-			`${c.domain} | shared certificate: ${describeShared(c.sharedCertificate)} | sibling link: ${describeSignal(c.siblingLink)} | co-issuance: ${describeCoIssuance(c.coIssuance)}`,
+			`${c.domain} | shared certificate: ${describeShared(c.sharedCertificate)} | sibling link: ${describeSibling(c.siblingLink)} | co-issuance: ${describeCoIssuance(c.coIssuance)}`,
 	);
 	if (result.status === 'unavailable') {
-		const head = `The certificate index did not answer: ${result.reason ?? 'unknown reason'}`;
+		// The reason already names what happened (not bound, refused, timed out, unreachable), so it is stated once.
+		const head = result.reason ?? 'The certificate index did not answer.';
 		return format === 'compact'
 			? [`Certificate correlation: ${result.domain} - ${head}`, ...lines, READING_NOTES[0]!].join('\n')
 			: [
@@ -284,7 +296,7 @@ export function formatCertificateCorrelation(result: CertificateCorrelationResul
 		'',
 		truncated,
 		...READING_NOTES,
-		'Signals are as the certificate index reported them: observed, absent (looked and found none) or not-assessed (could not be settled).',
+		'Signals are as the certificate index reported them: observed, absent (none found among the rows the index holds) or not-assessed (could not be settled).',
 	]
 		.filter((line, at, all) => line !== '' || all[at - 1] !== '')
 		.join('\n');

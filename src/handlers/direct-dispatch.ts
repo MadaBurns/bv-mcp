@@ -32,7 +32,12 @@ import { computeDrift, formatDriftReport, isUsableDriftBaseline } from '../tools
 import { resolveSpfChain, formatSpfChain } from '../tools/resolve-spf-chain';
 import { discoverSubdomains, formatSubdomainDiscovery, DISCOVER_SUBDOMAINS_SYNC_BUDGET_MS } from '../tools/discover-subdomains';
 import { listCertificatesIssued, formatCertificatesIssued } from '../tools/list-certificates-issued';
-import { correlateCertificates, formatCertificateCorrelation, checkCorrelationRequest } from '../tools/correlate-certificates';
+import {
+	correlateCertificates,
+	formatCertificateCorrelation,
+	checkCorrelationRequest,
+	CORRELATE_CERTIFICATES_BUDGET_MS,
+} from '../tools/correlate-certificates';
 import { sanitizeDomain } from '../lib/sanitize';
 import { mapCompliance, formatCompliance } from '../tools/map-compliance';
 import { sgeQuickscan, formatSgeQuickscan } from '../tools/sge-quickscan';
@@ -691,7 +696,7 @@ export async function dispatchDirectTool(c: DirectDispatchContext): Promise<McpT
 			if (refusal) return buildToolErrorResult(refusal);
 			const result = await correlateCertificates(validDomain, candidates, runtimeOptions?.certstream, runtimeOptions?.certstreamAuthToken, {
 				...(typeof validatedArgs.window_seconds === 'number' && { windowSeconds: validatedArgs.window_seconds }),
-				signal: AbortSignal.timeout(DISCOVER_SUBDOMAINS_SYNC_BUDGET_MS),
+				signal: AbortSignal.timeout(CORRELATE_CERTIFICATES_BUDGET_MS),
 			});
 			logResult = result.status === 'ok' ? `${result.candidates.length} candidates compared` : 'index unavailable';
 			logDetails = { status: result.status, candidates: result.candidates.length, truncated: result.truncated };
