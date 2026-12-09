@@ -180,6 +180,48 @@ describe('count_cohort_fields: counting', () => {
 		expect(bucket(out.dmarcPolicy, 'reject')?.count).toBe(1);
 	});
 
+	it('states the duplicate rule and counts the scanned row when job 1 had the domain as not existing and job 2 scanned it', async () => {
+		const kv = memoryKv();
+		const a = seedJob(kv, 1, [row('a.example', {}, { resolves: false, measured: false })]);
+		const b = seedJob(kv, 2, [row('a.example', { dmarc: assessed('reject') })]);
+
+		const out = (await counts(kv, [a, b])) as Counts & { duplicateRule: string };
+
+		expect(out.duplicatesIgnored).toBe(1);
+		expect(out.apart.doesNotExist).toBe(1);
+		expect(out.domainsInShares).toBe(0);
+		expect(out.duplicateRule).toMatch(/scanned row replaces a not-scanned one/);
+		expect(out.duplicateRule).toMatch(/first job in the order given wins/);
+	});
+
+	it('says brokenDelegation includes domains whose DNSSEC validation failed', async () => {
+		const kv = memoryKv();
+		const a = seedJob(kv, 1, [row('a.example', {}, { resolves: 'broken', measured: false })]);
+
+		const out = (await counts(kv, [a])) as Counts & { apartMeaning: Record<string, string> };
+
+		expect(out.apart.brokenDelegation).toBe(1);
+		expect(out.apartMeaning.brokenDelegation).toMatch(/DNSSEC validation/);
+	});
+
+	it('gives a malformed stored value its own reason, distinct from not recorded', async () => {
+		const kv = memoryKv();
+		const a = seedJob(kv, 1, [row('a.example', { mail: assessed({ kind: 'detected', providers: [] }) })]);
+
+		const out = await counts(kv, [a]);
+
+		expect(out.mailProvider.notAssessed.byReason).toEqual({ malformed_value: 1 });
+	});
+
+	it('lists a completed job with no stored result under a status that says the result is missing', async () => {
+		const kv = memoryKv();
+		const a = seedJob(kv, 1, undefined, { status: 'completed' });
+
+		const out = await counts(kv, [a]);
+
+		expect(out.jobsNotCounted).toEqual([{ jobId: a, status: 'completed_result_missing' }]);
+	});
+
 	it('a not-assessed domain is broken down by reason and never changes an adoption share', async () => {
 		const kv = memoryKv();
 		const a = seedJob(kv, 1, [

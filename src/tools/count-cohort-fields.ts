@@ -20,6 +20,20 @@
 import type { AsyncBatchJob } from './batch-scan-async';
 
 export const COHORT_NOT_RECORDED = 'not_recorded';
+/** A stored field that is present but not in the shape this tool reads; distinct from a result stored before the fields existed. */
+export const COHORT_MALFORMED = 'malformed_value';
+/** Status reported for a job marked completed whose stored result is missing. */
+export const JOB_RESULT_MISSING = 'completed_result_missing';
+
+export const DUPLICATE_RULE =
+	'A domain in more than one job is counted once: a scanned row replaces a not-scanned one, otherwise the first job in the order given wins.';
+
+const APART_MEANINGS = {
+	doesNotExist: 'The domain does not exist in DNS.',
+	brokenDelegation:
+		'DNS resolution is broken: the delegation is unresolvable, or the zone fails DNSSEC validation. Includes domains whose DNSSEC validation failed, which are not in the DNSSEC figures.',
+	notScanned: 'The scan did not run or did not finish for this domain (for example the batch budget ran out).',
+} as const;
 
 const DMARC_VALUES = ['reject', 'quarantine', 'none', 'invalid', 'no_record'] as const;
 const DNSSEC_VALUES = ['signed', 'unsigned', 'not_validating'] as const;
@@ -58,8 +72,12 @@ export interface CohortCountsResult {
 	/** Domain rows in the counted jobs, before de-duplication. */
 	domainsSubmitted: number;
 	duplicatesIgnored: number;
+	/** Which row is kept when a domain appears in more than one job. */
+	duplicateRule: string;
 	domainsCounted: number;
 	apart: { doesNotExist: number; brokenDelegation: number; notScanned: number };
+	/** What each apart group contains. `brokenDelegation` includes DNSSEC validation failures. */
+	apartMeaning: Record<'doesNotExist' | 'brokenDelegation' | 'notScanned', string>;
 	/** Domains that enter the field counts: `domainsCounted` minus the three apart groups. */
 	domainsInShares: number;
 	mixedVersions: boolean;
@@ -93,13 +111,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /** Read one stored field, or say why it has no measurement. Anything not in the stored shape is `not_recorded`. */
 function parseField<T>(raw: unknown, accept: (value: unknown) => T | undefined): Parsed<T> {
-	if (!isRecord(raw)) return { assessed: false, reason: COHORT_NOT_RECORDED };
+	if (raw === undefined || raw === null) return { assessed: false, reason: COHORT_NOT_RECORDED };
+	if (!isRecord(raw)) return { assessed: false, reason: COHORT_MALFORMED };
 	if (raw.status === 'not_assessed') {
-		return { assessed: false, reason: typeof raw.reason === 'string' && raw.reason.length > 0 ? raw.reason : COHORT_NOT_RECORDED };
+		return { assessed: false, reason: typeof raw.reason === 'string' && raw.reason.length > 0 ? raw.reason : COHORT_MALFORMED };
 	}
-	if (raw.status !== 'assessed') return { assessed: false, reason: COHORT_NOT_RECORDED };
+	if (raw.status !== 'assessed') return { assessed: false, reason: COHORT_MALFORMED };
 	const value = accept(raw.value);
-	return value === undefined ? { assessed: false, reason: COHORT_NOT_RECORDED } : { assessed: true, value };
+	return value === undefined ? { assessed: false, reason: COHORT_MALFORMED } : { assessed: true, value };
 }
 
 const acceptFrom =
@@ -163,7 +182,9 @@ function storedRows(job: AsyncBatchJob): StoredRow[] {
 /** Count the fields across `jobs` (already read and owner-checked, in the caller's order). */
 export function countCohortFields(jobs: readonly AsyncBatchJob[]): CohortCountsResult {
 	const counted = jobs.filter((job) => job.status === 'completed' && job.result !== undefined);
-	const jobsNotCounted = jobs.filter((job) => !counted.includes(job)).map((job) => ({ jobId: job.jobId, status: job.status }));
+	const jobsNotCounted = jobs
+		.filter((job) => !counted.includes(job))
+		.map((job) => ({ jobId: job.jobId, status: job.status === 'completed' ? JOB_RESULT_MISSING : job.status }));
 
 	const chosen = new Map<string, StoredRow>();
 	let domainsSubmitted = 0;
@@ -219,8 +240,10 @@ export function countCohortFields(jobs: readonly AsyncBatchJob[]): CohortCountsR
 		jobsNotCounted,
 		domainsSubmitted,
 		duplicatesIgnored: domainsSubmitted - chosen.size,
+		duplicateRule: DUPLICATE_RULE,
 		domainsCounted: chosen.size,
 		apart,
+		apartMeaning: APART_MEANINGS,
 		domainsInShares: inShares.length,
 		mixedVersions: versionGroups.size > 1,
 		versions: [...versionGroups.values()],
