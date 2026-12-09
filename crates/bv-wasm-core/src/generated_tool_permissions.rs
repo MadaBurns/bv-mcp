@@ -53,6 +53,7 @@ pub fn required_mode_for_tool(tool: &str) -> PermissionMode {
         "check_zone_hygiene" => PermissionMode::ReadOnly,
         "compare_baseline" => PermissionMode::ReadOnly,
         "compare_domains" => PermissionMode::ReadOnly,
+        "correlate_certificates" => PermissionMode::ReadOnly,
         "cymru_asn" => PermissionMode::ReadOnly,
         "delete_brand_audit_watch" => PermissionMode::DangerFullAccess,
         "discover_brand_domains" => PermissionMode::ReadOnly,

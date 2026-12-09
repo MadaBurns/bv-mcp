@@ -349,6 +349,7 @@ function makeToolCases(): ToolCase[] {
 		{ name: 'resolve_spf_chain', arguments: domainArgs() },
 		{ name: 'discover_subdomains', arguments: domainArgs() },
 		{ name: 'list_certificates_issued', arguments: { ...domainArgs(), since: '2026-11-01', until: '2026-11-30' } },
+		{ name: 'correlate_certificates', arguments: { ...domainArgs(), candidate_domains: ['example.org'] } },
 		{ name: 'map_compliance', arguments: domainArgs() },
 		{ name: 'sge_quickscan', arguments: domainArgs() },
 		{ name: 'map_registrar_products', arguments: domainArgs() },

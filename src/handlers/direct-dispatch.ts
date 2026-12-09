@@ -32,6 +32,8 @@ import { computeDrift, formatDriftReport, isUsableDriftBaseline } from '../tools
 import { resolveSpfChain, formatSpfChain } from '../tools/resolve-spf-chain';
 import { discoverSubdomains, formatSubdomainDiscovery, DISCOVER_SUBDOMAINS_SYNC_BUDGET_MS } from '../tools/discover-subdomains';
 import { listCertificatesIssued, formatCertificatesIssued } from '../tools/list-certificates-issued';
+import { correlateCertificates, formatCertificateCorrelation, checkCorrelationRequest } from '../tools/correlate-certificates';
+import { sanitizeDomain } from '../lib/sanitize';
 import { mapCompliance, formatCompliance } from '../tools/map-compliance';
 import { sgeQuickscan, formatSgeQuickscan } from '../tools/sge-quickscan';
 import { mapRegistrarProducts, formatRegistrarProducts } from '../tools/map-registrar-products';
@@ -681,6 +683,28 @@ export async function dispatchDirectTool(c: DirectDispatchContext): Promise<McpT
 			}
 			logToolSuccess({ ...ctx(), status: 'pass', logResult, logDetails, severity: 'info' });
 			return buildToolResult(formatCertificatesIssued(result, effectiveFormat), result, effectiveFormat);
+		}
+		case 'correlate_certificates': {
+			const requested = Array.isArray(validatedArgs.candidate_domains) ? (validatedArgs.candidate_domains as string[]) : [];
+			const candidates = requested.map((candidate) => sanitizeDomain(candidate));
+			const refusal = checkCorrelationRequest(validDomain, candidates);
+			if (refusal) return buildToolErrorResult(refusal);
+			const result = await correlateCertificates(validDomain, candidates, runtimeOptions?.certstream, runtimeOptions?.certstreamAuthToken, {
+				...(typeof validatedArgs.window_seconds === 'number' && { windowSeconds: validatedArgs.window_seconds }),
+				signal: AbortSignal.timeout(DISCOVER_SUBDOMAINS_SYNC_BUDGET_MS),
+			});
+			logResult = result.status === 'ok' ? `${result.candidates.length} candidates compared` : 'index unavailable';
+			logDetails = { status: result.status, candidates: result.candidates.length, truncated: result.truncated };
+			// An index that did not answer is a labelled not-assessed result, not a tool error: warn-level so tail still shows it.
+			logToolSuccess({
+				...ctx(),
+				status: result.status === 'ok' ? 'pass' : 'fail',
+				logResult,
+				logDetails,
+				severity: result.status === 'ok' ? 'info' : 'warn',
+				...(result.status === 'ok' ? {} : { outcomeReason: 'internal_error' as const }),
+			});
+			return buildToolResult(formatCertificateCorrelation(result, effectiveFormat), result, effectiveFormat);
 		}
 		case 'map_compliance': {
 			const forceRefresh = extractForceRefresh(validatedArgs);
