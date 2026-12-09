@@ -14,6 +14,7 @@ import { SCORING_MODEL_VERSION, computeScoringConfigHash } from '../lib/scoring-
 import { DNS_CHECKS_PACKAGE_VERSION } from '../lib/dns-checks-version';
 import type { ScanRuntimeOptions } from './scan/post-processing';
 import type { StructuredScanResult } from './scan/format-report';
+import { deriveCohortFields } from './scan/cohort-fields';
 import type { OutputFormat } from '../handlers/tool-args';
 import { formatScoreGrade } from '../lib/ungraded-display';
 import { Semaphore } from '../lib/semaphore';
@@ -107,6 +108,7 @@ function emptyResult(domain: string, error: string, scoringConfigHash: string): 
 		checkStatuses: {},
 		dnssecSource: null,
 		cdnProvider: null,
+		...deriveCohortFields([]),
 		notApplicableCategories: [],
 		inconclusiveCategories: [],
 		// Nothing ran, so there is no evidence to report. `evidenceInsufficient` stays

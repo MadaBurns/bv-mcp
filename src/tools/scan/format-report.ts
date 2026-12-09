@@ -12,6 +12,7 @@ import { displayGradeFor, formatScoreGrade, isCompletedCheck, isMeasured, normal
 import { isSatisfiedControl } from '../../lib/control-presence';
 import { formatWebPostureSection, structuredWebPosture } from './format-web-posture';
 import type { WebPostureSection } from './web-posture';
+import { deriveCohortFields, type DmarcPolicyField, type DnssecStateField, type MailProviderField } from './cohort-fields';
 
 // All three live in a tiny leaf module so every formatter in src/tools/ can share
 // them without importing the scan orchestrator. Re-exported here because this is
@@ -77,6 +78,23 @@ export interface StructuredScanResult {
 	dnssecSource: 'domain_configured' | 'tld_inherited' | null;
 	/** CDN provider detected from HTTP response headers. null when no CDN detected or check did not run. */
 	cdnProvider: string | null;
+	/**
+	 * DMARC policy in force: `reject`, `quarantine`, `none`, a measured `no_record`, or `invalid`
+	 * (published without a usable policy). `not_assessed` with a reason when the DMARC check did not
+	 * complete — never `none`. Decided on completion status, not score. Additive; scores unchanged.
+	 */
+	dmarcPolicy: DmarcPolicyField;
+	/**
+	 * Inbound mail provider from MX signatures: `detected` with names, `unrecognized` (MX present, no
+	 * signature matched; a bounce route is never inbound), or `no_inbound_mail`. `not_assessed` with a
+	 * reason when the MX check did not complete — never `unrecognized`.
+	 */
+	mailProvider: MailProviderField;
+	/**
+	 * DNSSEC state: `signed` (validating chain), `unsigned`, or `broken` (material published, chain
+	 * not validating). `not_assessed` with a reason when the check did not complete — never `unsigned`.
+	 */
+	dnssecState: DnssecStateField;
 	/**
 	 * Categories the scan MEASURED (a `CheckResult` was recorded) and found genuinely
 	 * inapplicable to this domain (no MX → mail-only categories under
@@ -458,6 +476,7 @@ export function buildStructuredScanResult(result: ScanDomainResult, enrichment?:
 		checkStatuses,
 		dnssecSource,
 		cdnProvider,
+		...deriveCohortFields(result.checks),
 		notApplicableCategories,
 		inconclusiveCategories,
 		evidence,
