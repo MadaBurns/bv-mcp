@@ -116,7 +116,7 @@ export async function listCertificatesIssued(
 		});
 		if (!response.ok) {
 			// A 400 names a bad window or cursor in its body; every other status carries nothing a caller can use.
-			const detail = response.status === 400 ? await response.json().then((b: IndexEnumerateBody) => b.error, () => undefined) : undefined;
+			const detail = response.status === 400 ? await response.json().then((b: unknown) => (b as IndexEnumerateBody | null)?.error, () => undefined) : undefined;
 			if (response.status !== 400) await disposeUnreadResponseBody(response);
 			return unavailable(domain, detail ? `The certificate index refused the request: ${detail}` : `The certificate index answered HTTP ${response.status}.`);
 		}
