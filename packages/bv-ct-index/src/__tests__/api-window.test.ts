@@ -197,6 +197,15 @@ describe('GET /enumerate window and the recorded latest issue date', () => {
 		]);
 	});
 
+	it('treats a latest issue date exactly at since as inside and exactly at until as outside', async () => {
+		const atSince = row('at-since.example.com', '2026-09-01T00:00:00Z', { lastIssued: epoch('2026-11-01T00:00:00Z') });
+		const atUntil = row('at-until.example.com', '2026-09-01T00:00:00Z', { lastIssued: epoch('2026-12-01T00:00:00Z') });
+		const { reader } = pagedReader([atSince, atUntil]);
+		// A bare until date runs to the end of that day, so the exclusive edge is tested with a timestamp.
+		const { body } = await get(reader, '&since=2026-11-01T00:00:00Z&until=2026-12-01T00:00:00Z');
+		expect(body.entries.map((e) => [e.name, e.matchedOn])).toEqual([['at-since.example.com', ['lastIssued']]]);
+	});
+
 	it('adds the latest issue date only when it is in the window and differs from the other two dates', async () => {
 		const detail = {
 			notBefore: epoch('2026-11-10T00:00:00Z'),

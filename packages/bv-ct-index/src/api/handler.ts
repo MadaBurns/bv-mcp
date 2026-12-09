@@ -159,7 +159,7 @@ function issuedIn(row: NameObservation, window: IssuanceWindow): MatchedOn[] {
 
 /** Fixed statement on every windowed answer: a name with no recorded latest issue date cannot match on a re-issue. */
 const REISSUE_CAVEAT =
-	'A name with no recorded latest issue date can match this window only on its first date or its certificate detail date, never on a re-issue. An empty or partial result therefore says nothing about re-issues of names with no recorded latest issue date.';
+	'A name with no recorded latest issue date can match this window on its first date or its certificate detail date, but not on any other re-issue. An empty or partial result therefore says nothing about re-issues of names with no recorded latest issue date.';
 
 type WindowCoverage = 'covered' | 'partly-covered' | 'not-covered';
 
