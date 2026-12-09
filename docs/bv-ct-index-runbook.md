@@ -551,7 +551,7 @@ CertSpotter behind it. That is why the p95 gate in step 7 exists.
 - **Sidecar deploy**: `npx wrangler rollback --name bv-ct-index`. **Exception:** once `CERT_DETAILS` has been on (section 9b),
   never roll back to a version older than the one that added it. Older versions cannot read the stored details.
   **Exception:** once `LAST_ISSUED` has been on (section 9c), a run with 9- or 15-column name rows may exist, so never roll
-  back to a version older than the latest-issue-date reader. Older versions throw on those rows, and compaction carries them
+  back to a version older than the version ID recorded in §9c step 1. Older versions throw on those rows, and compaction carries them
   forward. The safe retreat is to turn `LAST_ISSUED` off and deploy: new rows go back to the old widths, and stored ones
   stay readable.
   **Cron schedule (SQ-402, SQ-412):** a rollback restores the old code, not the schedule. The schedule can retain the newer
@@ -613,11 +613,17 @@ The reader takes rows with or without it whatever the switch says. It is off by 
 this Worker cannot read a row that has it** (9 or 15 columns), and compaction carries it forward. Turn it on in two steps:
 
 1. Deploy a version that contains the latest-issue-date reader (any version since this section was added), with `LAST_ISSUED`
-   unset. Check that `npx wrangler deployments list --name bv-ct-index` shows that version at 100%, then watch a day of normal
-   health (section 6): compaction applying, `/health` fresh, no `ct_index_api_fault` lines in `wrangler tail`. Rolling back is
-   still safe at this point.
+   unset. Then record its Worker version ID:
+
+   ```bash
+   npx wrangler deployments list --name bv-ct-index   # record the new version id, shown at 100%
+   ```
+
+   Write that ID down where the next operator will find it (the release notes or the deploy ticket): it is the rollback floor
+   for this feature. Then watch a day of normal health (section 6): compaction applying, `/health` fresh, no
+   `ct_index_api_fault` lines in `wrangler tail`. Rolling back is still safe at this point.
 2. Set `LAST_ISSUED: bindings.text('on')` in `cloudflare.config.ts` (and `"LAST_ISSUED": "on"` under `vars` in `wrangler.jsonc`),
-   merge, and deploy. From here on, a rollback must go to a version that has the reader, never to an older one (section 9).
+   merge, and deploy. From here on, never roll back to a version older than the version ID recorded in §9c step 1 (section 9).
    To check it took: an hour later, `/cert-meta` for a name issued since step 2 answers `lastIssued.status: "observed"`.
 
 What to expect: values appear only for certificates logged after step 2. Every other name answers `lastIssued` as

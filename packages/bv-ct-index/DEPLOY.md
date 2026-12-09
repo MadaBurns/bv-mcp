@@ -30,7 +30,8 @@ placeholder one. `provision:ct-index` therefore prints a step that substitutes t
 `packages/bv-ct-index/.wrangler.migrate.jsonc` and passes it with `--config`. Do not pass `--update-config` to `d1 create`: it writes the
 real id into a tracked file.
 
-Rollback: `npx wrangler rollback --name bv-ct-index`, except across the two storage switches. Once `CERT_DETAILS` or
-`LAST_ISSUED` has been on, never roll back to a version older than the reader for it: older versions cannot read the rows it
-wrote. For `LAST_ISSUED` the safe retreat is to turn the switch off and deploy. See `docs/bv-ct-index-runbook.md` section 9
-(Rollback), 9b and 9c.
+Rollback: `npx wrangler rollback --name bv-ct-index`, except across the two storage switches. Once `CERT_DETAILS` has been
+on, never roll back to a version older than the one that added it. Once `LAST_ISSUED` has been on, never roll back to a
+version older than the version ID recorded in §9c step 1 of `docs/bv-ct-index-runbook.md`: older versions cannot read the rows
+it wrote. For `LAST_ISSUED` the safe retreat is to turn the switch off and deploy. See the runbook's section 9 (Rollback), 9b
+and 9c.
