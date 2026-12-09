@@ -38,6 +38,22 @@ export const BaseDomainArgs = z
 	})
 	.strict();
 
+/** count_cohort_fields */
+export const CountCohortFieldsArgs = z
+	.object({
+		job_ids: z
+			.array(
+				z
+					.string()
+					.regex(/^bs_[a-f0-9]{40}$/, 'Each job ID must look like bs_ followed by 40 lowercase hex characters, as batch_scan_start returns it.'),
+			)
+			.min(1)
+			.max(50, 'At most 50 job IDs per call.')
+			.describe('Job IDs from batch_scan_start (1-50).'),
+		format: SHARED_FORMAT,
+	})
+	.strict();
+
 /** scan_domain */
 export const ScanDomainArgs = z
 	.object({
@@ -735,6 +751,7 @@ export const TOOL_SCHEMA_MAP: Record<string, z.ZodTypeAny> = {
 	batch_scan_start: BatchScanStartArgs,
 	batch_scan_status: BatchScanJobArgs,
 	batch_scan_findings: BatchScanJobArgs,
+	count_cohort_fields: CountCohortFieldsArgs,
 	compare_domains: CompareDomainsArgs,
 	compare_baseline: CompareBaselineArgs,
 	generate: GenerateArgs,
