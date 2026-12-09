@@ -6,6 +6,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 _Entries for released versions below were edited on 2026-09-09 to remove a third-party vendor name. Tool, view, file and type identifiers in those entries are shown under their current (post-rename) names; at the versions listed they shipped under earlier names. A further edit on 2026-09-23 redacted client domain names cited as fact-check examples in historical entries, shown as `<redacted>` or a neutral brand description; no scoring, detection, or behavioral semantics changed._
 
+## [Unreleased]
+
+## [3.126.0] - 2026-12-09
+
+### Added
+
+- `list_certificates_issued` returns the names on certificates issued for one domain between `since` (inclusive) and `until` (exclusive), read from the owned CT index. Results past the first page are reached with `nextCursor`, passed back as `cursor`; a page that is not the whole answer says `truncated: true`. Paid tiers only, like `discover_subdomains`. The public tool count moves from 81 to 82.
+- The answer carries `window.status` (`covered`, `partly-covered`, `not-covered`) and a note. The index is forward-only from 2026-10-17 and holds unexpired certificates only, so an empty result outside coverage reads as not looked at, never as none issued. A failed lookup is an error result, not an empty window.
+- The `bv-ct-index` `/enumerate` route accepts `since` and `until` beside `cursor`. A bare `until` date covers that whole UTC day. Each entry then names the clock that matched (`firstSeen`, or `latestCertificate` for a renewed name). Requests without a window answer exactly as before.
+- Supply chain reports now include the certificate-log step (`discover_subdomains`), as deep infrastructure reports do.
+- `map_supply_chain` recognises the Amazon SES inbound host as an email-receiving provider, and Akamai is named for its nameserver domains.
+- Verification TXT patterns for Anthropic and Cloudflare Dashboard SSO.
+
+### Changed
+
+- Report findings keep `query`, `rawAnswer` and `observedAt`. `rawAnswer` is cut after 512 characters with a truncation marker.
+- `check_mx` reports an Amazon SES bounce route as an info-level bounce route for a sending service, not as an inbound mail provider; `map_supply_chain` gives it the role `email-bounce-route`.
+- The `get_benchmark` description matches its arguments: it takes a scoring profile only.
+
+### Limits
+
+- The CT index keeps one row per name, so `list_certificates_issued` results are distinct names, not certificates. Searching every domain by window is not offered.
+
 ## [3.125.3] - 2026-12-08
 
 ### Added
@@ -16,8 +39,6 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 ### Fixed
 
 - CT correlation compares issuance by log observation time so certificates with matching validity start dates alone do not count as shared issuance.
-
-## [Unreleased]
 
 ## [3.125.2] - 2026-12-04
 
