@@ -550,6 +550,10 @@ CertSpotter behind it. That is why the p95 gate in step 7 exists.
   indexing.
 - **Sidecar deploy**: `npx wrangler rollback --name bv-ct-index`. **Exception:** once `CERT_DETAILS` has been on (section 9b),
   never roll back to a version older than the one that added it. Older versions cannot read the stored details.
+  **Exception:** once `LAST_ISSUED` has been on (section 9c), a run with 9- or 15-column name rows may exist, so never roll
+  back to a version older than the latest-issue-date reader. Older versions throw on those rows, and compaction carries them
+  forward. The safe retreat is to turn `LAST_ISSUED` off and deploy: new rows go back to the old widths, and stored ones
+  stay readable.
   **Cron schedule (SQ-402, SQ-412):** a rollback restores the old code, not the schedule. The schedule can retain the newer
   trigger string, while dispatch matches the exact `COMPACTION_CRON` string compiled into the code. A mismatch
   in older code can disable **all** compaction ticks, including `:17`, while ingestion continues. The transition-compatible
@@ -596,6 +600,34 @@ answers `/cert-meta` with null detail fields, so callers keep their other source
 days, so coverage grows over the following weeks. Each name row grows by about 80 bytes before compression (six fields; a typical serial alone is 32 to 36 hex characters).
 
 Turning it off again stops new details but does not remove stored ones.
+
+### 9c. Latest issue date (`LAST_ISSUED`)
+
+Each name row holds `firstSeen`, the earliest start date of any certificate seen for it. With this switch on, it also holds
+`lastIssued`, the latest one, so a name re-issued on an incident day shows even when its first certificate is old. `/enumerate`
+entries and `/cert-meta` return it (see `docs/design/bv-ct-index-query-api.md`).
+
+The `LAST_ISSUED` var switches this. Unset, or any value other than `on`, records nothing: the tailer queues no `lastIssued`,
+the indexer drops any it is sent, and every stored row is byte for byte what the code before it wrote (7, 8, 13 or 14 columns).
+The reader takes rows with or without it whatever the switch says. It is off by default for one reason: **older versions of
+this Worker cannot read a row that has it** (9 or 15 columns), and compaction carries it forward. Turn it on in two steps:
+
+1. Deploy a version that contains the latest-issue-date reader (any version since this section was added), with `LAST_ISSUED`
+   unset. Check that `npx wrangler deployments list --name bv-ct-index` shows that version at 100%, then watch a day of normal
+   health (section 6): compaction applying, `/health` fresh, no `ct_index_api_fault` lines in `wrangler tail`. Rolling back is
+   still safe at this point.
+2. Set `LAST_ISSUED: bindings.text('on')` in `cloudflare.config.ts` (and `"LAST_ISSUED": "on"` under `vars` in `wrangler.jsonc`),
+   merge, and deploy. From here on, a rollback must go to a version that has the reader, never to an older one (section 9).
+   To check it took: an hour later, `/cert-meta` for a name issued since step 2 answers `lastIssued.status: "observed"`.
+
+What to expect: values appear only for certificates logged after step 2. Every other name answers `lastIssued` as
+`not-assessed` with reason `last-issued-not-recorded`. An observed value carries `coverage: "since-recording-began"`: when the
+name's row also holds certificates from before step 2, a later one among those was never recorded, so the value is a lower
+bound. Each name row that has it grows by about 11 bytes before compression (12 when it has no `loggedAt`); on synthetic rows
+that was about 1 to 2.5 bytes per row compressed.
+
+Turning it off again stops new values but does not remove stored ones, and the reader keeps reading them. That is the safe
+retreat if something goes wrong after step 2.
 
 ## 10. Kill switch and the ops ledger
 

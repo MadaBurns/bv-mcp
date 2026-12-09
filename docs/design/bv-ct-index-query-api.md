@@ -40,10 +40,13 @@ Additive fields (bv-mcp reads `coverage`, `truncated` and `entries[]` since SQ-3
 - `/cert-meta` returns `issuer: null` (HTTP 200) when the exact name was never seen; bv-mcp reads that as no answer.
 - `lastIssued` on each `/enumerate` entry and on `/cert-meta` is the latest `notBefore` of any certificate seen for the
   name, beside `firstSeen`, the earliest, so a re-issue on an incident day shows even when the first certificate is old.
-  It is a status: `{ "status": "observed", "at": "<ISO>" }`, or `{ "status": "not-assessed", "at": null, "reason":
-  "row-predates-last-issued" }` for a row written before the index recorded it. Such rows are never backfilled, and the
-  value is never reported as equal to `firstSeen` or as "not re-issued". When an old row merges with a newer one, the
-  value comes from the newer certificates only. `/cert-meta` gives `lastIssued: null` when the name was never seen.
+  It is a status: `{ "status": "observed", "at": "<ISO>", "coverage": "since-recording-began" }`, or `{ "status":
+  "not-assessed", "at": null, "reason": "last-issued-not-recorded" }` when the row holds none. A row holds none when it was
+  written before the `LAST_ISSUED` switch was on or while it was off (runbook 9c), or when the indexer refused the queued
+  value. Such rows are never backfilled, and the value is never reported as equal to `firstSeen` or as "not re-issued".
+  `coverage` is fixed on every observed value: the date is the latest of the certificates seen while recording was on, so
+  when a row also holds certificates from before that, it is a lower bound. Per-row completeness is not inferred.
+  `/cert-meta` gives `lastIssued: null` when the name was never seen.
 
 ## Correlation
 

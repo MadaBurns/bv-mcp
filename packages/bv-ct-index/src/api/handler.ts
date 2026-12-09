@@ -69,17 +69,22 @@ function isoOf(epochSeconds: number): string | null {
 }
 
 /**
- * A name's latest issue date (the latest notBefore seen for it), as a status. A row written before the index
- * recorded it is 'not-assessed' with a reason: it is never reported as the first date, which would read as "issued
- * once", and never left out, which a caller could read the same way.
+ * A name's latest issue date (the latest notBefore seen for it), as a status. A row with none recorded (written before
+ * the LAST_ISSUED switch was on, written while it was off, or holding a value the indexer refused) is 'not-assessed'
+ * with a reason that claims only that: it is never reported as the first date, which would read as "issued once", and
+ * never left out, which a caller could read the same way.
+ *
+ * An observed value is a LOWER BOUND, and says so in `coverage`: it is the latest of the certificates seen while
+ * recording was on. A row that merged with one written before that may have had a later certificate the index never
+ * recorded the date of. Per-row completeness is not knowable from the row, so the qualifier is the same on every row.
  */
 export type LastIssuedReport =
-	| { status: 'observed'; at: string | null }
-	| { status: 'not-assessed'; at: null; reason: 'row-predates-last-issued' };
+	| { status: 'observed'; at: string | null; coverage: 'since-recording-began' }
+	| { status: 'not-assessed'; at: null; reason: 'last-issued-not-recorded' };
 
 function lastIssuedOf(row: NameObservation): LastIssuedReport {
-	if (row.lastIssued === undefined) return { status: 'not-assessed', at: null, reason: 'row-predates-last-issued' };
-	return { status: 'observed', at: isoOf(row.lastIssued) };
+	if (row.lastIssued === undefined) return { status: 'not-assessed', at: null, reason: 'last-issued-not-recorded' };
+	return { status: 'observed', at: isoOf(row.lastIssued), coverage: 'since-recording-began' };
 }
 
 const LABEL = /^[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?$/;

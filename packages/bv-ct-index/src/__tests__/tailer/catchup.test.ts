@@ -175,6 +175,22 @@ describe('runCatchup', () => {
 		expect(again.calls).toEqual([]);
 	});
 
+	it('sends lastIssued only when LAST_ISSUED is on', async () => {
+		const names = async (lastIssued?: string) => {
+			await db.prepare('DELETE FROM log_backfill').run();
+			await seed(RO, 'rfc6962', 100, 140);
+			const queue = fakeQueue();
+			await runCatchup({ CURSORS: db, ENTRIES: queue.queue, LAST_ISSUED: lastIssued }, { now: NOW, fetch: fakeNetwork().fetch });
+			return queue.sent.flatMap((batch) => batch.names);
+		};
+		const off = await names(undefined);
+		expect(off.length).toBeGreaterThan(0);
+		expect(off.every((row) => !('lastIssued' in row))).toBe(true);
+		const on = await names('on');
+		expect(on.length).toBeGreaterThan(0);
+		expect(on.every((row) => row.lastIssued === RFC6962_PRECERT_FACTS.notBefore)).toBe(true);
+	});
+
 	it('stops at the per-run fetch budget and resumes from its own cursor', async () => {
 		await seed(RO, 'rfc6962', 0, 1_000);
 		const net = fakeNetwork();

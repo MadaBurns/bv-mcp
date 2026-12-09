@@ -196,7 +196,6 @@ describe('observeCert', () => {
 			name: 'bluemoonstudio.au',
 			apex: 'bluemoonstudio.au',
 			firstSeen: notBefore,
-			lastIssued: notBefore,
 			notAfter,
 			issuer,
 			wildcard: true,

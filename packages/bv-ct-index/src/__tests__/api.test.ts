@@ -123,7 +123,7 @@ describe('GET /enumerate', () => {
 			notAfter: '2027-01-15T08:00:00.000Z',
 			issuer: 'R10',
 			wildcard: true,
-			lastIssued: { status: 'not-assessed', at: null, reason: 'row-predates-last-issued' },
+			lastIssued: { status: 'not-assessed', at: null, reason: 'last-issued-not-recorded' },
 		});
 		expect(body.coverage).toEqual({
 			source: 'bv-ct-index',
@@ -135,12 +135,12 @@ describe('GET /enumerate', () => {
 		});
 	});
 
-	it('gives each entry its latest issue date, observed on a new row and not-assessed on one written before it', async () => {
+	it('gives each entry its latest issue date, observed with its coverage, or not-assessed when none is recorded', async () => {
 		const { reader } = fakeReader({ names: [row('a.example.com', { lastIssued: FIRST_SEEN + 2 * 86_400 }), row('b.example.com')] });
 		const { body } = await call(reader, '/enumerate?domain=example.com');
 		expect(body.entries?.map((entry) => entry.lastIssued)).toEqual([
-			{ status: 'observed', at: '2026-09-23T14:13:20.000Z' },
-			{ status: 'not-assessed', at: null, reason: 'row-predates-last-issued' },
+			{ status: 'observed', at: '2026-09-23T14:13:20.000Z', coverage: 'since-recording-began' },
+			{ status: 'not-assessed', at: null, reason: 'last-issued-not-recorded' },
 		]);
 	});
 
@@ -250,15 +250,17 @@ describe('GET /cert-meta', () => {
 		expect(without.body).toMatchObject({ issuer: "Let's Encrypt R11" });
 	});
 
-	it('reports the latest issue date as observed, and as not-assessed with a reason on a row written before it', async () => {
+	it('reports the latest issue date as observed with its coverage, and as not-assessed with a reason when none is recorded', async () => {
 		const fresh = await call(fakeReader({ names: [row('example.com', { lastIssued: FIRST_SEEN + 86_400 })] }).reader, '/cert-meta?domain=example.com');
-		expect(fresh.body).toMatchObject({
-			firstSeen: '2026-09-21T14:13:20.000Z',
-			lastIssued: { status: 'observed', at: '2026-09-22T14:13:20.000Z' },
+		expect(fresh.body).toMatchObject({ firstSeen: '2026-09-21T14:13:20.000Z' });
+		expect((fresh.body as unknown as Record<string, unknown>).lastIssued).toEqual({
+			status: 'observed',
+			at: '2026-09-22T14:13:20.000Z',
+			coverage: 'since-recording-began',
 		});
 		const old = await call(fakeReader({ names: [row('example.com')] }).reader, '/cert-meta?domain=example.com');
 		// Never the first date, and never a measured "not re-issued": the row cannot say.
-		expect(old.body).toMatchObject({ lastIssued: { status: 'not-assessed', at: null, reason: 'row-predates-last-issued' } });
+		expect((old.body as unknown as Record<string, unknown>).lastIssued).toEqual({ status: 'not-assessed', at: null, reason: 'last-issued-not-recorded' });
 		const unseen = await call(fakeReader({ names: [] }).reader, '/cert-meta?domain=example.com');
 		expect(unseen.body).toMatchObject({ issuer: null, lastIssued: null });
 	});

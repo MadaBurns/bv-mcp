@@ -214,7 +214,7 @@ describe('tiered compaction', () => {
 	});
 
 	it('compacting a row written before lastIssued with a new row keeps the first date and takes the latest from the new row only', async () => {
-		const env = testEnv();
+		const env = testEnv({ LAST_ISSUED: 'on' });
 		// The old row carries no lastIssued, so the codec writes it in the pre-change 8-column form.
 		const old = obs('example.com', { firstSeen: T_S - 40 * DAY_S, notAfter: T_S + 50 * DAY_S, loggedAt: T_S - 40 * DAY_S });
 		const fresh = obs('example.com', { firstSeen: T_S - DAY_S, lastIssued: T_S - DAY_S, notAfter: T_S + 89 * DAY_S, loggedAt: T_S - DAY_S });
@@ -227,6 +227,22 @@ describe('tiered compaction', () => {
 		expect(row!.firstSeen).toBe(old.firstSeen);
 		expect(row!.lastIssued).toBe(fresh.lastIssued);
 		expect(row!.loggedAt).toBe(old.loggedAt);
+	});
+
+	it('with LAST_ISSUED turned off again, still decodes and merges a 15-column row written while it was on', async () => {
+		const details = { notBefore: T_S - DAY_S, serial: '0a1b', keyType: 'ec' as const, keyBits: 256, sigAlg: 'ecdsa-with-SHA256', sanCount: 2 };
+		const fresh = obs('example.com', { firstSeen: T_S - DAY_S, lastIssued: T_S - DAY_S, notAfter: T_S + 89 * DAY_S, loggedAt: T_S - DAY_S, details });
+		const old = obs('example.com', { firstSeen: T_S - 40 * DAY_S, notAfter: T_S + 50 * DAY_S, lastIssued: T_S });
+		expect((await ingest(testEnv({ LAST_ISSUED: 'on' }), at(0, 1, 5), [fresh])).ackedAll).toBe(true);
+		const off = testEnv();
+		expect((await ingest(off, at(0, 1, 30), [old])).ackedAll).toBe(true);
+		expect((await cronAndDrain(off, at(0, 3, 17), SMALL)).outcomes).toEqual(['applied']);
+
+		const [row] = (await createReader(off, () => at(0, 3, 17)).scan('example.com', { limit: 10 })).names;
+		expect(row!.firstSeen).toBe(old.firstSeen);
+		// The second row's queued lastIssued was dropped with the switch off; the stored one survives the merge.
+		expect(row!.lastIssued).toBe(fresh.lastIssued);
+		expect(row!.details).toEqual(details);
 	});
 });
 

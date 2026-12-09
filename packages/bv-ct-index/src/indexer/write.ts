@@ -171,7 +171,7 @@ function withDetails(row: NameObservation, value: unknown): NameObservation {
  *   persisted or win a merge tie-break.
  * - `name` must already be in its folded form, and `issuer` within the tailer's 256-character cut.
  */
-function nameObservation(o: unknown): NameObservation | null {
+function nameObservation(o: unknown, keepLastIssued: boolean): NameObservation | null {
 	if (!isFields(o) || !epochs(o) || !hasRequiredNameFields(o)) return null;
 	const derived = derivedNameFields(o);
 	if (!derived) return null;
@@ -185,7 +185,8 @@ function nameObservation(o: unknown): NameObservation | null {
 			issuer,
 			wildcard,
 			...optional('loggedAt', loggedAt(o.loggedAt)),
-			...optional('lastIssued', lastIssued(o)),
+			// LAST_ISSUED off: dropped, so the stored row is exactly what the code before the field wrote.
+			...optional('lastIssued', keepLastIssued ? lastIssued(o) : undefined),
 		},
 		o.details
 	);
@@ -274,6 +275,7 @@ export async function indexEntries(batch: MessageBatch<unknown>, env: Env, nowMs
 
 	const names: NameObservation[] = [];
 	const siblings: SiblingObservation[] = [];
+	const keepLastIssued = env.LAST_ISSUED === 'on';
 	let rejected = 0;
 	for (const message of batch.messages) {
 		const body = message.body;
@@ -285,7 +287,7 @@ export async function indexEntries(batch: MessageBatch<unknown>, env: Env, nowMs
 			continue;
 		}
 		for (const raw of body.names) {
-			const row = nameObservation(raw);
+			const row = nameObservation(raw, keepLastIssued);
 			if (row) names.push(row);
 			else rejected++;
 		}

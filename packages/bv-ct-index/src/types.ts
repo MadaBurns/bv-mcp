@@ -16,9 +16,10 @@ export interface NameObservation {
 	notAfter: number /* epoch s, max seen */;
 	/**
 	 * Epoch seconds: the LATEST notBefore of any certificate seen for this name, so a re-issue shows even when the
-	 * first certificate is years old. Absent on rows written before the tailer captured it, and never backfilled: an
-	 * absent value is "not assessed", never "equal to firstSeen" and never "not re-issued". After such a row merges
-	 * with a newer one it holds the latest of the certificates seen since the field existed.
+	 * first certificate is years old. Written only while the LAST_ISSUED switch is on (Env), so absent on rows written
+	 * before that or while it was off, and on rows whose queued value the indexer refused; never backfilled. An absent
+	 * value is "not assessed", never "equal to firstSeen" and never "not re-issued". After such a row merges with a
+	 * newer one it holds the latest of the certificates seen while recording was on: a lower bound.
 	 */
 	lastIssued?: number;
 	issuer: string;

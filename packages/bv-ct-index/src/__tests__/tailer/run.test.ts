@@ -211,7 +211,6 @@ describe('runTailer', () => {
 				// queued without key and apex: the indexer derives both (SQ-530)
 				name: '4f6k.com',
 				firstSeen: RFC6962_PRECERT_FACTS.notBefore,
-				lastIssued: RFC6962_PRECERT_FACTS.notBefore,
 				notAfter: RFC6962_PRECERT_FACTS.notAfter,
 				issuer: RFC6962_PRECERT_FACTS.issuer,
 				wildcard: true,
@@ -261,6 +260,28 @@ describe('runTailer', () => {
 			sigAlg: 'ecdsa-with-SHA256',
 			sanCount: RFC6962_PRECERT_FACTS.names.length,
 		});
+	});
+
+	it('sends lastIssued only when LAST_ISSUED is on', async () => {
+		const tail = async (lastIssued?: string) => {
+			resetLogListMemo();
+			await db.prepare('DELETE FROM log_cursors').run();
+			await seed(RFC.log_id, 'rfc6962', RFC.url, 980);
+			const queue = fakeQueue();
+			await runTailer(
+				{ CURSORS: db, ENTRIES: queue.queue, LAST_ISSUED: lastIssued },
+				{ scheduledTime: NOW, now: NOW, fetch: fakeNetwork().fetch },
+			);
+			return queue.sent.flatMap((batch) => batch.names);
+		};
+		for (const off of [undefined, 'off', 'ON', '1']) {
+			const rows = await tail(off);
+			expect(rows.length).toBeGreaterThan(0);
+			expect(rows.every((row) => !('lastIssued' in row))).toBe(true);
+		}
+		const on = await tail('on');
+		expect(on).toHaveLength(1);
+		expect(on[0]!.lastIssued).toBe(RFC6962_PRECERT_FACTS.notBefore);
 	});
 
 	it('writes no cursor until the send has resolved', async () => {

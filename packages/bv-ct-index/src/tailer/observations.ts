@@ -54,14 +54,22 @@ function detailsOf(cert: CertFacts): CertDetails {
 
 /**
  * Adds one precert's observations: a NameObservation per name (wildcards folded by `nameKey`, firstSeen =
- * lastIssued = notBefore, which the merge turns into the earliest and the latest), and, when the cert spans
- * 2..32 distinct apexes, a SiblingObservation for each ordered pair. With `withDetails`, each name row also
- * carries the certificate's details (the CERT_DETAILS switch).
+ * notBefore), and, when the cert spans 2..32 distinct apexes, a SiblingObservation for each ordered pair.
+ * With `withDetails`, each name row also carries the certificate's details (the CERT_DETAILS switch). With
+ * `withLastIssued`, it also carries lastIssued = notBefore, which the merge turns into the latest (the LAST_ISSUED
+ * switch); without it the row has no lastIssued at all.
  */
-export function observeCert(cert: CertFacts, into: ObservationSet, skips: SkipCounts, withDetails = false, loggedAtMs?: number): void {
+export function observeCert(
+	cert: CertFacts,
+	into: ObservationSet,
+	skips: SkipCounts,
+	withDetails = false,
+	loggedAtMs?: number,
+	withLastIssued = false,
+): void {
 	const base = {
 		firstSeen: cert.notBefore,
-		lastIssued: cert.notBefore,
+		...(withLastIssued ? { lastIssued: cert.notBefore } : {}),
 		notAfter: cert.notAfter,
 		issuer: cert.issuer.slice(0, MAX_ISSUER_LENGTH),
 		...(loggedAtMs === undefined ? {} : { loggedAt: Math.floor(loggedAtMs / 1000) }),
