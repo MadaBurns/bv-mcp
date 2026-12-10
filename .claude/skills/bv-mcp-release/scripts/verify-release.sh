@@ -14,6 +14,10 @@
 #      "N MCP tools" claim in serverInfo.description
 #   4. MCP Registry /versions/latest == X.Y.Z, active, isLatest       (skipped with --before-publish)
 #   5. GitHub Release vX.Y.Z exists and is not a draft                 (skipped with --before-publish)
+#   6. npm, reported as INFO and never a FAIL (npm publishing is a separate, on-request step):
+#      whether blackveil-dns@X.Y.Z is published, and whether the @blackveil/dns-checks version the
+#      vX.Y.Z tag carries (read from GitHub, not the local checkout) is published. Both lines also
+#      give npm's current latest, so a closing report can quote measured values.
 #
 # Limits — read before citing a PASS:
 #   - Anonymous tier only, except check 2's quota fallback, which only re-asks the same question
@@ -157,6 +161,23 @@ else
 	else
 		fail "GitHub Release v$VERSION: gh not installed"
 	fi
+fi
+
+# 6. npm (INFO only). `npm view <pkg>@<ver> version` prints the version when it is published, nothing when not.
+if command -v npm >/dev/null 2>&1; then
+	npm_report() { # pkg want
+		got=$(npm view "$1@$2" version --prefer-online 2>/dev/null)
+		latest=$(npm view "$1" version --prefer-online 2>/dev/null)
+		if [ "$got" = "$2" ]; then state="published"; else state="NOT published"; fi
+		printf 'INFO  npm %s@%s %s (npm latest: %s)\n' "$1" "$2" "$state" "${latest:-unreadable}"
+	}
+	npm_report blackveil-dns "$VERSION"
+	dc=""
+	command -v gh >/dev/null 2>&1 && dc=$(gh api "repos/$REPO/contents/packages/dns-checks/package.json?ref=v$VERSION" -H 'accept: application/vnd.github.raw' 2>/dev/null |
+		node -e 'try{process.stdout.write(JSON.parse(require("fs").readFileSync(0,"utf8")).version||"")}catch(e){}')
+	if [ -n "$dc" ]; then npm_report @blackveil/dns-checks "$dc"; else echo "INFO  npm @blackveil/dns-checks: could not read its version at tag v$VERSION (no gh, or tag not pushed)"; fi
+else
+	echo "INFO  npm: npm not installed, publish state not read"
 fi
 
 [ "$FAILS" -eq 0 ] && { [ "$SKIPS" -gt 0 ] && echo "ALL PASS ($VERSION), $SKIPS probe(s) SKIPPED — not verified" || echo "ALL PASS ($VERSION)"; exit 0; }
