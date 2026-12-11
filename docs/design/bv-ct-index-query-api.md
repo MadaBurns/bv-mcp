@@ -24,10 +24,13 @@ Additive fields (bv-mcp reads `coverage`, `truncated` and `entries[]` since SQ-3
 { "source": "bv-ct-index", "indexStartedAt": "...", "freshThrough": "...", "historyWindow": "forward-from", "truncated": false }
 ```
 
-- `/enumerate?domain=d&since=&until=` keeps only names issued in the window and answers `window: { since, until, status, note }`.
+- `/enumerate?domain=d&since=&until=` keeps only names issued in the window and answers `window: { since, until, status, note, reissueCaveat }`.
   `since` is inclusive, `until` exclusive; both take an ISO date or timestamp, and a bare `until` date runs to the end of
   that UTC day. A name matches when its earliest `notBefore` (`firstSeen`) or the `notBefore` of its newest certificate
-  (`details`, `matchedOn: ["latestCertificate"]`) falls inside. One request reads up to 8 raw pages and answers with a
+  (`details`, `matchedOn: ["latestCertificate"]`) falls inside. A name also matches when its recorded `lastIssued` falls
+  inside and differs from both of those dates (`matchedOn` gains `"lastIssued"`). A row with no recorded `lastIssued`
+  can match the window on its first date or its certificate detail date, but not on any other re-issue, so every
+  windowed answer carries `window.reissueCaveat`, a fixed statement that an empty or partial result says nothing about re-issues of names with no recorded latest issue date. One request reads up to 8 raw pages and answers with a
   `cursor` and `truncated: true` when more remain, so a page can be empty while later pages still match; keep paging
   until `cursor` is null. `window.status` is `covered`, `partly-covered` or `not-covered` against `indexStartedAt` and
   `freshThrough`: the index is forward-only, so an empty window that is not `covered` means not looked at, never none
