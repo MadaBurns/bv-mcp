@@ -16,6 +16,7 @@ import {
 	CompareBaselineArgs,
 	GetDomainRankArgs,
 	ListCertificatesIssuedArgs,
+	CorrelateCertificatesArgs,
 	GetBenchmarkArgs,
 	GetProviderInsightsArgs,
 	ValidateFixArgs,
@@ -556,6 +557,13 @@ const TOOL_DEFS = {
 		group: 'intelligence',
 		scanIncluded: false,
 	},
+	correlate_certificates: {
+		description:
+			'Compare a domain with up to 4 others on three certificate signals from the owned CT index: shared certificate serial, sibling certificate spanning both apexes, nearest issue-time gap. Each is observed, absent or not-assessed; not-assessed never means unrelated. Shared-certificate evidence exists only for certificates logged after 7 December 2026.',
+		schema: CorrelateCertificatesArgs,
+		group: 'intelligence',
+		scanIncluded: false,
+	},
 	map_compliance: {
 		description:
 			'Map scan findings to compliance frameworks: NIST 800-177, PCI DSS 4.0, SOC 2, CIS Controls. Shows pass/fail/partial status per control.',
@@ -938,6 +946,7 @@ export const NON_CHECK_RESULT_TOOLS = new Set<string>([
 	'resolve_spf_chain',
 	'discover_subdomains',
 	'list_certificates_issued',
+	'correlate_certificates',
 	'map_compliance',
 	// Custom shape: an SgeEvaluation (six three-state controls + evidence), not a
 	// CheckResult. Publishing the CheckResult outputSchema would advertise a

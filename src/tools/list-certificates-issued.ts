@@ -13,7 +13,9 @@
  *  - the index is forward-only (the 27 November rulings): a window before `indexStartedAt` is not covered, so an
  *    empty result there means "not looked at", never "none issued" (`window.status`);
  *  - the index keeps one row per NAME, so `names` are distinct names, not certificates, and a renewal shows under
- *    `matchedOn: ['latestCertificate']` when only the newest certificate fell in the window.
+ *    `matchedOn: ['latestCertificate']` when only the newest certificate fell in the window, and under
+ *    `matchedOn: ['lastIssued']` when the name matched on its recorded latest issue date. When the index adds a
+ *    `window.reissueCaveat` (what a reissue inside the window can hide), it is passed on beside the window note.
  */
 
 import { certstreamHeaders } from '../lib/certstream-headers';
@@ -42,14 +44,20 @@ export interface CertificatesIssuedResult {
 	status: 'ok' | 'unavailable';
 	domain: string;
 	/** The window as the index read it, with whether the index can answer for it. Absent when unavailable. */
-	window?: { since: string | null; until: string | null; status: WindowCoverageStatus; note: string };
+	window?: { since: string | null; until: string | null; status: WindowCoverageStatus; note: string; reissueCaveat?: string };
 	/** Distinct names on certificates issued in the window. Not a certificate count. */
 	names: IssuedNameEntry[];
 	returned: number;
 	/** True when this page is not the whole answer: pass `nextCursor` as `cursor` to continue. */
 	truncated: boolean;
 	nextCursor: string | null;
-	coverage?: { source?: string; indexStartedAt?: string | null; freshThrough?: string | null; entriesBehind?: number | null; historyWindow?: string };
+	coverage?: {
+		source?: string;
+		indexStartedAt?: string | null;
+		freshThrough?: string | null;
+		entriesBehind?: number | null;
+		historyWindow?: string;
+	};
 	/** Why the index did not answer; set only when status is 'unavailable'. */
 	reason?: string;
 }
@@ -65,7 +73,7 @@ interface IndexEnumerateBody {
 	entries?: Array<Record<string, unknown>>;
 	truncated?: boolean;
 	cursor?: string | null;
-	window?: { since?: string | null; until?: string | null; status?: string; note?: string };
+	window?: { since?: string | null; until?: string | null; status?: string; note?: string; reissueCaveat?: string };
 	coverage?: CertificatesIssuedResult['coverage'];
 	error?: string;
 }
@@ -116,9 +124,18 @@ export async function listCertificatesIssued(
 		});
 		if (!response.ok) {
 			// A 400 names a bad window or cursor in its body; every other status carries nothing a caller can use.
-			const detail = response.status === 400 ? await response.json().then((b: unknown) => (b as IndexEnumerateBody | null)?.error, () => undefined) : undefined;
+			const detail =
+				response.status === 400
+					? await response.json().then(
+							(b: unknown) => (b as IndexEnumerateBody | null)?.error,
+							() => undefined,
+						)
+					: undefined;
 			if (response.status !== 400) await disposeUnreadResponseBody(response);
-			return unavailable(domain, detail ? `The certificate index refused the request: ${detail}` : `The certificate index answered HTTP ${response.status}.`);
+			return unavailable(
+				domain,
+				detail ? `The certificate index refused the request: ${detail}` : `The certificate index answered HTTP ${response.status}.`,
+			);
 		}
 		const body = await readJsonResponseCapped<IndexEnumerateBody>(response, MAX_BODY_BYTES);
 		const window = body?.window;
@@ -135,6 +152,7 @@ export async function listCertificatesIssued(
 				until: window.until ?? null,
 				status: window.status as WindowCoverageStatus,
 				note: window.note ?? '',
+				...(typeof window.reissueCaveat === 'string' && window.reissueCaveat.length > 0 && { reissueCaveat: window.reissueCaveat }),
 			},
 			names,
 			returned: names.length,
@@ -143,7 +161,10 @@ export async function listCertificatesIssued(
 			...(body.coverage ? { coverage: body.coverage } : {}),
 		};
 	} catch {
-		return unavailable(domain, controller.signal.aborted ? 'The certificate index did not answer in time.' : 'The certificate index could not be reached.');
+		return unavailable(
+			domain,
+			controller.signal.aborted ? 'The certificate index did not answer in time.' : 'The certificate index could not be reached.',
+		);
 	} finally {
 		clearTimeout(timer);
 		options.signal?.removeEventListener('abort', cancel);
@@ -155,6 +176,11 @@ function emptyMeaning(status: WindowCoverageStatus): string {
 	return status === 'covered'
 		? 'No certificate in the index was issued for this domain in the window.'
 		: 'Nothing listed, but the index does not cover all of this window, so this is NOT evidence that no certificate was issued.';
+}
+
+/** A clock name the index sends, in words a reader can act on; unknown clocks pass through unchanged. */
+function matchLabel(clock: string): string {
+	return clock === 'lastIssued' ? 'latest recorded issue date' : clock;
 }
 
 export function formatCertificatesIssued(result: CertificatesIssuedResult, format: OutputFormat = 'full'): string {
@@ -172,11 +198,18 @@ export function formatCertificatesIssued(result: CertificatesIssuedResult, forma
 	const range = `${window.since ?? 'the start of the index'} to ${window.until ?? 'now'}`;
 	const more = result.truncated && result.nextCursor ? ` More follow: call again with cursor "${result.nextCursor}".` : '';
 	const header = `${result.returned} name${result.returned === 1 ? '' : 's'} on certificates issued ${range} [window ${window.status}]`;
+	const caveat = window.reissueCaveat ?? '';
 	const lines = result.names.map(
-		(n) => `${n.name}${n.wildcard ? ' (wildcard)' : ''} | ${n.matchedOn.join('+') || 'window'} | notBefore ${n.notBefore ?? n.firstSeen ?? 'unknown'} | ${n.issuer || 'unknown issuer'}`,
+		(n) =>
+			`${n.name}${n.wildcard ? ' (wildcard)' : ''} | ${n.matchedOn.map(matchLabel).join('+') || 'window'} | notBefore ${n.notBefore ?? n.firstSeen ?? 'unknown'} | ${n.issuer || 'unknown issuer'}`,
 	);
 	if (format === 'compact') {
-		return [`Certificates issued: ${result.domain} - ${header}.${more}`, ...(result.returned === 0 ? [emptyMeaning(window.status)] : lines), window.status === 'covered' ? '' : window.note]
+		return [
+			`Certificates issued: ${result.domain} - ${header}.${more}`,
+			...(result.returned === 0 ? [emptyMeaning(window.status)] : lines),
+			window.status === 'covered' ? '' : window.note,
+			caveat,
+		]
 			.filter(Boolean)
 			.join('\n');
 	}
@@ -188,6 +221,7 @@ export function formatCertificatesIssued(result: CertificatesIssuedResult, forma
 		...(result.returned === 0 ? [emptyMeaning(window.status)] : ['name | matched on | notBefore | issuer', ...lines]),
 		'',
 		window.note,
+		...(caveat ? [caveat] : []),
 		'Names are distinct names, not certificates: the index keeps one row per name.',
 	].join('\n');
 }

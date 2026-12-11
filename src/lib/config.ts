@@ -282,6 +282,7 @@ export const TIER_TOOL_DAILY_LIMITS: Partial<Record<McpApiKeyTier, Record<string
 	agent: {
 		discover_subdomains: 0,
 		list_certificates_issued: 0,
+		correlate_certificates: 0,
 		simulate_attack_paths: 0,
 		check_fast_flux: 0,
 		map_supply_chain: 0,
@@ -318,6 +319,7 @@ export const TIER_TOOL_DAILY_LIMITS: Partial<Record<McpApiKeyTier, Record<string
 	free: {
 		discover_subdomains: 0,
 		list_certificates_issued: 0,
+		correlate_certificates: 0,
 		simulate_attack_paths: 0,
 		check_fast_flux: 0,
 		map_supply_chain: 0,
@@ -397,6 +399,7 @@ export const FREE_TOOL_DAILY_LIMITS: Record<string, number> = {
 	resolve_spf_chain: 15,
 	discover_subdomains: 0,
 	list_certificates_issued: 0,
+	correlate_certificates: 0,
 	map_compliance: 5,
 	// Same cost class as map_compliance: one cached scan, then local evaluation.
 	sge_quickscan: 5,
@@ -470,6 +473,7 @@ export const GATED_PAID_ONLY_TOOLS: ReadonlySet<string> = new Set<ToolName>([
 	// offensive recon / job creators
 	'discover_subdomains',
 	'list_certificates_issued',
+	'correlate_certificates',
 	'simulate_attack_paths',
 	'check_fast_flux',
 	'map_supply_chain',
@@ -1064,6 +1068,7 @@ export const INTENTIONALLY_PARTNER_FLAT_TOOLS: ReadonlySet<string> = new Set<Too
 	'check_fast_flux',
 	'discover_subdomains',
 	'list_certificates_issued',
+	'correlate_certificates',
 	'map_supply_chain',
 	'check_realtime_threat_feed',
 	'discover_brand_domains_start',

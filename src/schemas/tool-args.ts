@@ -207,6 +207,20 @@ export const ListCertificatesIssuedArgs = z
 	})
 	.strict();
 
+/** correlate_certificates */
+export const CorrelateCertificatesArgs = z
+	.object({
+		domain: DomainSchema.describe('Subject domain, e.g. example.com.'),
+		candidate_domains: z
+			.array(DomainSchema)
+			.min(1, 'give at least 1 domain to compare against the subject.')
+			.max(4, 'give at most 4 domains to compare against the subject.')
+			.describe('1 to 4 domains to compare with the subject. Not the subject itself.'),
+		window_seconds: z.number().int().min(0).max(86_400).optional().describe('Co-issuance tolerance in seconds, 0 to 86400. Default 60.'),
+		format: SHARED_FORMAT,
+	})
+	.strict();
+
 /** get_benchmark */
 export const GetBenchmarkArgs = z
 	.object({
@@ -767,6 +781,7 @@ export const TOOL_SCHEMA_MAP: Record<string, z.ZodTypeAny> = {
 	resolve_spf_chain: BaseDomainArgs,
 	discover_subdomains: BaseDomainArgs,
 	list_certificates_issued: ListCertificatesIssuedArgs,
+	correlate_certificates: CorrelateCertificatesArgs,
 	map_compliance: BaseDomainArgs,
 	sge_quickscan: BaseDomainArgs,
 	map_registrar_products: MapRegistrarProductsArgs,
