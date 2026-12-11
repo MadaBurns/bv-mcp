@@ -300,6 +300,84 @@ describe('queued loggedAt and apexCount', () => {
 		expect(Object.keys(byName.get('dropped.example.com')!)).not.toContain('loggedAt');
 	});
 
+	it('with LAST_ISSUED on, stores a lastIssued between firstSeen and notAfter and DROPS one outside them, without costing the row its names', async () => {
+		const env = testEnv({ LAST_ISSUED: 'on' });
+		const firstSeen = T_S - 10 * DAY_S;
+		const notAfter = T_S + 80 * DAY_S;
+		await indexEntries(
+			fakeBatch('bv-ct-index-entries', [
+				batchBody([
+					obs('kept.example.com', { firstSeen, notAfter, lastIssued: firstSeen + DAY_S }),
+					obs('early.example.com', { firstSeen, notAfter, lastIssued: firstSeen - 1 }),
+					obs('late.example.com', { firstSeen, notAfter, lastIssued: notAfter + 1 }),
+					obs('text.example.com', { firstSeen, notAfter, lastIssued: 'soon' as unknown as number }),
+				]),
+			]),
+			env,
+			T
+		);
+
+		const rows = await scanAll(createReader(env, () => T), 'example.com');
+		const byName = new Map(rows.map((row) => [row.name, row]));
+		expect(byName.get('kept.example.com')?.lastIssued).toBe(firstSeen + DAY_S);
+		for (const name of ['early.example.com', 'late.example.com', 'text.example.com']) {
+			expect(byName.get(name)).toBeDefined();
+			expect(Object.keys(byName.get(name)!)).not.toContain('lastIssued');
+		}
+	});
+
+	describe('the LAST_ISSUED switch', () => {
+		const firstSeen = T_S - 10 * DAY_S;
+		const notAfter = T_S + 80 * DAY_S;
+		const details = { notBefore: firstSeen, serial: '0a1b', keyType: 'ec' as const, keyBits: 256, sigAlg: 'ecdsa-with-SHA256', sanCount: 2 };
+		const queued = () => [
+			obs('a.example.com', { firstSeen, notAfter, lastIssued: firstSeen + DAY_S }),
+			obs('b.example.com', { firstSeen, notAfter, lastIssued: firstSeen + DAY_S, loggedAt: firstSeen + 60 }),
+			obs('c.example.com', { firstSeen, notAfter, lastIssued: firstSeen + DAY_S, details }),
+			obs('d.example.com', { firstSeen, notAfter, lastIssued: firstSeen + DAY_S, details, loggedAt: firstSeen + 60 }),
+		];
+		/** The T0 names run as text: one row per line, tab-separated columns. */
+		async function storedText(env: ReturnType<typeof testEnv>): Promise<string> {
+			const [run] = await catalog();
+			const object = await env.INDEX.get(run!.r2_key);
+			const stream = new Blob([await object!.arrayBuffer()]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+			return new Response(stream).text();
+		}
+
+		it('off (unset or any value but "on"): stores rows exactly as the code before lastIssued did, in 7, 8, 13 and 14 columns', async () => {
+			for (const value of [undefined, 'off', 'ON']) {
+				await applyCatalog();
+				const env = testEnv({ LAST_ISSUED: value });
+				await indexEntries(fakeBatch('bv-ct-index-entries', [batchBody(queued())]), env, T);
+				// Written out by hand, column by column, in the layout the codec used before lastIssued existed.
+				const head = (name: string) => [`com\x01example\x01${name}`, `${name}.example.com`, 'example.com', firstSeen, notAfter, 'R11', '0'];
+				const detail = [firstSeen, '0a1b', 'ec', 256, 'ecdsa-with-SHA256', 2];
+				const expected = [
+					head('a'),
+					[...head('b'), firstSeen + 60],
+					[...head('c'), ...detail],
+					[...head('d'), ...detail, firstSeen + 60],
+				]
+					.map((columns) => `${columns.join('\t')}\n`)
+					.join('');
+				expect(await storedText(env)).toBe(expected);
+			}
+		});
+
+		it('on: stores the same rows in 9 and 15 columns, with an empty loggedAt column when there is none', async () => {
+			const env = testEnv({ LAST_ISSUED: 'on' });
+			await indexEntries(fakeBatch('bv-ct-index-entries', [batchBody(queued())]), env, T);
+			const lines = (await storedText(env)).trimEnd().split('\n').map((line) => line.split('\t'));
+			expect(lines.map((columns) => columns.length)).toEqual([9, 9, 15, 15]);
+			expect(lines.map((columns) => columns.slice(-2))).toEqual([
+				['', String(firstSeen + DAY_S)],
+				[String(firstSeen + 60), String(firstSeen + DAY_S)],
+				['', String(firstSeen + DAY_S)],
+				[String(firstSeen + 60), String(firstSeen + DAY_S)],
+			]);
+		});
+	});
+
 	it('stores an apexCount of two or more and DROPS one below it, without costing the sibling row', async () => {
 		const env = testEnv();
 		await indexEntries(

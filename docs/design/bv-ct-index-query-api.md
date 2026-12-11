@@ -24,10 +24,13 @@ Additive fields (bv-mcp reads `coverage`, `truncated` and `entries[]` since SQ-3
 { "source": "bv-ct-index", "indexStartedAt": "...", "freshThrough": "...", "historyWindow": "forward-from", "truncated": false }
 ```
 
-- `/enumerate?domain=d&since=&until=` keeps only names issued in the window and answers `window: { since, until, status, note }`.
+- `/enumerate?domain=d&since=&until=` keeps only names issued in the window and answers `window: { since, until, status, note, reissueCaveat }`.
   `since` is inclusive, `until` exclusive; both take an ISO date or timestamp, and a bare `until` date runs to the end of
   that UTC day. A name matches when its earliest `notBefore` (`firstSeen`) or the `notBefore` of its newest certificate
-  (`details`, `matchedOn: ["latestCertificate"]`) falls inside. One request reads up to 8 raw pages and answers with a
+  (`details`, `matchedOn: ["latestCertificate"]`) falls inside. A name also matches when its recorded `lastIssued` falls
+  inside and differs from both of those dates (`matchedOn` gains `"lastIssued"`). A row with no recorded `lastIssued`
+  can match the window on its first date or its certificate detail date, but not on any other re-issue, so every
+  windowed answer carries `window.reissueCaveat`, a fixed statement that an empty or partial result says nothing about re-issues of names with no recorded latest issue date. One request reads up to 8 raw pages and answers with a
   `cursor` and `truncated: true` when more remain, so a page can be empty while later pages still match; keep paging
   until `cursor` is null. `window.status` is `covered`, `partly-covered` or `not-covered` against `indexStartedAt` and
   `freshThrough`: the index is forward-only, so an empty window that is not `covered` means not looked at, never none
@@ -38,6 +41,15 @@ Additive fields (bv-mcp reads `coverage`, `truncated` and `entries[]` since SQ-3
 - A public suffix such as `govt.nz` is a plain range scan on `/enumerate`. On `/sans` it has no registrable apex, so
   the answer is a healthy empty list.
 - `/cert-meta` returns `issuer: null` (HTTP 200) when the exact name was never seen; bv-mcp reads that as no answer.
+- `lastIssued` on each `/enumerate` entry and on `/cert-meta` is the latest `notBefore` of any certificate seen for the
+  name, beside `firstSeen`, the earliest, so a re-issue on an incident day shows even when the first certificate is old.
+  It is a status: `{ "status": "observed", "at": "<ISO>", "coverage": "since-recording-began" }`, or `{ "status":
+  "not-assessed", "at": null, "reason": "last-issued-not-recorded" }` when the row holds none. A row holds none when it was
+  written before the `LAST_ISSUED` switch was on or while it was off (runbook 9c), or when the indexer refused the queued
+  value. Such rows are never backfilled, and the value is never reported as equal to `firstSeen` or as "not re-issued".
+  `coverage` is fixed on every observed value: the date is the latest of the certificates seen while recording was on, so
+  when a row also holds certificates from before that, it is a lower bound. Per-row completeness is not inferred.
+  `/cert-meta` gives `lastIssued: null` when the name was never seen.
 
 ## Correlation
 

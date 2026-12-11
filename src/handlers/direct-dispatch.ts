@@ -8,6 +8,7 @@ import { scanDomain, formatScanReport, buildStructuredScanResult, resolveScanCac
 import { computeScoringConfigHash } from '../lib/scoring-version';
 import { batchScan, compactBatchScanResults, formatBatchScan } from '../tools/batch-scan';
 import { getAsyncBatchJobForRead, startAsyncBatchScan } from '../tools/batch-scan-async';
+import { countCohortFields } from '../tools/count-cohort-fields';
 import { compareDomains, formatDomainComparison, COMPARE_DOMAINS_SYNC_BUDGET_MS } from '../tools/compare-domains';
 import { explainFinding, formatExplanation } from '../tools/explain-finding';
 import { compareBaseline, formatBaselineResult } from '../tools/compare-baseline';
@@ -285,6 +286,19 @@ export async function dispatchDirectTool(c: DirectDispatchContext): Promise<McpT
 						};
 			logToolSuccess({ ...ctx(), status: 'pass', logResult: job.status, logDetails: payload, severity: 'info' });
 			return buildToolResult(JSON.stringify(payload, null, 2), payload, effectiveFormat);
+		}
+		case 'count_cohort_fields': {
+			const principalId = runtimeOptions?.principalId;
+			const kv = runtimeOptions?.asyncBatchKv;
+			if (!principalId || !kv) return buildToolErrorResult('Async batch scanning is not provisioned');
+			// Same owner check as reading one job: a job that is missing or belongs to someone else
+			// refuses the whole call, with the same text, so nothing is counted from a partial set.
+			const jobIds = [...new Set(validatedArgs.job_ids as string[])];
+			const jobs = await Promise.all(jobIds.map((jobId) => getAsyncBatchJobForRead(jobId, principalId, kv)));
+			if (jobs.some((job) => job === null)) return buildToolErrorResult('Batch scan job not found');
+			const cohort = countCohortFields(jobs.filter((job) => job !== null));
+			logToolSuccess({ ...ctx(), status: 'pass', logResult: 'counted', logDetails: { jobs: jobIds.length }, severity: 'info' });
+			return buildToolResult(JSON.stringify(cohort, null, 2), cohort, effectiveFormat);
 		}
 		case 'compare_domains': {
 			const domains = validatedArgs.domains as string[];

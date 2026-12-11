@@ -285,13 +285,21 @@ function minPresent(a: number | undefined, b: number | undefined): number | unde
 	return Math.min(a, b);
 }
 
+/** The larger of the values that are present; undefined when neither is. */
+function maxPresent(a: number | undefined, b: number | undefined): number | undefined {
+	if (a === undefined) return b;
+	if (b === undefined) return a;
+	return Math.max(a, b);
+}
+
 /**
  * Merges two rows with the same key: firstSeen = min, notAfter = max, issuer (and the other fields) from
  * the row with the larger notAfter, ties broken by field order. `wildcard` is ORed: a cert listing both
  * x and *.x yields two observations of x, and the wildcard must survive the fold. `loggedAt` (names) and
- * `apexCount` (siblings) are the min of the values present, and stay absent when neither row has one. Every
- * field is a min, a max or an OR over a total order, so the merge is idempotent, commutative and associative.
- * Returns a new row holding only the contract fields.
+ * `apexCount` (siblings) are the min of the values present, and `lastIssued` (names) the max of the values
+ * present; each stays absent when neither row has one. Every field is a min, a max or an OR over a total
+ * order, so the merge is idempotent, commutative and associative. Returns a new row holding only the
+ * contract fields.
  */
 export function mergeObservations(a: NameObservation, b: NameObservation): NameObservation;
 export function mergeObservations(a: SiblingObservation, b: SiblingObservation): SiblingObservation;
@@ -313,6 +321,8 @@ export function mergeObservations(a: RunRow, b: RunRow): RunRow {
 	};
 	const loggedAt = minPresent((a as NameObservation).loggedAt, (b as NameObservation).loggedAt);
 	if (loggedAt !== undefined) merged.loggedAt = loggedAt;
+	const lastIssued = maxPresent((a as NameObservation).lastIssued, (b as NameObservation).lastIssued);
+	if (lastIssued !== undefined) merged.lastIssued = lastIssued;
 	// Details describe one certificate, so they come whole from the later row, like the issuer, or not at all.
 	if (later.details) merged.details = later.details;
 	return merged;
@@ -387,6 +397,16 @@ function siblingFields(row: SiblingObservation): string[] {
 	return [row.key, row.apex, row.sibling, epochText(row.firstSeen), epochText(row.notAfter), ...optionalEpoch(row.apexCount)];
 }
 
+/**
+ * The trailing timing columns of a name row. Without `lastIssued` it is the `loggedAt` column alone, or nothing, so
+ * such a row is written byte for byte as before lastIssued existed. With it there are always two: `loggedAt`, empty
+ * when absent, then `lastIssued`.
+ */
+function timingFields(row: NameObservation): string[] {
+	if (row.lastIssued === undefined) return optionalEpoch(row.loggedAt);
+	return [row.loggedAt === undefined ? '' : epochText(row.loggedAt), epochText(row.lastIssued)];
+}
+
 function nameFields(row: NameObservation): string[] {
 	return [
 		row.key,
@@ -397,14 +417,15 @@ function nameFields(row: NameObservation): string[] {
 		row.issuer,
 		row.wildcard ? '1' : '0',
 		...(row.details ? detailFields(row.details) : []),
-		...optionalEpoch(row.loggedAt),
+		...timingFields(row),
 	];
 }
 
 /**
  * Name rows have 7 columns, or 13 with certificate details, plus one trailing column (8 or 14) when `loggedAt` is
- * present. Sibling rows have 5, or 6 with `apexCount`. The key comes first so the TSV text sorts by key. New
- * columns are only ever appended, and a reader takes every width, so runs written before them stay readable.
+ * present, or two (9 or 15: `loggedAt`, possibly empty, then `lastIssued`) when `lastIssued` is. Sibling rows have
+ * 5, or 6 with `apexCount`. The key comes first so the TSV text sorts by key. New columns are only ever appended,
+ * and a reader takes every width, so runs written before them stay readable.
  */
 function rowLine(row: RunRow): string {
 	const fields = isSiblingRow(row) ? siblingFields(row) : nameFields(row);
@@ -427,12 +448,19 @@ function parseSiblingRow(f: readonly string[]): SiblingObservation {
 	return row;
 }
 
-const NAME_ROW_WIDTHS = new Set([7, 8, 13, 14]);
+const NAME_ROW_WIDTHS = new Set([7, 8, 9, 13, 14, 15]);
 const WILDCARD_FLAGS = new Set(['0', '1']);
 const DETAILS_WIDTH = 13;
 const BASE_WIDTH = 7;
 
-/** A name row: 7 columns, or 13 with certificate details, plus a trailing `loggedAt` column when present. */
+/** The trailing timing columns (see timingFields): none, `loggedAt`, or `loggedAt` (possibly empty) and `lastIssued`. */
+function parseTiming(row: NameObservation, timing: readonly string[]): void {
+	const [logged, lastIssued] = timing;
+	if (logged !== undefined && (timing.length === 1 || logged !== '')) row.loggedAt = parseEpoch(logged);
+	if (lastIssued !== undefined) row.lastIssued = parseEpoch(lastIssued);
+}
+
+/** A name row: 7 columns, or 13 with certificate details, plus the trailing timing columns that are present. */
 function parseNameRow(f: readonly string[], line: string): NameObservation {
 	if (!NAME_ROW_WIDTHS.has(f.length) || !WILDCARD_FLAGS.has(f[6]!)) throw new RangeError(`malformed name row: ${JSON.stringify(line)}`);
 	const row: NameObservation = {
@@ -446,8 +474,7 @@ function parseNameRow(f: readonly string[], line: string): NameObservation {
 	};
 	const detailed = f.length >= DETAILS_WIDTH;
 	if (detailed) row.details = parseDetails(f.slice(BASE_WIDTH, DETAILS_WIDTH), line);
-	const loggedAtAt = detailed ? DETAILS_WIDTH : BASE_WIDTH;
-	if (f.length > loggedAtAt) row.loggedAt = parseEpoch(f[loggedAtAt]!);
+	parseTiming(row, f.slice(detailed ? DETAILS_WIDTH : BASE_WIDTH));
 	return row;
 }
 

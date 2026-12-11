@@ -47,6 +47,7 @@ export const DIRECT_DISPATCH_TOOLS: Set<string> = new Set<ToolName>([
 	'batch_scan_start',
 	'batch_scan_status',
 	'batch_scan_findings',
+	'count_cohort_fields',
 	'compare_domains',
 	'compare_baseline',
 	'generate',

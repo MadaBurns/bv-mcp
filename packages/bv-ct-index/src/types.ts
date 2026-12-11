@@ -11,8 +11,17 @@ export interface NameObservation {
 	key: string;
 	name: string;
 	apex: string;
+	/** Epoch seconds: the EARLIEST notBefore of any certificate seen for this name. */
 	firstSeen: number;
 	notAfter: number /* epoch s, max seen */;
+	/**
+	 * Epoch seconds: the LATEST notBefore of any certificate seen for this name, so a re-issue shows even when the
+	 * first certificate is years old. Written only while the LAST_ISSUED switch is on (Env), so absent on rows written
+	 * before that or while it was off, and on rows whose queued value the indexer refused; never backfilled. An absent
+	 * value is "not assessed", never "equal to firstSeen" and never "not re-issued". After such a row merges with a
+	 * newer one it holds the latest of the certificates seen while recording was on: a lower bound.
+	 */
+	lastIssued?: number;
 	issuer: string;
 	wildcard: boolean;
 	/**
@@ -58,9 +67,10 @@ export interface SiblingObservation {
 	apexCount?: number;
 }
 // merge rule (idempotent, order-free): firstSeen=min, notAfter=max, loggedAt=min of the present values,
-// apexCount=min of the present values, issuer=from the row with the larger notAfter; drop rows with
-// notAfter < now on any rewrite. loggedAt and apexCount are mins so a row that gains either keeps the
-// earliest/tightest evidence whatever order the rows merge in.
+// lastIssued=max of the present values, apexCount=min of the present values, issuer=from the row with the
+// larger notAfter; drop rows with notAfter < now on any rewrite. loggedAt and apexCount are mins so a row that
+// gains either keeps the earliest/tightest evidence whatever order the rows merge in; lastIssued is a max for
+// the same reason, the other way round.
 
 /**
  * One indexable CT log entry: the precertificate's TBSCertificate bytes and when the log recorded it.

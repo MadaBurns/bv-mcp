@@ -23,6 +23,7 @@ const CLOSED_WORLD_TOOLS = [
 	'batch_scan_status',
 	'brand_audit_get_report',
 	'brand_audit_status',
+	'count_cohort_fields',
 	'delete_brand_audit_watch',
 	'discover_brand_domains_findings',
 	'discover_brand_domains_status',

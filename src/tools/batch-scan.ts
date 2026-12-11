@@ -14,6 +14,7 @@ import { SCORING_MODEL_VERSION, computeScoringConfigHash } from '../lib/scoring-
 import { DNS_CHECKS_PACKAGE_VERSION } from '../lib/dns-checks-version';
 import type { ScanRuntimeOptions } from './scan/post-processing';
 import type { StructuredScanResult } from './scan/format-report';
+import { deriveCohortFields } from './scan/cohort-fields';
 import type { OutputFormat } from '../handlers/tool-args';
 import { formatScoreGrade } from '../lib/ungraded-display';
 import { Semaphore } from '../lib/semaphore';
@@ -34,6 +35,12 @@ export interface CompactBatchScanResultItem {
 	categoryScores: StructuredScanResult['categoryScores'];
 	scoringProfile: string | null;
 	evidence: StructuredScanResult['evidence'];
+	/** Kept so a stored job can be counted by field (`count_cohort_fields`) without a rescan. */
+	dmarcPolicy: StructuredScanResult['dmarcPolicy'];
+	mailProvider: StructuredScanResult['mailProvider'];
+	dnssecState: StructuredScanResult['dnssecState'];
+	/** Present only when the scan reported it: `false` = does not exist, `'broken'` = broken delegation. */
+	resolves?: StructuredScanResult['resolves'];
 	error?: string;
 }
 
@@ -107,6 +114,7 @@ function emptyResult(domain: string, error: string, scoringConfigHash: string): 
 		checkStatuses: {},
 		dnssecSource: null,
 		cdnProvider: null,
+		...deriveCohortFields([]),
 		notApplicableCategories: [],
 		inconclusiveCategories: [],
 		// Nothing ran, so there is no evidence to report. `evidenceInsufficient` stays
@@ -264,17 +272,37 @@ export function compactBatchScanResults(results: BatchScanResultItem[]): Compact
 	// by skipping the per-row `measured` flag.
 	const unscanned = budgetExceededDomains(results);
 	return {
-		results: results.map(({ domain, score, grade, measured, findingCounts, categoryScores, scoringProfile, evidence, error }) => ({
-			domain,
-			score,
-			grade,
-			measured,
-			findingCounts,
-			categoryScores,
-			scoringProfile,
-			evidence,
-			...(error === undefined ? {} : { error }),
-		})),
+		results: results.map(
+			({
+				domain,
+				score,
+				grade,
+				measured,
+				findingCounts,
+				categoryScores,
+				scoringProfile,
+				evidence,
+				dmarcPolicy,
+				mailProvider,
+				dnssecState,
+				resolves,
+				error,
+			}) => ({
+				domain,
+				score,
+				grade,
+				measured,
+				findingCounts,
+				categoryScores,
+				scoringProfile,
+				evidence,
+				dmarcPolicy,
+				mailProvider,
+				dnssecState,
+				...(resolves === undefined ? {} : { resolves }),
+				...(error === undefined ? {} : { error }),
+			}),
+		),
 		incomplete: unscanned.length > 0,
 		unscanned,
 		// These are computed once for the batch, so hoist them rather than repeating
