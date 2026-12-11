@@ -208,6 +208,8 @@ interface Tick {
 	flushRows: number;
 	/** CERT_DETAILS is 'on': name rows carry the certificate details (see the Env field). */
 	certDetails: boolean;
+	/** LAST_ISSUED is 'on': name rows carry their latest issue date (see the Env field). */
+	lastIssued: boolean;
 	states: LogState[];
 	/** Rows sent this tick, by key: the cross-log dedup (observations.ts `newRows`). */
 	emitted: Map<string, RunRow>;
@@ -342,7 +344,7 @@ function observeEntry(tick: Tick, state: LogState, readLeaf: () => CtLeaf | null
 		const leaf = readLeaf();
 		if (!leaf) return;
 		tick.precerts++;
-		observeCert(parseTbsCertificate(leaf.tbs), state.observations, tick.skips, tick.certDetails, leaf.loggedAtMs);
+		observeCert(parseTbsCertificate(leaf.tbs), state.observations, tick.skips, tick.certDetails, leaf.loggedAtMs, tick.lastIssued);
 	} catch {
 		tick.badEntries++;
 	}
@@ -653,7 +655,10 @@ function summarize(tick: Tick, killed: boolean, cursorsWritten: number): TickSum
 	};
 }
 
-function newTick(env: Pick<Env, 'ENTRIES' | 'CERT_DETAILS'>, options: Omit<TailerOptions, 'scheduledTime' | 'now' | 'logIds'>): Tick {
+function newTick(
+	env: Pick<Env, 'ENTRIES' | 'CERT_DETAILS' | 'LAST_ISSUED'>,
+	options: Omit<TailerOptions, 'scheduledTime' | 'now' | 'logIds'>,
+): Tick {
 	return {
 		fetch: options.fetch ?? globalThis.fetch.bind(globalThis),
 		queue: env.ENTRIES,
@@ -662,6 +667,7 @@ function newTick(env: Pick<Env, 'ENTRIES' | 'CERT_DETAILS'>, options: Omit<Taile
 		fetchTimeoutMs: options.fetchTimeoutMs ?? FETCH_TIMEOUT_MS,
 		flushRows: options.flushRows ?? FLUSH_ROWS,
 		certDetails: env.CERT_DETAILS === 'on',
+		lastIssued: env.LAST_ISSUED === 'on',
 		states: [],
 		emitted: new Map(),
 		sendFailed: false,
@@ -688,7 +694,10 @@ async function addToLedger(db: D1Database, now: number, subrequests: number, d1R
 	await db.prepare(ADD_TO_LEDGER).bind(new Date(now).toISOString().slice(0, 10), subrequests, d1Rows).run();
 }
 
-export async function runTailer(env: Pick<Env, 'CURSORS' | 'ENTRIES' | 'CERT_DETAILS'>, options: TailerOptions): Promise<TickSummary> {
+export async function runTailer(
+	env: Pick<Env, 'CURSORS' | 'ENTRIES' | 'CERT_DETAILS' | 'LAST_ISSUED'>,
+	options: TailerOptions,
+): Promise<TickSummary> {
 	const now = options.now ?? Date.now();
 	const tick = newTick(env, options);
 	const db = env.CURSORS;
@@ -745,7 +754,7 @@ export interface PlanInputs {
  * log-list fetch and D1 reads go to the ops ledger like a tick's.
  */
 export async function loadPlanInputs(
-	env: Pick<Env, 'CURSORS' | 'ENTRIES' | 'CERT_DETAILS'>,
+	env: Pick<Env, 'CURSORS' | 'ENTRIES' | 'CERT_DETAILS' | 'LAST_ISSUED'>,
 	options: { now?: number; fetch?: typeof fetch } = {},
 ): Promise<PlanInputs> {
 	const now = options.now ?? Date.now();

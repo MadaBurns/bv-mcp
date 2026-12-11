@@ -55,11 +55,21 @@ function detailsOf(cert: CertFacts): CertDetails {
 /**
  * Adds one precert's observations: a NameObservation per name (wildcards folded by `nameKey`, firstSeen =
  * notBefore), and, when the cert spans 2..32 distinct apexes, a SiblingObservation for each ordered pair.
- * With `withDetails`, each name row also carries the certificate's details (the CERT_DETAILS switch).
+ * With `withDetails`, each name row also carries the certificate's details (the CERT_DETAILS switch). With
+ * `withLastIssued`, it also carries lastIssued = notBefore, which the merge turns into the latest (the LAST_ISSUED
+ * switch); without it the row has no lastIssued at all.
  */
-export function observeCert(cert: CertFacts, into: ObservationSet, skips: SkipCounts, withDetails = false, loggedAtMs?: number): void {
+export function observeCert(
+	cert: CertFacts,
+	into: ObservationSet,
+	skips: SkipCounts,
+	withDetails = false,
+	loggedAtMs?: number,
+	withLastIssued = false,
+): void {
 	const base = {
 		firstSeen: cert.notBefore,
+		...(withLastIssued ? { lastIssued: cert.notBefore } : {}),
 		notAfter: cert.notAfter,
 		issuer: cert.issuer.slice(0, MAX_ISSUER_LENGTH),
 		...(loggedAtMs === undefined ? {} : { loggedAt: Math.floor(loggedAtMs / 1000) }),
@@ -77,7 +87,11 @@ export function observeCert(cert: CertFacts, into: ObservationSet, skips: SkipCo
 }
 
 /** One SAN name as a row, or null (counted in `skips`) when the codec refuses it or it has no registrable apex. */
-function nameRow(raw: string, base: Pick<NameObservation, 'firstSeen' | 'notAfter' | 'issuer' | 'loggedAt'>, skips: SkipCounts): NameObservation | null {
+function nameRow(
+	raw: string,
+	base: Pick<NameObservation, 'firstSeen' | 'lastIssued' | 'notAfter' | 'issuer' | 'loggedAt'>,
+	skips: SkipCounts,
+): NameObservation | null {
 	let folded: ReturnType<typeof nameKey>;
 	try {
 		folded = nameKey(raw);

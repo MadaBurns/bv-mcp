@@ -53,6 +53,15 @@ export interface Env {
 	 */
 	CERT_DETAILS?: string;
 	/**
+	 * Var: 'on' makes the tailer record each name's latest issue date (`lastIssued`) and the indexer store it; anything
+	 * else records none, and every stored row is written exactly as before the field existed. The reader takes rows
+	 * with or without it whatever this is set to. Versions before that reader cannot read a row that has it, and
+	 * compaction carries it forward, so once this has been on, never roll back to a version before the reader;
+	 * turning this off is the safe retreat (runbook, "Latest issue date"). Turning it off stops new values but does
+	 * not remove stored ones.
+	 */
+	LAST_ISSUED?: string;
+	/**
 	 * Var: CT-log fetches per run of the bounded catch-up reader (src/tailer/catchup.ts); unset or invalid means its
 	 * default. Not declared in the wrangler configs, so a deploy never resets a value the operator set.
 	 */

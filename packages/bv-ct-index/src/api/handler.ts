@@ -68,6 +68,25 @@ function isoOf(epochSeconds: number): string | null {
 	return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
+/**
+ * A name's latest issue date (the latest notBefore seen for it), as a status. A row with none recorded (written before
+ * the LAST_ISSUED switch was on, written while it was off, or holding a value the indexer refused) is 'not-assessed'
+ * with a reason that claims only that: it is never reported as the first date, which would read as "issued once", and
+ * never left out, which a caller could read the same way.
+ *
+ * An observed value is a LOWER BOUND, and says so in `coverage`: it is the latest of the certificates seen while
+ * recording was on. A row that merged with one written before that may have had a later certificate the index never
+ * recorded the date of. Per-row completeness is not knowable from the row, so the qualifier is the same on every row.
+ */
+export type LastIssuedReport =
+	| { status: 'observed'; at: string | null; coverage: 'since-recording-began' }
+	| { status: 'not-assessed'; at: null; reason: 'last-issued-not-recorded' };
+
+function lastIssuedOf(row: NameObservation): LastIssuedReport {
+	if (row.lastIssued === undefined) return { status: 'not-assessed', at: null, reason: 'last-issued-not-recorded' };
+	return { status: 'observed', at: isoOf(row.lastIssued), coverage: 'since-recording-began' };
+}
+
 const LABEL = /^[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?$/;
 
 /** A lowercase hostname with no wildcard, no trailing dot, labels of at most 63 characters; null when it is not one. */
@@ -123,14 +142,24 @@ const inWindow = (instant: number | undefined, window: IssuanceWindow): boolean 
 /**
  * Which of a row's two issuance times fall in the window. `firstSeen` is the EARLIEST notBefore the index holds for the
  * name; `latestCertificate` is the notBefore of the certificate the row's issuer and notAfter come from, which differs
- * after a renewal. The index keeps one row per name, so these two are all it can say about when a name was issued for.
+ * after a renewal. `lastIssued` is the latest issue date seen while recording was on; it counts only when it is in the
+ * window and is not the same instant as either of the other two. A row without it can never match on it.
  */
-function issuedIn(row: NameObservation, window: IssuanceWindow): Array<'firstSeen' | 'latestCertificate'> {
-	const matched: Array<'firstSeen' | 'latestCertificate'> = [];
+type MatchedOn = 'firstSeen' | 'latestCertificate' | 'lastIssued';
+
+function issuedIn(row: NameObservation, window: IssuanceWindow): MatchedOn[] {
+	const matched: MatchedOn[] = [];
 	if (inWindow(row.firstSeen, window)) matched.push('firstSeen');
 	if (row.details && row.details.notBefore !== row.firstSeen && inWindow(row.details.notBefore, window)) matched.push('latestCertificate');
+	if (row.lastIssued !== undefined && row.lastIssued !== row.firstSeen && row.lastIssued !== row.details?.notBefore && inWindow(row.lastIssued, window)) {
+		matched.push('lastIssued');
+	}
 	return matched;
 }
+
+/** Fixed statement on every windowed answer: a name with no recorded latest issue date cannot match on a re-issue. */
+const REISSUE_CAVEAT =
+	'A name with no recorded latest issue date can match this window on its first date or its certificate detail date, but not on any other re-issue. An empty or partial result therefore says nothing about re-issues of names with no recorded latest issue date.';
 
 type WindowCoverage = 'covered' | 'partly-covered' | 'not-covered';
 
@@ -164,7 +193,7 @@ function windowCoverage(window: IssuanceWindow, meta: ReaderMeta): { status: Win
  */
 async function windowedScan(reader: IndexReader, domain: string, cursor: string | null, window: IssuanceWindow, budgetMs: number) {
 	const started = Date.now();
-	const rows: Array<{ row: NameObservation; matchedOn: Array<'firstSeen' | 'latestCertificate'> }> = [];
+	const rows: Array<{ row: NameObservation; matchedOn: MatchedOn[] }> = [];
 	let next = cursor;
 	let more = false;
 	for (let page = 0; page < WINDOW_MAX_RAW_PAGES; page++) {
@@ -210,6 +239,7 @@ async function enumerate(reader: IndexReader, domain: string, cursor: string | n
 			notAfter: isoOf(row.notAfter),
 			issuer: row.issuer,
 			wildcard: row.wildcard,
+			lastIssued: lastIssuedOf(row),
 			// Present only on a windowed read: which issuance time put the name in the window.
 			...(matchedOn ? { notBefore: row.details ? isoOf(row.details.notBefore) : null, matchedOn } : {}),
 		})),
@@ -220,6 +250,7 @@ async function enumerate(reader: IndexReader, domain: string, cursor: string | n
 						since: window.since === null ? null : isoOf(window.since),
 						until: window.until === null ? null : isoOf(window.until),
 						...windowCoverage(window, meta),
+						reissueCaveat: REISSUE_CAVEAT,
 					},
 				}),
 		coverage: coverageOf(meta, page.truncated),
@@ -269,6 +300,7 @@ async function certMeta(reader: IndexReader, domain: string) {
 			domain,
 			issuer: null,
 			firstSeen: null,
+			lastIssued: null,
 			notAfter: null,
 			wildcard: false,
 			...detailsOf(undefined),
@@ -278,6 +310,7 @@ async function certMeta(reader: IndexReader, domain: string) {
 		domain,
 		issuer: exact.issuer || null,
 		firstSeen: isoOf(exact.firstSeen),
+		lastIssued: lastIssuedOf(exact),
 		notAfter: isoOf(exact.notAfter),
 		wildcard: exact.wildcard,
 		...detailsOf(exact.details),

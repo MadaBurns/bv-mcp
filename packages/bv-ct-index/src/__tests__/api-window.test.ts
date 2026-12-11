@@ -15,7 +15,7 @@ interface WindowBody {
 	truncated: boolean;
 	cursor: string | null;
 	entries: Array<{ name: string; firstSeen: string | null; notBefore?: string | null; matchedOn?: string[] }>;
-	window?: { since: string | null; until: string | null; status: string; note: string };
+	window?: { since: string | null; until: string | null; status: string; note: string; reissueCaveat: string };
 	coverage: { indexStartedAt: string | null; historyWindow: string; truncated: boolean };
 	error?: string;
 }
@@ -150,6 +150,80 @@ describe('GET /enumerate with since and until', () => {
 		expect(response.status).toBe(400);
 		expect(body.error).toMatch(/^invalid_request/);
 		expect(calls).toEqual([]);
+	});
+});
+
+describe('GET /enumerate window and the recorded latest issue date', () => {
+	const query = '&since=2026-11-01&until=2026-12-01';
+
+	it('returns a name first issued before the window and re-issued inside it, marked as matched on the latest issue date', async () => {
+		const reissued = row('reissued.example.com', '2026-09-01T00:00:00Z', { lastIssued: epoch('2026-11-20T00:00:00Z') });
+		const { reader } = pagedReader([reissued]);
+		const { body } = await get(reader, query);
+		expect(body.subdomains).toEqual(['reissued.example.com']);
+		expect(body.entries[0]?.matchedOn).toEqual(['lastIssued']);
+	});
+
+	it('does not return a name with no recorded latest date and a first date outside the window, and says what that means', async () => {
+		const { reader } = pagedReader([row('old.example.com', '2026-09-01T00:00:00Z')]);
+		const { body } = await get(reader, query);
+		expect(body.subdomains).toEqual([]);
+		expect(body.window?.reissueCaveat).toContain('no recorded latest issue date');
+		expect(body.window?.reissueCaveat).toContain('says nothing');
+	});
+
+	it('carries the caveat on every windowed response, and on none without a window', async () => {
+		const { reader } = pagedReader([row('a.example.com', '2026-11-05T00:00:00Z')]);
+		expect((await get(reader, query)).body.window?.reissueCaveat).toEqual(expect.any(String));
+		expect((await get(reader, '')).body.window).toBeUndefined();
+	});
+
+	it('leaves matches on the first date and the certificate detail date unchanged', async () => {
+		const detail = {
+			notBefore: epoch('2026-11-10T00:00:00Z'),
+			serial: 'ab',
+			keyType: 'ec' as const,
+			keyBits: 256,
+			sigAlg: 'ecdsa-sha256',
+			sanCount: 2,
+		};
+		const first = row('first.example.com', '2026-11-05T00:00:00Z', { lastIssued: epoch('2026-11-05T00:00:00Z') });
+		const renewed = row('renewed.example.com', '2026-10-20T00:00:00Z', { details: detail });
+		const { reader } = pagedReader([first, renewed]);
+		const { body } = await get(reader, query);
+		expect(body.entries.map((e) => [e.name, e.matchedOn])).toEqual([
+			['first.example.com', ['firstSeen']],
+			['renewed.example.com', ['latestCertificate']],
+		]);
+	});
+
+	it('treats a latest issue date exactly at since as inside and exactly at until as outside', async () => {
+		const atSince = row('at-since.example.com', '2026-09-01T00:00:00Z', { lastIssued: epoch('2026-11-01T00:00:00Z') });
+		const atUntil = row('at-until.example.com', '2026-09-01T00:00:00Z', { lastIssued: epoch('2026-12-01T00:00:00Z') });
+		const { reader } = pagedReader([atSince, atUntil]);
+		// A bare until date runs to the end of that day, so the exclusive edge is tested with a timestamp.
+		const { body } = await get(reader, '&since=2026-11-01T00:00:00Z&until=2026-12-01T00:00:00Z');
+		expect(body.entries.map((e) => [e.name, e.matchedOn])).toEqual([['at-since.example.com', ['lastIssued']]]);
+	});
+
+	it('adds the latest issue date only when it is in the window and differs from the other two dates', async () => {
+		const detail = {
+			notBefore: epoch('2026-11-10T00:00:00Z'),
+			serial: 'ab',
+			keyType: 'ec' as const,
+			keyBits: 256,
+			sigAlg: 'ecdsa-sha256',
+			sanCount: 2,
+		};
+		const same = row('same.example.com', '2026-10-20T00:00:00Z', { details: detail, lastIssued: epoch('2026-11-10T00:00:00Z') });
+		const later = row('later.example.com', '2026-10-20T00:00:00Z', { details: detail, lastIssued: epoch('2026-11-25T00:00:00Z') });
+		const outside = row('outside.example.com', '2026-10-20T00:00:00Z', { lastIssued: epoch('2026-12-05T00:00:00Z') });
+		const { reader } = pagedReader([same, later, outside]);
+		const { body } = await get(reader, query);
+		expect(body.entries.map((e) => [e.name, e.matchedOn])).toEqual([
+			['same.example.com', ['latestCertificate']],
+			['later.example.com', ['latestCertificate', 'lastIssued']],
+		]);
 	});
 });
 

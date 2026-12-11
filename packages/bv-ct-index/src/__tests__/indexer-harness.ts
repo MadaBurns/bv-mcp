@@ -58,7 +58,7 @@ export class FakeQueue {
 
 export type TestEnv = Env & { queue: FakeQueue };
 
-export function testEnv(overrides: Partial<Pick<Env, 'INDEX' | 'CURSORS'>> = {}): TestEnv {
+export function testEnv(overrides: Partial<Pick<Env, 'INDEX' | 'CURSORS' | 'LAST_ISSUED'>> = {}): TestEnv {
 	const queue = new FakeQueue();
 	return {
 		INDEX: overrides.INDEX ?? base.INDEX,
@@ -66,6 +66,7 @@ export function testEnv(overrides: Partial<Pick<Env, 'INDEX' | 'CURSORS'>> = {})
 		ENTRIES: base.ENTRIES,
 		COMPACT: queue as unknown as Queue<CompactionJob>,
 		CT_INDEX_ADMIN_KEY: 'test-key',
+		...(overrides.LAST_ISSUED === undefined ? {} : { LAST_ISSUED: overrides.LAST_ISSUED }),
 		queue,
 	};
 }

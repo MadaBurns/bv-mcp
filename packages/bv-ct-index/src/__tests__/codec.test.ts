@@ -423,6 +423,108 @@ describe('loggedAt and apexCount', () => {
 	});
 });
 
+describe('lastIssued (the latest notBefore seen for a name)', () => {
+	const cert: CertDetails = { notBefore: NOW - DAY, serial: 'ab', keyType: 'ec', keyBits: 256, sigAlg: 'ecdsa-with-SHA256', sanCount: 2 };
+	const roundTrip = async (row: NameObservation) => (await decodeBlock((await encodeRun([row])).bytes))[0] as NameObservation;
+	const widths = async (row: NameObservation) => (await inflateText((await encodeRun([row])).bytes)).trimEnd().split('\t').length;
+	/** A row as the codec wrote it before lastIssued existed: the base 7 columns, then details, then loggedAt. */
+	const oldLine = (row: NameObservation, tail: Array<string | number> = []) =>
+		[row.key, row.name, row.apex, row.firstSeen, row.notAfter, row.issuer, row.wildcard ? '1' : '0', ...tail].join('\t');
+	const detailTail = [cert.notBefore, cert.serial, cert.keyType, cert.keyBits!, cert.sigAlg, cert.sanCount];
+
+	it('merges two certificates for one name into one row: first the earlier issue date, latest the later', () => {
+		const early = obs('a.example.com', { firstSeen: NOW - 30 * DAY, lastIssued: NOW - 30 * DAY, notAfter: NOW + 60 * DAY });
+		const late = obs('a.example.com', { firstSeen: NOW - 2 * DAY, lastIssued: NOW - 2 * DAY, notAfter: NOW + 88 * DAY });
+		for (const merged of [mergeObservations(early, late), mergeObservations(late, early)]) {
+			expect(merged.firstSeen).toBe(NOW - 30 * DAY);
+			expect(merged.lastIssued).toBe(NOW - 2 * DAY);
+		}
+	});
+
+	it('takes the latest from the row that has it when the other was written before the field, in either order', () => {
+		const old = obs('a.example.com', { firstSeen: NOW - 40 * DAY, notAfter: NOW + 50 * DAY });
+		const fresh = obs('a.example.com', { firstSeen: NOW - DAY, lastIssued: NOW - DAY, notAfter: NOW + 89 * DAY });
+		for (const merged of [mergeObservations(old, fresh), mergeObservations(fresh, old)]) {
+			expect(merged.firstSeen).toBe(NOW - 40 * DAY);
+			expect(merged.lastIssued).toBe(NOW - DAY);
+		}
+	});
+
+	it('leaves lastIssued absent, never equal to firstSeen, when neither row has it', () => {
+		const merged = mergeObservations(obs('a.example.com'), obs('a.example.com', { firstSeen: NOW - 50 * DAY }));
+		expect(merged.lastIssued).toBeUndefined();
+		expect('lastIssued' in merged).toBe(false);
+	});
+
+	it('is idempotent', () => {
+		const a = obs('a.example.com', { lastIssued: NOW - DAY, loggedAt: NOW - DAY });
+		expect(mergeObservations(a, a)).toEqual(a);
+	});
+
+	it('round-trips with and without details and loggedAt, and keeps an absent value absent', async () => {
+		for (const row of [
+			obs('a.example.com', { lastIssued: NOW - DAY }),
+			obs('a.example.com', { lastIssued: NOW - DAY, loggedAt: NOW - DAY + 60 }),
+			obs('a.example.com', { lastIssued: NOW - DAY, details: cert }),
+			obs('a.example.com', { lastIssued: NOW - DAY, details: cert, loggedAt: NOW - DAY + 60 }),
+		]) {
+			const back = await roundTrip(row);
+			expect(back).toEqual(row);
+			if (row.loggedAt === undefined) expect('loggedAt' in back).toBe(false);
+		}
+		const bare = await roundTrip(obs('a.example.com', { loggedAt: NOW }));
+		expect('lastIssued' in bare).toBe(false);
+	});
+
+	it('writes a row without lastIssued exactly as before (7, 8, 13, 14 columns), and one with it as 9 or 15', async () => {
+		expect(await widths(obs('a.example.com'))).toBe(7);
+		expect(await widths(obs('a.example.com', { loggedAt: NOW }))).toBe(8);
+		expect(await widths(obs('a.example.com', { details: cert }))).toBe(13);
+		expect(await widths(obs('a.example.com', { details: cert, loggedAt: NOW }))).toBe(14);
+		expect(await widths(obs('a.example.com', { lastIssued: NOW }))).toBe(9);
+		expect(await widths(obs('a.example.com', { lastIssued: NOW, loggedAt: NOW }))).toBe(9);
+		expect(await widths(obs('a.example.com', { lastIssued: NOW, details: cert }))).toBe(15);
+		expect(await widths(obs('a.example.com', { lastIssued: NOW, details: cert, loggedAt: NOW }))).toBe(15);
+	});
+
+	it('decodes a run written before the change, every old width, with lastIssued absent', async () => {
+		const plain = obs('a.example.com');
+		const lines = [
+			oldLine(obs('a.example.com')),
+			oldLine(obs('b.example.com'), [NOW - 3]),
+			oldLine(obs('c.example.com'), detailTail),
+			oldLine(obs('d.example.com'), [...detailTail, NOW - 4]),
+		];
+		const rows = (await decodeBlock(await deflateText(`${lines.join('\n')}\n`))) as NameObservation[];
+		expect(rows).toEqual([
+			plain,
+			obs('b.example.com', { loggedAt: NOW - 3 }),
+			obs('c.example.com', { details: cert }),
+			obs('d.example.com', { details: cert, loggedAt: NOW - 4 }),
+		]);
+		for (const row of rows) expect('lastIssued' in row).toBe(false);
+	});
+
+	it('refuses a non-integer lastIssued column', async () => {
+		const line = oldLine(obs('a.example.com'), ['', 'soon']);
+		await expect(decodeBlock(await deflateText(`${line}\n`))).rejects.toThrow(RangeError);
+	});
+
+	it('a merge of a run written before the change with a new run keeps the first date and takes the latest from the new row only', async () => {
+		const oldRun = await deflateText(`${oldLine(obs('a.example.com', { firstSeen: NOW - 40 * DAY }), [NOW - 40 * DAY])}\n`);
+		const newRun = await encodeRun([obs('a.example.com', { firstSeen: NOW - DAY, lastIssued: NOW - DAY, loggedAt: NOW - DAY + 30 })]);
+		for (const inputs of [
+			[await decodeBlock(oldRun), await decodeBlock(newRun.bytes)],
+			[await decodeBlock(newRun.bytes), await decodeBlock(oldRun)],
+		]) {
+			const [merged] = (await collect(mergeSortedRuns(inputs, NOW))) as NameObservation[];
+			expect(merged!.firstSeen).toBe(NOW - 40 * DAY);
+			expect(merged!.lastIssued).toBe(NOW - DAY);
+			expect(merged!.loggedAt).toBe(NOW - 40 * DAY);
+		}
+	});
+});
+
 describe('encodeRun / decodeBlock', () => {
 	it('round-trips every row in key order across several ~64 KB blocks', async () => {
 		const rows = manyNames(3_000);

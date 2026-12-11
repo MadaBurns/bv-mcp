@@ -186,6 +186,8 @@ interface Run {
 	pageSize: number | undefined;
 	pagesInFlight: number;
 	certDetails: boolean;
+	/** LAST_ISSUED is 'on': name rows carry their latest issue date. */
+	lastIssued: boolean;
 	now: number;
 	nowSec: number;
 	emitted: Map<string, RunRow>;
@@ -314,7 +316,7 @@ function observeEntry(run: Run, work: Work, readLeaf: () => CtLeaf | null): void
 			work.expiredSince++;
 			return;
 		}
-		observeCert(cert, work.observations, run.skips, run.certDetails, leaf.loggedAtMs);
+		observeCert(cert, work.observations, run.skips, run.certDetails, leaf.loggedAtMs, run.lastIssued);
 	} catch {
 		run.badEntries++;
 	}
@@ -617,7 +619,7 @@ async function catchUpRow(run: Run, db: D1Database, work: Work): Promise<void> {
 }
 
 function newRun(
-	env: Pick<Env, 'ENTRIES' | 'CERT_DETAILS' | 'CATCHUP_PAGES_IN_FLIGHT'>,
+	env: Pick<Env, 'ENTRIES' | 'CERT_DETAILS' | 'LAST_ISSUED' | 'CATCHUP_PAGES_IN_FLIGHT'>,
 	db: D1Database,
 	options: CatchupOptions,
 	now: number,
@@ -639,6 +641,7 @@ function newRun(
 			options.pagesInFlight ?? budgetFrom(env.CATCHUP_PAGES_IN_FLIGHT, CATCHUP_PAGES_IN_FLIGHT),
 		),
 		certDetails: env.CERT_DETAILS === 'on',
+		lastIssued: env.LAST_ISSUED === 'on',
 		now,
 		nowSec: Math.floor(now / 1000),
 		emitted: new Map(),
@@ -725,7 +728,7 @@ async function isKilled(run: Run, db: D1Database): Promise<boolean> {
  * holds, or one backing off, is not read: `rows` is 0 and `held` counts it.
  */
 export async function runCatchup(
-	env: Pick<Env, 'CURSORS' | 'ENTRIES' | 'CERT_DETAILS' | 'CATCHUP_MAX_FETCHES' | 'CATCHUP_MAX_ENTRIES' | 'CATCHUP_PAGES_IN_FLIGHT'>,
+	env: Pick<Env, 'CURSORS' | 'ENTRIES' | 'CERT_DETAILS' | 'LAST_ISSUED' | 'CATCHUP_MAX_FETCHES' | 'CATCHUP_MAX_ENTRIES' | 'CATCHUP_PAGES_IN_FLIGHT'>,
 	options: CatchupOptions = {},
 ): Promise<CatchupSummary> {
 	const now = options.now ?? Date.now();
