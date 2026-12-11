@@ -8,6 +8,19 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.127.0] - 2026-12-11
+
+### Added
+
+- `correlate_certificates` compares a domain with up to four candidates using shared certificates, sibling certificates and issuance-time proximity from the owned CT index. It reports each signal as observed, absent or not assessed. Shared-certificate evidence covers entries recorded with certificate details since 7 December 2026.
+- `count_cohort_fields` summarizes DMARC policy, inbound mail provider and DNSSEC state across finished batch scan jobs owned by the caller. It counts each domain once and reports which results contribute to each share. The public tool count rises to 84.
+
+### Changed
+
+- New batch scan results retain DMARC policy, mail provider, DNSSEC state and resolution status. Older results without those fields are reported as not assessed.
+- Date-window CT queries also match a name on its latest recorded certificate issuance date and identify the clock used for the match. The CT index writer records that date only when `LAST_ISSUED` is enabled. The switch defaults to off.
+- Release verification also reports whether the corresponding npm package version is published.
+
 ## [3.126.0] - 2026-12-09
 
 ### Added
