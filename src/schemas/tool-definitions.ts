@@ -7,6 +7,7 @@ import {
 	BatchScanArgs,
 	BatchScanStartArgs,
 	BatchScanJobArgs,
+	CountCohortFieldsArgs,
 	CompareDomainsArgs,
 	CheckDkimArgs,
 	CheckResolverConsistencyArgs,
@@ -392,6 +393,14 @@ const TOOL_DEFS = {
 		description:
 			'Fetch per-domain results of a batch_scan_start job by job_id once status is completed. Owner-scoped; kept until expiresAt (7 days).',
 		schema: BatchScanJobArgs,
+		group: 'meta',
+		scanIncluded: false,
+		openWorld: false,
+	},
+	count_cohort_fields: {
+		description:
+			'Counts three scan fields across the domains of finished batch_scan_start jobs: DMARC policy, inbound mail provider and DNSSEC state. Reports each count and its share of the domains where that field was measured, with that denominator stated. Domains that do not exist, could not be scanned or lacked a measurement are counted apart. Reads stored results; scans nothing.',
+		schema: CountCohortFieldsArgs,
 		group: 'meta',
 		scanIncluded: false,
 		openWorld: false,
@@ -913,6 +922,7 @@ export const NON_CHECK_RESULT_TOOLS = new Set<string>([
 	'batch_scan_start',
 	'batch_scan_status',
 	'batch_scan_findings',
+	'count_cohort_fields',
 	'compare_domains',
 	'compare_baseline',
 	'generate',
