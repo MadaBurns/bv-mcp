@@ -14,6 +14,7 @@
  *   POST /mcp/messages  - Legacy HTTP+SSE client-to-server messages
  */
 
+import favicon from '../assets/favicon.ico.bin';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { Hono, type Context } from 'hono';
 import {
@@ -827,6 +828,18 @@ function bindingPresence(value: unknown): 'ok' | 'absent' {
 function envFlagEnabled(value: unknown): boolean {
 	return typeof value === 'string' && value.toLowerCase() === 'true';
 }
+
+// Directory clients fetch this public icon before connecting. Wrangler loads the
+// website's multi-size favicon.ico as an ArrayBuffer via the .bin extension.
+app.get('/favicon.ico', () =>
+	new Response(favicon, {
+		headers: {
+			'Content-Type': 'image/x-icon',
+			'Cache-Control': 'public, max-age=86400',
+			'X-Content-Type-Options': 'nosniff',
+		},
+	}),
+);
 
 app.get('/health', async (c) => {
 	const deep = c.req.query('deep');
