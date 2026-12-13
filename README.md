@@ -145,9 +145,25 @@ For Streamable HTTP, clients should retain the `Mcp-Session-Id` returned by `ini
   + map_registrar_products       — map a domain's gaps to registrar brand-protection products
 ```
 
+### Optional lightweight discovery
+
+For single-domain work, use `/mcp?tool_profile=core` as the Streamable HTTP URL path.
+Keep the query parameter on every request, including initialization and `tools/list`.
+The core profile lists the following tools:
+
+- Check access with `get_access_context`.
+- Audit a domain with `scan_domain` or check compliance with `compare_baseline`.
+- Inspect one control with `check_mx`, `check_spf`, `check_dkim`, `check_dmarc`, `check_dnssec` or `check_ssl`.
+- Interpret findings with `explain_finding`, draft changes with `generate` and verify them with `validate_fix`.
+
+Use the default `/mcp` for the complete public catalog, including batch jobs and specialist checks.
+Only the exact value `core` selects the smaller list. Reconnect after changing URLs if your client caches tools.
+This preference changes discovery and initialization guidance only. Tool calls still use the same schemas,
+permissions and quotas, including calls by name to tools outside the smaller list.
+
 ### Tool discovery metadata (`_meta`)
 
-`tools/list` returns every tool with server-specific discovery metadata under each tool's `_meta` (the MCP-sanctioned extension point), so a client can group or filter the surface without hard-coding tool names:
+By default, `tools/list` returns every public tool with server-specific discovery metadata under each tool's `_meta` (the MCP-sanctioned extension point), so a client can group or filter the surface without hard-coding tool names:
 
 - `group` — functional group (`email_auth`, `infrastructure`, `brand_threats`, `dns_hygiene`, `intelligence`, `remediation`, `discovery`, `identity_secops`, `meta`).
 - `tier` — scoring tier (`core` / `protective` / `hardening`); absent for non-scoring tools.

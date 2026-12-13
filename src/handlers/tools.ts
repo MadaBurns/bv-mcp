@@ -15,6 +15,7 @@ import { readAndUpdateLastTool } from '../lib/session-memory';
 import { formatCheckResult, formatAccessRefusal, mcpError, buildToolResult, withReportCitation } from './tool-formatters';
 import { markUnmeasured, isAccessRefusal } from '../lib/unmeasured-result';
 import { isCompletedCheck } from '../lib/ungraded-display';
+import { CORE_TOOLS, type ToolProfile } from '../mcp/tool-profile';
 import { TOOLS } from '../schemas/tool-definitions';
 import type { McpToolResult, ToolRuntimeOptions, WireTool } from './tool-types';
 import { GetAccessContextArgs } from '../schemas/tool-args';
@@ -36,13 +37,15 @@ export { TOOL_REGISTRY } from './tool-registry';
 
 /**
  * Handle the MCP tools/list method.
- * Returns all available tool definitions in MCP-spec shape.
+ * Returns the selected public tool definitions in MCP-spec shape.
  */
-export function handleToolsList(): { tools: WireTool[] } {
+export function handleToolsList(profile: ToolProfile = 'full'): { tools: WireTool[] } {
+	const tools = TOOLS.filter((tool) => !isInternalOnlyTool(tool.name));
+	const visible = profile === 'core' ? tools.filter((tool) => CORE_TOOLS.has(tool.name)) : tools;
 	return {
 		// Internal-only tools (INTERNAL_ONLY_TOOLS, e.g. map_registrar_products) stay in
 		// TOOLS for internal-path callability but are hidden from the PUBLIC surface.
-		tools: TOOLS.filter((tool) => !isInternalOnlyTool(tool.name)).map((tool) => ({
+		tools: visible.map((tool) => ({
 			name: tool.name,
 			description: tool.description,
 			inputSchema: tool.inputSchema,
