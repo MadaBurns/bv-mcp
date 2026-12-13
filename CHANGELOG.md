@@ -6,11 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 _Entries for released versions below were edited on 2026-09-09 to remove a third-party vendor name. Tool, view, file and type identifiers in those entries are shown under their current (post-rename) names; at the versions listed they shipped under earlier names. A further edit on 2026-09-23 redacted client domain names cited as fact-check examples in historical entries, shown as `<redacted>` or a neutral brand description; no scoring, detection, or behavioral semantics changed._
 
+## [Unreleased]
+
+## [3.128.0] - 2026-12-13
+
+### Added
+
+- Streamable HTTP clients can opt into a 12-tool catalog for single-domain work with `/mcp?tool_profile=core`. The default `/mcp` catalog, tool schemas, permissions and quotas are unchanged.
+
 ## [3.127.1] - 2026-12-12
 
 - Serve the BlackVeil favicon at `/favicon.ico` so connector directories can display the same icon as the website.
-
-## [Unreleased]
 
 ## [3.127.0] - 2026-12-11
 
