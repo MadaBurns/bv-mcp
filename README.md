@@ -76,8 +76,6 @@ BlackVeil drafts changes. The administrator controls publication.
 
 **84 MCP tools with 19 scoring categories**. Start with the question you need to answer.
 
-**---.** ---
-
 **DNS and infrastructure.** Check DNSSEC, delegation and HTTPS configuration. Use `check_ssl` to distinguish logged certificates from the certificate served by a host.
 
 **Email authentication.** Inspect SPF, DKIM and DMARC together. Trace indirect senders with `resolve_spf_chain`.
