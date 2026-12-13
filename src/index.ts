@@ -77,6 +77,7 @@ import { computeScanEvidence } from './lib/scoring';
 import { displayGradeFor } from './lib/ungraded-display';
 import { SERVER_VERSION } from './lib/server-version';
 import { processAsyncBatchMessage } from './tools/batch-scan-async';
+import { resolveToolProfile } from './mcp/tool-profile';
 import { executeMcpRequest } from './mcp/execute';
 import { handleAccessContextRequest, isAccessContextToolCall } from './mcp/access-context';
 import { classifyProtocolVersionHeader, unsupportedProtocolVersionError } from './mcp/dispatch';
@@ -1032,6 +1033,7 @@ app.post('/mcp', async (c) => {
 	// cfProps.country is non-tamperable (set by Cloudflare on the request object);
 	// cf-ipcountry header is only a fallback for non-CF-fronted paths (rare).
 	const country = (cfProps?.country as string) ?? headersLc['cf-ipcountry'] ?? 'unknown';
+	const toolProfile = resolveToolProfile(c.req.query('tool_profile'));
 	const clientType = detectMcpClient(headersLc['user-agent']);
 	const authTier = tierAuthResult.authenticated ? (tierAuthResult.tier ?? 'free') : 'anon';
 	const keyHash = tierAuthResult.keyHash;
@@ -1196,6 +1198,7 @@ app.post('/mcp', async (c) => {
 					principalId: keyHash ?? ipHash,
 					country,
 					clientType,
+					toolProfile,
 					protocolVersionHeader: headersLc['mcp-protocol-version'],
 					authTier,
 					keyHash,
@@ -1317,6 +1320,7 @@ app.post('/mcp', async (c) => {
 		principalId: keyHash ?? ipHash,
 		country,
 		clientType,
+		toolProfile,
 		protocolVersionHeader: headersLc['mcp-protocol-version'],
 		authTier,
 		keyHash,

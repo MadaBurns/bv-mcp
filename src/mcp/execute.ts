@@ -159,6 +159,7 @@ export interface ExecuteMcpRequestOptions {
 	secondaryDohToken?: string;
 	country?: string;
 	clientType?: string;
+	toolProfile?: import('./tool-profile').ToolProfile;
 	/**
 	 * B1 — access-log request-path origin. Defaults to `'public'` on the public
 	 * /mcp path; the internal service-binding recorder passes `'internal'`. Stored
@@ -1003,6 +1004,7 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 			secondaryDohToken: options.secondaryDohToken,
 			country: options.country,
 			clientType: options.clientType,
+			toolProfile: options.toolProfile,
 			protocolVersionHeader: options.protocolVersionHeader,
 			authTier: options.authTier,
 			colo: options.colo,
@@ -1127,6 +1129,7 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 			secondaryDohToken: options.secondaryDohToken,
 			country: options.country,
 			clientType: options.clientType,
+			toolProfile: options.toolProfile,
 			protocolVersionHeader: options.protocolVersionHeader,
 			authTier: options.authTier,
 			colo: options.colo,

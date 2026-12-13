@@ -7,6 +7,7 @@ import { parseAllowedHosts } from './request';
 import { createSession, checkSessionCreateRateLimit } from '../lib/session';
 import { auditSessionCreated } from '../lib/audit';
 import { jsonRpcError, jsonRpcSuccess, JSON_RPC_ERRORS } from '../lib/json-rpc';
+import { CORE_INSTRUCTIONS, CORE_TOOLS } from './tool-profile';
 import { SERVER_INSTRUCTIONS } from './server-instructions';
 import type { AnalyticsClient } from '../lib/analytics';
 import type { QuotaCoordinator, ShardRouting } from '../lib/quota-coordinator';
@@ -201,6 +202,7 @@ export interface DispatchMcpMethodOptions {
 	secondaryDohToken?: string;
 	country?: string;
 	clientType?: string;
+	toolProfile?: import('./tool-profile').ToolProfile;
 	/** Raw `MCP-Protocol-Version` request header — used to drop the redundant STRUCTURED_RESULT comment for structuredContent-capable clients. */
 	protocolVersionHeader?: string;
 	authTier?: string;
@@ -352,9 +354,12 @@ async function handleInitialize(options: DispatchMcpMethodOptions): Promise<Disp
 			serverInfo: {
 				name: 'Blackveil DNS',
 				version: options.serverVersion,
-				description: `Source-available DNS & email security scanner — ${TOOL_COUNT} MCP tools (${CHECK_TOOL_COUNT} check_* checks) across ${SCAN_CATEGORY_COUNT} scan categories, with scoring, grading, and remediation guidance`,
+				description:
+					options.toolProfile === 'core'
+						? `DNS and email security scanner — core profile with ${CORE_TOOLS.size} tools for single-domain audits and remediation`
+						: `Source-available DNS & email security scanner — ${TOOL_COUNT} MCP tools (${CHECK_TOOL_COUNT} check_* checks) across ${SCAN_CATEGORY_COUNT} scan categories, with scoring, grading, and remediation guidance`,
 			},
-			instructions: SERVER_INSTRUCTIONS,
+			instructions: options.toolProfile === 'core' ? CORE_INSTRUCTIONS : SERVER_INSTRUCTIONS,
 		}),
 		newSessionId: createSessionOnInitialize ? sessionId : undefined,
 		logCategory: 'session',
@@ -489,7 +494,7 @@ function simpleSuccess(
 // that method is called.
 const METHOD_HANDLERS: ReadonlyMap<string, MethodHandler> = new Map<string, MethodHandler>([
 	['initialize', handleInitialize],
-	['tools/list', (options) => simpleSuccess(options, 'tools', 'list', handleToolsList())],
+	['tools/list', (options) => simpleSuccess(options, 'tools', 'list', handleToolsList(options.toolProfile))],
 	['tools/call', handleToolsCallMethod],
 	['resources/list', (options) => simpleSuccess(options, 'resources', 'list', handleResourcesList())],
 	['resources/read', handleResourcesReadMethod],

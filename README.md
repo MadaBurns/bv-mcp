@@ -183,6 +183,14 @@ Record `scoringConfigHash` with a score. It identifies the effective configurati
 
   84 MCP tools · 7 prompts · 6 resources
 
+### Optional core profile (unreleased)
+
+For single-domain work, this build supports `/mcp?tool_profile=core` over Streamable HTTP. Keep the query parameter on every request, including initialization and `tools/list`. Reconnect after switching URLs if the client caches tools.
+
+The core profile lists 12 tools for checking access, scanning a domain, inspecting individual controls and verifying fixes. See the [complete core list](src/mcp/tool-profile.ts). Use the default `/mcp` for the full public catalog, including batch jobs and monitoring.
+
+The profile changes discovery and initialization guidance only. Direct calls to unlisted tools still follow the same schemas, permissions and quotas.
+
 ### Tool discovery metadata (`_meta`)
 
 `tools/list` returns the complete public catalog on `/mcp`. To explore the current 84-tool surface, start with the three tools marked `_meta.recommended`.
