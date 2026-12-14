@@ -855,7 +855,11 @@ describe('executeMcpRequest — concurrency limiting', () => {
 		expect(result.headers['retry-after']).toBe('1');
 	});
 
-	it('releases concurrency slot in finally block even when dispatch throws', async () => {
+	it.each(['json', 'sse'] as const)('correlates dispatch failures and releases the slot once over %s', async (responseTransport) => {
+		const { createAnalyticsClient } = await import('../src/lib/analytics');
+		const analytics = createAnalyticsClient();
+		const emitRequestEvent = vi.spyOn(analytics, 'emitRequestEvent');
+		const send = vi.fn().mockResolvedValue(undefined);
 		const releaseSpy = vi.fn();
 
 		vi.doMock('../src/lib/rate-limiter', async (importOriginal) => {
@@ -883,15 +887,25 @@ describe('executeMcpRequest — concurrency limiting', () => {
 					params: { name: 'scan_domain', arguments: { domain: 'example.com' } },
 				} as JsonRpcRequest,
 				isAuthenticated: false,
+				allowStreaming: true,
+				responseTransport,
+				accept: responseTransport === 'sse' ? 'text/event-stream' : 'application/json',
+				analytics,
+				analyticsQueue: { send },
 			}),
 		);
 
-		// Should return an internal error, not propagate the throw
 		expect(result.kind).toBe('response');
 		if (result.kind !== 'response') throw new Error('expected response');
-		expect(result.httpStatus).toBe(500);
-		// The concurrency slot must have been released in the finally block
-		expect(releaseSpy).toHaveBeenCalled();
+		expect(result.httpStatus).toBe(responseTransport === 'sse' ? 200 : 500);
+		const payload = responseTransport === 'sse' ? await result.streamOperation : result.payload;
+		expect(payload).toMatchObject({ jsonrpc: '2.0', id: 15, error: { code: -32603 } });
+		expect(JSON.stringify(payload)).not.toContain('Unexpected dispatch failure');
+		expect(emitRequestEvent).toHaveBeenCalledTimes(1);
+		expect(emitRequestEvent).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'server_error', jsonRpcErrorCode: -32603 }));
+		expect(send).toHaveBeenCalledTimes(1);
+		expect(send.mock.calls[0][0]).toMatchObject({ rateLimited: false, status: 'error' });
+		expect(releaseSpy).toHaveBeenCalledTimes(1);
 	});
 
 	it('does not track concurrency slots for owner tier (Infinity limit)', async () => {

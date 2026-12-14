@@ -9,7 +9,7 @@ import { auditSessionCreated } from '../lib/audit';
 import { jsonRpcError, jsonRpcSuccess, JSON_RPC_ERRORS } from '../lib/json-rpc';
 import { CORE_INSTRUCTIONS, CORE_TOOLS } from './tool-profile';
 import { SERVER_INSTRUCTIONS } from './server-instructions';
-import type { AnalyticsClient } from '../lib/analytics';
+import { hashForAnalytics, type AnalyticsClient } from '../lib/analytics';
 import type { QuotaCoordinator, ShardRouting } from '../lib/quota-coordinator';
 
 type JsonRpcPayload = ReturnType<typeof jsonRpcSuccess> | ReturnType<typeof jsonRpcError>;
@@ -323,6 +323,7 @@ async function createInitializeSession(options: DispatchMcpMethodOptions): Promi
 		const declaredClient = typeof clientInfo?.name === 'string' ? clientInfo.name : undefined;
 		options.analytics?.emitSessionEvent({
 			action: 'created',
+			sessionHash: hashForAnalytics(sessionId),
 			country: options.country,
 			clientType: options.clientType as import('../lib/client-detection').McpClientType,
 			authTier: options.authTier,

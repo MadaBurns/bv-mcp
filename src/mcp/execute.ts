@@ -53,7 +53,7 @@ import {
 	type RecordInternalAccessLogInput,
 } from './access-log';
 import { encryptIpEvidence, decryptIpEvidence } from './ip-evidence';
-import { emitRequestAnalytics, recordMcpToolErrorIfUnknownTool } from './request-telemetry';
+import { emitDispatchOutcome, emitRequestAnalytics } from './request-telemetry';
 import {
 	buildAuthRequiredResponse,
 	buildGatedToolResponse,
@@ -84,6 +84,7 @@ export type ProcessedRequestResult =
 			payload: unknown;
 			headers: Record<string, string>;
 			httpStatus: number;
+			sessionFailure?: 'session_missing' | 'session_invalid';
 			useErrorEnvelope: boolean;
 			eventId?: string;
 			streamOperation?: Promise<unknown>;
@@ -305,9 +306,21 @@ function isUnauthGatedTool(params: unknown): boolean {
 	return !policy.allowed && (policy.block === 'auth_required' || policy.block === 'paid_only');
 }
 
+/** Preflight only real, public requests that would reach the unauthenticated tool gate. */
+export function isChallengeableToolCall(entry: unknown): entry is JsonRpcRequest {
+	if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
+	const request = entry as JsonRpcRequest;
+	return (
+		request.method === 'tools/call' &&
+		!validateJsonRpcRequest(request) &&
+		!isJsonRpcNotification(request) &&
+		isUnauthGatedTool(request.params)
+	);
+}
+
 /** A JSON-RPC notification gets no response body; it is only counted in request analytics. */
 function acknowledgeNotification(options: ExecuteMcpRequestOptions, method: string): ProcessedRequestResult {
-	emitRequestAnalytics(options, method, 'ok', false);
+	emitRequestAnalytics(options, method, 'notification');
 	return { kind: 'notification' };
 }
 
@@ -384,7 +397,7 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 	}
 	const validationError = validateJsonRpcRequest(options.body);
 	if (validationError) {
-		emitRequestAnalytics(options, typeof options.body?.method === 'string' ? options.body.method : 'invalid', 'error', true);
+		emitRequestAnalytics(options, typeof options.body?.method === 'string' ? options.body.method : 'invalid', 'invalid_request');
 		return {
 			kind: 'response',
 			payload: validationError.payload,
@@ -400,7 +413,7 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 	const accessLogInput = getToolCallLogInput(method, params as Record<string, unknown> | undefined);
 
 	if (options.batchMode && options.batchSize > 1 && method === 'initialize') {
-		emitRequestAnalytics(options, method, 'error', true);
+		emitRequestAnalytics(options, method, 'invalid_request');
 		return {
 			kind: 'response',
 			payload: jsonRpcError(
@@ -480,7 +493,7 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 			options.quotaShardRouting,
 		);
 		if (controlPlaneLimited) {
-			emitRequestAnalytics(options, method, 'error', true);
+			emitRequestAnalytics(options, method, 'rate_limited');
 			return {
 				kind: 'response',
 				payload: await readJsonRpcErrorPayload(controlPlaneLimited),
@@ -494,8 +507,11 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 
 	// Authenticated users can call read-only protocol methods without a session (e.g. Smithery
 	// proxy-style clients that discover tools via ?api_key= before establishing a session).
+	// If a client does present a session, validate it here so it can reinitialize
+	// on 404 before attempting a tool call with a stale ID.
 	const isSessionlessProtocolMethod =
 		options.isAuthenticated &&
+		options.sessionId === undefined &&
 		(method === 'tools/list' || method === 'resources/list' || method === 'prompts/list' || method === 'prompts/get' || method === 'ping');
 
 	// An unauthenticated call to an auth-required or paid-only tool is never executed: it is answered
@@ -518,9 +534,11 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 			// 256-bit value proves possession, not that this server issued it; reviving it
 			// would let authenticated callers turn arbitrary IDs into durable KV writes.
 			// MCP clients must initialize again and accept the newly assigned session ID.
-			emitRequestAnalytics(options, method, 'error', true);
+			const sessionFailure = sessionError.status === 400 ? 'session_missing' : 'session_invalid';
+			emitRequestAnalytics(options, method, sessionFailure);
 			return {
 				kind: 'response',
+				sessionFailure,
 				payload: sessionError.payload,
 				headers: {},
 				httpStatus: sessionError.status,
@@ -616,7 +634,7 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 				country: options.country,
 				authTier: options.authTier,
 			});
-			emitRequestAnalytics(options, method, 'error', true);
+			emitRequestAnalytics(options, method, 'rate_limited');
 			if (accessLogInput) {
 				recordMcpAccessLog(options, { ...accessLogInput, rateLimited: true, status: 'unknown' });
 			}
@@ -655,7 +673,7 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 				country: options.country,
 				authTier: options.authTier,
 			});
-			emitRequestAnalytics(options, method, 'error', true);
+			emitRequestAnalytics(options, method, 'rate_limited');
 			if (accessLogInput) {
 				recordMcpAccessLog(options, { ...accessLogInput, rateLimited: true, status: 'unknown' });
 			}
@@ -689,7 +707,7 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 				country: options.country,
 				authTier: options.authTier,
 			});
-			emitRequestAnalytics(options, method, 'error', true);
+			emitRequestAnalytics(options, method, 'rate_limited');
 			if (accessLogInput) {
 				recordMcpAccessLog(options, { ...accessLogInput, rateLimited: true, status: 'unknown' });
 			}
@@ -744,7 +762,7 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 					country: options.country,
 					authTier: options.authTier ?? 'anon',
 				});
-				emitRequestAnalytics(options, method, 'error', true);
+				emitRequestAnalytics(options, method, 'rate_limited');
 				if (accessLogInput) {
 					recordMcpAccessLog(options, { ...accessLogInput, rateLimited: true, status: 'unknown' });
 				}
@@ -797,7 +815,7 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 					country: options.country,
 					authTier: options.authTier ?? 'anon',
 				});
-				emitRequestAnalytics(options, method, 'error', true);
+				emitRequestAnalytics(options, method, 'rate_limited');
 				if (accessLogInput) {
 					recordMcpAccessLog(options, { ...accessLogInput, rateLimited: true, status: 'unknown' });
 				}
@@ -849,7 +867,7 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 					country: options.country,
 					authTier: options.authTier ?? 'anon',
 				});
-				emitRequestAnalytics(options, method, 'error', true);
+				emitRequestAnalytics(options, method, 'rate_limited');
 				if (accessLogInput) {
 					recordMcpAccessLog(options, { ...accessLogInput, rateLimited: true, status: 'unknown' });
 				}
@@ -934,7 +952,7 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 					country: options.country,
 					authTier: options.authTier ?? tier,
 				});
-				emitRequestAnalytics(options, method, 'error', true);
+				emitRequestAnalytics(options, method, 'rate_limited');
 				if (accessLogInput) {
 					recordMcpAccessLog(options, { ...accessLogInput, rateLimited: true, status: 'unknown' });
 				}
@@ -967,131 +985,32 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 		}
 	}
 
+	// Begin work immediately for both transports. SSE sends headers before the
+	// result is ready, but the final event still needs the request ID and the same
+	// sanitized error, accounting and slot release as a JSON response.
+	const response = dispatchAndRecord(options, rateHeaders, concurrencyPrincipalId, accessLogInput, eventId);
 	if (options.allowStreaming && method === 'tools/call' && options.responseTransport === 'sse' && acceptsSSE(options.accept)) {
-		const dispatchPromise = dispatchMcpMethod({
-			id,
-			method,
-			params,
-			ip: options.ip,
-			isAuthenticated: options.isAuthenticated,
-			rateHeaders,
-			serverVersion: options.serverVersion,
-			rateLimitKv: options.rateLimitKv,
-			quotaCoordinator: options.quotaCoordinator,
-			quotaShardRouting: options.quotaShardRouting,
-			sessionRateLimitPrincipal:
-				options.tierAuthResult?.authenticated && options.tierAuthResult.keyHash
-					? `key:${options.tierAuthResult.keyHash.slice(0, 40)}`
-					: options.ip,
-			sessionStore: options.sessionStore,
-			sessionId: options.sessionId,
-			scanCache: options.scanCache,
-			providerSignaturesUrl: options.providerSignaturesUrl,
-			providerSignaturesAllowedHosts: options.providerSignaturesAllowedHosts,
-			providerSignaturesSha256: options.providerSignaturesSha256,
-			analytics: options.analytics,
-			profileAccumulator: options.profileAccumulator,
-			profileAccumulatorShardMode: options.profileAccumulatorShardMode,
-			waitUntil: options.waitUntil,
-			createSessionOnInitialize: options.createSessionOnInitialize,
-			existingSessionId: options.existingSessionId,
-			scoringConfig: options.scoringConfig,
-			cacheTtlSeconds: options.cacheTtlSeconds,
-			scanTimeoutMs: options.scanTimeoutMs,
-			perCheckTimeoutMs: options.perCheckTimeoutMs,
-			webPostureEnabled: options.webPostureEnabled,
-			secondaryDohEndpoint: options.secondaryDohEndpoint,
-			secondaryDohToken: options.secondaryDohToken,
-			country: options.country,
-			clientType: options.clientType,
-			toolProfile: options.toolProfile,
-			protocolVersionHeader: options.protocolVersionHeader,
-			authTier: options.authTier,
-			colo: options.colo,
-			region: options.region,
-			// PII-gate the AE city blob so ANALYTICS_PII_LEVEL governs Analytics Engine the
-			// same way it governs the D1 log: city only at standard+. region/asn stay (coarse).
-			city: piiAllows(options.analyticsPiiLevel ?? 'coarse', 'city') ? options.city : undefined,
-			asn: options.asn,
-			certstream: options.certstream,
-			certstreamAuthToken: options.certstreamAuthToken,
-			whoisBinding: options.whoisBinding,
-			reconBinding: options.reconBinding,
-			reconAuthToken: options.reconAuthToken,
-			tlsProbeBinding: options.tlsProbeBinding,
-			tlsProbeAuthToken: options.tlsProbeAuthToken,
-			m365Proxy: options.m365Proxy,
-			m365ProxyAuthToken: options.m365ProxyAuthToken,
-			m365Identity: options.m365Identity,
-			bvWebBenchmark: options.bvWebBenchmark,
-			bvWebBenchmarkAuthToken: options.bvWebBenchmarkAuthToken,
-			// keyHash remains the security principal for ownership/idempotency. The
-			// separately verified m365Identity is the only identity contract accepted
-			// by the tenant-read proxy.
-			keyHash: options.keyHash,
-			analyticsKeyHash: options.analyticsKeyHash,
-			infraProbe: options.infraProbe,
-			brandAuditDb: options.brandAuditDb,
-			watchWebhookSigningSecret: options.watchWebhookSigningSecret,
-			brandAuditQueue: options.brandAuditQueue,
-			asyncBatchQueue: options.asyncBatchQueue,
-			asyncBatchKv: options.asyncBatchKv,
-			brandReportsR2: options.brandReportsR2,
-			publicOrigin: options.publicOrigin,
-			browserRenderer: options.browserRenderer,
-			discoveryModeDefault: options.discoveryModeDefault,
-			principalId: options.principalId,
-			tier0Lookup: options.tier0Lookup,
-			tier1Lookup: options.tier1Lookup,
-			tier2Lookup: options.tier2Lookup,
-		})
-			.then((dispatchResult) => {
-				if (dispatchResult.kind === 'early-error') {
-					return dispatchResult.payload;
-				}
-
-				logEvent({
-					timestamp: new Date().toISOString(),
-					correlationId: options.correlationId,
-					requestId: typeof id === 'string' ? id : undefined,
-					ipHash: options.ipHash,
-					tool: dispatchResult.logTool,
-					category: dispatchResult.logCategory,
-					result: dispatchResult.logResult,
-					details: dispatchResult.logDetails,
-					durationMs: Date.now() - options.startTime,
-					userAgent: options.userAgent,
-					severity: dispatchResult.logCategory === 'error' ? 'error' : 'info',
-					domain: getDomainFromParams(params),
-				});
-
-				const hasJsonRpcError =
-					typeof dispatchResult.payload === 'object' && dispatchResult.payload !== null && 'error' in dispatchResult.payload;
-				const errPayload = hasJsonRpcError ? (dispatchResult.payload as { error?: { code?: number; message?: string } }).error : undefined;
-				emitRequestAnalytics(options, method, hasJsonRpcError ? 'error' : 'ok', hasJsonRpcError, errPayload?.code, errPayload?.message);
-				recordMcpToolErrorIfUnknownTool(options, method, dispatchResult.payload);
-				if (accessLogInput) {
-					recordMcpAccessLog(options, { ...accessLogInput, rateLimited: false, status: hasJsonRpcError ? 'error' : 'pass' });
-				}
-				return dispatchResult.payload;
-			})
-			.finally(() => {
-				if (concurrencyPrincipalId) releaseConcurrencySlot(concurrencyPrincipalId);
-			});
-
 		return {
 			kind: 'response',
 			payload: null,
-			headers: {
-				...rateHeaders,
-			},
+			headers: { ...rateHeaders },
 			httpStatus: 200,
 			useErrorEnvelope: false,
 			eventId,
-			streamOperation: dispatchPromise,
+			streamOperation: response.then((result) => result.payload),
 		};
 	}
+	return response;
+}
 
+async function dispatchAndRecord(
+	options: ExecuteMcpRequestOptions,
+	rateHeaders: Record<string, string>,
+	concurrencyPrincipalId: string | undefined,
+	accessLogInput: ReturnType<typeof getToolCallLogInput>,
+	eventId: string | undefined,
+): Promise<Extract<ProcessedRequestResult, { kind: 'response' }>> {
+	const { id, method, params } = options.body;
 	try {
 		const dispatchResult = await dispatchMcpMethod({
 			id,
@@ -1172,6 +1091,7 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 		});
 
 		if (dispatchResult.kind === 'early-error') {
+			emitRequestAnalytics(options, method, dispatchResult.status === 429 ? 'rate_limited' : 'rpc_error');
 			return {
 				kind: 'response',
 				payload: dispatchResult.payload,
@@ -1203,14 +1123,8 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 			domain: getDomainFromParams(params),
 		});
 
-		const hasJsonRpcError =
-			typeof dispatchResult.payload === 'object' && dispatchResult.payload !== null && 'error' in dispatchResult.payload;
-		const errPayload = hasJsonRpcError ? (dispatchResult.payload as { error?: { code?: number; message?: string } }).error : undefined;
-		emitRequestAnalytics(options, method, hasJsonRpcError ? 'error' : 'ok', hasJsonRpcError, errPayload?.code, errPayload?.message);
-		recordMcpToolErrorIfUnknownTool(options, method, dispatchResult.payload);
-		if (accessLogInput) {
-			recordMcpAccessLog(options, { ...accessLogInput, rateLimited: false, status: hasJsonRpcError ? 'error' : 'pass' });
-		}
+		const status = emitDispatchOutcome(options, method, dispatchResult.payload);
+		if (accessLogInput) recordMcpAccessLog(options, { ...accessLogInput, rateLimited: false, status });
 
 		return {
 			kind: 'response',
@@ -1221,8 +1135,9 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 			eventId,
 		};
 	} catch (err) {
+		if (accessLogInput) recordMcpAccessLog(options, { ...accessLogInput, rateLimited: false, status: 'error' });
 		if (err instanceof JsonRpcClientError) {
-			emitRequestAnalytics(options, method, 'error', true, err.code, err.message);
+			emitRequestAnalytics(options, method, 'invalid_request', err);
 			return {
 				kind: 'response',
 				payload: jsonRpcError(id, err.code, sanitizeErrorMessage(err, 'Invalid params')),
@@ -1232,7 +1147,7 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 				eventId,
 			};
 		}
-		emitRequestAnalytics(options, method, 'error', true);
+		emitRequestAnalytics(options, method, 'server_error', { code: JSON_RPC_ERRORS.INTERNAL_ERROR });
 		logError(err instanceof Error ? err : String(err), {
 			severity: 'error',
 			correlationId: options.correlationId,

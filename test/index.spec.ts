@@ -2394,7 +2394,7 @@ describe('DNS Security MCP Server', () => {
 			OAUTH_ISSUER: 'https://oauth.example.test',
 		} as Env;
 
-		const CLAUDE_CHALLENGE = `Bearer error="invalid_token", error_description="Authentication required for this tool", resource_metadata="${PRM}", scope="mcp"`;
+		const CLAUDE_CHALLENGE = `Bearer resource_metadata="${PRM}", scope="mcp"`;
 
 		async function callPaidTool(targetEnv: Env, bearer?: string): Promise<Response> {
 			const sessionId = await initSession({ targetEnv });
@@ -2475,7 +2475,7 @@ describe('DNS Security MCP Server', () => {
 			await waitOnExecutionContext(ctx);
 			expect(response.status).toBe(401);
 			expect(response.headers.get('www-authenticate')).toBe(
-				`Bearer error="invalid_token", error_description="The access token is missing, expired or invalid", resource_metadata="${PRM}", scope="mcp"`,
+				`Bearer error="invalid_token", error_description="The access token is expired or invalid", resource_metadata="${PRM}", scope="mcp"`,
 			);
 		});
 

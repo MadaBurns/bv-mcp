@@ -50,9 +50,17 @@ import { jsonRpcError, JSON_RPC_ERRORS } from './lib/json-rpc';
 import { normalizeToolName } from './handlers/tool-args';
 import { normalizeHeaders, parseJsonRpcRequest, readRequestBody, validateContentType } from './mcp/request';
 import { createSession, deleteSession, validateSession, checkSessionCreateRateLimit } from './lib/session';
-import { unauthorizedResponse } from './lib/auth';
+import { bearerChallenge, unauthorizedResponse } from './lib/auth';
 import { sseEvent, acceptsSSE, createNotificationStream, sseErrorResponse, createStreamingSseResponse } from './lib/sse';
-import { createAnalyticsClient, hashDomain, hashForAnalytics, hashIpForAnalytics } from './lib/analytics';
+import {
+	createAnalyticsClient,
+	emitMcpHttpError,
+	hashDomain,
+	hashForAnalytics,
+	hashIpForAnalytics,
+	mcpMethodLabel,
+	type McpHttpFailure,
+} from './lib/analytics';
 import { detectMcpClient } from './lib/client-detection';
 import { parseAnalyticsPiiLevel } from './lib/analytics-pii';
 import type { JsonRpcRequest } from './lib/json-rpc';
@@ -78,7 +86,7 @@ import { displayGradeFor } from './lib/ungraded-display';
 import { SERVER_VERSION } from './lib/server-version';
 import { processAsyncBatchMessage } from './tools/batch-scan-async';
 import { resolveToolProfile } from './mcp/tool-profile';
-import { executeMcpRequest } from './mcp/execute';
+import { executeMcpRequest, isChallengeableToolCall, type ProcessedRequestResult } from './mcp/execute';
 import { handleAccessContextRequest, isAccessContextToolCall } from './mcp/access-context';
 import { classifyProtocolVersionHeader, unsupportedProtocolVersionError } from './mcp/dispatch';
 import { parseScoringConfigCached } from './lib/scoring-config';
@@ -444,6 +452,8 @@ export type AppEnv = {
 		isAuthenticated: boolean;
 		tierAuthResult: TierAuthResult;
 		apiKeyInQuery: boolean;
+		mcpHttpMethod?: string;
+		mcpHttpFailure?: McpHttpFailure;
 		mcpBodyReadResult?: Awaited<ReturnType<typeof readRequestBody>>;
 	};
 };
@@ -543,6 +553,15 @@ function isListedOrigin(origin: string, allowedOrigins?: string): boolean {
 	return allowed.includes(origin.toLowerCase());
 }
 
+// Observe the final HTTP status once, including early auth failures. Only bounded,
+// parsed public requests opt in below. Access-context diagnostics stay read-only.
+app.use('/mcp', async (c, next) => {
+	await next();
+	const method = c.get('mcpHttpMethod');
+	if (!method || c.res.status < 400) return;
+	emitMcpHttpError(c.env.MCP_ANALYTICS, method, detectMcpClient(c.req.header('user-agent')), c.res.status, c.get('mcpHttpFailure'));
+});
+
 for (const path of authedPaths) {
 	app.use(
 		path,
@@ -606,11 +625,17 @@ for (const path of authedPaths) {
 						},
 					);
 				}
-				if (parsed.ok && !parsed.isBatch && isAccessContextToolCall(parsed.body)) accessContextBody = parsed.body as JsonRpcRequest;
+				if (!parsed.isBatch && isAccessContextToolCall(parsed.body)) {
+					accessContextBody = parsed.body as JsonRpcRequest;
+				} else if (c.req.path === '/mcp' && !isBoundDoorRequest(c.req.raw)) {
+					c.set('mcpHttpMethod', mcpMethodLabel(parsed.body));
+				}
 			}
 		}
 		const authHeader = c.req.header('authorization');
-		const bearerToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+		// The scheme is case-insensitive (RFC 9110 §11.1), the credential is opaque.
+		// An empty Bearer is still explicit and must not fall through to a different identity.
+		const bearerToken = authHeader && /^Bearer(?:[ \t]|$)/i.test(authHeader) ? authHeader.slice(6).trim() : null;
 		// #747: `X-API-Key` is a first-class alternative for clients that cannot set
 		// `Authorization` (some IDE/webview and proxy configs). Precedence is
 		// Bearer → X-API-Key → `?api_key=`: when BOTH a Bearer token and an
@@ -621,9 +646,9 @@ for (const path of authedPaths) {
 		// identical `keyHash` — per-key quota and concurrency stay correct.
 		// The header is NOT covered by `REJECT_QUERY_API_KEY`: that kill-switch
 		// exists because query strings leak into access logs, which headers do not.
-		const apiKeyHeaderToken = bearerToken ? null : c.req.header('x-api-key')?.trim() || null;
+		const apiKeyHeaderToken = bearerToken !== null ? null : c.req.header('x-api-key')?.trim() || null;
 		const queryToken =
-			c.env.REJECT_QUERY_API_KEY === 'true' ? null : bearerToken || apiKeyHeaderToken ? null : (c.req.query('api_key') ?? null);
+			c.env.REJECT_QUERY_API_KEY === 'true' ? null : bearerToken !== null || apiKeyHeaderToken ? null : (c.req.query('api_key') ?? null);
 		const token = bearerToken ?? apiKeyHeaderToken ?? queryToken;
 		const apiKeyInQuery = queryToken !== null;
 
@@ -652,7 +677,7 @@ for (const path of authedPaths) {
 		// as "unreadable", so there an unauthenticated bound caller is refused outright.
 		const credentialPending = accessContextBody === undefined && (tierResult.rateLimited || tierResult.storageUnavailable);
 		if (boundDoor && !tierResult.authenticated && !credentialPending) {
-			return unauthorizedResponse(unauthChallengeParams(c));
+			return unauthorizedResponse(unauthChallengeParams(c), Boolean(token));
 		}
 		if (accessContextBody) {
 			const contentTypeError = validateContentType(c.req.header('content-type'));
@@ -675,6 +700,7 @@ for (const path of authedPaths) {
 		c.set('apiKeyInQuery', apiKeyInQuery);
 
 		if (tierResult.rateLimited) {
+			c.set('mcpHttpFailure', 'auth_throttled');
 			const retryAfterSeconds = Math.max(1, Math.ceil((tierResult.retryAfterMs ?? 0) / 1000));
 			const response = Response.json(
 				jsonRpcError(null, JSON_RPC_ERRORS.RATE_LIMITED, `Authentication rate limit exceeded. Retry after ${retryAfterSeconds}s`),
@@ -697,6 +723,7 @@ for (const path of authedPaths) {
 		// SQ-234: a valid bearer whose revocation/version state could not be read (KV/DO outage) is a
 		// retryable 503, never a 401 (client would drop a good credential) and never served or downgraded.
 		if (tierResult.storageUnavailable) {
+			c.set('mcpHttpFailure', 'auth_unavailable');
 			return Response.json(AUTH_STATE_UNAVAILABLE_BODY, {
 				status: 503,
 				headers: { 'Cache-Control': 'no-store', 'retry-after': '5' },
@@ -704,8 +731,9 @@ for (const path of authedPaths) {
 		}
 
 		// If token was provided but not recognized, or if auth is required and not authenticated, reject
-		if ((token && !tierResult.authenticated) || (c.env.REQUIRE_AUTH === 'true' && !tierResult.authenticated)) {
-			const response = unauthorizedResponse(unauthChallengeParams(c));
+		if (!tierResult.authenticated && (token || bearerToken === '' || c.env.REQUIRE_AUTH === 'true')) {
+			c.set('mcpHttpFailure', token ? 'credential_rejected' : 'auth_missing');
+			const response = unauthorizedResponse(unauthChallengeParams(c), Boolean(token));
 			// The global post-next middleware never runs on early returns, so
 			// stamp the deprecation signal here too — clients fixing their auth
 			// header path should see it on 401 (the most common failure mode
@@ -1097,12 +1125,13 @@ app.post('/mcp', async (c) => {
 	const singleRequest = parsedRequest.isBatch ? undefined : (parsedBodies[0] as JsonRpcRequest | undefined);
 	const singleMethod = singleRequest?.method;
 	if (singleMethod !== 'initialize' && classifyProtocolVersionHeader(headersLc['mcp-protocol-version']) === 'unsupported') {
+		c.set('mcpHttpFailure', 'protocol_unsupported');
 		logEvent({
 			timestamp: new Date().toISOString(),
 			severity: 'warn',
 			category: 'protocol',
 			result: 'Unsupported MCP-Protocol-Version header rejected',
-			details: { protocolVersionHeader: headersLc['mcp-protocol-version'], method: singleMethod ?? 'batch' },
+			details: { method: mcpMethodLabel(parsedRequest.body) },
 			ipHash,
 		});
 		// The id of a single request is echoed so the client can match the error to its call.
@@ -1113,11 +1142,17 @@ app.post('/mcp', async (c) => {
 		const batch = parsedBodies;
 		const maxBatchSize = isAuthenticated ? MAX_JSON_RPC_BATCH_SIZE : MAX_UNAUTHENTICATED_JSON_RPC_BATCH_SIZE;
 		if (batch.length > maxBatchSize) {
+			c.set('mcpHttpFailure', 'batch_too_large');
 			return c.json(jsonRpcError(null, JSON_RPC_ERRORS.INVALID_REQUEST, `Batch size exceeds maximum of ${maxBatchSize} requests`), 400);
 		}
 
+		// OAuth retries replay the whole HTTP request. Run only the first protected call
+		// through the normal quota and policy gates before any sibling can take effect.
+		const unauthChallenge = buildUnauthChallenge(c);
+		const protectedCall = !isAuthenticated && unauthChallenge ? batch.find(isChallengeableToolCall) : undefined;
+		const entries = protectedCall ? [protectedCall] : batch;
 		const results = await Promise.all(
-			parsedBodies.map(async (entry) => {
+			entries.map(async (entry): Promise<ProcessedRequestResult> => {
 				if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
 					return {
 						kind: 'response' as const,
@@ -1191,7 +1226,7 @@ app.post('/mcp', async (c) => {
 					asyncBatchKv: c.env.SCAN_CACHE,
 					brandReportsR2: c.env.BRAND_REPORTS,
 					publicOrigin: new URL(c.req.url).origin,
-					unauthChallenge: buildUnauthChallenge(c),
+					unauthChallenge,
 					browserRenderer: c.env.BV_BROWSER_RENDERER,
 					discoveryModeDefault: c.env.BRAND_AUDIT_DISCOVERY_MODE_DEFAULT,
 					...buildBrandTierLookups(c.env),
@@ -1220,9 +1255,26 @@ app.post('/mcp', async (c) => {
 			}),
 		);
 
+		const first = results[0];
+		if (protectedCall && first?.kind === 'response') {
+			// A limiter can preempt the challenge. Preserve its status and Retry-After too.
+			return sseErrorResponse([first.payload], first.httpStatus, accept, first.headers);
+		}
+
 		const responsePayloads = results.flatMap((result) => (result.kind === 'response' ? [result.payload] : []));
 		if (responsePayloads.length === 0) {
 			return new Response(null, { status: 202 });
+		}
+
+		// A uniformly rejected batch is safe to retry after reinitialization. A mixed
+		// batch may have performed work, so keep its per-message results and HTTP 200.
+		if (
+			first?.kind === 'response' &&
+			first.sessionFailure &&
+			results.every((result) => result.kind === 'response' && result.sessionFailure === first.sessionFailure)
+		) {
+			c.set('mcpHttpFailure', first.sessionFailure);
+			return sseErrorResponse(responsePayloads, first.httpStatus, accept);
 		}
 
 		// A one-element `[initialize]` batch creates a session; surface its id the same way the
@@ -1343,6 +1395,8 @@ app.post('/mcp', async (c) => {
 	if (singleResult.kind === 'notification') {
 		return new Response(null, { status: 202 });
 	}
+
+	if (singleResult.sessionFailure) c.set('mcpHttpFailure', singleResult.sessionFailure);
 
 	// An id that is not a string/number is answered with `id: null` (JSON-RPC 2.0 §5), so it
 	// must not be echoed back as the SSE event id either.
@@ -1727,6 +1781,7 @@ app.delete('/mcp', async (c) => {
 	const tierResult = c.get('tierAuthResult');
 	analytics.emitSessionEvent({
 		action: 'terminated',
+		sessionHash: hashForAnalytics(sessionId!),
 		country: (cfProps?.country as string) ?? 'unknown',
 		clientType: detectMcpClient(c.req.header('user-agent') ?? ''),
 		authTier: tierResult.authenticated ? (tierResult.tier ?? 'free') : 'anon',
@@ -1793,7 +1848,7 @@ function unauthChallengeParams(c: Context<AppEnv>): string | undefined {
  */
 function buildUnauthChallenge(c: Context<AppEnv>): string | undefined {
 	const params = unauthChallengeParams(c);
-	return params ? `Bearer error="invalid_token", error_description="Authentication required for this tool", ${params}` : undefined;
+	return params ? bearerChallenge(params) : undefined;
 }
 
 // OAuth 2.1 discovery endpoints (RFC 8414 + RFC 9728).

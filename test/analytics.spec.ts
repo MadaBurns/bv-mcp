@@ -36,8 +36,9 @@ describe('createAnalyticsClient', () => {
 		expect(ds.writeDataPoint).toHaveBeenCalledOnce();
 		const point = ds.writeDataPoint.mock.calls[0][0];
 		expect(point.indexes).toEqual(['mcp_request']);
-		// blob12 (index 11) = colo, appended trailing. Existing positions unchanged.
-		expect(point.blobs).toHaveLength(12);
+		// blob13 is the per-message outcome. External emitters may omit it.
+		expect(point.blobs[12]).toBe('unknown');
+		expect(point.blobs).toHaveLength(13);
 		expect(point.blobs[5]).toBe('NZ');
 		expect(point.blobs[6]).toBe('claude_code');
 		expect(point.blobs[7]).toBe('agent');
@@ -47,7 +48,7 @@ describe('createAnalyticsClient', () => {
 		expect(point.blobs[11]).toBe('unknown');
 	});
 
-	it('emitRequestEvent appends colo as the trailing blob12 without shifting existing positions', () => {
+	it('emitRequestEvent keeps colo at blob12 without shifting existing positions', () => {
 		const ds = mockDataset();
 		const client = createAnalyticsClient(ds);
 		client.emitRequestEvent({
@@ -62,7 +63,7 @@ describe('createAnalyticsClient', () => {
 			colo: 'AKL',
 		});
 		const point = ds.writeDataPoint.mock.calls[0][0];
-		expect(point.blobs).toHaveLength(12);
+		expect(point.blobs).toHaveLength(13);
 		// Existing position-indexed fields stay put.
 		expect(point.blobs[0]).toBe('tools/call');
 		expect(point.blobs[5]).toBe('NZ');
@@ -206,7 +207,7 @@ describe('createAnalyticsClient', () => {
 		expect(point.indexes).toEqual(['session']);
 		// blob7 (declaredClient, append-only) defaults to 'unspecified' when the
 		// initialize handshake carried no clientInfo.name.
-		expect(point.blobs).toEqual(['created', 'NZ', 'claude_code', 'agent', 'unknown', 'none', 'unspecified']);
+		expect(point.blobs).toEqual(['created', 'NZ', 'claude_code', 'agent', 'unknown', 'none', 'unspecified', 's_abcd1234']);
 	});
 
 	it('emitSessionEvent records the declared clientInfo.name as blob7', () => {

@@ -4,18 +4,23 @@
 
 import { classifyError as classifyFuzzError } from '../lib/fuzzing-detector';
 import { recordEvent as recordFuzzCounter } from '../lib/fuzzing-counter';
+import type { McpRequestOutcome } from '../lib/analytics';
+import type { DispatchMcpMethodResult } from './dispatch';
 import type { ExecuteMcpRequestOptions } from './execute';
 
 export function emitRequestAnalytics(
 	options: ExecuteMcpRequestOptions,
 	method: string,
-	status: 'ok' | 'error',
-	hasJsonRpcError: boolean,
-	jsonRpcErrorCode?: number,
-	jsonRpcErrorDescription?: string,
-	httpStatus?: number,
+	outcome: McpRequestOutcome,
+	error: { code?: number; message?: string; httpStatus?: number } = {},
 ): void {
+	// The existing status and JSON-RPC columns describe the envelope. A tool can
+	// return isError inside a successful envelope, and notifications never ran a tool.
+	const hasJsonRpcError = outcome !== 'rpc_ok' && outcome !== 'notification' && outcome !== 'tool_ok' && outcome !== 'tool_error';
+	const status = hasJsonRpcError ? 'error' : 'ok';
+	const { code: jsonRpcErrorCode, message: jsonRpcErrorDescription, httpStatus } = error;
 	options.analytics?.emitRequestEvent({
+		outcome,
 		method,
 		status,
 		durationMs: Date.now() - options.startTime,
@@ -37,6 +42,27 @@ export function emitRequestAnalytics(
 	if (status === 'error' && options.rateLimitKv && (jsonRpcErrorCode !== undefined || httpStatus !== undefined)) {
 		void recordFuzzEvent(options, method, jsonRpcErrorCode, jsonRpcErrorDescription, httpStatus);
 	}
+}
+
+/** Shared by ordinary and streaming completions. Return the access-log status. */
+export function emitDispatchOutcome(
+	options: ExecuteMcpRequestOptions,
+	method: string,
+	payload: DispatchMcpMethodResult['payload'],
+): 'pass' | 'error' {
+	if ('error' in payload) {
+		emitRequestAnalytics(options, method, 'rpc_error', payload.error);
+		return 'error';
+	}
+	if (method !== 'tools/call') {
+		emitRequestAnalytics(options, method, 'rpc_ok');
+		return 'pass';
+	}
+	const result = payload.result;
+	const failed = typeof result === 'object' && result !== null && 'isError' in result && result.isError === true;
+	emitRequestAnalytics(options, method, failed ? 'tool_error' : 'tool_ok');
+	if (failed) recordMcpToolErrorIfUnknownTool(options, method, payload);
+	return failed ? 'error' : 'pass';
 }
 
 export async function recordFuzzEvent(

@@ -34,6 +34,7 @@ it.each([
 		headers: {
 			Authorization: `Bearer ${credential}`,
 			'CF-Connecting-IP': '192.0.2.10',
+			'User-Agent': 'Claude-User synthetic-private',
 			'Content-Type': 'application/json',
 		},
 		body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }),
@@ -44,7 +45,12 @@ it.each([
 	expect(dispatch).toHaveBeenCalled();
 	expect(lookup).toHaveBeenCalledTimes(expectedLookups);
 	expect(await result.text()).not.toContain(credential);
-	expect(writeDataPoint).not.toHaveBeenCalled();
+	expect(writeDataPoint).toHaveBeenCalledOnce();
+	expect(writeDataPoint).toHaveBeenCalledWith({
+		indexes: ['mcp_http_error'],
+		blobs: ['initialize', 'claude_connector', quotaAllowsLookup ? 'credential_rejected' : 'auth_throttled'],
+		doubles: [expectedStatus],
+	});
 	expect(send).not.toHaveBeenCalled();
 	expect(put.mock.calls.some(([key]) => String(key).startsWith('fuzz:'))).toBe(false);
 });
