@@ -1081,7 +1081,7 @@ describe('discover_subdomains — owned CT index (bv-ct-index) honest coverage (
 			directBackends({ crtsh: () => Response.json([entry('old-host.example.com', 0), entry('legacy.example.com', 1)], { status: 200 }) });
 			await discoverSubdomains('example.com', undefined, undefined, { cacheKv: kv });
 			expect(store.has(CACHE_KEY)).toBe(true);
-			ageCache(store, 2 * 60 * 60 * 1000); // out of the 1 h fresh window, well inside the 7-day net
+			ageCache(store, 7 * 60 * 60 * 1000); // out of the 6 h fresh window, well inside the 7-day net
 
 			const fetchSpy = vi.fn(async () => Response.json({}, { status: 404 }));
 			globalThis.fetch = fetchSpy as unknown as typeof fetch;
@@ -1138,7 +1138,7 @@ describe('discover_subdomains — owned CT index (bv-ct-index) honest coverage (
 			});
 			await discoverSubdomains('example.com', undefined, undefined, { cacheKv: kv });
 			expect(store.has(CACHE_KEY)).toBe(true);
-			ageCache(store, 2 * 60 * 60 * 1000);
+			ageCache(store, 7 * 60 * 60 * 1000);
 		}
 
 		const cachedNames = (store: Map<string, string>) =>

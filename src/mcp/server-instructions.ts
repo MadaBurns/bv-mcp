@@ -23,4 +23,4 @@ export const SERVER_INSTRUCTIONS =
 	'Some tools, mainly multi-domain, brand-discovery and reconnaissance tools, need a paid tier (developer or above; a few need enterprise): tools/list marks each with _meta.paidOnly, and an anonymous, free or agent-tier caller gets a 401 or 403 from them. get_access_context reports your own tier. ' +
 	'format: "compact" returns shorter text and is the default for interactive clients; "full" returns everything. ' +
 	'The server also offers guides as resources (URIs start with dns-security://guides/) and prompts. ' +
-	'Most results are cached for a few minutes and some slower lookups for up to an hour; set force_refresh to rescan, which is limited per day on the free tier.';
+	'Most results are cached for a few minutes and some slower lookups for up to six hours; set force_refresh to rescan, which is limited per day on the free tier.';

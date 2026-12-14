@@ -200,7 +200,7 @@ describe('MCP connector measurements', () => {
 		const discovery = await post({ ...ping, method: 'tools/list' }, { ...client, 'Mcp-Session-Id': session }, bindings);
 		expect(discovery.status).toBe(200);
 		expect(rows('mcp_http_error')).toMatchObject([
-			{ blobs: ['server/discover', 'claude_connector', 'protocol_unsupported'], doubles: [400] },
+			{ blobs: ['server/discover', 'claude_connector', 'protocol_unsupported', '2026-07-28'], doubles: [400] },
 		]);
 		expect(rows('mcp_request').map(({ blobs }) => blobs[0])).toEqual(['initialize', 'tools/list']);
 	});
@@ -297,11 +297,42 @@ describe('MCP connector measurements', () => {
 				['initialize', 'content_type', 415],
 			].map(([method, reason, status]) => ({
 				indexes: ['mcp_http_error'],
-				blobs: [method, 'claude_connector', reason],
+				blobs: [method, 'claude_connector', reason, ...(reason === 'protocol_unsupported' ? ['other'] : [])],
 				doubles: [status],
 			})),
 		);
 		expect(rows('mcp_request').map(({ blobs }) => blobs[12])).toEqual(['session_missing', 'session_invalid', 'auth_required', 'rpc_ok']);
+	});
+
+	it.each([
+		['2026-07-28', '2026-07-28'],
+		['2024-11-05', 'older_known'],
+		['private-marker', 'other'],
+	])('records a bounded label for a rejected protocol version %s without changing the response', async (version, label) => {
+		const { bindings, rows } = capture();
+		const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+		try {
+			const response = await post({ ...ping, id: 11 }, { 'User-Agent': 'Claude-User', 'MCP-Protocol-Version': version }, bindings);
+			expect(response.status).toBe(400);
+			const body = (await response.json()) as { id: unknown; error: { code: number; message: string } };
+			expect(body.id).toBe(11);
+			expect(body.error.code).toBe(-32600);
+			expect(body.error.message).toBe(
+				`Invalid request. Unsupported MCP-Protocol-Version header: "${version}". Supported versions: 2025-11-25, 2025-06-18, 2025-03-26.`,
+			);
+			expect(rows('mcp_http_error')).toEqual([
+				{ indexes: ['mcp_http_error'], blobs: ['ping', 'claude_connector', 'protocol_unsupported', label], doubles: [400] },
+			]);
+			const lines = logSpy.mock.calls.map(([line]) => String(line)).filter((line) => line.includes('Unsupported MCP-Protocol-Version header rejected'));
+			expect(lines).toHaveLength(1);
+			expect(JSON.parse(lines[0]).details.protocolVersion).toBe(label);
+			if (label === 'other') {
+				expect(JSON.stringify(rows('mcp_http_error'))).not.toContain(version);
+				expect(lines[0]).not.toContain(version);
+			}
+		} finally {
+			logSpy.mockRestore();
+		}
 	});
 
 	it('retains the retry duration when a limiter preempts a protected batch', async () => {
