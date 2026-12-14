@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: BUSL-1.1
 
 /**
- * A retried check call must not inherit the failure of the earlier call it joined.
+ * A check call must not inherit the failure of an earlier call's run that it joined.
  *
- * Production shape: a first-party caller times out a slow `cymru_asn` / `check_ns` call on its
- * side, the Worker cancels that request, and the caller retries the same tool and domain about
- * two seconds later. The retry lands on the same isolate, finds the canceled call's run still
- * registered in the in-flight dedup map, joins it, and receives that run's failure in a few
- * milliseconds without running the check itself, so the retry is recorded as `internal_error`.
+ * Shape: two calls for the same tool and domain land on one isolate; the second finds the first
+ * call's run in the in-flight dedup map and joins it. When that run rejects, the second call used
+ * to report the rejection as its own `internal_error` in a few milliseconds without running the
+ * check. Here the first run's rejection is driven by the test.
  *
- * The earlier request's cancellation is modelled here as its run rejecting while the retry is
- * joined to it: the same terminal state the retry sees, without needing a second request context.
+ * Not shown: that this is what produced the production `internal_error` results. Aborting the
+ * first request for real (SELF.fetch with an aborted signal) leaves its run pending in local
+ * workerd rather than rejecting it, and the second call then waits on it instead of failing fast.
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';

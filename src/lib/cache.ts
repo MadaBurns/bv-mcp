@@ -344,13 +344,19 @@ export async function runWithCache<T>(
 	}
 
 	// Per-isolate INFLIGHT dedup. The run being joined may belong to another request in this
-	// isolate, and its failure is not this caller's: a request canceled while its run was in
-	// flight (a caller that timed out and retried) handed that failure to the retry, which
-	// reported an internal error in milliseconds without measuring anything. A joiner whose
-	// shared run fails therefore runs the work itself, replacing the failed slot.
+	// isolate, and its failure is not this caller's: without this, a joiner reported another
+	// request's failure as its own internal error in milliseconds, without measuring anything.
+	// A joiner whose shared run fails therefore runs the work again, but only once per failure: the first
+	// joiner to see it starts the new run and every later joiner joins that run, so the
+	// in-isolate stampede protection survives a failure. A failure of the new run is final
+	// for its joiners (one re-join, no retry loop), so a genuine fault is still reported.
 	const existing = INFLIGHT.get(key);
 	if (existing) {
-		return (existing as Promise<T>).catch(() => startInflightRun(key, run, kv, ttlSeconds, skipCache, shouldCache, skipSentinel));
+		return (existing as Promise<T>).catch(() => {
+			const current = INFLIGHT.get(key);
+			if (current && current !== existing) return current as Promise<T>;
+			return startInflightRun(key, run, kv, ttlSeconds, skipCache, shouldCache, skipSentinel);
+		});
 	}
 	return startInflightRun(key, run, kv, ttlSeconds, skipCache, shouldCache, skipSentinel);
 }

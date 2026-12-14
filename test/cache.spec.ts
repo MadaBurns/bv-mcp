@@ -362,6 +362,46 @@ describe('cache recovery and concurrent misses', () => {
 		await expect(shared).rejects.toThrow('first failure');
 		await expect(joiner).rejects.toThrow('genuine fault');
 	});
+
+	it('several joiners of one failed run start one new run between them, not one each', async () => {
+		let failShared!: (reason: Error) => void;
+		const shared = runWithCache(
+			'joined-run-fails-many',
+			() =>
+				new Promise<string>((_resolve, reject) => {
+					failShared = reject;
+				}),
+			undefined,
+			0,
+		);
+		let finishRerun!: (value: string) => void;
+		const rerunGate = new Promise<string>((resolve) => {
+			finishRerun = resolve;
+		});
+		let running = 0;
+		let maxRunning = 0;
+		const rerun = vi.fn(async () => {
+			running++;
+			maxRunning = Math.max(maxRunning, running);
+			try {
+				return await rerunGate;
+			} finally {
+				running--;
+			}
+		});
+		const joiners = Array.from({ length: 5 }, () => runWithCache('joined-run-fails-many', rerun, undefined, 0));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(rerun).not.toHaveBeenCalled();
+
+		failShared(new Error('the request that started this run was canceled'));
+		await expect(shared).rejects.toThrow('canceled');
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		finishRerun('measured once');
+
+		expect(await Promise.all(joiners)).toEqual(Array(5).fill('measured once'));
+		expect(rerun).toHaveBeenCalledOnce();
+		expect(maxRunning).toBe(1);
+	});
 });
 
 describe('runWithCache', () => {
