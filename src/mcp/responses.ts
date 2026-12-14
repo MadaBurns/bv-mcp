@@ -37,9 +37,9 @@ export function buildAuthRequiredResponse(
 		authTier: options.authTier ?? 'anon',
 	});
 	// 401: thread the HTTP status so the fuzz counter can classify it as `auth_fail`.
-	emitRequestAnalytics(options, method, 'error', true, undefined, undefined, 401);
+	emitRequestAnalytics(options, method, 'auth_required', { httpStatus: 401 });
 	if (accessLogInput) {
-		recordMcpAccessLog(options, { ...accessLogInput, rateLimited: true, status: 'unknown' });
+		recordMcpAccessLog(options, { ...accessLogInput, rateLimited: false, status: 'auth_required' });
 	}
 	return {
 		kind: 'response',
@@ -48,7 +48,7 @@ export function buildAuthRequiredResponse(
 			JSON_RPC_ERRORS.UNAUTHORIZED,
 			`Invalid request: ${toolName} requires authentication. Provide a valid API key (Authorization: Bearer …).`,
 		),
-		headers: {},
+		headers: options.unauthChallenge ? { 'www-authenticate': options.unauthChallenge } : {},
 		httpStatus: 401,
 		useErrorEnvelope: true,
 		eventId,
@@ -91,7 +91,7 @@ export function buildTierQuotaExceededResponse(
 		country: options.country,
 		authTier: denial.tier,
 	});
-	emitRequestAnalytics(options, method, 'error', true);
+	emitRequestAnalytics(options, method, 'rate_limited');
 	if (accessLogInput) {
 		recordMcpAccessLog(options, { ...accessLogInput, rateLimited: true, status: 'unknown' });
 	}
@@ -125,9 +125,10 @@ export function buildGatedToolResponse(
 	// An unauthenticated caller with an OAuth challenge gets 401: thread it to analytics so the
 	// fuzz counter classifies it as `auth_fail`, as buildAuthRequiredResponse does.
 	const httpStatus = challenge ? 401 : 403;
-	emitRequestAnalytics(options, method, 'error', true, undefined, undefined, challenge ? 401 : undefined);
+	const outcome = challenge ? 'auth_required' : 'forbidden';
+	emitRequestAnalytics(options, method, outcome, { httpStatus });
 	if (accessLogInput) {
-		recordMcpAccessLog(options, { ...accessLogInput, rateLimited: true, status: 'unknown' });
+		recordMcpAccessLog(options, { ...accessLogInput, rateLimited: false, status: outcome });
 	}
 	// Price-free human message + a structured `data.upgrade` affordance carrying the
 	// channel (self_serve vs vetted sales) and its URL. Enumerating recon/OSINT tools
@@ -179,10 +180,10 @@ export function buildInternalOnlyToolResponse(
 	});
 	// Mirror the dispatch unknown-tool bookkeeping: not a JSON-RPC error (result.isError),
 	// so request analytics logs 'ok' and the fuzz counter records an unknown_tool hit.
-	emitRequestAnalytics(options, method, 'ok', false);
+	emitRequestAnalytics(options, method, 'tool_error');
 	recordMcpToolErrorIfUnknownTool(options, method, payload);
 	if (accessLogInput) {
-		recordMcpAccessLog(options, { ...accessLogInput, rateLimited: false, status: 'pass' });
+		recordMcpAccessLog(options, { ...accessLogInput, rateLimited: false, status: 'error' });
 	}
 	return {
 		kind: 'response',

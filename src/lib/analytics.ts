@@ -61,6 +61,77 @@ export type ToolOutcomeReason =
 	| 'client_aborted'
 	| 'internal_error';
 
+// The JSON-RPC envelope can succeed even when a tool reports isError.
+export type McpRequestOutcome =
+	| 'rpc_ok'
+	| 'rpc_error'
+	| 'notification'
+	| 'tool_ok'
+	| 'tool_error'
+	| 'auth_required'
+	| 'forbidden'
+	| 'session_missing'
+	| 'session_invalid'
+	| 'rate_limited'
+	| 'invalid_request'
+	| 'server_error';
+
+export type McpHttpFailure =
+	| 'auth_missing'
+	| 'credential_rejected'
+	| 'auth_throttled'
+	| 'auth_unavailable'
+	| 'protocol_unsupported'
+	| 'batch_too_large'
+	| 'session_missing'
+	| 'session_invalid';
+
+const HTTP_ERROR_REASONS = new Map<number, string>([
+	[400, 'invalid_request'],
+	[401, 'auth_required'],
+	[403, 'forbidden'],
+	[415, 'content_type'],
+	[429, 'rate_limited'],
+]);
+
+const HTTP_METHODS = new Set([
+	// Modern discovery probes can precede a successful handshake fallback.
+	'server/discover',
+	'initialize',
+	'notifications/initialized',
+	'ping',
+	'tools/list',
+	'tools/call',
+	'prompts/list',
+	'prompts/get',
+	'resources/list',
+	'resources/read',
+	'resources/templates/list',
+]);
+
+/** No caller-provided labels in the HTTP series, even for malformed requests. */
+export function mcpMethodLabel(body: unknown): string {
+	if (Array.isArray(body)) return 'batch';
+	const method = (body as { method?: unknown } | undefined)?.method;
+	return typeof method === 'string' && HTTP_METHODS.has(method) ? method : 'other';
+}
+
+/** One per failed public POST, independently of per-message RPC events. No identifiers, raw headers or payload. */
+export function emitMcpHttpError(
+	dataset: AnalyticsDatasetLike | undefined,
+	method: string,
+	client: McpClientType,
+	status: number,
+	reason?: McpHttpFailure,
+): void {
+	if (!dataset || status < 400) return;
+	safeWrite(dataset, {
+		indexes: ['mcp_http_error'],
+		blobs: [method, client, reason ?? HTTP_ERROR_REASONS.get(status) ?? (status >= 500 ? 'server_error' : 'other')],
+		doubles: [status],
+	});
+}
+
 export interface AnalyticsClient {
 	enabled: boolean;
 	emitRequestEvent(
@@ -70,6 +141,7 @@ export interface AnalyticsClient {
 			durationMs: number;
 			isAuthenticated: boolean;
 			hasJsonRpcError: boolean;
+			outcome?: McpRequestOutcome;
 			/** JSON-RPC error code (negative per spec); stored as abs() in double2, 0 when absent. */
 			jsonRpcErrorCode?: number;
 			transport: 'json' | 'sse';
@@ -313,9 +385,8 @@ export function createAnalyticsClient(dataset?: AnalyticsDatasetLike): Analytics
 					event.sessionHash ?? 'none',
 					event.keyHash ?? 'none',
 					event.ipHash ?? 'none',
-					// blob12 (append-only trailing) — Cloudflare edge colo. New dimension;
-					// must stay LAST so existing position-indexed queries are unaffected.
-					event.colo ?? 'unknown',
+					event.colo ?? 'unknown', // blob12
+					event.outcome ?? 'unknown', // blob13, independent of the envelope status
 				],
 				// double2: abs(JSON-RPC error code) — codes are negative per spec and
 				// sanitizeNumber clamps <0 to 0, so we store the magnitude (0 = no error).
@@ -360,6 +431,8 @@ export function createAnalyticsClient(dataset?: AnalyticsDatasetLike): Analytics
 					// blob7 (append-only) — declared clientInfo.name, de-fogs the
 					// unknown-clientType surge. normalizeIndex trims/lowercases/caps at 64.
 					normalizeIndex(event.declaredClient ?? 'unspecified'),
+					// Join to mcp_request blob9 even when the data-plane User-Agent changes.
+					event.sessionHash ?? 'none',
 				],
 			});
 		},

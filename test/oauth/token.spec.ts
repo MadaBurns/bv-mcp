@@ -2,7 +2,7 @@ import { SELF, env, createExecutionContext, waitOnExecutionContext } from 'cloud
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import worker from '../../src/index';
 import { resetQuotaCoordinatorState } from '../../src/lib/quota-coordinator';
-import { putCode } from '../../src/oauth/storage';
+import { putCode, raiseMinimumEntitlementGeneration } from '../../src/oauth/storage';
 import { OAUTH_CLIENT_TTL_SECONDS, OAUTH_JWT_TTL_SECONDS } from '../../src/lib/config';
 import { clearKvPrefix } from '../helpers/kv';
 
@@ -134,6 +134,54 @@ afterEach(async () => {
 });
 
 describe('POST /oauth/token', () => {
+	it.each([
+		{ generation: undefined, expected: 400 },
+		{ generation: 1, expected: 400 },
+		{ generation: 2, expected: 200 },
+		{ generation: 3, expected: 200 },
+	])('checks the entitlement floor at redemption for generation $generation', async ({ generation, expected }) => {
+		const { verifier, challenge } = await pkcePair();
+		const cid = await registerClient();
+		const code = 'paid-code-transition';
+		const subject = 'tenant_transition';
+		await putCode(env.SESSION_STORE, code, {
+			client_id: cid,
+			redirect_uri: 'https://claude.ai/cb',
+			code_challenge: challenge,
+			issued_at: Math.floor(Date.now() / 1000),
+			subject,
+			tier: 'developer',
+			...(generation === undefined ? {} : { entitlementGeneration: generation }),
+		});
+		// A downgrade can land between approval and redemption. Never upgrade a stale grant to the floor.
+		await raiseMinimumEntitlementGeneration(env.SESSION_STORE, subject, 2, env.QUOTA_COORDINATOR);
+		const form = new URLSearchParams({
+			grant_type: 'authorization_code',
+			code,
+			client_id: cid,
+			redirect_uri: 'https://claude.ai/cb',
+			code_verifier: verifier,
+		});
+		const response = await postToken(form);
+		expect(response.status).toBe(expected);
+		expect(response.headers.get('cache-control')).toContain('no-store');
+		const result = await response.json() as { access_token?: string; error?: string };
+		if (expected === 400) {
+			expect(result.error).toBe('invalid_grant');
+			expect(result).not.toHaveProperty('access_token');
+		} else {
+			const ctx = createExecutionContext();
+			const probe = new Request('https://example.com/mcp', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + result.access_token },
+				body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }),
+			});
+			expect((await worker.fetch(probe, authEnv, ctx)).status).toBe(200);
+			await waitOnExecutionContext(ctx);
+		}
+		expect((await postToken(form)).status).toBe(400);
+	});
+
 	it('issues a JWT for a valid code + verifier', async () => {
 		const { verifier, challenge } = await pkcePair();
 		const cid = await registerClient();

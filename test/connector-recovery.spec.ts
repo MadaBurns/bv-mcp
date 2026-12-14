@@ -1,0 +1,331 @@
+// SPDX-License-Identifier: BUSL-1.1
+
+import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import worker from '../src';
+import { resetQuotaCoordinatorState } from '../src/lib/quota-coordinator';
+import { resetAllRateLimits, resetAllRateLimitsKv } from '../src/lib/rate-limiter';
+import { resetSessions } from '../src/lib/session';
+import { newJti, signJwt } from '../src/oauth/jwt';
+
+const apiKey = 'synthetic-Connector-Key';
+const oauthEnv = {
+	...env,
+	BV_API_KEY: apiKey,
+	ENABLE_OAUTH: 'true',
+	OAUTH_SIGNING_SECRET: 'a'.repeat(32),
+	OAUTH_ISSUER: 'https://issuer.example.test',
+} as Env;
+const challenge = 'Bearer resource_metadata="https://issuer.example.test/.well-known/oauth-protected-resource", scope="mcp"';
+const initialize = { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} };
+const gated = { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'batch_scan', arguments: { domains: ['example.test'] } } };
+const ping = { jsonrpc: '2.0', id: 3, method: 'ping' };
+const auth = { Authorization: 'Bearer ' + apiKey };
+
+async function post(body: unknown, headers: Record<string, string> = {}, bindings: Env = oauthEnv): Promise<Response> {
+	const ctx = createExecutionContext();
+	const request = new Request('https://example.test/mcp', {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json', ...headers },
+		body: JSON.stringify(body),
+	});
+	const response = await worker.fetch(request, bindings, ctx);
+	await waitOnExecutionContext(ctx);
+	return response;
+}
+
+async function startSession(bindings: Env = oauthEnv): Promise<string> {
+	const response = await post(initialize, {}, bindings);
+	expect(response.status).toBe(200);
+	const session = response.headers.get('mcp-session-id');
+	if (!session) throw new Error('Missing initialized session');
+	return session;
+}
+
+beforeEach(async () => {
+	resetSessions();
+	resetAllRateLimits();
+	await resetQuotaCoordinatorState(env.QUOTA_COORDINATOR);
+	await resetAllRateLimitsKv(env.RATE_LIMIT);
+});
+
+describe('MCP sign-in and recovery', () => {
+	it('reserves invalid_token for rejected credentials even when authentication is mandatory', async () => {
+		const strict = { ...oauthEnv, REQUIRE_AUTH: 'true' } as Env;
+		const missing = await post(initialize, {}, strict);
+		expect(missing.status).toBe(401);
+		expect(missing.headers.get('www-authenticate')).toBe(challenge);
+		const rejected = await post(initialize, { Authorization: 'Bearer invalid' }, strict);
+		expect(rejected.status).toBe(401);
+		expect(rejected.headers.get('www-authenticate')).toContain('error="invalid_token"');
+	});
+
+	it('matches the authentication scheme case-insensitively and keeps token case and precedence', async () => {
+		const strict = { ...oauthEnv, REQUIRE_AUTH: 'true' } as Env;
+		const valid = await post(initialize, { Authorization: 'bEaReR  ' + apiKey, 'X-API-Key': 'invalid' }, strict);
+		expect(valid.status).toBe(200);
+		const wrongCase = await post(initialize, { Authorization: 'bearer ' + apiKey.toLowerCase(), 'X-API-Key': apiKey });
+		expect(wrongCase.status).toBe(401);
+		expect(wrongCase.headers.get('www-authenticate')).toContain('error="invalid_token"');
+	});
+
+	it('rejects an empty Bearer without falling through to another credential or anonymous dispatch', async () => {
+		const cases: Record<string, string>[] = [{ Authorization: 'Bearer' }, { Authorization: 'BEARER', 'X-API-Key': apiKey }];
+		for (const headers of cases) {
+			const response = await post(initialize, headers);
+			expect(response.status).toBe(401);
+			expect(response.headers.get('www-authenticate')).toBe(challenge);
+			expect(response.headers.has('mcp-session-id')).toBe(false);
+		}
+	});
+
+	it.each(['application/json', 'application/json, text/event-stream'])(
+		'challenges a mixed batch before any sibling runs (%s)',
+		async (accept) => {
+			const writeDataPoint = vi.fn();
+			const bindings = { ...oauthEnv, MCP_ANALYTICS: { writeDataPoint } } as unknown as Env;
+			const session = await startSession(bindings);
+			writeDataPoint.mockClear();
+			const response = await post([ping, gated, { ...gated, id: 4 }], { Accept: accept, 'Mcp-Session-Id': session }, bindings);
+			expect(response.status).toBe(401);
+			expect(response.headers.get('www-authenticate')).toBe(challenge);
+			const text = await response.text();
+			const payload = accept.includes('event-stream')
+				? text
+						.split('\n')
+						.find((line) => line.startsWith('data: '))
+						?.slice(6)
+				: text;
+			expect(JSON.parse(payload ?? '')).toMatchObject([{ id: 2, error: { code: -32003 } }]);
+			const methods = writeDataPoint.mock.calls.filter(([point]) => point.indexes[0] === 'mcp_request').map(([point]) => point.blobs[0]);
+			expect(methods).toEqual(['tools/call']);
+		},
+	);
+
+	it('preserves discovery and validation behavior when no batch challenge applies', async () => {
+		const session = await startSession();
+		const headers = { 'Mcp-Session-Id': session };
+		const notification = { jsonrpc: '2.0', method: gated.method, params: gated.params };
+		const ordinary = await post([ping, notification, { ...gated, id: {} }], headers);
+		expect(ordinary.status).toBe(200);
+		expect(ordinary.headers.has('www-authenticate')).toBe(false);
+		expect(await ordinary.json()).toMatchObject([
+			{ id: ping.id, result: {} },
+			{ id: null, error: { code: -32600 } },
+		]);
+		const tooLarge = await post(Array(5).fill(gated), headers);
+		expect(tooLarge.status).toBe(400);
+		expect(tooLarge.headers.has('www-authenticate')).toBe(false);
+		const disabled = await post([gated, ping], headers, { ...oauthEnv, ENABLE_OAUTH: 'false' } as unknown as Env);
+		expect(disabled.status).toBe(200);
+		expect(disabled.headers.has('www-authenticate')).toBe(false);
+		expect(await disabled.json()).toMatchObject([
+			{ id: 2, error: { code: -32003 } },
+			{ id: ping.id, result: {} },
+		]);
+	});
+
+	it('honors a supplied session on authenticated discovery, including expiry and reinitialization', async () => {
+		const session = await startSession();
+		const headers = { ...auth, 'Mcp-Session-Id': session };
+		expect((await post(ping, auth)).status).toBe(200);
+		expect((await post(ping, headers)).status).toBe(200);
+		const ctx = createExecutionContext();
+		const terminate = new Request('https://example.test/mcp', { method: 'DELETE', headers });
+		expect((await worker.fetch(terminate, oauthEnv, ctx)).status).toBe(204);
+		await waitOnExecutionContext(ctx);
+		for (const method of ['tools/list', 'resources/list', 'prompts/list', 'prompts/get', 'ping']) {
+			const response = await post({ ...ping, method, params: { name: 'example' } }, headers);
+			expect(response.status, method).toBe(404);
+			expect(response.headers.has('mcp-session-id')).toBe(false);
+		}
+		const missing = await post([ping]);
+		expect(missing.status).toBe(400);
+		const mixed = await post([ping, { ...ping, id: {} }], headers);
+		expect(mixed.status).toBe(200);
+		const batch = await post([ping, { ...ping, id: 4, method: 'tools/list' }], headers);
+		expect(batch.status).toBe(404);
+		expect(await batch.json()).toMatchObject([
+			{ id: 3, error: { code: -32600 } },
+			{ id: 4, error: { code: -32600 } },
+		]);
+		expect((await post(ping, { ...auth, 'Mcp-Session-Id': 'malformed' })).status).toBe(404);
+		expect((await post(ping, { ...auth, 'Mcp-Session-Id': '' })).status).toBe(400);
+		const fresh = await post(initialize, headers);
+		const replacement = fresh.headers.get('mcp-session-id');
+		expect(replacement).toBeTruthy();
+		expect(replacement).not.toBe(session);
+		expect((await post(ping, { ...auth, 'Mcp-Session-Id': replacement! })).status).toBe(200);
+	});
+});
+
+type Point = { indexes: string[]; blobs: string[]; doubles?: number[] };
+
+function capture() {
+	const points: Point[] = [];
+	const send = vi.fn(async (_event: { status: string; rateLimited: boolean }) => undefined);
+	const bindings = {
+		...oauthEnv,
+		MCP_ANALYTICS: { writeDataPoint: (point: Point) => points.push(point) },
+		MCP_ANALYTICS_QUEUE: { send },
+	} as unknown as Env;
+	return { bindings, send, rows: (index: string) => points.filter((point) => point.indexes[0] === index) };
+}
+
+describe('MCP connector measurements', () => {
+	it('distinguishes modern discovery probes from a failed initialize and permits fallback', async () => {
+		const { bindings, rows } = capture();
+		const client = { 'User-Agent': 'Claude-User' };
+		const probe = await post(
+			{ jsonrpc: '2.0', id: 7, method: 'server/discover', params: { _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' } } },
+			{ ...client, 'MCP-Protocol-Version': '2026-07-28' },
+			bindings,
+		);
+		expect(probe.status).toBe(400);
+		const error = (await probe.json()) as { error: { code: number; data?: unknown } };
+		expect(error.error.code).toBe(-32600);
+		expect(error.error).not.toHaveProperty('data');
+		const handshake = await post(initialize, client, bindings);
+		expect(handshake.status).toBe(200);
+		const session = handshake.headers.get('mcp-session-id');
+		if (!session) throw new Error('Missing session on fallback');
+		const discovery = await post({ ...ping, method: 'tools/list' }, { ...client, 'Mcp-Session-Id': session }, bindings);
+		expect(discovery.status).toBe(200);
+		expect(rows('mcp_http_error')).toMatchObject([
+			{ blobs: ['server/discover', 'claude_connector', 'protocol_unsupported'], doubles: [400] },
+		]);
+		expect(rows('mcp_request').map(({ blobs }) => blobs[0])).toEqual(['initialize', 'tools/list']);
+	});
+
+	it('reports one bounded HTTP failure per request, including rejections before dispatch', async () => {
+		const { bindings, rows } = capture();
+		const headers = { 'User-Agent': 'Claude-User private-marker', 'CF-Connecting-IP': '192.0.2.10' };
+		const unsupported = { ...headers, 'MCP-Protocol-Version': 'private-marker' };
+		expect((await post({ ...ping, id: 'private-marker', method: 'private-marker' }, unsupported, bindings)).status).toBe(400);
+		expect((await post(ping, headers, bindings)).status).toBe(400);
+		expect((await post(ping, { ...headers, 'Mcp-Session-Id': 'private-marker' }, bindings)).status).toBe(404);
+		expect((await post(gated, headers, bindings)).status).toBe(401);
+		expect((await post(Array(5).fill(gated), headers, bindings)).status).toBe(400);
+		expect((await post(initialize, headers, { ...bindings, REQUIRE_AUTH: 'true' } as Env)).status).toBe(401);
+		expect((await post(initialize, { ...headers, 'Content-Type': 'text/plain' }, bindings)).status).toBe(415);
+		expect((await post(initialize, headers, bindings)).status).toBe(200);
+		expect(rows('mcp_http_error')).toEqual(
+			[
+				['other', 'protocol_unsupported', 400],
+				['ping', 'session_missing', 400],
+				['ping', 'session_invalid', 404],
+				['tools/call', 'auth_required', 401],
+				['batch', 'batch_too_large', 400],
+				['initialize', 'auth_missing', 401],
+				['initialize', 'content_type', 415],
+			].map(([method, reason, status]) => ({
+				indexes: ['mcp_http_error'],
+				blobs: [method, 'claude_connector', reason],
+				doubles: [status],
+			})),
+		);
+		expect(rows('mcp_request').map(({ blobs }) => blobs[12])).toEqual(['session_missing', 'session_invalid', 'auth_required', 'rpc_ok']);
+	});
+
+	it('retains the retry duration when a limiter preempts a protected batch', async () => {
+		const { bindings, rows, send } = capture();
+		const dispatch = vi.fn(async () => ({
+			results: [{ index: 0, kind: 'scoped-rate', result: { allowed: false, minuteRemaining: 0, hourRemaining: 50, retryAfterMs: 15_000 } }],
+		}));
+		const limited = { ...bindings, QUOTA_COORDINATOR: { getByName: () => ({ dispatch }) } } as unknown as Env;
+		const response = await post([ping, gated], {}, limited);
+		expect(dispatch).toHaveBeenCalledOnce();
+		expect(response.status).toBe(429);
+		expect(response.headers.get('retry-after')).toBe('15');
+		expect(response.headers.has('www-authenticate')).toBe(false);
+		expect(rows('mcp_request').map(({ blobs }) => blobs[12])).toEqual(['rate_limited']);
+		expect(rows('mcp_http_error')).toMatchObject([{ blobs: ['batch', 'unknown', 'rate_limited'], doubles: [429] }]);
+		expect(send.mock.calls.map(([event]) => event.rateLimited)).toEqual([true]);
+	});
+
+	it('reports unavailable auth state separately without challenging a valid credential', async () => {
+		const { bindings, rows, send } = capture();
+		const issuer = 'https://example.test';
+		const token = await signJwt(
+			{ sub: 'synthetic', jti: newJti(), tier: 'developer', ver: 1 },
+			{ secret: 'a'.repeat(32), issuer, audience: issuer + '/mcp', ttlSeconds: 60 },
+		);
+		const unavailable = {
+			...bindings,
+			OAUTH_ISSUER: issuer,
+			SESSION_STORE: {
+				get: async () => {
+					throw new Error('synthetic outage');
+				},
+			},
+		} as unknown as Env;
+		const response = await post(initialize, { Authorization: 'Bearer ' + token }, unavailable);
+		expect(response.status).toBe(503);
+		expect(response.headers.get('retry-after')).toBe('5');
+		expect(response.headers.has('www-authenticate')).toBe(false);
+		expect(rows('mcp_http_error')).toEqual([
+			{ indexes: ['mcp_http_error'], blobs: ['initialize', 'unknown', 'auth_unavailable'], doubles: [503] },
+		]);
+		expect(rows('mcp_request')).toEqual([]);
+		expect(send).not.toHaveBeenCalled();
+	});
+
+	it('keeps paid-tool denials out of quota counts while retaining the policy signal', async () => {
+		const { bindings, rows, send } = capture();
+		expect((await post(gated, {}, bindings)).status).toBe(401);
+		expect((await post(gated, {}, { ...bindings, ENABLE_OAUTH: 'false' } as unknown as Env)).status).toBe(403);
+		expect(rows('mcp_request').map(({ blobs }) => blobs[12])).toEqual(['auth_required', 'forbidden']);
+		expect(rows('rate_limit').map(({ blobs }) => blobs[0])).toEqual(['gated_tool', 'gated_tool']);
+		expect(send.mock.calls.map(([event]) => [event.status, event.rateLimited])).toEqual([
+			['auth_required', false],
+			['forbidden', false],
+		]);
+	});
+
+	it.each(['application/json', 'text/event-stream'])(
+		'joins the newly issued session to actual results across client changes (%s)',
+		async (accept) => {
+			const { bindings, rows } = capture();
+			const original = await startSession(bindings);
+			const created = await post(
+				{ ...initialize, params: { clientInfo: { name: 'Synthetic' } } },
+				{ 'User-Agent': 'Claude-User', 'Mcp-Session-Id': original },
+				bindings,
+			);
+			const session = created.headers.get('mcp-session-id');
+			if (!session) throw new Error('Missing replacement session');
+			expect(session).not.toBe(original);
+			const headers = { 'Mcp-Session-Id': session, 'User-Agent': 'node', Accept: accept };
+			const call = { ...gated, params: { name: 'explain_finding', arguments: { checkType: 'SPF', status: 'fail' } } };
+			for (const body of [call, { ...call, params: { name: 'explain_finding', arguments: {} } }]) {
+				const response = await post(body, headers, bindings);
+				expect(response.status).toBe(200);
+				await response.text();
+			}
+			const sessions = rows('session');
+			expect(sessions).toHaveLength(2);
+			const issued = sessions[1].blobs;
+			expect(issued[2]).toBe('claude_connector');
+			expect(issued[6]).toBe('synthetic');
+			expect(issued[7]).toMatch(/^s_[a-f0-9]+$/);
+			expect(issued[7]).not.toBe(sessions[0].blobs[7]);
+			const calls = rows('mcp_request').filter(({ blobs }) => blobs[0] === 'tools/call');
+			expect(calls.map(({ blobs }) => [blobs[2], blobs[6], blobs[8], blobs[12]])).toEqual([
+				['ok', 'unknown', issued[7], 'tool_ok'],
+				['ok', 'unknown', issued[7], 'tool_error'],
+			]);
+			expect(rows('mcp_http_error')).toEqual([]);
+			expect(JSON.stringify([...sessions, ...calls])).not.toContain(session);
+		},
+	);
+
+	it('does not let lost analytics turn a protocol rejection into a server failure', async () => {
+		const writeDataPoint = vi.fn(() => {
+			throw new Error('synthetic write failure');
+		});
+		const bindings = { ...oauthEnv, MCP_ANALYTICS: { writeDataPoint } } as unknown as Env;
+		const response = await post(ping, { 'MCP-Protocol-Version': 'unexpected' }, bindings);
+		expect(response.status).toBe(400);
+		expect(writeDataPoint).toHaveBeenCalledOnce();
+	});
+});

@@ -39,26 +39,24 @@ export async function isAuthorizedRequest(authHeader: string | undefined, expect
 	return mismatch === 0;
 }
 
-/**
- * Build a 401 JSON response with a JSON-RPC unauthorized error. When `challenge` (the
- * `resource_metadata` + `scope` auth-params, see `unauthChallengeParams` in index.ts) is supplied, also
- * emit an RFC 6750 `WWW-Authenticate: Bearer error="invalid_token"` header so an OAuth-capable
- * client can discover how to re-authenticate.
- */
-export function unauthorizedResponse(challenge?: string) {
+/** RFC 6750 §3.1: challenge a missing credential without reporting a token failure. */
+export function bearerChallenge(params: string, rejectedCredential = false): string {
+	return rejectedCredential
+		? `Bearer error="invalid_token", error_description="The access token is expired or invalid", ${params}`
+		: `Bearer ${params}`;
+}
+
+/** The discovery parameters are only supplied when this server can complete OAuth. */
+export function unauthorizedResponse(challenge?: string, rejectedCredential = false) {
 	return Response.json(
 		jsonRpcError(
 			null,
 			JSON_RPC_ERRORS.UNAUTHORIZED,
-			'Unauthorized: missing or invalid bearer token. Remove the token to use the free tier, or verify your API key is current.',
+			'Unauthorized: missing or invalid bearer token. Sign in or verify your API key is current.',
 		),
 		{
 			status: 401,
-			headers: challenge
-				? {
-						'WWW-Authenticate': `Bearer error="invalid_token", error_description="The access token is missing, expired or invalid", ${challenge}`,
-					}
-				: undefined,
+			headers: challenge ? { 'WWW-Authenticate': bearerChallenge(challenge, rejectedCredential) } : undefined,
 		},
 	);
 }

@@ -20,7 +20,7 @@
  *
  * Blob positions (mcp_request): blob1=method, blob2=transport, blob3=status,
  *   blob4=auth, blob5=jsonrpc, blob6=country, blob7=clientType, blob8=tier, blob9=sessionHash,
- *   blob10=keyHash, blob11=ipHash, blob12=colo (edge datacenter, append-only).
+ *   blob10=keyHash, blob11=ipHash, blob12=colo, blob13=outcome (append-only).
  *   Double positions: double1=durationMs, double2=abs(jsonRpcErrorCode) (0 when no error).
  * Blob positions (tool_call): blob1=toolName, blob2=status, blob3=isError,
  *   blob4=hashedDomain, blob5=country, blob6=clientType, blob7=tier, blob8=cacheStatus,
@@ -30,7 +30,8 @@
  *   double3=unitsAttempted, double4=unitsCompleted (append-only).
  * Blob positions (rate_limit): blob1=limitType, blob2=toolName, blob3=country, blob4=tier
  * Blob positions (session): blob1=action, blob2=country, blob3=clientType, blob4=tier,
- *   blob5=method, blob6=keyHash, blob7=declaredClient (append-only).
+ *   blob5=method, blob6=keyHash, blob7=declaredClient, blob8=sessionHash (append-only).
+ * HTTP failures (mcp_http_error): blob1=method category, blob2=clientType, blob3=reason, double1=HTTP status.
  */
 
 import { LONG_RUNNING_TOOLS } from './config';
@@ -185,6 +186,9 @@ ORDER BY calls DESC
 LIMIT 1000`;
 }
 
+/** Keep policy refusals available to abuse watch while excluding them from throttle counts. */
+const THROTTLES_ONLY = "blob1 != 'gated_tool'";
+
 /** Rate limit hit counts by type. */
 export function queryRateLimitHits(days: string, dataset?: string): string {
 	days = safeInterval(days);
@@ -194,6 +198,7 @@ export function queryRateLimitHits(days: string, dataset?: string): string {
   SUM(_sample_interval) AS hit_count
 FROM ${resolveAnalyticsDataset(dataset)}
 WHERE index1 = 'rate_limit'
+  AND ${THROTTLES_ONLY}
   AND timestamp > NOW() - INTERVAL '${days}' DAY
 GROUP BY limit_type, tool_name
 ORDER BY hit_count DESC`;
@@ -346,6 +351,7 @@ export function queryRateLimitSurge(minutes: string, dataset?: string): string {
   SUM(_sample_interval) AS total_hits
 FROM ${resolveAnalyticsDataset(dataset)}
 WHERE index1 = 'rate_limit'
+  AND ${THROTTLES_ONLY}
   AND timestamp > NOW() - INTERVAL '${minutes}' MINUTE`;
 }
 
@@ -639,6 +645,7 @@ export function queryTierRateLimits(days: string, tier?: string, dataset?: strin
   SUM(_sample_interval) AS hit_count
 FROM ${resolveAnalyticsDataset(dataset)}
 WHERE index1 = 'rate_limit'${tierClause(tier, 'blob4')}
+  AND ${THROTTLES_ONLY}
   AND timestamp > NOW() - INTERVAL '${days}' DAY
 GROUP BY ${tier ? 'limit_type, tool_name' : 'tier, limit_type, tool_name'}
 ORDER BY ${tier ? 'hit_count DESC' : 'tier, hit_count DESC'}`;
