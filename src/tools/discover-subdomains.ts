@@ -211,9 +211,11 @@ const CT_SOURCE_MAX_COOLDOWN_SECONDS = 60 * 60;
  * same domain spent one of the remaining ~4 — so a handful of re-scans could
  * exhaust discovery for the whole estate while returning identical data.
  *
- * Six hours is chosen against the data's own update rate, not arbitrarily: CT
- * logs lag issuance by minutes to hours (a CA's SCT merge delay), so a shorter
- * window mostly re-reads the same snapshot at full quota cost. `force_refresh`
+ * The window was one hour until an hourly sweep of about twenty domains was seen
+ * (2026-12) to arrive just as each entry expired, sending every sweep to the live
+ * sources, where one timed out and the other rate-limited. Six hours cuts those
+ * live reads about sixfold. CT logs lag issuance by minutes to hours (a CA's SCT
+ * merge delay), so the cost is an answer that can be a few hours older. `force_refresh`
  * bypasses this entirely for a caller that needs a guaranteed-live read, and the
  * outage fallback is unaffected.
  */
@@ -772,7 +774,7 @@ export async function discoverSubdomains(
 		}
 		const merged = mergeOwnedIndexWithDirect(domain, ownedSupplement, certstreamAttempts, direct);
 		// Only an answer a direct source POSITIVELY gave (`sources` is set on an `ok` outcome only) may
-		// be served back as fresh for an hour. An index-only floor cached here would be returned by
+		// be served back as fresh for the fresh window. An index-only floor cached here would be returned by
 		// `readFreshCache` before ANY upstream call, so a young index would suppress the very fallbacks
 		// it exists to supplement until the entry aged out. That includes crt.sh answering `[]` while
 		// Certspotter failed or was skipped: `available` is true, but nothing corroborated the floor.
