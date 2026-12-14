@@ -61,6 +61,20 @@ export function classifyProtocolVersionHeader(header: string | undefined | null)
 	return (SUPPORTED_PROTOCOL_VERSIONS as readonly string[]).includes(trimmed) ? 'supported' : 'unsupported';
 }
 
+/**
+ * Coarse label for a rejected `MCP-Protocol-Version` value, safe to record: never the raw header.
+ * `2026-07-28` is the newer revision this server does not speak, `2024-11-05` the older known one,
+ * anything else (malformed, unknown, oversized) is `other`.
+ */
+export type RejectedProtocolVersionLabel = '2026-07-28' | 'older_known' | 'other';
+
+export function labelRejectedProtocolVersion(header: string | undefined | null): RejectedProtocolVersionLabel {
+	const value = typeof header === 'string' ? header.trim() : '';
+	if (value === '2026-07-28') return '2026-07-28';
+	if (value === '2024-11-05') return 'older_known';
+	return 'other';
+}
+
 /** Longest header value echoed back in the rejection; a longer one is cut, so the reply stays small. */
 const MAX_ECHOED_VERSION_HEADER_CHARS = 64;
 

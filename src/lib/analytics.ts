@@ -123,11 +123,15 @@ export function emitMcpHttpError(
 	client: McpClientType,
 	status: number,
 	reason?: McpHttpFailure,
+	/** Bounded label for a rejected protocol-version header (blob4); set only for `protocol_unsupported`. */
+	protocolVersionLabel?: string,
 ): void {
 	if (!dataset || status < 400) return;
+	const blobs = [method, client, reason ?? HTTP_ERROR_REASONS.get(status) ?? (status >= 500 ? 'server_error' : 'other')];
+	if (protocolVersionLabel) blobs.push(protocolVersionLabel);
 	safeWrite(dataset, {
 		indexes: ['mcp_http_error'],
-		blobs: [method, client, reason ?? HTTP_ERROR_REASONS.get(status) ?? (status >= 500 ? 'server_error' : 'other')],
+		blobs,
 		doubles: [status],
 	});
 }
