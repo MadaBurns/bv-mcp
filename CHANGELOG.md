@@ -8,6 +8,18 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.128.3] - 2026-12-14
+
+### Changed
+
+- A repeat `discover_subdomains` lookup for the same domain is now answered from the cached result for six hours instead of one. Setting `force_refresh` still runs a live lookup, and the seven-day fallback used when every certificate source fails is unchanged. The server instructions now say slower lookups are cached for up to six hours.
+- When a request is refused because its `MCP-Protocol-Version` header names a version this server does not support, request reporting now records which kind of value was sent: `2026-07-28`, `older_known` or `other`. The raw header is never stored, and the response to the client is unchanged.
+
+### Fixed
+
+- When identical tool calls arrive together, later callers join the lookup that is already running. If that shared lookup failed, every caller that had joined it reported the failure as its own internal error without measuring anything. Now the first of those callers runs the lookup again and the others join that run. A failure of the second run is still reported, so a genuine fault is not hidden.
+- The npm package `blackveil-dns` now has a `description` field. Without one, the npm listing showed the first line of the README, which is an HTML tag.
+
 ## [3.128.2] - 2026-12-14
 
 ### Fixed
