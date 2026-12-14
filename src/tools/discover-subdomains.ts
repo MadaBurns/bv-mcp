@@ -211,13 +211,13 @@ const CT_SOURCE_MAX_COOLDOWN_SECONDS = 60 * 60;
  * same domain spent one of the remaining ~4 — so a handful of re-scans could
  * exhaust discovery for the whole estate while returning identical data.
  *
- * One hour is chosen against the data's own update rate, not arbitrarily: CT
+ * Six hours is chosen against the data's own update rate, not arbitrarily: CT
  * logs lag issuance by minutes to hours (a CA's SCT merge delay), so a shorter
  * window mostly re-reads the same snapshot at full quota cost. `force_refresh`
  * bypasses this entirely for a caller that needs a guaranteed-live read, and the
  * outage fallback is unaffected.
  */
-const SUBDOMAIN_FRESH_TTL_SECONDS = 60 * 60;
+const SUBDOMAIN_FRESH_TTL_SECONDS = 6 * 60 * 60;
 
 /**
  * Maximum subdomains carried in the STRUCTURED result (CT logs can contain

@@ -60,7 +60,7 @@ function asKv(kv: ReturnType<typeof makeKv>): KVNamespace {
  * them. If this drifts, the `honours the configured fresh window` test fails —
  * which is the intended alarm, not a nuisance.
  */
-const FRESH_TTL_MS = 60 * 60 * 1000;
+const FRESH_TTL_MS = 6 * 60 * 60 * 1000;
 
 /**
  * Backdate every cached entry by `ms`, simulating the passage of time without
@@ -569,6 +569,29 @@ describe('discoverSubdomains — fresh-read cache', () => {
 
 		expect(ctFetchCount(spy)).toBe(0);
 		expect(hit.cached).toBe(true);
+	});
+
+	it('an entry two hours old is served as fresh, one older than six hours is not', async () => {
+		const { discoverSubdomains } = await import('../src/tools/discover-subdomains');
+		const kv = makeKv();
+		await prime(kv);
+		advanceCacheAge(kv, 2 * 60 * 60 * 1000);
+
+		const spy = vi.fn(async (url: string | URL | Request) => {
+			const s = typeof url === 'string' ? url : url instanceof URL ? url.toString() : (url as Request).url;
+			if (s.includes('crt.sh')) return Response.json([crtEntry('new.example.com')], { status: 200 });
+			return Response.json({ Status: 0, Answer: [] }, { status: 200 });
+		});
+		globalThis.fetch = spy;
+
+		const hit = await discoverSubdomains('example.com', undefined, undefined, { cacheKv: asKv(kv) });
+		expect(ctFetchCount(spy)).toBe(0);
+		expect(hit.cached).toBe(true);
+
+		advanceCacheAge(kv, 4 * 60 * 60 * 1000 + 60_000);
+		const stale = await discoverSubdomains('example.com', undefined, undefined, { cacheKv: asKv(kv) });
+		expect(ctFetchCount(spy)).toBeGreaterThan(0);
+		expect(stale.cached).toBeFalsy();
 	});
 
 	it('force_refresh bypasses the fresh cache and queries live sources', async () => {
