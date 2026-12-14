@@ -250,6 +250,30 @@ describe('MCP connector measurements', () => {
 		expect(rows('mcp_http_error')).toMatchObject([{ blobs: ['ping', 'claude_connector', 'session_missing'], doubles: [400] }]);
 	});
 
+	it('validates a session ID that a discovery probe does carry', async () => {
+		const { bindings, rows } = capture();
+		const headers = { 'User-Agent': 'Claude-User', 'MCP-Protocol-Version': '2025-11-25', 'Mcp-Session-Id': 'f'.repeat(64) };
+		const probe = await post({ ...ping, method: 'server/discover' }, headers, bindings);
+		expect(probe.status).toBe(404);
+		expect(probe.headers.has('mcp-session-id')).toBe(false);
+		expect(rows('mcp_http_error')).toMatchObject([{ blobs: ['server/discover', 'claude_connector', 'session_invalid'], doubles: [404] }]);
+	});
+
+	it('does not count a discovery probe toward fuzzing detection', async () => {
+		const fuzzKeys = async () => (await env.RATE_LIMIT.list({ prefix: 'fuzz:p:' })).keys.map(({ name }) => name);
+		for (const key of await fuzzKeys()) await env.RATE_LIMIT.delete(key);
+		const headers = { 'User-Agent': 'Claude-User', 'MCP-Protocol-Version': '2025-11-25', 'CF-Connecting-IP': '192.0.2.44' };
+		const probe = await post({ ...ping, method: 'server/discover' }, headers);
+		expect(probe.status).toBe(200);
+		expect(await probe.json()).toMatchObject({ error: { code: -32601 } });
+		expect(await fuzzKeys()).toEqual([]);
+		// Positive control: any other unknown method from the same caller is still recorded.
+		const session = await startSession();
+		const unknown = await post({ ...ping, method: 'server/unknown' }, { ...headers, 'Mcp-Session-Id': session });
+		expect(await unknown.json()).toMatchObject({ error: { code: -32601 } });
+		expect(await fuzzKeys()).toEqual([expect.stringMatching(/:unknown_method$/)]);
+	});
+
 	it('reports one bounded HTTP failure per request, including rejections before dispatch', async () => {
 		const { bindings, rows } = capture();
 		const headers = { 'User-Agent': 'Claude-User private-marker', 'CF-Connecting-IP': '192.0.2.10' };
