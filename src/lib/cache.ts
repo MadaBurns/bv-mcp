@@ -343,10 +343,34 @@ export async function runWithCache<T>(
 		if (cached !== undefined) return cached;
 	}
 
-	// Per-isolate INFLIGHT dedup (same as before)
+	// Per-isolate INFLIGHT dedup. The run being joined may belong to another request in this
+	// isolate, and its failure is not this caller's: without this, a joiner reported another
+	// request's failure as its own internal error in milliseconds, without measuring anything.
+	// A joiner whose shared run fails therefore runs the work again, but only once per failure: the first
+	// joiner to see it starts the new run and every later joiner joins that run, so the
+	// in-isolate stampede protection survives a failure. A failure of the new run is final
+	// for its joiners (one re-join, no retry loop), so a genuine fault is still reported.
 	const existing = INFLIGHT.get(key);
-	if (existing) return existing as Promise<T>;
+	if (existing) {
+		return (existing as Promise<T>).catch(() => {
+			const current = INFLIGHT.get(key);
+			if (current && current !== existing) return current as Promise<T>;
+			return startInflightRun(key, run, kv, ttlSeconds, skipCache, shouldCache, skipSentinel);
+		});
+	}
+	return startInflightRun(key, run, kv, ttlSeconds, skipCache, shouldCache, skipSentinel);
+}
 
+/** Compute, cache and publish one run under `key` in INFLIGHT; see {@link runWithCache}. */
+function startInflightRun<T>(
+	key: string,
+	run: () => Promise<T>,
+	kv?: KVNamespace,
+	ttlSeconds?: number,
+	skipCache?: boolean,
+	shouldCache?: (result: T) => boolean,
+	skipSentinel?: boolean,
+): Promise<T> {
 	// Publish the local promise before any sentinel I/O or callback can yield.
 	// KV is eventually consistent, so it cannot replace in-isolate deduplication.
 	const cleanup = setTimeout(() => {
