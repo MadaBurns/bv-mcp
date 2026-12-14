@@ -1,6 +1,7 @@
 {
 	"name": "blackveil-dns",
 	"version": "3.128.2",
+	"description": "Source-available (BUSL-1.1) DNS and email security scanner for Claude, Cursor, VS Code and other MCP clients. Checks SPF, DKIM, DMARC, DNSSEC, TLS and more.",
 	"license": "BUSL-1.1",
 	"type": "module",
 	"bin": {

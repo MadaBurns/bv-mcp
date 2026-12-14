@@ -6,10 +6,18 @@ import packageJsonText from '../../package.json?raw';
 import serverJsonText from '../../server.json?raw';
 import { describe, expect, it } from 'vitest';
 
-const pkg = JSON.parse(packageJsonText) as { files?: unknown };
+const pkg = JSON.parse(packageJsonText) as { files?: unknown; description?: unknown };
 const serverJson = JSON.parse(serverJsonText) as { description?: unknown };
 
 describe('npm publish surface audit', () => {
+	it('root package has a plain-text description (npm otherwise falls back to the first README line)', () => {
+		expect(typeof pkg.description).toBe('string');
+		const description = String(pkg.description);
+		expect(description.length).toBeGreaterThan(0);
+		expect(description.startsWith('<')).toBe(false);
+		expect(description).not.toMatch(/open[- ]source/i);
+	});
+
 	it('root package has an explicit files allowlist', () => {
 		expect(pkg.files).toEqual(['dist', 'LICENSE', 'README.md']);
 	});
