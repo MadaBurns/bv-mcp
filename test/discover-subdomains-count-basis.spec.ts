@@ -266,7 +266,7 @@ describe('discover_subdomains — other recall-cut paths are floors too', () => 
 		// Age past the fresh window so the next call reaches the (failing) sources.
 		for (const [key, raw] of kv.store) {
 			const e = JSON.parse(raw) as { cachedAt?: number };
-			if (typeof e.cachedAt === 'number') kv.store.set(key, JSON.stringify({ ...e, cachedAt: e.cachedAt - 2 * 60 * 60 * 1000 }));
+			if (typeof e.cachedAt === 'number') kv.store.set(key, JSON.stringify({ ...e, cachedAt: e.cachedAt - 7 * 60 * 60 * 1000 }));
 		}
 		globalThis.fetch = vi.fn(async (url: string | URL | Request) => {
 			const s = urlOf(url);
