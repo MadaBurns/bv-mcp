@@ -8,6 +8,15 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.128.1] - 2026-12-14
+
+### Fixed
+
+- When OAuth is available, clients that need to sign in receive a Bearer challenge with discovery metadata and scope. Only rejected credentials receive `invalid_token`. The server accepts Bearer scheme names in any letter case and checks for sign-in before running other calls in a protected batch.
+- Authenticated discovery now checks the supplied session ID. Expired sessions return HTTP 404 so clients can start a new session. Discovery without a session ID still works for authenticated clients.
+- Token exchange rejects outdated entitlements before issuing a token. Streaming errors retain the request ID, and request reports distinguish tool errors, policy denials and throttling.
+- Removed a stray placeholder from the README’s tool overview.
+
 ## [3.128.0] - 2026-12-13
 
 ### Added
