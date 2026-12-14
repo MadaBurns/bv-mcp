@@ -560,15 +560,15 @@ describe('POST /oauth/token grant_type=jwt-bearer (ID-JAG)', () => {
 		expect(body.error_description).toBe('Assertion has already been used');
 	});
 
-	it('leaves the assertion reusable when the mint fails after validation (token-version read outage), then burns it on success', async () => {
-		// Only the first token-version read fails; every other coordinator call (incl. the jti claim) reaches the real binding.
-		let versionReadsToFail = 1;
+	it.each([1, 2])('keeps the assertion reusable on a token version or entitlement floor outage (read %i)', async (failedRead) => {
+		// Fail only the selected version read. Every other coordinator call reaches the real binding.
+		let versionReads = 0;
 		const flaky = {
 			getByName: (name: string) => {
 				const stub = env.QUOTA_COORDINATOR.getByName(name);
 				return {
 					dispatch: (request: { kind: string }) => {
-						if (request.kind === 'version-get' && versionReadsToFail-- > 0) return Promise.reject(new Error('version outage'));
+						if (request.kind === 'version-get' && ++versionReads === failedRead) return Promise.reject(new Error('version outage'));
 						return stub.dispatch(request as never);
 					},
 				};

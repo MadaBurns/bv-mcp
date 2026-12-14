@@ -51,8 +51,8 @@ describe('createAnalyticsClient — ipHash blob', () => {
 			...baseCtx,
 		});
 		const point = ds.writeDataPoint.mock.calls[0][0];
-		// blob12 (index 11) = colo trailing append; ipHash stays at blob11 (index 10).
-		expect(point.blobs).toHaveLength(12);
+		// The outcome follows colo. ipHash stays at blob11 (index 10).
+		expect(point.blobs).toHaveLength(13);
 		expect(point.blobs[10]).toBe('i_cafef00d');
 	});
 
@@ -86,7 +86,7 @@ describe('createAnalyticsClient — ipHash blob', () => {
 			...ctxNoIp,
 		});
 		const point = ds.writeDataPoint.mock.calls[0][0];
-		expect(point.blobs).toHaveLength(12);
+		expect(point.blobs).toHaveLength(13);
 		expect(point.blobs[10]).toBe('none');
 	});
 });

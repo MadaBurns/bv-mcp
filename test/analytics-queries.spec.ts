@@ -7,6 +7,7 @@ import {
 	queryClientBreakdown,
 	queryGeoDistribution,
 	queryRateLimitHits,
+	queryAnonGatedRefusalsByCountry,
 	queryTierBreakdown,
 	queryRecentAnomalies,
 	queryRecentAnomaliesByColo,
@@ -75,6 +76,15 @@ describe('analytics query builders', () => {
 	it('queryGeoDistribution groups by blob6', () => {
 		const sql = queryGeoDistribution('1');
 		expect(sql).toContain('blob6'); // country
+	});
+
+	it('separates policy refusals from 429 reporting without losing the abuse-watch signal', () => {
+		for (const sql of [queryRateLimitHits('1'), queryRateLimitSurge('15'), queryTierRateLimits('1'), queryTierRateLimits('1', 'developer')]) {
+			expect(sql).toContain("blob1 != 'gated_tool'");
+		}
+		const watch = queryAnonGatedRefusalsByCountry('24');
+		expect(watch).toContain("blob1 = 'gated_tool'");
+		expect(watch).not.toContain("blob1 != 'gated_tool'");
 	});
 
 	it('queryRateLimitHits filters rate_limit index', () => {

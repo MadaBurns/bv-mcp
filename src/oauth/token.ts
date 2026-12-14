@@ -3,7 +3,14 @@ import type { Context } from 'hono';
 import type { AppEnv } from '../index';
 import { JwtBearerTokenRequestSchema, TokenRequestSchema, type JwtBearerTokenRequest } from '../schemas/oauth';
 import type { EmaTenantRecord } from '../schemas/ema';
-import { claimAssertionJti, consumeCode, getTokenVersion, refreshClientTtl, StrongStateUnavailableError } from './storage';
+import {
+	claimAssertionJti,
+	consumeCode,
+	getMinimumEntitlementGeneration,
+	getTokenVersion,
+	refreshClientTtl,
+	StrongStateUnavailableError,
+} from './storage';
 import { signJwt, newJti, constantTimeEqual } from './jwt';
 import { AssertionVerifyError, getJwksCached, JwksFetchError, sha256Hex, verifyJwsWithJwks, type JsonWebKeySet } from './jwks';
 import { isCimdClientId, resolveClient } from './cimd';
@@ -216,10 +223,16 @@ export async function mintAccessToken(
 	try {
 		const secret = requireSigningSecret(env.OAUTH_SIGNING_SECRET);
 		const issuer = requireStrictIssuer(c.req.url, env.OAUTH_ISSUER);
-		const ttlSeconds = accessTokenTtlSeconds(opts.entitlementExpiresAt);
 		// Read the current token-version for this subject so the minted JWT can be
 		// invalidated before its natural expiry (FIND-13).
 		const ver = await getTokenVersion(env.SESSION_STORE!, opts.subject, env.QUOTA_COORDINATOR);
+		// Check the same floor as the bearer verifier. A delayed approval cannot
+		// acquire newer rights, and a failed read must precede an EMA replay claim.
+		const minimum = await getMinimumEntitlementGeneration(env.SESSION_STORE!, opts.subject, env.QUOTA_COORDINATOR);
+		if (opts.entitlementGeneration < minimum) {
+			throw new TokenEndpointError('invalid_grant', 'Entitlement changed. Authorize again.');
+		}
+		const ttlSeconds = accessTokenTtlSeconds(opts.entitlementExpiresAt);
 		await opts.claimGrant?.();
 		const token = await signJwt(
 			{

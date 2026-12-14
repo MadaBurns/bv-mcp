@@ -375,12 +375,9 @@ describe('MCP access logging execution path', () => {
 			return {
 				...actual,
 				checkGlobalDailyLimit: vi.fn().mockResolvedValue({ allowed: true, remaining: 499_999, limit: 500_000 }),
-				checkRateLimit: vi.fn().mockResolvedValue({ allowed: true, minuteRemaining: 49, hourRemaining: 999 }),
-				checkToolDailyRateLimit: vi.fn().mockResolvedValue({
-					allowed: false,
-					retryAfterMs: 86_400_000,
-					remaining: 0,
-					limit: 5,
+				checkIpScopedQuotaBatch: vi.fn().mockResolvedValue({
+					rate: { allowed: true, minuteRemaining: 49, hourRemaining: 999 },
+					toolDaily: { allowed: false, retryAfterMs: 86_400_000, remaining: 0, limit: 25 },
 				}),
 			};
 		});
@@ -394,7 +391,7 @@ describe('MCP access logging execution path', () => {
 				jsonrpc: '2.0',
 				id: 1,
 				method: 'tools/call',
-				params: { name: 'check_shadow_domains', arguments: { domain: 'example.com' } },
+				params: { name: 'check_spf', arguments: { domain: 'example.com' } },
 			} as JsonRpcRequest,
 			allowStreaming: false,
 			batchMode: false,
@@ -410,12 +407,12 @@ describe('MCP access logging execution path', () => {
 			waitUntil,
 		});
 
-		expect(result.kind).toBe('response');
+		expect(result).toMatchObject({ kind: 'response', httpStatus: 429, headers: { 'retry-after': '86400' } });
 		await waitForDeferredLog(waitUntil);
 		expect(fake.bind).toHaveBeenCalledWith(
 			'i_testhash',
 			'203.0.113.xxx',
-			'check_shadow_domains',
+			'check_spf',
 			'example.com',
 			null,
 			null,
