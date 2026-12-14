@@ -88,7 +88,7 @@ import { processAsyncBatchMessage } from './tools/batch-scan-async';
 import { resolveToolProfile } from './mcp/tool-profile';
 import { executeMcpRequest, isChallengeableToolCall, type ProcessedRequestResult } from './mcp/execute';
 import { handleAccessContextRequest, isAccessContextToolCall } from './mcp/access-context';
-import { classifyProtocolVersionHeader, unsupportedProtocolVersionError } from './mcp/dispatch';
+import { classifyProtocolVersionHeader, labelRejectedProtocolVersion, unsupportedProtocolVersionError } from './mcp/dispatch';
 import { parseScoringConfigCached } from './lib/scoring-config';
 import { closeLegacyStream, enqueueLegacyMessage, hasActiveLegacyStream, openLegacySseStream } from './lib/legacy-sse';
 import { resolveClientIpFromHeaders, resolveClientIpFromRequestHeaders } from './lib/client-ip';
@@ -454,6 +454,7 @@ export type AppEnv = {
 		apiKeyInQuery: boolean;
 		mcpHttpMethod?: string;
 		mcpHttpFailure?: McpHttpFailure;
+		mcpRejectedProtocolVersion?: string;
 		mcpBodyReadResult?: Awaited<ReturnType<typeof readRequestBody>>;
 	};
 };
@@ -559,7 +560,14 @@ app.use('/mcp', async (c, next) => {
 	await next();
 	const method = c.get('mcpHttpMethod');
 	if (!method || c.res.status < 400) return;
-	emitMcpHttpError(c.env.MCP_ANALYTICS, method, detectMcpClient(c.req.header('user-agent')), c.res.status, c.get('mcpHttpFailure'));
+	emitMcpHttpError(
+		c.env.MCP_ANALYTICS,
+		method,
+		detectMcpClient(c.req.header('user-agent')),
+		c.res.status,
+		c.get('mcpHttpFailure'),
+		c.get('mcpRejectedProtocolVersion'),
+	);
 });
 
 for (const path of authedPaths) {
@@ -1126,12 +1134,14 @@ app.post('/mcp', async (c) => {
 	const singleMethod = singleRequest?.method;
 	if (singleMethod !== 'initialize' && classifyProtocolVersionHeader(headersLc['mcp-protocol-version']) === 'unsupported') {
 		c.set('mcpHttpFailure', 'protocol_unsupported');
+		const rejectedVersionLabel = labelRejectedProtocolVersion(headersLc['mcp-protocol-version']);
+		c.set('mcpRejectedProtocolVersion', rejectedVersionLabel);
 		logEvent({
 			timestamp: new Date().toISOString(),
 			severity: 'warn',
 			category: 'protocol',
 			result: 'Unsupported MCP-Protocol-Version header rejected',
-			details: { method: mcpMethodLabel(parsedRequest.body) },
+			details: { method: mcpMethodLabel(parsedRequest.body), protocolVersion: rejectedVersionLabel },
 			ipHash,
 		});
 		// The id of a single request is echoed so the client can match the error to its call.
