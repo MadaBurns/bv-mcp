@@ -520,9 +520,16 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 	// session gate is skipped for it. It still passes the short-window limiter first.
 	const isUnauthGatedToolCall = !options.isAuthenticated && method === 'tools/call' && isUnauthGatedTool(params);
 
+	// Newer MCP clients probe with server/discover before any handshake. The revisions this server
+	// speaks do not define it, so dispatch answers "Method not found" and the client goes on to
+	// initialize. Discovery comes before a session exists, so that answer must not depend on one;
+	// nothing runs and nothing is stored. A probe carrying a newer, unlisted version header never
+	// reaches here: the transport refuses it first (src/index.ts), as the newer revision expects.
+	const isDiscoveryProbe = method === 'server/discover';
+
 	// Notifications are fire-and-forget at the JSON-RPC layer, but they are still
 	// subsequent HTTP requests and therefore must carry a valid assigned session.
-	if (options.validateSession && method !== 'initialize' && !isSessionlessProtocolMethod && !isUnauthGatedToolCall) {
+	if (options.validateSession && method !== 'initialize' && !isSessionlessProtocolMethod && !isUnauthGatedToolCall && !isDiscoveryProbe) {
 		const sessionError = await validateSessionRequest(
 			options.sessionId,
 			options.sessionStore,

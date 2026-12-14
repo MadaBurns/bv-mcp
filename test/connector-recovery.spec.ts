@@ -181,10 +181,18 @@ describe('MCP connector measurements', () => {
 			{ ...client, 'MCP-Protocol-Version': '2026-07-28' },
 			bindings,
 		);
+		// This server speaks only the initialize-based revisions. The 2026-07-28 revision leaves such a
+		// server no successful answer to a newer probe: it must refuse with a 4xx whose body is not one of
+		// that revision's own errors (header mismatch -32020, missing client capability -32021,
+		// unsupported version -32022), because any of those tells the client to stay on the newer revision
+		// instead of falling back to initialize.
 		expect(probe.status).toBe(400);
-		const error = (await probe.json()) as { error: { code: number; data?: unknown } };
+		const error = (await probe.json()) as { id: unknown; error: { code: number; data?: unknown } };
+		expect(error.id).toBe(7);
 		expect(error.error.code).toBe(-32600);
+		expect([-32020, -32021, -32022]).not.toContain(error.error.code);
 		expect(error.error).not.toHaveProperty('data');
+		expect(probe.headers.has('mcp-session-id')).toBe(false);
 		const handshake = await post(initialize, client, bindings);
 		expect(handshake.status).toBe(200);
 		const session = handshake.headers.get('mcp-session-id');
@@ -195,6 +203,51 @@ describe('MCP connector measurements', () => {
 			{ blobs: ['server/discover', 'claude_connector', 'protocol_unsupported'], doubles: [400] },
 		]);
 		expect(rows('mcp_request').map(({ blobs }) => blobs[0])).toEqual(['initialize', 'tools/list']);
+	});
+
+	it.each(['2025-11-25', '2025-06-18', '2025-03-26', undefined])(
+		'answers a discovery probe on a listed revision without a session (%s)',
+		async (version) => {
+			const { bindings, rows } = capture();
+			const headers: Record<string, string> = { 'User-Agent': 'Claude-User' };
+			if (version) headers['MCP-Protocol-Version'] = version;
+			const probe = await post({ jsonrpc: '2.0', id: 'probe-1', method: 'server/discover' }, headers, bindings);
+			// The earlier revisions define no server/discover, so the answer is the ordinary unknown-method
+			// error. It needs no session and creates none, and it is not an HTTP failure.
+			expect(probe.status).toBe(200);
+			expect(probe.headers.has('mcp-session-id')).toBe(false);
+			expect(await probe.json()).toMatchObject({ jsonrpc: '2.0', id: 'probe-1', error: { code: -32601 } });
+			expect(rows('mcp_http_error')).toEqual([]);
+			expect(rows('mcp_request').map(({ blobs }) => [blobs[0], blobs[12]])).toEqual([['server/discover', 'rpc_error']]);
+		},
+	);
+
+	it.each(['2025-11-25', '2025-06-18', '2025-03-26'])('serves initialize, tools/list and tools/call on revision %s', async (version) => {
+		const { bindings, rows } = capture();
+		const handshake = await post({ ...initialize, params: { protocolVersion: version } }, {}, bindings);
+		expect(handshake.status).toBe(200);
+		expect(await handshake.json()).toMatchObject({ result: { protocolVersion: version } });
+		const session = handshake.headers.get('mcp-session-id');
+		if (!session) throw new Error('Missing session');
+		const headers = { 'Mcp-Session-Id': session, 'MCP-Protocol-Version': version };
+		const list = await post({ ...ping, method: 'tools/list' }, headers, bindings);
+		expect(list.status).toBe(200);
+		expect(((await list.json()) as { result: { tools: unknown[] } }).result.tools.length).toBeGreaterThan(0);
+		const call = { ...gated, params: { name: 'explain_finding', arguments: { checkType: 'SPF', status: 'fail' } } };
+		const result = await post(call, headers, bindings);
+		expect(result.status).toBe(200);
+		const payload = (await result.json()) as { id: unknown; result: { content: { type: string }[] } };
+		expect(payload.id).toBe(call.id);
+		expect(payload.result.content[0]?.type).toBe('text');
+		expect(rows('mcp_http_error')).toEqual([]);
+	});
+
+	it('still refuses a session-bound method without a session after a discovery probe', async () => {
+		const { bindings, rows } = capture();
+		const headers = { 'User-Agent': 'Claude-User', 'MCP-Protocol-Version': '2025-11-25' };
+		expect((await post({ ...ping, method: 'server/discover' }, headers, bindings)).status).toBe(200);
+		expect((await post(ping, headers, bindings)).status).toBe(400);
+		expect(rows('mcp_http_error')).toMatchObject([{ blobs: ['ping', 'claude_connector', 'session_missing'], doubles: [400] }]);
 	});
 
 	it('reports one bounded HTTP failure per request, including rejections before dispatch', async () => {
