@@ -8,6 +8,15 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.128.2] - 2026-12-14
+
+### Fixed
+
+- A `server/discover` request with a supported `MCP-Protocol-Version` header, or none, no longer needs a session. The Worker (`v3.128.2`) answers it with the standard JSON-RPC "Method not found" error and HTTP 200, not a missing-session HTTP 400. It creates no session and is no longer counted as an HTTP failure in request reporting.
+- A `server/discover` probe no longer counts toward fuzzing detection. Its "Method not found" answer is a routine step for newer clients, so it writes no unknown-method counter and adds nothing to a caller's fuzzing alert.
+- A `server/discover` request that carries an `Mcp-Session-Id` is still validated. An expired or unknown session ID gets the usual HTTP 404, so the client starts a new session.
+- A `server/discover` probe at a newer protocol revision that this server does not support still gets HTTP 400 with an Invalid Request error, which tells such a client to fall back to `initialize`. Request reporting still records it as an unsupported protocol version.
+
 ## [3.128.1] - 2026-12-14
 
 ### Fixed
