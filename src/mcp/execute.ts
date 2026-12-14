@@ -520,9 +520,20 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 	// session gate is skipped for it. It still passes the short-window limiter first.
 	const isUnauthGatedToolCall = !options.isAuthenticated && method === 'tools/call' && isUnauthGatedTool(params);
 
+	// Newer MCP clients probe with server/discover before any handshake. The revisions this server
+	// speaks do not define it, so dispatch answers "Method not found" and the client goes on to
+	// initialize. Discovery comes before a session exists, so a probe that carries no session ID
+	// skips the session gate; one that carries an ID is still validated, so an expired or unknown ID
+	// gets the usual 404 and the client re-initializes. The answer runs no tool and creates no
+	// session; request analytics record it as an ordinary rpc_error, and recordFuzzEvent
+	// (src/mcp/request-telemetry.ts) skips it, so a client's routine probe never feeds the
+	// fuzzing counter. A probe carrying a newer, unlisted version header never reaches here: the
+	// transport refuses it first (src/index.ts), as the newer revision expects.
+	const isDiscoveryProbe = method === 'server/discover' && options.sessionId === undefined;
+
 	// Notifications are fire-and-forget at the JSON-RPC layer, but they are still
 	// subsequent HTTP requests and therefore must carry a valid assigned session.
-	if (options.validateSession && method !== 'initialize' && !isSessionlessProtocolMethod && !isUnauthGatedToolCall) {
+	if (options.validateSession && method !== 'initialize' && !isSessionlessProtocolMethod && !isUnauthGatedToolCall && !isDiscoveryProbe) {
 		const sessionError = await validateSessionRequest(
 			options.sessionId,
 			options.sessionStore,

@@ -72,6 +72,9 @@ export async function recordFuzzEvent(
 	jsonRpcErrorDescription: string | undefined,
 	httpStatus: number | undefined,
 ): Promise<void> {
+	// Newer MCP clients open every connection with server/discover, which the revisions this server
+	// speaks answer with "Method not found". That is a routine probe, not a fuzzing signal.
+	if (method === 'server/discover') return;
 	const dispatchPath = method === 'tools/call' ? 'tools/call' : 'dispatch';
 	const kind = classifyFuzzError({
 		jsonRpcCode: jsonRpcErrorCode,
