@@ -28,6 +28,7 @@ import {
 	runTailer,
 	type TailerOptions,
 } from '../../tailer';
+import { readMessageBody } from '../../queue-envelope';
 import type { ObservationBatch } from '../../types';
 import {
 	MULTI_APEX_TILE_LEAF,
@@ -119,23 +120,28 @@ const intercept = (net: ReturnType<typeof fakeNetwork>, answer: (url: string) =>
 interface FakeQueue {
 	queue: Queue<ObservationBatch>;
 	sent: ObservationBatch[];
+	/** The message bodies as the queue received them. */
+	bodies: unknown[];
 	options: unknown[];
 }
 
 function fakeQueue(onSend: (batch: ObservationBatch) => Promise<void> = async () => {}): FakeQueue {
 	const sent: ObservationBatch[] = [];
+	const bodies: unknown[] = [];
 	const options: unknown[] = [];
 	const queue = {
-		async send(batch: ObservationBatch, sendOptions?: unknown) {
+		async send(body: unknown, sendOptions?: unknown) {
 			options.push(sendOptions);
+			bodies.push(body);
+			const batch = (await readMessageBody(body)) as ObservationBatch;
 			await onSend(batch);
-			sent.push(JSON.parse(JSON.stringify(batch)));
+			sent.push(batch);
 		},
 		async sendBatch() {
 			throw new Error('not used');
 		},
 	} as unknown as Queue<ObservationBatch>;
-	return { queue, sent, options };
+	return { queue, sent, bodies, options };
 }
 
 async function cursor(logId: string) {
@@ -235,6 +241,18 @@ describe('runTailer', () => {
 			'totallyrenewableyack.org.au>bluemoonstudio.au',
 		]);
 		expect(queue.options.every((options) => (options as { contentType?: string }).contentType === 'json')).toBe(true);
+	});
+
+	it('sends every batch in the compressed v: 2 form', async () => {
+		await seed(RFC.log_id, 'rfc6962', RFC.url, 980);
+		const queue = fakeQueue();
+		await run(fakeNetwork(), queue);
+		expect(queue.bodies.length).toBeGreaterThan(0);
+		for (const body of queue.bodies) {
+			expect(Object.keys(body as object).sort()).toEqual(['v', 'z']);
+			expect(body).toMatchObject({ v: 2, z: expect.any(String) });
+		}
+		expect(queue.sent.flatMap((batch) => batch.names).map((row) => row.name)).toContain('4f6k.com');
 	});
 
 	it('sends certificate details only when CERT_DETAILS is on', async () => {

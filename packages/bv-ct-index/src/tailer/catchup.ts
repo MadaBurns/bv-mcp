@@ -118,6 +118,7 @@ import {
 	probeStart,
 	type ShortStreak,
 } from './catchup-paging';
+import { toEnvelope } from '../queue-envelope';
 import { newObservationSet, newRows, observeCert, toBatches, type ObservationSet, type SkipCounts } from './observations';
 import { parseTbsCertificate } from './x509';
 import type { BackfillRow, CatchupOptions, CatchupRequest, CatchupSummary, RowStats } from './catchup-types';
@@ -178,7 +179,7 @@ interface Run {
 	/** Date.now() when the run began; the clock for measuring a back-off from the failure. */
 	startedMs: number;
 	fetch: typeof fetch;
-	queue: Pick<Queue<ObservationBatch>, 'send'>;
+	queue: Pick<Queue<unknown>, 'send'>;
 	slot: <T>(task: () => Promise<T>) => Promise<T>;
 	until: number;
 	timeoutMs: number;
@@ -517,9 +518,10 @@ async function readTiles(run: Run, work: Work): Promise<void> {
 async function sendAll(run: Run, batches: readonly ObservationBatch[]): Promise<void> {
 	try {
 		await Promise.all(
-			batches.map((batch) => {
+			batches.map(async (batch) => {
+				const body = await toEnvelope(batch);
 				run.sends++;
-				return run.slot(() => run.queue.send(batch, { contentType: 'json' }));
+				return run.slot(() => run.queue.send(body, { contentType: 'json' }));
 			}),
 		);
 	} catch (error) {

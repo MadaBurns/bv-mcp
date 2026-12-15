@@ -29,6 +29,7 @@ import {
 	type CatchupOptions,
 	type CatchupRequest,
 } from '../../tailer/catchup';
+import { readMessageBody } from '../../queue-envelope';
 import type { ObservationBatch } from '../../types';
 import {
 	RFC6962_PRECERT_FACTS,
@@ -103,20 +104,25 @@ function fakeNetwork(pageCap = 8): Network & { fetch: typeof fetch } {
 interface FakeQueue {
 	queue: Queue<ObservationBatch>;
 	sent: ObservationBatch[];
+	/** The message bodies as the queue received them. */
+	bodies: unknown[];
 }
 
 function fakeQueue(onSend: (batch: ObservationBatch) => Promise<void> = async () => {}): FakeQueue {
 	const sent: ObservationBatch[] = [];
+	const bodies: unknown[] = [];
 	const queue = {
-		async send(batch: ObservationBatch) {
+		async send(body: unknown) {
+			bodies.push(body);
+			const batch = (await readMessageBody(body)) as ObservationBatch;
 			await onSend(batch);
-			sent.push(JSON.parse(JSON.stringify(batch)));
+			sent.push(batch);
 		},
 		async sendBatch() {
 			throw new Error('not used');
 		},
 	} as unknown as Queue<ObservationBatch>;
-	return { queue, sent };
+	return { queue, sent, bodies };
 }
 
 /** Milliseconds from NOW to the row's hold_until: the back-off runs from the failure, so a little over CATCHUP_BACKOFF_MS. */
@@ -173,6 +179,18 @@ describe('runCatchup', () => {
 		const again = fakeNetwork();
 		await run(again, queue);
 		expect(again.calls).toEqual([]);
+	});
+
+	it('sends every batch in the compressed v: 2 form', async () => {
+		await seed(RO, 'rfc6962', 100, 140);
+		const queue = fakeQueue();
+		await run(fakeNetwork(), queue);
+		expect(queue.bodies.length).toBeGreaterThan(0);
+		for (const body of queue.bodies) {
+			expect(Object.keys(body as object).sort()).toEqual(['v', 'z']);
+			expect(body).toMatchObject({ v: 2, z: expect.any(String) });
+		}
+		expect(queue.sent.flatMap((batch) => batch.names).map((row) => row.name)).toContain('4f6k.com');
 	});
 
 	it('sends lastIssued only when LAST_ISSUED is on', async () => {

@@ -47,6 +47,7 @@ import {
 	tilePath,
 	type TailedLog,
 } from './ct';
+import { toEnvelope } from '../queue-envelope';
 import { newObservationSet, newRows, observeCert, toBatches, type ObservationSet, type SkipCounts } from './observations';
 import {
 	RFC6962_PAGE,
@@ -503,9 +504,10 @@ class StagedRows extends Map<string, RunRow> {
 async function sendAll(tick: Tick, state: LogState, batches: readonly ObservationBatch[]): Promise<void> {
 	try {
 		await Promise.all(
-			batches.map((batch) => {
+			batches.map(async (batch) => {
+				const body = await toEnvelope(batch);
 				tick.sends++;
-				return tick.slot(() => tick.queue.send(batch, { contentType: 'json' }));
+				return tick.slot(() => tick.queue.send(body, { contentType: 'json' }));
 			}),
 		);
 	} catch (error) {

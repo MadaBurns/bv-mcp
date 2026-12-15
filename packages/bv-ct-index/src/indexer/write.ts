@@ -19,6 +19,7 @@
 
 import { apexOf, encodeRun, nameKey, serializeBlockIndex, siblingKey } from '../codec';
 import type { Env } from '../index';
+import { readMessageBody } from '../queue-envelope';
 import type { CertDetails, NameObservation, SiblingObservation } from '../types';
 import { CURRENT_GENERATION_SQL, RUNS_PREFIX, isKilled, ledgerStatement } from './catalog';
 
@@ -278,7 +279,16 @@ export async function indexEntries(batch: MessageBatch<unknown>, env: Env, nowMs
 	const keepLastIssued = env.LAST_ISSUED === 'on';
 	let rejected = 0;
 	for (const message of batch.messages) {
-		const body = message.body;
+		let body: unknown;
+		try {
+			body = await readMessageBody(message.body);
+		} catch (error) {
+			// An envelope that does not inflate, passes the cap or is not JSON never will on a retry either.
+			console.error(`bv-ct-index indexer: dropping malformed message ${message.id}: ${error instanceof Error ? error.message : String(error)}`);
+			message.ack();
+			rejected++;
+			continue;
+		}
 		if (!isFields(body) || !Array.isArray(body.names) || !Array.isArray(body.siblings)) {
 			// Never valid on a retry either: drop it now rather than hold the other 99 messages hostage.
 			console.error(`bv-ct-index indexer: dropping malformed message ${message.id}`);

@@ -16,7 +16,7 @@ import { indexEntries } from './indexer/write';
 import { runTailer } from './tailer';
 import { CATCHUP_CRON, dispatchCatchup, isCatchupRequest, runCatchup, runCatchupMessage, type CatchupRequest } from './tailer/catchup';
 import { runFanout, runShard, type ShardRequest } from './tailer/fanout';
-import type { ObservationBatch } from './types';
+import type { ObservationBatch, QueueEnvelope } from './types';
 
 export const ENTRIES_QUEUE = 'bv-ct-index-entries';
 export const COMPACT_QUEUE = 'bv-ct-index-compact';
@@ -32,7 +32,7 @@ export interface Env {
 	 */
 	CURSORS: D1Database;
 	/** Queue `bv-ct-index-entries`: produced by the tailer, consumed by the indexer. */
-	ENTRIES: Queue<ObservationBatch>;
+	ENTRIES: Queue<ObservationBatch | QueueEnvelope>;
 	/** Queue `bv-ct-index-compact`: compaction jobs (src/indexer/compact.ts), produced by the hourly planner. */
 	COMPACT: Queue<CompactionJob>;
 	/**
