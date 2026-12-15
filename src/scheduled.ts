@@ -67,6 +67,8 @@ import {
 } from './lib/scan-canary';
 import type { ScanCanaryAssessment, ScanCanaryTransition } from './lib/scan-canary';
 import { resolveAlertWebhookUrl } from './lib/operator-webhook-binding';
+import { certstreamHeaders } from './lib/certstream-headers';
+import { resolveCertstreamAuthToken } from './worker/runtime-config';
 
 interface AnomalyRow {
 	total_calls?: number;
@@ -116,6 +118,11 @@ interface ToolOutcomeRow {
 }
 
 export interface ScheduledEnv {
+	/** Service binding to the bv-ct-index sidecar; the daily cost check reads its ops ledger. Absent = the check sends nothing. */
+	BV_CERTSTREAM?: Fetcher;
+	/** Admin key for the sidecar's /ops/ledger route (falls back to BV_INTERNAL_DEV_KEY via resolveCertstreamAuthToken). */
+	BV_CERTSTREAM_ADMIN_KEY?: string;
+	BV_INTERNAL_DEV_KEY?: string;
 	CF_ACCOUNT_ID?: string;
 	CF_ANALYTICS_TOKEN?: string;
 	/**
@@ -1456,6 +1463,56 @@ async function clientIpAuditDigestLine(env: ScheduledEnv): Promise<string> {
 	return `client_ip_audit: ${assessment.status} (${counts}, last ${windowHours}h)`;
 }
 
+/** R2 Class A writes per UTC day on the CT index ledger above which the daily check alerts. */
+export const CT_INDEX_R2_CLASS_A_DAILY_CEILING = 600_000;
+/** Ledger D1 rows per UTC day above which the daily check alerts (the ledger's own count, lower than what D1 bills). */
+export const CT_INDEX_D1_ROWS_DAILY_CEILING = 2_500_000;
+
+interface CtIndexLedgerDay {
+	day: string;
+	r2ClassA: number;
+	d1Rows: number;
+}
+
+/**
+ * Reads the CT index's ops ledger through BV_CERTSTREAM and alerts once when the last complete UTC day passed a
+ * ceiling. Alert only: it never sets the kill switch and never writes to the ledger. An absent binding or token,
+ * a non-200 answer, an unparseable body or no complete day sends nothing.
+ */
+export async function checkCtIndexCost(env: ScheduledEnv, now: Date = new Date()): Promise<void> {
+	if (!env.BV_CERTSTREAM) return;
+	const token = resolveCertstreamAuthToken(env);
+	if (!token) return;
+	const response = await env.BV_CERTSTREAM.fetch('https://certstream/ops/ledger?days=2', { headers: certstreamHeaders(token) });
+	if (response.status !== 200) return;
+	const body = (await response.json().catch(() => null)) as { days?: unknown } | null;
+	if (!body || !Array.isArray(body.days)) return;
+	const today = now.toISOString().slice(0, 10);
+	const complete = (body.days as CtIndexLedgerDay[])
+		.filter((d) => d && typeof d.day === 'string' && d.day < today && Number.isFinite(d.r2ClassA) && Number.isFinite(d.d1Rows))
+		.sort((a, b) => (a.day < b.day ? 1 : -1))[0];
+	if (!complete) return;
+	if (complete.r2ClassA <= CT_INDEX_R2_CLASS_A_DAILY_CEILING && complete.d1Rows <= CT_INDEX_D1_ROWS_DAILY_CEILING) return;
+	const webhookUrl = await resolveAlertWebhookUrl(env);
+	if (!webhookUrl) return;
+	await sendAlert(
+		webhookUrl,
+		buildAlertPayload({
+			title: `CT index writes passed the daily ceiling on ${complete.day}`,
+			severity: 'warning',
+			metrics: {
+				day: complete.day,
+				r2_class_a: complete.r2ClassA,
+				r2_class_a_ceiling: CT_INDEX_R2_CLASS_A_DAILY_CEILING,
+				d1_rows: complete.d1Rows,
+				d1_rows_ceiling: CT_INDEX_D1_ROWS_DAILY_CEILING,
+			},
+			threshold: `ct_index_r2_class_a > ${CT_INDEX_R2_CLASS_A_DAILY_CEILING} or ct_index_d1_rows > ${CT_INDEX_D1_ROWS_DAILY_CEILING}`,
+		}),
+		alertOptions(env),
+	);
+}
+
 /**
  * Daily tier digest — sends a summary of per-tier usage to the alert webhook.
  * Called by a separate daily Cron Trigger (e.g., `0 8 * * *`).
@@ -1465,6 +1522,17 @@ export async function handleDailyDigest(env: ScheduledEnv): Promise<void> {
 	// outbound DoH probes and resolves its own webhook URL via
 	// resolveAlertWebhookUrl (dynamic-first, ALERT_WEBHOOK_URL fallback).
 	await handleSpfCanary(env);
+
+	// Alert-only CT index cost check. Its own try/catch: a failure is logged and never stops the digest.
+	try {
+		await checkCtIndexCost(env);
+	} catch (err) {
+		logError(err instanceof Error ? err : String(err), {
+			severity: 'error',
+			category: 'scheduled',
+			details: { message: 'CT index cost check failed' },
+		});
+	}
 
 	const digestWebhookUrl = await resolveAlertWebhookUrl(env);
 	if (!digestWebhookUrl) return;

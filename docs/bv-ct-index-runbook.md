@@ -657,6 +657,13 @@ Estimate to compare against: **about $20 to $35 per month** (SQ-340, R2-backed f
 a 58-second CT sample and ±30% volume, not a measurement. The first tick projected about 115M precerts/day against the ~41M the
 estimate assumed (single-tick extrapolation, **unverified**), so check the real daily totals in the first days, not the first month.
 
+**Daily automatic check.** The main Worker's daily cron (`0 8 * * *`, `handleDailyDigest`) reads the last complete UTC day of the ledger
+through `BV_CERTSTREAM` (the admin-only, read-only `GET /ops/ledger?days=N` route, N from 1 to 14) and sends one alert when
+`r2_class_a` is above 600,000 or `d1_rows` is above 2,500,000 for that day. The ledger's own `d1_rows` count is lower than what D1
+bills. The alert names the day, both numbers and both ceilings. It only alerts: it never sets the kill switch, and it sends nothing when
+the binding or token is absent or the sidecar does not answer 200. Lower the ceilings to about twice the new steady level after the
+post-deploy reading (`CT_INDEX_R2_CLASS_A_DAILY_CEILING`, `CT_INDEX_D1_ROWS_DAILY_CEILING` in `src/scheduled.ts`).
+
 Daily, for the first week and weekly after:
 
 ```bash

@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: BUSL-1.1
+
+/**
+ * The daily CT index cost check: alert only, through the daily digest cron, from yesterday's ledger row read over
+ * the BV_CERTSTREAM binding. Synthetic ledger rows only.
+ */
+
+import { describe, it, expect, vi, afterEach } from 'vitest';
+
+const WEBHOOK = 'https://hooks.slack.com/test-ct-cost';
+
+const dayOffset = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+const TODAY = dayOffset(0);
+const YESTERDAY = dayOffset(-1);
+
+interface LedgerDay {
+	day: string;
+	r2ClassA: number;
+	r2ClassB: number;
+	d1Rows: number;
+	killed: boolean;
+}
+
+const ledgerDay = (day: string, r2ClassA: number, d1Rows: number): LedgerDay => ({ day, r2ClassA, r2ClassB: 0, d1Rows, killed: false });
+
+/** Webhook bodies that mention the CT index; the SPF canary shares the webhook and is filtered out. */
+function installFetch() {
+	const bodies: string[] = [];
+	globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+		const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : (input as Request).url;
+		if (url === WEBHOOK) bodies.push(String(init?.body ?? ''));
+		return new Response('ok');
+	}) as typeof fetch;
+	return () => bodies.filter((b) => b.includes('CT index'));
+}
+
+function binding(respond: () => Response | Promise<Response>) {
+	const calls: Array<{ url: string; headers: Headers }> = [];
+	const fetcher = {
+		fetch: async (url: string, init?: RequestInit) => {
+			calls.push({ url, headers: new Headers(init?.headers) });
+			return respond();
+		},
+	} as unknown as Fetcher;
+	return { fetcher, calls };
+}
+
+const ledger = (...days: LedgerDay[]) => () => Response.json({ days });
+
+async function runDigest(env: Record<string, unknown>) {
+	const { handleDailyDigest } = await import('../src/scheduled');
+	await handleDailyDigest({ ALERT_WEBHOOK_URL: WEBHOOK, BV_CERTSTREAM_ADMIN_KEY: 'test-key', ...env } as never);
+}
+
+describe('daily CT index cost check', () => {
+	const originalFetch = globalThis.fetch;
+	afterEach(() => {
+		globalThis.fetch = originalFetch;
+		vi.restoreAllMocks();
+	});
+
+	it("alerts when yesterday's R2 writes pass the ceiling", async () => {
+		const alerts = installFetch();
+		const { fetcher, calls } = binding(ledger(ledgerDay(TODAY, 1, 1), ledgerDay(YESTERDAY, 700_000, 500_000)));
+		await runDigest({ BV_CERTSTREAM: fetcher });
+		expect(calls[0]!.url).toBe('https://certstream/ops/ledger?days=2');
+		expect(calls[0]!.headers.get('authorization')).toBe('Bearer test-key');
+		const sent = alerts();
+		expect(sent).toHaveLength(1);
+		expect(sent[0]).toContain(YESTERDAY);
+		expect(sent[0]).toContain('700000');
+		expect(sent[0]).toContain('600000');
+		expect(sent[0]).toContain('2500000');
+	});
+
+	it("alerts when yesterday's ledger D1 rows pass the ceiling", async () => {
+		const alerts = installFetch();
+		const { fetcher } = binding(ledger(ledgerDay(YESTERDAY, 100_000, 2_600_000)));
+		await runDigest({ BV_CERTSTREAM: fetcher });
+		const sent = alerts();
+		expect(sent).toHaveLength(1);
+		expect(sent[0]).toContain('2600000');
+	});
+
+	it('stays silent under both ceilings', async () => {
+		const alerts = installFetch();
+		const { fetcher } = binding(ledger(ledgerDay(YESTERDAY, 100_000, 500_000)));
+		await runDigest({ BV_CERTSTREAM: fetcher });
+		expect(alerts()).toHaveLength(0);
+	});
+
+	it("ignores today's incomplete row", async () => {
+		const alerts = installFetch();
+		const { fetcher } = binding(ledger(ledgerDay(TODAY, 900_000, 3_000_000), ledgerDay(YESTERDAY, 100_000, 500_000)));
+		await runDigest({ BV_CERTSTREAM: fetcher });
+		expect(alerts()).toHaveLength(0);
+	});
+
+	it('stays silent and lets the digest finish when the binding is absent or answers 500', async () => {
+		const alerts = installFetch();
+		await expect(runDigest({})).resolves.toBeUndefined();
+		const failing = binding(() => new Response('boom', { status: 500 }));
+		await expect(runDigest({ BV_CERTSTREAM: failing.fetcher })).resolves.toBeUndefined();
+		expect(failing.calls).toHaveLength(1);
+		const throwing = { fetch: async () => Promise.reject(new Error('unreachable')) } as unknown as Fetcher;
+		await expect(runDigest({ BV_CERTSTREAM: throwing })).resolves.toBeUndefined();
+		expect(alerts()).toHaveLength(0);
+	});
+});

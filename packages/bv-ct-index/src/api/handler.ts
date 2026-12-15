@@ -32,6 +32,8 @@ export interface ApiDeps {
 	reader: IndexReader;
 	/** Test seam; production uses API_BUDGET_MS. */
 	budgetMs?: number;
+	/** The catalog D1 (holds `ops_ledger`); the read-only /ops/ledger route answers 503 without it. */
+	ledgerDb?: D1Database;
 }
 
 class BudgetExceededError extends Error {}
@@ -362,15 +364,60 @@ function faultResponse(route: string, error: unknown): Response {
 	return failure(503, 'ct_index_unavailable');
 }
 
+/** Days /ops/ledger returns when `days` is absent or not a number, and its inclusive bounds. */
+export const LEDGER_DEFAULT_DAYS = 2;
+export const LEDGER_MAX_DAYS = 14;
+
+interface LedgerRow {
+	day: string;
+	r2_class_a: number | null;
+	r2_class_b: number | null;
+	d1_rows: number | null;
+	killed: number | null;
+}
+
+/** The newest ledger days, read-only. NULL counts (an operator-inserted row) are reported as 0. */
+async function opsLedger(db: D1Database, rawDays: string | null) {
+	const parsed = Number.parseInt(rawDays ?? '', 10);
+	const days = Number.isNaN(parsed) ? LEDGER_DEFAULT_DAYS : Math.min(LEDGER_MAX_DAYS, Math.max(1, parsed));
+	const { results } = await db
+		.prepare('SELECT day, r2_class_a, r2_class_b, d1_rows, killed FROM ops_ledger ORDER BY day DESC LIMIT ?')
+		.bind(days)
+		.all<LedgerRow>();
+	return {
+		days: results.map((row) => ({
+			day: row.day,
+			r2ClassA: Number(row.r2_class_a ?? 0),
+			r2ClassB: Number(row.r2_class_b ?? 0),
+			d1Rows: Number(row.d1_rows ?? 0),
+			killed: Number(row.killed ?? 0) === 1,
+		})),
+	};
+}
+
 const ROUTES = new Set(['/enumerate', '/sans', '/cert-meta', '/correlate']);
 
 /** Auth, routing and fault mapping for every path except /health (index.ts answers that one, unauthenticated). */
 export async function handleApiRequest(request: Request, env: ApiKeys, deps: ApiDeps): Promise<Response> {
-	if ((await authenticate(request.headers, env)) === null) {
+	const caller = await authenticate(request.headers, env);
+	if (caller === null) {
 		return Response.json({ error: 'unauthorized' }, { status: 401, headers: { 'www-authenticate': 'Bearer' } });
 	}
 	const url = new URL(request.url);
 	const route = url.pathname;
+	if (route === '/ops/ledger') {
+		// Operational data: the admin key only. A per-caller read key is refused exactly like an unknown caller.
+		if (caller !== 'admin') {
+			return Response.json({ error: 'unauthorized' }, { status: 401, headers: { 'www-authenticate': 'Bearer' } });
+		}
+		if (request.method !== 'GET') return failure(405, 'method_not_allowed');
+		if (!deps.ledgerDb) return failure(503, 'ct_index_unavailable');
+		try {
+			return Response.json(await withBudget(opsLedger(deps.ledgerDb, url.searchParams.get('days')), deps.budgetMs ?? API_BUDGET_MS));
+		} catch (error) {
+			return faultResponse(route, error);
+		}
+	}
 	if (!ROUTES.has(route)) return failure(404, 'not_found');
 	if (request.method !== 'GET') return failure(405, 'method_not_allowed');
 	const domain = parseDomain(url.searchParams.get('domain'));
