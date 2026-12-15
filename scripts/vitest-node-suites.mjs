@@ -66,6 +66,7 @@ export const NODE_POOL_AUDIT_TESTS = [
 	'test/audits/measured-vs-unmeasured-metadata.audit.test.ts',
 	'test/audits/no-tracked-secrets.audit.test.ts',
 	'test/audits/tenant-reserved-schema.audit.test.ts',
+	'test/audits/tool-schema-sync.node.test.ts',
 	'test/audits/typesafe-scan-path-isolation.audit.test.ts',
 	'test/deploy-dns-checks-build.spec.ts',
 ];

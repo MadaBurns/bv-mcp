@@ -4,7 +4,8 @@
 
 import type { CheckCategory } from '../lib/scoring';
 import { TOOLS } from '../schemas/tool-definitions';
-import type { ToolName } from '../schemas/tool-definitions';
+
+export { DIRECT_DISPATCH_TOOLS } from './direct-dispatch';
 
 export const DOMAIN_REQUIRED_TOOLS = new Set(
 	TOOLS.filter((tool) => Array.isArray(tool.inputSchema.required) && tool.inputSchema.required.includes('domain')).map((tool) => tool.name),
@@ -34,46 +35,6 @@ export const INTERNAL_BATCH_SAFE_TOOLS = new Set(
 export const MUTATING_DEDUP_TOOLS = new Set(
 	TOOLS.filter((tool) => tool.annotations?.readOnlyHint === false && tool.annotations?.destructiveHint === false).map((tool) => tool.name),
 );
-
-/**
- * Tool names handled by the explicit dispatcher rather than TOOL_REGISTRY.
- * Kept as an executable dispatch manifest so the characterization suite detects
- * a newly declared tool that is listed but has no resolution path.
- */
-export const DIRECT_DISPATCH_TOOLS: Set<string> = new Set<ToolName>([
-	'get_access_context',
-	'scan_domain',
-	'batch_scan',
-	'batch_scan_start',
-	'batch_scan_status',
-	'batch_scan_findings',
-	'count_cohort_fields',
-	'compare_domains',
-	'compare_baseline',
-	'generate',
-	'get_domain_rank',
-	'get_benchmark',
-	'get_provider_insights',
-	'assess_spoofability',
-	'check_resolver_consistency',
-	'explain_finding',
-	'validate_fix',
-	'map_supply_chain',
-	'analyze_drift',
-	'resolve_spf_chain',
-	'discover_subdomains',
-	'list_certificates_issued',
-	'correlate_certificates',
-	'map_compliance',
-	'sge_quickscan',
-	'map_registrar_products',
-	'prioritize_portfolio_leads',
-	'simulate_attack_paths',
-	'query_signins',
-	'query_ual',
-	'get_ca_policies',
-	'assess_coverage',
-]);
 
 export function toolRequiresDomain(name: string): boolean {
 	return DOMAIN_REQUIRED_TOOLS.has(name);
