@@ -132,15 +132,23 @@ function isTieredByEnvDefault(args: Record<string, unknown>, runtimeOptions: Too
 	return args.discovery_mode === undefined && runtimeOptions?.discoveryModeDefault === 'tiered';
 }
 
-/**
- * Handle the MCP tools/call method.
- * Dispatches to the appropriate tool function based on the tool name.
- *
- * @param params - Tool call parameters (name and arguments)
- * @param scanCacheKV - Optional KV namespace for scan result caching
- */
 /** Maximum wall-clock time for any single tool call (ms). */
 const TOOL_CALL_TIMEOUT_MS = 28_000;
+
+async function dispatchWithDeadline(dispatch: () => Promise<McpToolResult>): Promise<McpToolResult> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			dispatch(),
+			new Promise<never>((_, reject) => {
+				timer = setTimeout(() => reject(new Error('__tool_timeout__')), TOOL_CALL_TIMEOUT_MS);
+			}),
+		]);
+	} finally {
+		// Promise.race leaves the losing timer live, keeping stdio open after EOF.
+		if (timer !== undefined) clearTimeout(timer);
+	}
+}
 
 /**
  * Tool dispatch. This function applies NO per-tool policy of its own beyond the
@@ -394,10 +402,7 @@ export async function handleToolsCall(
 				);
 		}
 
-		const dispatched = await Promise.race([
-			dispatch(),
-			new Promise<never>((_, reject) => setTimeout(() => reject(new Error('__tool_timeout__')), TOOL_CALL_TIMEOUT_MS)),
-		]);
+		const dispatched = await dispatchWithDeadline(dispatch);
 		// Public scanner fallback; a successful check does not prove a scorecard exists.
 		// No-op for non-domain tools (`domain` undefined) and error results.
 		return withReportCitation(dispatched, domain);

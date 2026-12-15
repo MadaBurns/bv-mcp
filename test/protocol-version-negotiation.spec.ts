@@ -46,7 +46,7 @@ describe('negotiateProtocolVersion', () => {
 	});
 });
 
-describe('classifyProtocolVersionHeader (#363 item 4 — observe-only, never rejects)', () => {
+describe('classifyProtocolVersionHeader', () => {
 	it('classifies a supported header value', () => {
 		expect(classifyProtocolVersionHeader('2025-11-25')).toBe('supported');
 		expect(classifyProtocolVersionHeader('2025-06-18')).toBe('supported');
@@ -248,6 +248,44 @@ describe('MCP-Protocol-Version request header', () => {
 	it('rejects a post-init request with an unsupported / invalid version header', async () => {
 		expect(await toolsList(await initSession(), '2099-01-01')).toBe(400);
 		expect(await toolsList(await initSession(), 'garbage')).toBe(400);
+	});
+
+	async function sessionRequest(method: 'GET' | 'DELETE', sessionId: string, version?: string): Promise<Response> {
+		const headers: Record<string, string> = { 'Mcp-Session-Id': sessionId };
+		if (method === 'GET') headers.Accept = 'text/event-stream';
+		if (version !== undefined) headers['MCP-Protocol-Version'] = version;
+		const ctx = createExecutionContext();
+		const request = new Request<unknown, IncomingRequestCfProperties>('https://example.test/mcp', { method, headers });
+		const response = await worker.fetch(request, env, ctx);
+		await waitOnExecutionContext(ctx);
+		return response;
+	}
+
+	it.each(['GET', 'DELETE'] as const)('rejects an unsupported version on %s without terminating the session', async (method) => {
+		const sessionId = await initSession();
+		const response = await sessionRequest(method, sessionId, '2099-01-01');
+		try {
+			expect(response.status).toBe(400);
+			expect(response.headers.has('mcp-session-id')).toBe(false);
+			expect(await response.json()).toEqual(unsupportedProtocolVersionError(null, '2099-01-01'));
+		} finally {
+			if (!response.bodyUsed) await response.body?.cancel();
+		}
+		expect(await toolsList(sessionId, '2025-06-18')).toBe(200);
+	});
+
+	it.each(['2025-06-18', undefined])('preserves stream and termination semantics with version %s', async (version) => {
+		const sessionId = await initSession();
+		const stream = await sessionRequest('GET', sessionId, version);
+		try {
+			expect(stream.status).toBe(200);
+			expect(stream.headers.get('content-type')).toContain('text/event-stream');
+			expect(stream.headers.get('mcp-session-id')).toBe(sessionId);
+		} finally {
+			await stream.body?.cancel();
+		}
+		expect((await sessionRequest('DELETE', sessionId, version)).status).toBe(204);
+		expect(await toolsList(sessionId, version)).toBe(404);
 	});
 
 	it('names the rejected value and the supported versions, echoes the request id, and keeps code -32600', async () => {

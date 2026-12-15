@@ -24,10 +24,10 @@
  */
 
 import { TOOL_SCHEMA_MAP } from '../src/schemas/tool-args';
-import { TOOLS } from '../src/schemas/tool-definitions';
+import type { McpTool } from '../src/schemas/tool-definitions';
 
-function collectProblems(): string[] {
-	const registered = new Set(TOOLS.map((tool) => tool.name));
+function collectProblems(tools: McpTool[]): string[] {
+	const registered = new Set(tools.map((tool) => tool.name));
 	const schemas = new Set(Object.keys(TOOL_SCHEMA_MAP));
 	const problems: string[] = [];
 
@@ -53,9 +53,13 @@ function collectProblems(): string[] {
 	return problems;
 }
 
-function main(): void {
-	const hookMode = process.argv.includes('--hook');
-	const problems = collectProblems();
+const hookMode = process.argv.includes('--hook');
+
+async function main(): Promise<void> {
+	// Discovery eagerly renders every input schema. Catch a missing binding here
+	// so the hook can still return its blocking JSON response.
+	const { TOOLS } = await import('../src/schemas/tool-definitions');
+	const problems = collectProblems(TOOLS);
 
 	if (problems.length === 0) {
 		if (!hookMode) {
@@ -64,7 +68,10 @@ function main(): void {
 		return;
 	}
 
-	const message = problems.join('. ');
+	reportFailure(problems.join('. '));
+}
+
+function reportFailure(message: string): void {
 	if (hookMode) {
 		// Claude Code reads a JSON envelope on stdout; exit 0 so the envelope,
 		// not the exit code, carries the verdict.
@@ -75,4 +82,4 @@ function main(): void {
 	process.exit(1);
 }
 
-main();
+main().catch((error: unknown) => reportFailure(error instanceof Error ? error.message : String(error)));

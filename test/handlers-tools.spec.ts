@@ -421,6 +421,44 @@ describe('handleToolsCall - explain_finding', () => {
 	});
 });
 
+describe('handleToolsCall deadline', () => {
+	const params = { name: 'explain_finding', arguments: { checkType: 'SPF', status: 'fail' } };
+
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.restoreAllMocks();
+	});
+
+	it('releases the timer when a tool succeeds so stdio can exit at EOF', async () => {
+		const { handleToolsCall } = await import('../src/handlers/tools');
+		vi.useFakeTimers();
+		const before = vi.getTimerCount();
+		const result = await handleToolsCall(params);
+		expect(result.isError).toBeUndefined();
+		expect(result.content[0].text).toContain('SPF');
+		expect(vi.getTimerCount()).toBe(before);
+	});
+
+	it('clears a rejected call’s timer without cancelling another call’s deadline', async () => {
+		const direct = await import('../src/handlers/direct-dispatch');
+		const dispatch = vi.spyOn(direct, 'dispatchDirectTool');
+		dispatch.mockImplementationOnce(() => new Promise<never>(() => {})).mockRejectedValueOnce(new Error('dispatch failed'));
+		const { handleToolsCall } = await import('../src/handlers/tools');
+		vi.useFakeTimers();
+		const before = vi.getTimerCount();
+		const pending = handleToolsCall(params);
+		const failed = await handleToolsCall(params);
+		expect(dispatch).toHaveBeenCalledTimes(2);
+		expect(failed.isError).toBe(true);
+		expect(vi.getTimerCount()).toBe(before + 1);
+		await vi.advanceTimersByTimeAsync(28_000);
+		const timeout = await pending;
+		expect(timeout.isError).toBe(true);
+		expect(timeout.content[0].text).toContain('explain_finding timed out after 28s');
+		expect(vi.getTimerCount()).toBe(before);
+	});
+});
+
 // -- handleToolsCall input validation & errors --
 
 describe('handleToolsCall - input validation & errors', () => {

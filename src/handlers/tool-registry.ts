@@ -49,6 +49,7 @@ import { registerBrandAuditWatch, listBrandAuditWatches, deleteBrandAuditWatch }
 import { createD1BrandAuditStepStore } from '../lib/brand-audit-step-store';
 import { extractDkimSelector } from './tool-args';
 import type { ToolName } from '../schemas/tool-definitions';
+import type { DirectToolName } from './direct-dispatch';
 import type { ToolRuntimeOptions } from './tool-types';
 
 /** Build QueryDnsOptions for individual check calls from runtime options. */
@@ -174,12 +175,9 @@ const DISCOVER_BRAND_DOMAINS_SYNC_BUDGET_MS = 24_000;
  * Registry mapping tool names to their cache key and execution function.
  * Replaces repetitive switch cases for individual DNS check tools.
  *
- * Kept `Record<string, ...>` (not `Record<ToolName, ...>`) so the dispatch
- * lookup below can safely index with an unvalidated request-supplied tool
- * name; the `satisfies` clause still makes every literal key here a compile
- * error if it drifts from {@link ToolName} (the TOOL_DEFS SSOT), without
- * requiring this necessarily-partial registry to cover every tool — the
- * other half dispatches via DIRECT_DISPATCH_TOOLS (`tool-sets.ts`).
+ * Keep string lookup for request-supplied names. The literal must implement every
+ * declared tool outside DIRECT_HANDLERS, and no other tool. The reverse import
+ * is type-only so the two modules can initialize independently.
  */
 export const TOOL_REGISTRY: Record<string, ToolRegistryEntry> = {
 	check_mx: { cacheKey: () => 'mx', execute: (d, _args, ro) => dynamicCheckMx(d, ro) },
@@ -881,4 +879,4 @@ export const TOOL_REGISTRY: Record<string, ToolRegistryEntry> = {
 			),
 		cacheTtlSeconds: 30,
 	},
-} satisfies Partial<Record<ToolName, ToolRegistryEntry>>;
+} satisfies Record<Exclude<ToolName, DirectToolName>, ToolRegistryEntry>;

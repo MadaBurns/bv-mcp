@@ -26,6 +26,43 @@ describe('stdio MCP server', () => {
 		expect(payload.error.message).toContain('not initialized');
 	});
 
+	it('allows an initialize handshake after a newer client probes for discovery', async () => {
+		const server = createStdioServer();
+		const probe = {
+			jsonrpc: '2.0',
+			id: 'probe',
+			method: 'server/discover',
+			params: { _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' } },
+		};
+		const [reply] = await server.handleMessage(JSON.stringify(probe));
+		const rejection = JSON.parse(reply);
+		expect(rejection).toMatchObject({ id: 'probe', error: { code: -32600 } });
+		expect(rejection.error).not.toHaveProperty('data');
+		expect(server.state.initialized).toBe(false);
+
+		const [handshake] = await server.handleMessage(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }));
+		expect(JSON.parse(handshake)).toMatchObject({ id: 1, result: { protocolVersion: '2025-11-25' } });
+		expect(server.state.initialized).toBe(true);
+	});
+
+	it('keeps discovery closed after a failed initialize and allows a successful retry', async () => {
+		const server = createStdioServer();
+		const initialize = { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} };
+		const [failure] = await server.handleMessage(JSON.stringify({ ...initialize, jsonrpc: '1.0' }));
+		expect(JSON.parse(failure!)).toMatchObject({ id: 1, error: { code: -32600 } });
+		expect(server.state.initialized).toBe(false);
+
+		// A notification cannot turn the rejected handshake into a successful one.
+		await server.handleMessage(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }));
+		const [blocked] = await server.handleMessage(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }));
+		expect(JSON.parse(blocked!)).toMatchObject({ id: 2, error: { code: -32600, message: 'Server not initialized' } });
+
+		await server.handleMessage(JSON.stringify({ ...initialize, id: 3 }));
+		expect(server.state.initialized).toBe(true);
+		const [ping] = await server.handleMessage(JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'ping' }));
+		expect(JSON.parse(ping!)).toEqual({ jsonrpc: '2.0', id: 4, result: {} });
+	});
+
 	it('treats id:null as a real request (JSON-RPC 2.0), not a notification', async () => {
 		// Per JSON-RPC 2.0 a notification is a request WITHOUT an `id` member.
 		// `id: null` is a valid id that REQUIRES a response — it must not be swallowed.
@@ -55,6 +92,13 @@ describe('stdio MCP server', () => {
 
 		expect(notificationOutputs).toEqual([]);
 		expect(payload.result).toEqual({});
+	});
+
+	it('accepts an initialize request alone in a batch', async () => {
+		const server = createStdioServer();
+		const [output] = await server.handleMessage(JSON.stringify([{ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }]));
+		expect(JSON.parse(output)).toMatchObject([{ id: 1, result: { protocolVersion: '2025-11-25' } }]);
+		expect(server.state.initialized).toBe(true);
 	});
 
 	it('supports JSON-RPC batch messages', async () => {
