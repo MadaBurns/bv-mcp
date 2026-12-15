@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BUSL-1.1
-/** GET /ops/ledger: the read-only ops ledger, admin key only, over a fake D1. */
+/** GET /ops/ledger: the read-only ops ledger, the admin caller and the bv-mcp read caller only, over a fake D1. */
 
 import { describe, expect, it } from 'vitest';
 import { handleApiRequest } from '../api/handler';

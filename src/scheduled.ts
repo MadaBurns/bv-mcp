@@ -120,7 +120,7 @@ interface ToolOutcomeRow {
 export interface ScheduledEnv {
 	/** Service binding to the bv-ct-index sidecar; the daily cost check reads its ops ledger. Absent = the check sends nothing. */
 	BV_CERTSTREAM?: Fetcher;
-	/** Admin key for the sidecar's /ops/ledger route (falls back to BV_INTERNAL_DEV_KEY via resolveCertstreamAuthToken). */
+	/** Key the cron presents to the sidecar's /ops/ledger route as the bv-mcp caller; despite the slot name it holds the read key, not the admin key (falls back to BV_INTERNAL_DEV_KEY via resolveCertstreamAuthToken). */
 	BV_CERTSTREAM_ADMIN_KEY?: string;
 	BV_INTERNAL_DEV_KEY?: string;
 	CF_ACCOUNT_ID?: string;
