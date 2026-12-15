@@ -11,11 +11,11 @@ import catalogSql from '../../migrations/0002_catalog.sql?raw';
 import cursorErrorsSql from '../../migrations/0003_cursor_errors.sql?raw';
 import runKeysSql from '../../migrations/0004_runs_r2_key.sql?raw';
 import keyFilterSql from '../../migrations/0005_runs_key_filter.sql?raw';
-import { apexOf, mergeObservations, nameKey, siblingKey } from '../codec';
+import { SIBLING_PREFIX, apexOf, mergeObservations, nameKey, siblingKey } from '../codec';
 import type { Env } from '../index';
 import type { CompactionJob, CompactionLimits, JobOutcome } from '../indexer/compact';
 import { runCompactionJob } from '../indexer/compact';
-import { runCompactionCron } from '../indexer/plan';
+import { GROUP_MAX_SHARDS, GROUP_SHARDS, MAX_T3_RANGE_ROWS, runCompactionCron } from '../indexer/plan';
 import { indexEntries } from '../indexer/write';
 import type { IndexReader, NameObservation, ObservationBatch, RunRow, SiblingObservation } from '../types';
 
@@ -188,6 +188,36 @@ export function withFault<T extends object>(target: T, method: string, fault: (.
 			return typeof value === 'function' ? value.bind(object) : value;
 		},
 	});
+}
+
+/** FNV-1a over UTF-16 code units, as plan.ts hashes keys. */
+export function legacyHash(text: string): number {
+	let hash = 0x811c9dc5;
+	for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193);
+	return hash >>> 0;
+}
+
+/**
+ * The cut rule before #1341, kept to build catalogs whose ranges were made under it: a shard's first key was a cut when
+ * its hash was 0 mod GROUP_SHARDS, after GROUP_MAX_SHARDS shards without a cut, or before a range's shards passed
+ * `maxRangeRows`. Every rewrite gave each new shard boundary a 1-in-8 chance of becoming a cut for good.
+ */
+export function legacyCutsFor(t3: ReadonlyArray<{ key_lo: string; rows?: number }>, maxRangeRows = MAX_T3_RANGE_ROWS): string[] {
+	const cuts = new Set([SIBLING_PREFIX, 's\x01']);
+	const shards = [...t3].sort((a, b) => (a.key_lo < b.key_lo ? -1 : a.key_lo > b.key_lo ? 1 : 0));
+	const rowsOf = (shard: { rows?: number }) => Number(shard.rows) || 0;
+	let sinceCut = 0;
+	let rangeRows = shards.length > 0 ? rowsOf(shards[0]!) : 0;
+	for (const shard of shards.slice(1)) {
+		sinceCut++;
+		if (legacyHash(shard.key_lo) % GROUP_SHARDS === 0 || sinceCut >= GROUP_MAX_SHARDS || rangeRows + rowsOf(shard) > maxRangeRows) {
+			cuts.add(shard.key_lo);
+			sinceCut = 0;
+			rangeRows = 0;
+		}
+		rangeRows += rowsOf(shard);
+	}
+	return [...cuts].sort();
 }
 
 const byKey = (a: RunRow, b: RunRow) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);

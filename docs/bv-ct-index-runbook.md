@@ -431,6 +431,25 @@ job (`MAX_JOB_INPUTS` / `MAX_JOB_ROWS`) first rewrites it closed at the current 
 in its own T3 job. On the rehearsal catalog, the second T3 cron plans 4 re-cut jobs (each at most 1.47M rows, under the 1.5M cap of the time; the cap is now 750k) plus a T3 job for
 the one range that was already settled. If cuts move later, a run that straddles again is simply re-cut again.
 
+**How the cuts are chosen (#1341).** `cutsFor` in `plan.ts` walks the T3 shards in key order and makes a shard's first key a
+cut only by position: after 24 shards without a cut (`GROUP_MAX_SHARDS`), or when the shard would take its range's shards past
+`MAX_T3_RANGE_ROWS` (750,000 rows). It always keeps the two fixed cuts at the edges of the sibling keyspace. No key is a cut
+for its content, so the number of ranges follows rows / 750,000 (and is at least shards / 24), not the number of rewrites.
+Until #1341 a first key was also a cut whenever its hash was 0 mod 8 (`GROUP_SHARDS`). Jobs close their output at every cut,
+so such a key stayed a shard boundary and stayed a cut, and every rewrite made new size-made boundaries, each with a 1-in-8
+chance of becoming another cut. Cuts only accumulated: 8,091 ranges for 9,758 shards on 2026-12-15. Each range costs the
+hourly roll-up, the daily T1 -> T2 step and the T3 step at least one output run, which is an R2 put and a catalog insert.
+Replayed on the 2026-12-15 catalog, the positional rule gives 1,819 ranges against 8,320 under the hash rule
+(`indexer-cuts.test.ts` rewrites tier 3 thirty times: 34 ranges for 798 shards, against 1,264 for 1,661 under the old rule).
+Positional cuts may move when shard boundaries move. The same replay measured zero re-cut outputs from that, because tier-2
+runs are planned and consumed against the same cuts within one daily pass. On the first plan after the deploy most ranges
+merge. Runs planned under the old cuts either sit inside one new range or straddle a new cut: a straddling T2 run is re-cut,
+any other run joins its neighbours' job (`components`), and no T3 job passes `MAX_T3_JOB_ROWS` because the row cap still
+closes each range.
+Deploy this change outside 00:17 to 01:17 UTC: in that hour the day's tier-2 runs have been planned against the old cuts
+and not yet consumed, so a switch there adds re-cut jobs and second T3 passes on the first day (about 800 extra
+outputs in the replay).
+
 Watch after the deploy: at 00:17Z, `ct_compaction_plan` should list tier-2 jobs, with no `exceeded` lines. From 01:17Z, tier-3
 jobs should start, with at most one per range per cron. From 02:17Z, expect tier-2 re-cut jobs alongside them (the straddling first-day runs), then several tier-3 jobs a cron. Tier 2 should shrink over the next few crons. The step-6 probe above
 shows tier 2 rows draining.
