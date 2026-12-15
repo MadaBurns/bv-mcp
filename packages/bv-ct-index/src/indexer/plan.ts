@@ -18,15 +18,28 @@
  *   MAX_T3_JOB_ROWS rows; T2 runs past the budget wait for the next cron (SQ-363).
  * - T2 -> T2 re-cut: a T2 run that spans a cut is rewritten at the current cuts first, in the same bounded jobs.
  *
- * Key ranges come from "cuts": keys every job closes its output runs at. The cuts are T3 shard boundaries
- * chosen by content (a shard's first key is a cut when its hash is 0 mod GROUP_SHARDS, or after
- * GROUP_MAX_SHARDS shards without one), plus the edges of the sibling keyspace. Because T1 and T2 outputs are
- * cut at the same keys, each later job reads only the runs of its own range, and a T3 job rewrites about
- * GROUP_SHARDS shards (~80 MB) however big the index grows. Its output is closed every ~10 MB, which splits a
- * grown shard and merges shrunken neighbours. A boundary that moves only moves the cuts next to it, and a run
- * planned against older cuts that now straddles one simply joins the neighbouring range's job (`components`),
- * so jobs never share an input. A T0 -> T1 run, closed at coarse cuts only, straddles cuts the same way: the
- * roll-up and T1 -> T2 jobs take its whole coarse range and write it back closed at every cut.
+ * Key ranges come from "cuts": keys every job closes its output runs at. The cuts are the edges of the sibling
+ * keyspace plus T3 shard boundaries chosen by position (`cutsFor`): walking the shards in key order, a shard's
+ * first key is a cut when GROUP_MAX_SHARDS shards have passed without one, or when adding the shard would take
+ * the range's shards past MAX_T3_RANGE_ROWS. So the number of ranges follows rows / MAX_T3_RANGE_ROWS (and at
+ * least shards / GROUP_MAX_SHARDS), not the number of rewrites. Because T1 and T2 outputs are cut at the same
+ * keys, each later job reads only the runs of its own range, and a T3 job rewrites at most MAX_T3_RANGE_ROWS rows
+ * of shards however big the index grows. Its output is closed every ~10 MB, which splits a grown shard and merges
+ * shrunken neighbours.
+ *
+ * Why position and not content (#1341): until then a shard's first key was also a cut when its hash was 0 mod
+ * GROUP_SHARDS. Jobs close their output at every cut, so such a key stayed a shard boundary and stayed a cut, and
+ * every rewrite made new size-made boundaries, each with a 1-in-8 chance of becoming one more cut for good. Cuts
+ * only accumulated: 8,091 ranges for 9,758 shards on 2026-12-15, and every range costs the roll-up, T1 -> T2 and
+ * T3 steps at least one output run (an R2 put and a catalog insert) a day. Replayed on that catalog, the
+ * positional rule gives 1,819 ranges against 8,320 under the hash rule. Positional cuts may move when shard
+ * boundaries move; the same replay measured no re-cut outputs from that, because tier-2 runs are planned and
+ * consumed against the same cuts within one daily pass.
+ *
+ * A run planned against older cuts either sits inside one current range or straddles a cut. A straddling T2 run is
+ * re-cut (below); any other straddling run joins the neighbouring range's job (`components`), so jobs never share
+ * an input. A T0 -> T1 run, closed at coarse cuts only, straddles cuts the same way: the roll-up and T1 -> T2 jobs
+ * take its whole coarse range and write it back closed at every cut.
  *
  * Job size (SQ-362): every T0 run spans the whole keyspace, so a T1 job opens all of its inputs at once, each
  * holding a read window and a decoded block. One job per clock hour (~235 runs, ~3.4M rows at the 2026-10-17
@@ -66,7 +79,9 @@ export const FULL_PLAN_MINUTE = 17;
 export const T0_WINDOW_MS = 15 * 60_000;
 /** ...once the window has been over for this long. */
 export const T0_MIN_AGE_MS = 10 * 60_000;
+/** The modulus of the hash cut rule `cutsFor` used before #1341; kept for the tests that replay that rule. */
 export const GROUP_SHARDS = 8;
+/** `cutsFor` cuts once this many shards pass without a cut. */
 export const GROUP_MAX_SHARDS = 24;
 /** The sibling keyspace is ['s\x00', 's\x01'): no output run spans its edges, so every run holds one kind. */
 const FIXED_CUTS = [SIBLING_PREFIX, 's\x01'];
@@ -126,7 +141,10 @@ function fnv1a(text: string): number {
 	return hash >>> 0;
 }
 
-/** The cut keys for the current T3 shards, sorted. A range also closes before its shards pass `maxRangeRows`. */
+/**
+ * The cut keys for the current T3 shards, sorted: the fixed cuts, and a shard's first key wherever GROUP_MAX_SHARDS
+ * shards pass without a cut or the range's shards would pass `maxRangeRows`. No key is a cut for its content (#1341).
+ */
 export function cutsFor(t3: ReadonlyArray<{ key_lo: string; rows?: number }>, maxRangeRows = MAX_T3_RANGE_ROWS): string[] {
 	const cuts = new Set(FIXED_CUTS);
 	const shards = [...t3].sort((a, b) => compareText(a.key_lo, b.key_lo));
@@ -135,7 +153,7 @@ export function cutsFor(t3: ReadonlyArray<{ key_lo: string; rows?: number }>, ma
 	let rangeRows = shards.length > 0 ? rowsOf(shards[0]!) : 0;
 	for (const shard of shards.slice(1)) {
 		sinceCut++;
-		if (fnv1a(shard.key_lo) % GROUP_SHARDS === 0 || sinceCut >= GROUP_MAX_SHARDS || rangeRows + rowsOf(shard) > maxRangeRows) {
+		if (sinceCut >= GROUP_MAX_SHARDS || rangeRows + rowsOf(shard) > maxRangeRows) {
 			cuts.add(shard.key_lo);
 			sinceCut = 0;
 			rangeRows = 0;
@@ -166,9 +184,10 @@ export function cutLevel(cut: string): number {
 /**
  * The cuts a T0 -> T1 job closes its output at (SQ-491): at most `max(maxRanges - 1, 2)` of `cuts`, always the
  * fixed ones, so at most `maxRanges` ranges once maxRanges is 3 or more. The subset is every cut at the lowest
- * level (`cutLevel`) that fits, or above. So it is chosen by content, like the cuts: a cut that comes or goes adds
- * or drops at most itself while the level holds, and when the level moves, the ranges of one level nest in those of
- * the other. Either way, runs planned before and after never chain ranges together in `components`.
+ * level (`cutLevel`) that fits, or above. So it is chosen by content (the cuts themselves are not, #1341): a cut
+ * that comes or goes adds or drops at most itself while the level holds, and when the level moves, the ranges of
+ * one level nest in those of the other. Either way, runs planned before and after never chain ranges together in
+ * `components`.
  *
  * Ties only lower the count, since the whole boundary level goes, and so widen the coarse ranges. No content rule can
  * cap a coarse range's width in cuts: a cap by position would move other coarse cuts when one cut comes or goes. The
