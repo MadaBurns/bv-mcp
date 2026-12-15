@@ -84,7 +84,14 @@ describe('queue envelope', () => {
 	});
 
 	it('an envelope that inflates past the cap is rejected and not retried', async () => {
-		const oversized = JSON.stringify({ logId: 'x', startIndex: 0, endIndex: 0, names: [], siblings: [], pad: 'a'.repeat(MAX_INFLATED_BYTES) });
+		const oversized = JSON.stringify({
+			logId: 'x',
+			startIndex: 0,
+			endIndex: 0,
+			names: [],
+			siblings: [],
+			pad: 'a'.repeat(MAX_INFLATED_BYTES),
+		});
 		expect(oversized.length).toBeGreaterThan(MAX_INFLATED_BYTES);
 		const z = await deflateToBase64(oversized);
 		expect(z.length).toBeLessThan(100_000); // small on the wire, which is what the cap is for
@@ -101,7 +108,11 @@ describe('queue envelope', () => {
 	it('an envelope with invalid base64 is rejected and not retried', async () => {
 		const env = testEnv();
 		const notDeflate = btoa('this is base64 but not a deflate stream');
-		const queue = fakeBatch('bv-ct-index-entries', [{ v: 2, z: '!!! not base64 !!!' }, { v: 2, z: notDeflate }, batchBody([obs('www.example.com')])]);
+		const queue = fakeBatch('bv-ct-index-entries', [
+			{ v: 2, z: '!!! not base64 !!!' },
+			{ v: 2, z: notDeflate },
+			batchBody([obs('www.example.com')]),
+		]);
 		const outcome = await indexEntries(queue, env, T);
 
 		expect(outcome).toEqual({ killed: false, names: 1, siblings: 0, rejected: 2 });

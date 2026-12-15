@@ -345,7 +345,9 @@ four `ct_tailer_tick` lines with different `shard` values. If `ct_tailer_shard_s
 consumer is not running the shards side by side, and the four share one minute between them. More traffic also means
 more queue messages, more tier-0 runs and more compaction. Check the cost watch (step 11) daily for the first week.
 
-Rollback: `npx wrangler rollback --name bv-ct-index`. The cursors only move forward, so a rollback loses nothing already read.
+Rollback: `npx wrangler rollback --name bv-ct-index`. The cursors only move forward, so a rollback loses nothing already
+read, with one exception: never roll back past the version that introduced the compressed queue form while the entries queue
+holds messages (section 9).
 
 ### 6a. Compaction stalled: tier 0 grows and tier 1 does not (SQ-362)
 
@@ -554,6 +556,12 @@ CertSpotter behind it. That is why the p95 gate in step 7 exists.
   back to a version older than the version ID recorded in §9c step 1. Older versions throw on those rows, and compaction carries them
   forward. The safe retreat is to turn `LAST_ISSUED` off and deploy: new rows go back to the old widths, and stored ones
   stay readable.
+  **Exception (#1341):** once a version that sends compressed queue messages (`{ v: 2, z }`) has run, record its version ID and
+  never roll back to an older one while `bv-ct-index-entries` holds messages. An older consumer does not know the form: it logs
+  `dropping malformed message`, acknowledges the message and drops it, and the tailer cursors have already moved past those
+  entries, so the observations are lost. The safe retreat is to roll forward: deploy a version whose tailers send the plain
+  form again and whose consumer still reads both. If an older version must run, stop the tailers first and wait until the
+  queue backlog is zero.
   **Cron schedule (SQ-402, SQ-412):** a rollback restores the old code, not the schedule. The schedule can retain the newer
   trigger string, while dispatch matches the exact `COMPACTION_CRON` string compiled into the code. A mismatch
   in older code can disable **all** compaction ticks, including `:17`, while ingestion continues. The transition-compatible

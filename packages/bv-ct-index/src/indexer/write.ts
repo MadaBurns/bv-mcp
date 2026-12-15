@@ -284,7 +284,8 @@ export async function indexEntries(batch: MessageBatch<unknown>, env: Env, nowMs
 			body = await readMessageBody(message.body);
 		} catch (error) {
 			// An envelope that does not inflate, passes the cap or is not JSON never will on a retry either.
-			console.error(`bv-ct-index indexer: dropping malformed message ${message.id}: ${error instanceof Error ? error.message : String(error)}`);
+			const reason = error instanceof Error ? error.message : String(error);
+			console.error(`bv-ct-index indexer: dropping malformed message ${message.id}: ${reason}`);
 			message.ack();
 			rejected++;
 			continue;
