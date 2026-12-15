@@ -68,7 +68,6 @@ import {
 import type { ScanCanaryAssessment, ScanCanaryTransition } from './lib/scan-canary';
 import { resolveAlertWebhookUrl } from './lib/operator-webhook-binding';
 import { certstreamHeaders } from './lib/certstream-headers';
-import { resolveCertstreamAuthToken } from './worker/runtime-config';
 
 interface AnomalyRow {
 	total_calls?: number;
@@ -1481,6 +1480,8 @@ interface CtIndexLedgerDay {
  */
 export async function checkCtIndexCost(env: ScheduledEnv, now: Date = new Date()): Promise<void> {
 	if (!env.BV_CERTSTREAM) return;
+	// Loaded on demand: runtime-config pulls in the quota Durable Object, which only resolves inside the Workers runtime.
+	const { resolveCertstreamAuthToken } = await import('./worker/runtime-config');
 	const token = resolveCertstreamAuthToken(env);
 	if (!token) return;
 	const response = await env.BV_CERTSTREAM.fetch('https://certstream/ops/ledger?days=2', { headers: certstreamHeaders(token) });
