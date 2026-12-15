@@ -8,6 +8,17 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.129.1] - 2026-12-15
+
+### Fixed
+
+- The stdio server clears the timeout when a tool call finishes, so closing stdin no longer leaves the process waiting for the 28-second deadline. Requests now require a successful `initialize` handshake (#1549).
+- `GET /mcp` and `DELETE /mcp` now return HTTP 400 for an unsupported `MCP-Protocol-Version` before opening a stream or deleting a session. Clients that omit the header can continue to do so (#1549).
+
+### Changed
+
+- Tool discovery and argument validation now use the same input schemas. TypeScript checks that every registered tool has a handler. Tool names, schemas and permissions are unchanged (#1549).
+
 ## [3.129.0] - 2026-12-15
 
 ### Added
