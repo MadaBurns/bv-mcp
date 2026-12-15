@@ -446,6 +446,9 @@ runs are planned and consumed against the same cuts within one daily pass. On th
 merge. Runs planned under the old cuts either sit inside one new range or straddle a new cut: a straddling T2 run is re-cut,
 any other run joins its neighbours' job (`components`), and no T3 job passes `MAX_T3_JOB_ROWS` because the row cap still
 closes each range.
+Deploy this change outside 00:17 to 01:17 UTC: in that hour the day's tier-2 runs have been planned against the old cuts
+and not yet consumed, so a switch there adds re-cut jobs and second T3 passes on the first day (a few hundred extra outputs
+in the replay).
 
 Watch after the deploy: at 00:17Z, `ct_compaction_plan` should list tier-2 jobs, with no `exceeded` lines. From 01:17Z, tier-3
 jobs should start, with at most one per range per cron. From 02:17Z, expect tier-2 re-cut jobs alongside them (the straddling first-day runs), then several tier-3 jobs a cron. Tier 2 should shrink over the next few crons. The step-6 probe above

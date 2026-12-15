@@ -186,8 +186,9 @@ export function cutLevel(cut: string): number {
  * fixed ones, so at most `maxRanges` ranges once maxRanges is 3 or more. The subset is every cut at the lowest
  * level (`cutLevel`) that fits, or above. So it is chosen by content (the cuts themselves are not, #1341): a cut
  * that comes or goes adds or drops at most itself while the level holds, and when the level moves, the ranges of
- * one level nest in those of the other. Either way, runs planned before and after never chain ranges together in
- * `components`.
+ * one level nest in those of the other. That holds while the cut set changes one cut at a time. Positional cuts can
+ * move many at once when a shard boundary moves, and then runs planned before and after may chain neighbouring ranges
+ * together in `components`: more work for that job, never a shared input.
  *
  * Ties only lower the count, since the whole boundary level goes, and so widen the coarse ranges. No content rule can
  * cap a coarse range's width in cuts: a cap by position would move other coarse cuts when one cut comes or goes. The
