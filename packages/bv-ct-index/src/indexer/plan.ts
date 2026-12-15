@@ -188,7 +188,7 @@ export function cutLevel(cut: string): number {
  * that comes or goes adds or drops at most itself while the level holds, and when the level moves, the ranges of
  * one level nest in those of the other. That holds while the cut set changes one cut at a time. Positional cuts can
  * move many at once when a shard boundary moves, and then runs planned before and after may chain neighbouring ranges
- * together in `components`: more work for that job, never a shared input.
+ * together in `components`: more work for that component's jobs, never a shared input.
  *
  * Ties only lower the count, since the whole boundary level goes, and so widen the coarse ranges. No content rule can
  * cap a coarse range's width in cuts: a cap by position would move other coarse cuts when one cut comes or goes. The
