@@ -1474,9 +1474,10 @@ interface CtIndexLedgerDay {
 }
 
 /**
- * Reads the CT index's ops ledger through BV_CERTSTREAM and alerts once when the last complete UTC day passed a
- * ceiling. Alert only: it never sets the kill switch and never writes to the ledger. An absent binding or token,
- * a non-200 answer, an unparseable body or no complete day sends nothing.
+ * Reads the CT index's ops ledger through BV_CERTSTREAM and alerts when yesterday (UTC) passed a ceiling. Alert
+ * only: it never sets the kill switch and never writes to the ledger. An absent binding or token, a non-200
+ * answer or an unparseable body sends nothing. A ledger with no row for yesterday sends nothing either and is
+ * logged: an older day is never alerted on again, and a ledger that stopped being written does not read as clear.
  */
 export async function checkCtIndexCost(env: ScheduledEnv, now: Date = new Date()): Promise<void> {
 	if (!env.BV_CERTSTREAM) return;
@@ -1497,11 +1498,20 @@ export async function checkCtIndexCost(env: ScheduledEnv, now: Date = new Date()
 	}
 	const body = (await response.json().catch(() => null)) as { days?: unknown } | null;
 	if (!body || !Array.isArray(body.days)) return;
-	const today = now.toISOString().slice(0, 10);
-	const complete = (body.days as CtIndexLedgerDay[])
-		.filter((d) => d && typeof d.day === 'string' && d.day < today && Number.isFinite(d.r2ClassA) && Number.isFinite(d.d1Rows))
-		.sort((a, b) => (a.day < b.day ? 1 : -1))[0];
-	if (!complete) return;
+	const yesterday = new Date(now.getTime() - 86_400_000).toISOString().slice(0, 10);
+	const complete = (body.days as CtIndexLedgerDay[]).find(
+		(d) => d && d.day === yesterday && Number.isFinite(d.r2ClassA) && Number.isFinite(d.d1Rows),
+	);
+	if (!complete) {
+		logEvent({
+			timestamp: new Date().toISOString(),
+			category: 'scheduled',
+			result: 'ct_index_ledger_day_missing',
+			severity: 'warn',
+			details: { day: yesterday },
+		});
+		return;
+	}
 	if (complete.r2ClassA <= CT_INDEX_R2_CLASS_A_DAILY_CEILING && complete.d1Rows <= CT_INDEX_D1_ROWS_DAILY_CEILING) return;
 	const webhookUrl = await resolveAlertWebhookUrl(env);
 	if (!webhookUrl) return;

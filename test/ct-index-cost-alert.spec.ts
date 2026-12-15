@@ -12,6 +12,7 @@ const WEBHOOK = 'https://hooks.slack.com/test-ct-cost';
 const dayOffset = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
 const TODAY = dayOffset(0);
 const YESTERDAY = dayOffset(-1);
+const TWO_DAYS_AGO = dayOffset(-2);
 
 interface LedgerDay {
 	day: string;
@@ -97,6 +98,19 @@ describe('daily CT index cost check', () => {
 		const { fetcher } = binding(ledger(ledgerDay(TODAY, 900_000, 3_000_000), ledgerDay(YESTERDAY, 100_000, 500_000)));
 		await runDigest({ BV_CERTSTREAM: fetcher });
 		expect(alerts()).toHaveLength(0);
+	});
+
+	it('does not alert on an older day when yesterday has no row, and logs the gap', async () => {
+		const alerts = installFetch();
+		const logged: string[] = [];
+		vi.spyOn(console, 'log').mockImplementation((line: unknown) => void logged.push(String(line)));
+		vi.spyOn(console, 'warn').mockImplementation((line: unknown) => void logged.push(String(line)));
+		const { fetcher } = binding(ledger(ledgerDay(TODAY, 1, 1), ledgerDay(TWO_DAYS_AGO, 900_000, 3_000_000)));
+		await runDigest({ BV_CERTSTREAM: fetcher });
+		expect(alerts()).toHaveLength(0);
+		const hit = logged.find((l) => l.includes('ct_index_ledger_day_missing'));
+		expect(hit).toBeDefined();
+		expect(hit).toContain(YESTERDAY);
 	});
 
 	it('stays silent and lets the digest finish when the binding is absent or answers 500', async () => {
