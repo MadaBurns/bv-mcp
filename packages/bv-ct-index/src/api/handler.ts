@@ -406,8 +406,9 @@ export async function handleApiRequest(request: Request, env: ApiKeys, deps: Api
 	const url = new URL(request.url);
 	const route = url.pathname;
 	if (route === '/ops/ledger') {
-		// Operational data: the admin key only. A per-caller read key is refused exactly like an unknown caller.
-		if (caller !== 'admin') {
+		// Operational data: the admin caller and the main Worker's own read key (`bv-mcp`), which is what its daily
+		// cost check holds. Every other read caller is refused exactly like an unknown caller.
+		if (caller !== 'admin' && caller !== 'bv-mcp') {
 			return Response.json({ error: 'unauthorized' }, { status: 401, headers: { 'www-authenticate': 'Bearer' } });
 		}
 		if (request.method !== 'GET') return failure(405, 'method_not_allowed');

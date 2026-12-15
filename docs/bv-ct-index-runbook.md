@@ -658,10 +658,11 @@ a 58-second CT sample and ±30% volume, not a measurement. The first tick projec
 estimate assumed (single-tick extrapolation, **unverified**), so check the real daily totals in the first days, not the first month.
 
 **Daily automatic check.** The main Worker's daily cron (`0 8 * * *`, `handleDailyDigest`) reads the last complete UTC day of the ledger
-through `BV_CERTSTREAM` (the admin-only, read-only `GET /ops/ledger?days=N` route, N from 1 to 14) and sends one alert when
+through `BV_CERTSTREAM` (the read-only `GET /ops/ledger?days=N` route, N from 1 to 14, which answers the admin caller and the `bv-mcp`
+caller only; the main Worker's key slot holds the `bv-mcp` read key, and every other read caller is refused) and sends one alert when
 `r2_class_a` is above 600,000 or `d1_rows` is above 2,500,000 for that day. The ledger's own `d1_rows` count is lower than what D1
 bills. The alert names the day, both numbers and both ceilings. It only alerts: it never sets the kill switch, and it sends nothing when
-the binding or token is absent or the sidecar does not answer 200. Lower the ceilings to about twice the new steady level after the
+the binding or token is absent or the sidecar does not answer 200 (a non-200 answer is logged as `ct_index_ledger_unavailable`). Lower the ceilings to about twice the new steady level after the
 post-deploy reading (`CT_INDEX_R2_CLASS_A_DAILY_CEILING`, `CT_INDEX_D1_ROWS_DAILY_CEILING` in `src/scheduled.ts`).
 
 Daily, for the first week and weekly after:

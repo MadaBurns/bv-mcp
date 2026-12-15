@@ -106,4 +106,26 @@ describe('daily CT index cost check', () => {
 		await expect(runDigest({ BV_CERTSTREAM: throwing })).resolves.toBeUndefined();
 		expect(alerts()).toHaveLength(0);
 	});
+
+	it('logs when the ledger call is refused', async () => {
+		const alerts = installFetch();
+		const logged: string[] = [];
+		vi.spyOn(console, 'log').mockImplementation((line: unknown) => void logged.push(String(line)));
+		vi.spyOn(console, 'warn').mockImplementation((line: unknown) => void logged.push(String(line)));
+		const refused = binding(() => Response.json({ error: 'unauthorized' }, { status: 401 }));
+		await runDigest({ BV_CERTSTREAM: refused.fetcher });
+		expect(alerts()).toHaveLength(0);
+		const hit = logged.find((l) => l.includes('ct_index_ledger_unavailable'));
+		expect(hit).toBeDefined();
+		expect(hit).toContain('401');
+	});
+
+	it('sends the bv-mcp caller name and the resolved token', async () => {
+		installFetch();
+		const { fetcher, calls } = binding(ledger(ledgerDay(YESTERDAY, 1, 1)));
+		await runDigest({ BV_CERTSTREAM: fetcher });
+		expect(calls).toHaveLength(1);
+		expect(calls[0]!.headers.get('x-bv-caller')).toBe('bv-mcp');
+		expect(calls[0]!.headers.get('authorization')).toBe('Bearer test-key');
+	});
 });

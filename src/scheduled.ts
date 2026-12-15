@@ -1484,7 +1484,16 @@ export async function checkCtIndexCost(env: ScheduledEnv, now: Date = new Date()
 	const token = resolveCertstreamAuthToken(env);
 	if (!token) return;
 	const response = await env.BV_CERTSTREAM.fetch('https://certstream/ops/ledger?days=2', { headers: certstreamHeaders(token) });
-	if (response.status !== 200) return;
+	if (response.status !== 200) {
+		logEvent({
+			timestamp: new Date().toISOString(),
+			category: 'scheduled',
+			result: 'ct_index_ledger_unavailable',
+			severity: 'warn',
+			details: { status: response.status },
+		});
+		return;
+	}
 	const body = (await response.json().catch(() => null)) as { days?: unknown } | null;
 	if (!body || !Array.isArray(body.days)) return;
 	const today = now.toISOString().slice(0, 10);

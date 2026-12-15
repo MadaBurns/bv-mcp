@@ -61,9 +61,20 @@ describe('GET /ops/ledger', () => {
 		expect(seen.sql).not.toMatch(/INSERT|UPDATE|DELETE/i);
 	});
 
-	it('refuses a per-caller read key', async () => {
-		const { db, seen } = fakeDb(ROWS);
+	it('returns the ledger for the bv-mcp read caller', async () => {
+		const { db } = fakeDb(ROWS);
 		const response = await call(db, '/ops/ledger', { authorization: `Bearer ${READ_KEY}`, 'x-bv-caller': 'bv-mcp' });
+		expect(response.status).toBe(200);
+		expect(((await response.json()) as { days: unknown[] }).days).toHaveLength(2);
+	});
+
+	it('refuses another read caller', async () => {
+		const { db, seen } = fakeDb(ROWS);
+		const response = await handleApiRequest(
+			new Request('https://bv-ct-index/ops/ledger', { headers: { authorization: 'Bearer other-key', 'x-bv-caller': 'bv-web-prod' } }),
+			{ CT_INDEX_ADMIN_KEY: ADMIN, CT_INDEX_KEY_BV_WEB_PROD: 'other-key' },
+			{ reader, ledgerDb: db },
+		);
 		expect(response.status).toBe(401);
 		expect(seen.limit).toBe(-1);
 	});
