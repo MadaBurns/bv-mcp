@@ -559,9 +559,9 @@ CertSpotter behind it. That is why the p95 gate in step 7 exists.
   **Exception (#1341):** once a version that sends compressed queue messages (`{ v: 2, z }`) has run, record its version ID and
   never roll back to an older one while `bv-ct-index-entries` holds messages. An older consumer does not know the form: it logs
   `dropping malformed message`, acknowledges the message and drops it, and the tailer cursors have already moved past those
-  entries, so the observations are lost. The safe retreat is to roll forward: deploy a version whose tailers send the plain
-  form again and whose consumer still reads both. If an older version must run, stop the tailers first and wait until the
-  queue backlog is zero.
+  entries, so the observations are lost. The safe retreat is to roll forward with a code change: deploy a version whose tailers send the
+  plain form again and whose consumer still reads both. The kill switch (section 10) does not make an older version safe: it
+  halts the consumer as well, so the backlog never drains.
   **Cron schedule (SQ-402, SQ-412):** a rollback restores the old code, not the schedule. The schedule can retain the newer
   trigger string, while dispatch matches the exact `COMPACTION_CRON` string compiled into the code. A mismatch
   in older code can disable **all** compaction ticks, including `:17`, while ingestion continues. The transition-compatible
