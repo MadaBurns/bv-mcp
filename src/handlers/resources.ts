@@ -195,13 +195,17 @@ ${TOOL_COUNT} MCP tools, including ${CHECK_TOOL_COUNT} \`check_*\` tools and \`s
 
 	'dns-security://guides/agent-workflows': `# Agent Workflow Guide
 
+Use \`scan_domain\` for one domain. Multi-domain tools such as \`batch_scan\` require paid access.
+If available, call \`get_access_context\` separately before adding optional paid checks. Report skipped checks as unmeasured.
+For requested paid work, a 401 starts sign-in. Wait for the connector to retry after sign-in. If no prompt appears, check whether the connector allows sign-in when needed. A 403 means access is denied.
+
 ## Tool Selection
 
 | Intent | Tools |
 |--------|-------|
 | Full audit / "Is my domain secure?" | \`scan_domain\` then \`explain_finding\` for critical/high |
 | Email spoofing risk | \`check_spf\` -> \`check_dmarc\` -> \`check_dkim\` |
-| Brand impersonation | \`check_lookalikes\` + \`check_shadow_domains\` |
+| Brand impersonation (paid) | \`check_lookalikes\` + \`check_shadow_domains\` |
 | DNS infrastructure | \`check_ns\` + \`check_zone_hygiene\` + \`check_dnssec\` |
 | Web security | \`check_http_security\` + \`check_ssl\` + \`check_caa\` |
 | Email transport encryption | \`check_mta_sts\` + \`check_tlsrpt\` + \`check_dane\` |
@@ -220,7 +224,7 @@ ${TOOL_COUNT} MCP tools, including ${CHECK_TOOL_COUNT} \`check_*\` tools and \`s
 
 **Email Hardening:** \`check_spf\` -> \`check_dmarc\` -> \`check_dkim\` -> \`check_mta_sts\` -> \`explain_finding\` for failures
 
-**Brand Protection:** \`check_lookalikes\` -> \`check_shadow_domains\` -> \`scan_domain\` for baseline
+**Brand Protection:** Start with \`scan_domain\` for the baseline. With confirmed paid access, add \`check_lookalikes\` and \`check_shadow_domains\`.
 
 **CI/CD Gate:** \`compare_baseline\` with \`{"grade":"B","require_spf":true,"require_dmarc_enforce":true,"require_dkim":true,"max_critical_findings":0}\` (\`grade\` is on the 9-band policy scale; see the scoring guide) -> returns \`passed\` (\`true\`/\`false\`/\`null\`) + violations + \`inconclusiveRules\`. Gate on \`passed === true\`; \`null\` means the scan produced no measurement for at least one requested rule — re-run, do not treat as a pass or a fail.
 

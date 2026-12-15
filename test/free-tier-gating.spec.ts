@@ -66,7 +66,7 @@ describe('executeMcpRequest — paid-gated tool enforcement', () => {
 
 		expect(result.kind).toBe('response');
 		if (result.kind !== 'response') throw new Error('expected response');
-		// 401 + challenge is what makes Claude start OAuth; the body is unchanged so existing clients keep parsing it.
+		// 401 + challenge starts OAuth. Existing clients still receive the code and upgrade fields.
 		expect(result.httpStatus).toBe(401);
 		expect(result.headers['www-authenticate']).toBe(CHALLENGE);
 		const payload = result.payload as {
@@ -77,7 +77,8 @@ describe('executeMcpRequest — paid-gated tool enforcement', () => {
 			};
 		};
 		expect(payload.error.code).toBe(-32003);
-		expect(payload.error.message).toMatch(/upgrade required/i);
+		expect(payload.error.message).toMatch(/^Sign in.*discover_subdomains/i);
+		expect(payload.error.message).not.toMatch(/upgrade required|contact us/i);
 		// discover_subdomains enumerates → sales channel (never a self-serve unlock)
 		expect(payload.error.data?.upgrade).toMatchObject({
 			channel: 'sales',
@@ -88,7 +89,7 @@ describe('executeMcpRequest — paid-gated tool enforcement', () => {
 		// Enriched actionable surface: a ready-to-display CTA co-located in the
 		// structured data (so a programmatic client need not parse the prose message),
 		// naming the gated tool.
-		expect(typeof payload.error.data?.upgrade?.cta).toBe('string');
+		expect(payload.error.data?.upgrade?.cta).toMatch(/^Sign in/i);
 		expect(payload.error.data?.upgrade?.cta).toContain('discover_subdomains');
 		expect(result.useErrorEnvelope).toBe(true);
 	});
@@ -128,10 +129,9 @@ describe('executeMcpRequest — paid-gated tool enforcement', () => {
 		});
 		// The upgrade pointer is a real URL (reused operator-owned const), not empty.
 		expect(payload.error.data?.upgrade?.url).toMatch(/^https:\/\//);
-		// A self-serve CTA names the tool AND the minimum tier so the caller knows
-		// exactly what to buy and what it unlocks.
+		// Existing subscribers should sign in before considering a plan change.
 		const cta = payload.error.data?.upgrade?.cta;
-		expect(typeof cta).toBe('string');
+		expect(cta).toMatch(/^Sign in/i);
 		expect(cta).toContain('batch_scan');
 		expect(cta).toContain('developer');
 	});
@@ -155,6 +155,7 @@ describe('executeMcpRequest — paid-gated tool enforcement', () => {
 		expect(result.httpStatus).toBe(403);
 		expect(result.headers['www-authenticate']).toBeUndefined();
 		expect((result.payload as { error: { code: number } }).error.code).toBe(-32003);
+		expect(result.payload).toMatchObject({ error: { message: expect.stringMatching(/^Upgrade required/i) } });
 	});
 
 	it('returns HTTP 403 for authenticated free-tier caller hitting simulate_attack_paths', async () => {
@@ -204,6 +205,13 @@ describe('executeMcpRequest — paid-gated tool enforcement', () => {
 		if (result.kind !== 'response') throw new Error('expected response');
 		expect(result.httpStatus).toBe(403);
 		expect(result.headers['www-authenticate']).toBeUndefined();
+		expect(result.payload).toMatchObject({
+			error: {
+				code: -32003,
+				message: expect.stringMatching(/^Upgrade required/i),
+				data: { upgrade: { cta: expect.stringMatching(/^Upgrade/i) } },
+			},
+		});
 	});
 
 	it('does NOT return HTTP 403 for authenticated developer-tier caller hitting discover_subdomains', async () => {

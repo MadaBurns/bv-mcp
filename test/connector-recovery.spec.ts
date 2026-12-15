@@ -8,15 +8,23 @@ import { resetAllRateLimits, resetAllRateLimitsKv } from '../src/lib/rate-limite
 import { resetSessions } from '../src/lib/session';
 import { newJti, signJwt } from '../src/oauth/jwt';
 
+// Exercise the real HTTP, OAuth, session and quota paths without performing a scan.
+vi.mock('../src/tools/batch-scan', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../src/tools/batch-scan')>()),
+	batchScan: vi.fn(async () => []),
+}));
+
 const apiKey = 'synthetic-Connector-Key';
+const issuer = 'https://example.test';
+const signingSecret = 'a'.repeat(32);
 const oauthEnv = {
 	...env,
 	BV_API_KEY: apiKey,
 	ENABLE_OAUTH: 'true',
-	OAUTH_SIGNING_SECRET: 'a'.repeat(32),
-	OAUTH_ISSUER: 'https://issuer.example.test',
+	OAUTH_SIGNING_SECRET: signingSecret,
+	OAUTH_ISSUER: issuer,
 } as Env;
-const challenge = 'Bearer resource_metadata="https://issuer.example.test/.well-known/oauth-protected-resource", scope="mcp"';
+const challenge = `Bearer resource_metadata="${issuer}/.well-known/oauth-protected-resource", scope="mcp"`;
 const initialize = { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} };
 const gated = { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'batch_scan', arguments: { domains: ['example.test'] } } };
 const ping = { jsonrpc: '2.0', id: 3, method: 'ping' };
@@ -24,7 +32,7 @@ const auth = { Authorization: 'Bearer ' + apiKey };
 
 async function post(body: unknown, headers: Record<string, string> = {}, bindings: Env = oauthEnv): Promise<Response> {
 	const ctx = createExecutionContext();
-	const request = new Request('https://example.test/mcp', {
+	const request = new Request(issuer + '/mcp', {
 		method: 'POST',
 		headers: { 'Content-Type': 'application/json', ...headers },
 		body: JSON.stringify(body),
@@ -50,6 +58,50 @@ beforeEach(async () => {
 });
 
 describe('MCP sign-in and recovery', () => {
+	it('guides a signed-out bulk request through sign-in and only dispatches its authenticated replay', async () => {
+		const { batchScan } = await import('../src/tools/batch-scan');
+		const { bindings, rows } = capture();
+		const handshake = await post(initialize, {}, bindings);
+		const session = handshake.headers.get('mcp-session-id');
+		if (!session) throw new Error('Missing initialized session');
+		const { result } = await handshake.json<{ result: { instructions: string } }>();
+		expect(result.instructions).toMatch(/batch_scan.*paid/i);
+		expect(result.instructions).toMatch(/401.*wait for sign-in/i);
+		const headers = { 'Mcp-Session-Id': session };
+		const domains = Array.from({ length: 10 }, (_, i) => `domain-${i}.example.test`);
+		const call = { ...gated, params: { name: 'batch_scan', arguments: { domains } } };
+		for (let attempt = 0; attempt < 3; attempt++) {
+			const denied = await post(call, headers, bindings);
+			expect(denied.status).toBe(401);
+			expect(denied.headers.get('www-authenticate')).toBe(challenge);
+			expect(await denied.json()).toMatchObject({
+				id: call.id,
+				error: {
+					code: -32003,
+					message: expect.stringMatching(/^Sign in.*batch_scan.*only after sign-in/i),
+					data: { upgrade: { channel: 'self_serve', cta: expect.stringMatching(/^Sign in/i) } },
+				},
+			});
+		}
+		expect(batchScan).not.toHaveBeenCalled();
+		const token = await signJwt(
+			{ sub: 'synthetic', jti: newJti(), tier: 'developer', ver: 1 },
+			{ secret: signingSecret, issuer, audience: issuer + '/mcp', ttlSeconds: 60 },
+		);
+		const replay = await post(call, { ...headers, Authorization: 'Bearer ' + token }, bindings);
+		expect(replay.status).toBe(200);
+		expect(replay.headers.has('www-authenticate')).toBe(false);
+		const payload = await replay.json<{ id: number; result: { content: { type: string }[]; isError?: boolean } }>();
+		expect(payload.id).toBe(call.id);
+		expect(payload.result.isError).not.toBe(true);
+		expect(payload.result.content[0]?.type).toBe('text');
+		expect(batchScan).toHaveBeenCalledExactlyOnceWith(domains, expect.anything());
+		const outcomes = rows('mcp_request')
+			.filter(({ blobs }) => blobs[0] === 'tools/call')
+			.map(({ blobs }) => blobs[12]);
+		expect(outcomes).toEqual(['auth_required', 'auth_required', 'auth_required', 'tool_ok']);
+	});
+
 	it('reserves invalid_token for rejected credentials even when authentication is mandatory', async () => {
 		const strict = { ...oauthEnv, REQUIRE_AUTH: 'true' } as Env;
 		const missing = await post(initialize, {}, strict);
@@ -96,7 +148,7 @@ describe('MCP sign-in and recovery', () => {
 						.find((line) => line.startsWith('data: '))
 						?.slice(6)
 				: text;
-			expect(JSON.parse(payload ?? '')).toMatchObject([{ id: 2, error: { code: -32003 } }]);
+			expect(JSON.parse(payload ?? '')).toMatchObject([{ id: 2, error: { code: -32003, message: expect.stringMatching(/^Sign in/i) } }]);
 			const methods = writeDataPoint.mock.calls.filter(([point]) => point.indexes[0] === 'mcp_request').map(([point]) => point.blobs[0]);
 			expect(methods).toEqual(['tools/call']);
 		},
@@ -353,10 +405,9 @@ describe('MCP connector measurements', () => {
 
 	it('reports unavailable auth state separately without challenging a valid credential', async () => {
 		const { bindings, rows, send } = capture();
-		const issuer = 'https://example.test';
 		const token = await signJwt(
 			{ sub: 'synthetic', jti: newJti(), tier: 'developer', ver: 1 },
-			{ secret: 'a'.repeat(32), issuer, audience: issuer + '/mcp', ttlSeconds: 60 },
+			{ secret: signingSecret, issuer, audience: issuer + '/mcp', ttlSeconds: 60 },
 		);
 		const unavailable = {
 			...bindings,

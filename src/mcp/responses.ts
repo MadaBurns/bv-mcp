@@ -137,10 +137,18 @@ export function buildGatedToolResponse(
 	// Keeping price/URL out of the prose and in `data` lets the copy stay stable while
 	// the operator owns the destination URLs (PUBLIC-SURFACE).
 	const upgradeData = buildUpgradeData(toolName);
-	const message =
-		upgradeData.upgrade.channel === 'self_serve'
-			? `Upgrade required: ${toolName} requires a paid plan.`
-			: `Upgrade required: ${toolName} is available on a vetted plan — contact us to enable it.`;
+	// A challenge says nothing about the user's plan. Keep the established code and
+	// upgrade fields, but lead with sign-in even for clients rendering only the CTA.
+	let message: string;
+	if (challenge) {
+		upgradeData.upgrade.cta = `Sign in through your connector to use ${toolName} with an eligible account (${upgradeData.upgrade.tier_required} tier or higher).`;
+		message = `${upgradeData.upgrade.cta} Retry only after sign-in completes.`;
+	} else {
+		message =
+			upgradeData.upgrade.channel === 'self_serve'
+				? `Upgrade required: ${toolName} requires a paid plan.`
+				: `Upgrade required: ${toolName} is available on a vetted plan — contact us to enable it.`;
+	}
 	return {
 		kind: 'response',
 		payload: jsonRpcError(id, JSON_RPC_ERRORS.UPGRADE_REQUIRED, message, upgradeData),

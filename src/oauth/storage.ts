@@ -9,6 +9,7 @@ import {
 	OAUTH_KV_PREFIX,
 } from '../lib/config';
 import { sealKv, openKv, isSealed } from '../lib/kv-envelope';
+import { logEvent } from '../lib/log';
 import { sha256Hex } from './jwks';
 import {
 	bumpVersionIdempotentlyWithCoordinator,
@@ -230,18 +231,15 @@ export async function putCode(kv: KVNamespace, code: string, rec: CodeRecordInpu
 }
 
 /**
- * Single-use authorization code retrieval. The KV payload is validated first,
- * then a strongly consistent Durable Object claim is acquired before the code
- * is returned. A malformed payload is deleted, and concurrent exchanges can
- * never both claim the same code even though the KV mirror is eventually
- * consistent.
+ * Read the code for validation without spending it. A KV read alone never authorizes
+ * a mint. The caller must win the bound coordinator claim before signing.
  */
-export async function consumeCode(
+export async function prepareAuthorizationCode(
 	kv: KVNamespace,
 	code: string,
 	kvEnvelopeKey?: Uint8Array,
 	quotaCoordinator?: DurableObjectNamespace<QuotaCoordinator>,
-): Promise<CodeRecord | null> {
+): Promise<{ record: CodeRecord; claim: () => Promise<boolean> } | null> {
 	const raw = await safeKvGet(kv, codeKey(code), 'authorization-code lookup');
 	if (!raw) return null;
 	let record: CodeRecord;
@@ -265,17 +263,47 @@ export async function consumeCode(
 		return null;
 	}
 
-	let claim;
-	try {
-		const expiresAt = record.issued_at * 1000 + OAUTH_CODE_TTL_SECONDS * 1000;
-		claim = await claimOnceWithCoordinator(await coordinationKey('code', code), expiresAt, quotaCoordinator);
-	} catch {
-		throw new StrongStateUnavailableError('authorization-code consumption');
-	}
-	if (!isClaimOnceResult(claim)) throw new StrongStateUnavailableError('authorization-code consumption');
-	if (!claim.claimed) return null;
-	await safeKvDelete(kv, codeKey(code), 'authorization-code consumption');
-	return record;
+	// Bind the claim to the original deadline, even if validation or a retry takes time.
+	// The coordinator also checks expiry atomically with the single-use claim.
+	const expiresAt = (record.issued_at + OAUTH_CODE_TTL_SECONDS) * 1000;
+	if (expiresAt <= Date.now()) return null;
+	return {
+		record,
+		async claim() {
+			let claim;
+			try {
+				claim = await claimOnceWithCoordinator(await coordinationKey('code', code), expiresAt, quotaCoordinator);
+			} catch {
+				throw new StrongStateUnavailableError('authorization-code consumption');
+			}
+			if (!isClaimOnceResult(claim)) throw new StrongStateUnavailableError('authorization-code consumption');
+			if (!claim.claimed) return false;
+			// A confirmed claim is authoritative until the original deadline. The remaining
+			// KV copy cannot authorize a replay, so failed cleanup must not strand the winner.
+			try {
+				await kv.delete(codeKey(code));
+			} catch {
+				logEvent({
+					timestamp: new Date().toISOString(),
+					severity: 'warn',
+					category: 'oauth',
+					result: 'authorization_code_cleanup_failed',
+				});
+			}
+			return true;
+		},
+	};
+}
+
+/** Retrieve and immediately claim a code when there is no intervening validation. */
+export async function consumeCode(
+	kv: KVNamespace,
+	code: string,
+	kvEnvelopeKey?: Uint8Array,
+	quotaCoordinator?: DurableObjectNamespace<QuotaCoordinator>,
+): Promise<CodeRecord | null> {
+	const pending = await prepareAuthorizationCode(kv, code, kvEnvelopeKey, quotaCoordinator);
+	return pending && (await pending.claim()) ? pending.record : null;
 }
 
 /**

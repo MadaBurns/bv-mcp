@@ -1,13 +1,19 @@
 // SPDX-License-Identifier: BUSL-1.1
 import type { Context } from 'hono';
 import type { AppEnv } from '../index';
-import { JwtBearerTokenRequestSchema, TokenRequestSchema, type JwtBearerTokenRequest } from '../schemas/oauth';
+import {
+	JwtBearerTokenRequestSchema,
+	TokenRequestSchema,
+	type CodeRecord,
+	type JwtBearerTokenRequest,
+	type TokenRequest,
+} from '../schemas/oauth';
 import type { EmaTenantRecord } from '../schemas/ema';
 import {
 	claimAssertionJti,
-	consumeCode,
 	getMinimumEntitlementGeneration,
 	getTokenVersion,
+	prepareAuthorizationCode,
 	refreshClientTtl,
 	StrongStateUnavailableError,
 } from './storage';
@@ -180,9 +186,9 @@ function requireStrictIssuer(requestUrl: string, configured: string | undefined)
 // lapsed entitlement would keep resolving to the paid tier for up to the flat short default if
 // nobody calls /internal/oauth/revoke-subject. An already-passed entitlement is rejected rather
 // than minted as an already-expired token.
-function accessTokenTtlSeconds(entitlementExpiresAt: number | undefined): number {
+function accessTokenTtlSeconds(entitlementExpiresAt: number | undefined, now: number): number {
 	if (entitlementExpiresAt === undefined) return OAUTH_JWT_TTL_SECONDS;
-	const remaining = entitlementExpiresAt - Math.floor(Date.now() / 1000);
+	const remaining = entitlementExpiresAt - now;
 	if (remaining <= 0) throw new TokenEndpointError('invalid_grant', 'Entitlement expired');
 	return Math.min(OAUTH_JWT_TTL_SECONDS, remaining);
 }
@@ -200,11 +206,11 @@ export interface MintAccessTokenOptions {
 	/** jwt-bearer only: echo the granted resource (`${issuer}/mcp`) in the response (RFC 8707 style). Absent for every other grant. */
 	echoResource?: boolean;
 	/**
-	 * Runs after every fallible read (secret, issuer, TTL, token version) and immediately before signing, so a
-	 * one-time grant claims its credential as the LAST fallible step: a failed mint leaves the credential reusable.
+	 * Claim the credential after all authorization reads succeed and before signing.
+	 * A transient read failure leaves the original grant available for retry.
 	 * A throw is rendered like any other mint failure (TokenEndpointError or the shared 503).
 	 */
-	claimGrant?: () => Promise<void>;
+	claimGrant: () => Promise<void>;
 }
 
 /**
@@ -227,13 +233,16 @@ export async function mintAccessToken(
 		// invalidated before its natural expiry (FIND-13).
 		const ver = await getTokenVersion(env.SESSION_STORE!, opts.subject, env.QUOTA_COORDINATOR);
 		// Check the same floor as the bearer verifier. A delayed approval cannot
-		// acquire newer rights, and a failed read must precede an EMA replay claim.
+		// acquire newer rights, and a failed read must precede any one-time grant claim.
 		const minimum = await getMinimumEntitlementGeneration(env.SESSION_STORE!, opts.subject, env.QUOTA_COORDINATOR);
 		if (opts.entitlementGeneration < minimum) {
 			throw new TokenEndpointError('invalid_grant', 'Entitlement changed. Authorize again.');
 		}
-		const ttlSeconds = accessTokenTtlSeconds(opts.entitlementExpiresAt);
-		await opts.claimGrant?.();
+		accessTokenTtlSeconds(opts.entitlementExpiresAt, Math.floor(Date.now() / 1000));
+		await opts.claimGrant();
+		// A slow claim must neither extend the entitlement nor mint after it lapses.
+		const now = Math.floor(Date.now() / 1000);
+		const ttlSeconds = accessTokenTtlSeconds(opts.entitlementExpiresAt, now);
 		const token = await signJwt(
 			{
 				sub: opts.subject,
@@ -244,7 +253,7 @@ export async function mintAccessToken(
 				entitlementGeneration: opts.entitlementGeneration,
 				tep: opts.tenantEpoch,
 			},
-			{ secret, ttlSeconds, issuer, audience: `${issuer}/mcp` },
+			{ secret, ttlSeconds, now, issuer, audience: `${issuer}/mcp` },
 		);
 		const resource = opts.echoResource ? { resource: `${issuer}/mcp` } : {};
 		return c.json({ access_token: token, token_type: 'Bearer', expires_in: ttlSeconds, scope: opts.scope, ...resource }, 200, {
@@ -300,6 +309,16 @@ async function readRateLimitedTokenForm(c: Context<AppEnv>, ip: string): Promise
 	return rateLimitResponse(c, await tokenRateLimit(c, 'token', ip, TOKEN_RATE_LIMIT)) ?? form;
 }
 
+const INVALID_CODE = 'Code unknown, expired, or already used';
+
+async function codeBindingError(record: CodeRecord, request: TokenRequest): Promise<string | undefined> {
+	if (record.client_id !== request.client_id) return 'client_id mismatch';
+	if (record.redirect_uri !== request.redirect_uri) return 'redirect_uri mismatch';
+	// A legacy code must still satisfy the current redirect policy.
+	if (!isAllowedOAuthRedirectUri(record.redirect_uri)) return 'redirect_uri not allowed';
+	if (!(await verifyPkce(request.code_verifier, record.code_challenge))) return 'PKCE verification failed';
+}
+
 /**
  * RFC 6749 §4.1.3 + RFC 7636 token endpoint, plus the RFC 7523 jwt-bearer grant for
  * Enterprise Managed Auth (see handleJwtBearerGrant). The authorization_code flow:
@@ -308,12 +327,9 @@ async function readRateLimitedTokenForm(c: Context<AppEnv>, ip: string): Promise
  *      `unsupported_grant_type` (the plan intentionally splits these two checks).
  *   3. Zod-validate the body; on failure return `invalid_request` with a static description
  *      (never echo `ZodError.message` — mirrors the Phase 4 register.ts hardening).
- *   4. Atomically consume the code via `consumeCode` (read + delete); reuse yields null and
- *      becomes `invalid_grant`. `client_id` + `redirect_uri` must both match what was bound
- *      at the authorize step.
- *   5. Verify PKCE (`S256`); mismatch → `invalid_grant`.
- *   6. Mint via mintAccessToken: `OAUTH_SIGNING_SECRET` absent → `server_error` 500; a JWT
- *      bound to the resolved issuer and `${issuer}/mcp` as audience, `Cache-Control: no-store`.
+ *   4. Validate the stored client, redirect and S256 PKCE bindings. A mismatch spends the code.
+ *   5. Read current revocation and entitlement state, then atomically claim the code.
+ *      Expiry or replay yields `invalid_grant`. Only the winner can sign a token.
  *
  * Scope defaults to `mcp` when the original authorize request omitted one — keeps a
  * recognizable scope claim for downstream Bearer-path policy decisions (Phase 8).
@@ -349,46 +365,35 @@ export async function handleToken(c: Context<AppEnv>): Promise<Response> {
 		return c.json({ error: 'invalid_request', error_description: 'Request body failed validation' }, 400);
 	}
 
-	let codeRec;
 	try {
-		codeRec = await consumeCode(kv, parsed.code, kvEnvelopeKey, env.QUOTA_COORDINATOR);
-	} catch (error) {
-		if (error instanceof StrongStateUnavailableError) {
-			return c.json(AUTH_STATE_UNAVAILABLE_BODY, 503, {
-				'Cache-Control': 'no-store',
-			});
+		const pending = await prepareAuthorizationCode(kv, parsed.code, kvEnvelopeKey, env.QUOTA_COORDINATOR);
+		if (!pending) throw new TokenEndpointError('invalid_grant', INVALID_CODE);
+		const claimGrant = async () => {
+			if (!(await pending.claim())) throw new TokenEndpointError('invalid_grant', INVALID_CODE);
+		};
+		const record = pending.record;
+		const mismatch = await codeBindingError(record, parsed);
+		if (mismatch) {
+			// Preserve the single attempt for a mismatched client, redirect or verifier.
+			await claimGrant();
+			throw new TokenEndpointError('invalid_grant', mismatch);
 		}
-		throw error;
-	}
-	if (!codeRec) {
-		return c.json({ error: 'invalid_grant', error_description: 'Code unknown, expired, or already used' }, 400);
-	}
-	if (codeRec.client_id !== parsed.client_id) {
-		return c.json({ error: 'invalid_grant', error_description: 'client_id mismatch' }, 400);
-	}
-	if (codeRec.redirect_uri !== parsed.redirect_uri) {
-		return c.json({ error: 'invalid_grant', error_description: 'redirect_uri mismatch' }, 400);
-	}
-	// Revalidate at redemption so a legacy client/code minted before a redirect
-	// policy hardening cannot be used to exchange an attacker-owned callback.
-	if (!isAllowedOAuthRedirectUri(codeRec.redirect_uri)) {
-		return c.json({ error: 'invalid_grant', error_description: 'redirect_uri not allowed' }, 400);
-	}
-	if (!(await verifyPkce(parsed.code_verifier, codeRec.code_challenge))) {
-		return c.json({ error: 'invalid_grant', error_description: 'PKCE verification failed' }, 400);
-	}
 
-	// DCR clients only (a CIMD id is a self-expiring cache entry elsewhere); best-effort, never fails the grant.
-	if (!isCimdClientId(parsed.client_id)) await refreshClientTtl(kv, parsed.client_id, kvEnvelopeKey);
-
-	return mintAccessToken(c, env, {
-		subject: codeRec.subject ?? 'owner',
-		tier: codeRec.tier ?? 'owner',
-		clientId: parsed.client_id,
-		entitlementGeneration: codeRec.entitlementGeneration ?? 1,
-		entitlementExpiresAt: codeRec.entitlementExpiresAt,
-		scope: codeRec.scope ?? 'mcp',
-	});
+		const response = await mintAccessToken(c, env, {
+			subject: record.subject ?? 'owner',
+			tier: record.tier ?? 'owner',
+			clientId: parsed.client_id,
+			entitlementGeneration: record.entitlementGeneration,
+			entitlementExpiresAt: record.entitlementExpiresAt,
+			scope: record.scope ?? 'mcp',
+			claimGrant,
+		});
+		// Only the successful redemption refreshes a DCR registration. CIMD uses a separate cache.
+		if (response.ok && !isCimdClientId(parsed.client_id)) await refreshClientTtl(kv, parsed.client_id, kvEnvelopeKey);
+		return response;
+	} catch (error) {
+		return tokenErrorResponse(c, error);
+	}
 }
 
 // ─── RFC 7523 jwt-bearer grant (Enterprise Managed Auth) ────────────────────

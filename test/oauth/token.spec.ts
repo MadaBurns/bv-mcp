@@ -1,7 +1,7 @@
 import { SELF, env, createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from '../../src/index';
-import { resetQuotaCoordinatorState } from '../../src/lib/quota-coordinator';
+import { resetQuotaCoordinatorState, type QuotaCoordinatorRequest } from '../../src/lib/quota-coordinator';
 import { putCode, raiseMinimumEntitlementGeneration } from '../../src/oauth/storage';
 import { OAUTH_CLIENT_TTL_SECONDS, OAUTH_JWT_TTL_SECONDS } from '../../src/lib/config';
 import { clearKvPrefix } from '../helpers/kv';
@@ -101,6 +101,22 @@ async function postTokenRaw(body: URLSearchParams, customEnv: TestEnv = authEnv,
  */
 async function postToken(body: URLSearchParams, customEnv: TestEnv = authEnv, headers: Record<string, string> = {}): Promise<Response> {
 	return postTokenRaw(body, customEnv, { 'cf-connecting-ip': uniqueRateLimitIp(), ...headers });
+}
+
+// Retain the real rate limiters and atomic claim, injecting only the targeted fault or delay.
+function withCoordinatorHook(beforeDispatch: (request: QuotaCoordinatorRequest) => void): TestEnv {
+	const coordinator = {
+		getByName(name: string) {
+			const stub = env.QUOTA_COORDINATOR.getByName(name);
+			return {
+				dispatch(request: QuotaCoordinatorRequest) {
+					beforeDispatch(request);
+					return stub.dispatch(request);
+				},
+			};
+		},
+	} as unknown as typeof env.QUOTA_COORDINATOR;
+	return { ...authEnv, QUOTA_COORDINATOR: coordinator };
 }
 
 /**
@@ -265,20 +281,32 @@ describe('POST /oauth/token', () => {
 			subscriptionStatus: 'active',
 			entitlementExpiresAt: now + entitlementWindow,
 		});
-		const res = await postToken(
-			new URLSearchParams({
-				grant_type: 'authorization_code',
-				code,
-				client_id: cid,
-				redirect_uri: 'https://claude.ai/cb',
-				code_verifier: verifier,
-			}),
-		);
+		// Advance the clock during the atomic claim. A pre-claim TTL must not be added to a later iat.
+		const clock = vi.spyOn(Date, 'now').mockReturnValue(now * 1000);
+		const bindings = withCoordinatorHook((request) => {
+			if (request.kind === 'claim-once') clock.mockReturnValue((now + 10) * 1000);
+		});
+		let res: Response;
+		try {
+			res = await postToken(
+				new URLSearchParams({
+					grant_type: 'authorization_code',
+					code,
+					client_id: cid,
+					redirect_uri: 'https://claude.ai/cb',
+					code_verifier: verifier,
+				}),
+				bindings,
+			);
+		} finally {
+			clock.mockRestore();
+		}
 		expect(res.status).toBe(200);
 		const tok = (await res.json()) as { access_token: string; expires_in: number };
 		const [, payload] = tok.access_token.split('.');
 		const claims = JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/'))) as { iat: number; exp: number };
-		// Lifetime asserted relative to the token's own iat — no wall-clock dependency.
+		expect(claims.iat).toBe(now + 10);
+		expect(claims.exp).toBe(now + entitlementWindow);
 		const lifetime = claims.exp - claims.iat;
 		expect(lifetime).toBeLessThanOrEqual(entitlementWindow);
 		expect(lifetime).toBeGreaterThan(entitlementWindow - 60);
@@ -376,6 +404,75 @@ describe('POST /oauth/token', () => {
 		expect(((await res.json()) as Record<string, unknown>).error).toBe('invalid_grant');
 	});
 
+	it.each(['subject', 'subject-entitlement-generation'])('keeps a valid PKCE code retryable after a %s read outage', async (kind) => {
+		const { verifier, challenge } = await pkcePair();
+		const cid = await registerClient();
+		const code = await getAuthCode(cid, challenge);
+		const form = new URLSearchParams({
+			grant_type: 'authorization_code',
+			code,
+			client_id: cid,
+			redirect_uri: 'https://claude.ai/cb',
+			code_verifier: verifier,
+		});
+		let interrupted = false;
+		const bindings = withCoordinatorHook((request) => {
+			if (!interrupted && request.kind === 'version-get' && request.coordinationKey.startsWith(`oauth:${kind}:`)) {
+				interrupted = true;
+				throw new Error('synthetic version outage');
+			}
+		});
+		const unavailable = await postToken(form, bindings);
+		expect(interrupted).toBe(true);
+		expect(unavailable.status).toBe(503);
+		expect(unavailable.headers.get('cache-control')).toContain('no-store');
+		const failure = await unavailable.json();
+		expect(failure).toMatchObject({ error: 'temporarily_unavailable' });
+		expect(failure).not.toHaveProperty('access_token');
+
+		// Both retries carry the original code and verifier. Only one may mint.
+		const retries = await Promise.all([postToken(form, bindings), postToken(form, bindings)]);
+		const [success, replay] = retries.sort((a, b) => a.status - b.status);
+		expect([success.status, replay.status]).toEqual([200, 400]);
+		expect(await success.json()).toMatchObject({ access_token: expect.any(String), token_type: 'Bearer', scope: 'mcp' });
+		expect(await replay.json()).toMatchObject({ error: 'invalid_grant' });
+		expect(await (await postToken(form)).json()).toMatchObject({ error: 'invalid_grant' });
+	});
+
+	it.each([true, false])('keeps a confirmed claim final when KV cleanup fails (correct verifier: %s)', async (correctVerifier) => {
+		const { verifier, challenge } = await pkcePair();
+		const cid = await registerClient();
+		const code = await getAuthCode(cid, challenge);
+		const form = new URLSearchParams({
+			grant_type: 'authorization_code',
+			code,
+			client_id: cid,
+			redirect_uri: 'https://claude.ai/cb',
+			code_verifier: correctVerifier ? verifier : 'v'.repeat(43),
+		});
+		const deleteCode = vi.fn().mockRejectedValue(new Error('synthetic cleanup outage'));
+		const sessionStore = {
+			get: env.SESSION_STORE.get.bind(env.SESSION_STORE),
+			put: env.SESSION_STORE.put.bind(env.SESSION_STORE),
+			delete: deleteCode,
+		} as unknown as typeof env.SESSION_STORE;
+		const first = await postToken(form, { ...authEnv, SESSION_STORE: sessionStore });
+		expect(deleteCode).toHaveBeenCalledWith(`oauth:code:${code}`);
+		expect(first.status).toBe(correctVerifier ? 200 : 400);
+		if (correctVerifier) {
+			expect(await first.json()).toMatchObject({ access_token: expect.any(String), scope: 'mcp' });
+		} else {
+			expect(await first.json()).toMatchObject({ error: 'invalid_grant', error_description: 'PKCE verification failed' });
+		}
+
+		// A fresh request can still read the original record. The authoritative claim must deny it.
+		expect(await env.SESSION_STORE.get(`oauth:code:${code}`)).not.toBeNull();
+		form.set('code_verifier', verifier);
+		const replay = await postToken(form);
+		expect(replay.status).toBe(400);
+		expect(await replay.json()).toMatchObject({ error: 'invalid_grant', error_description: 'Code unknown, expired, or already used' });
+	});
+
 	it('rejects replay of the same code', async () => {
 		const { verifier, challenge } = await pkcePair();
 		const cid = await registerClient();
@@ -394,8 +491,12 @@ describe('POST /oauth/token', () => {
 		expect(((await second.json()) as Record<string, unknown>).error).toBe('invalid_grant');
 	});
 
-	it('rejects mismatched code_verifier', async () => {
-		const { challenge } = await pkcePair();
+	it.each([
+		['code_verifier', 'v'.repeat(43), 'PKCE verification failed'],
+		['client_id', 'different-client', 'client_id mismatch'],
+		['redirect_uri', 'https://example.test/other', 'redirect_uri mismatch'],
+	])('rejects a mismatched %s and spends the code', async (field, value, description) => {
+		const { verifier, challenge } = await pkcePair();
 		const cid = await registerClient();
 		const code = await getAuthCode(cid, challenge);
 		const body = new URLSearchParams({
@@ -403,11 +504,16 @@ describe('POST /oauth/token', () => {
 			code,
 			client_id: cid,
 			redirect_uri: 'https://claude.ai/cb',
-			code_verifier: 'v'.repeat(43),
+			code_verifier: verifier,
 		});
-		const res = await postToken(body);
+		const mismatched = new URLSearchParams(body);
+		mismatched.set(field, value);
+		const res = await postToken(mismatched);
 		expect(res.status).toBe(400);
-		expect(((await res.json()) as Record<string, unknown>).error).toBe('invalid_grant');
+		expect(await res.json()).toMatchObject({ error: 'invalid_grant', error_description: description });
+		const retry = await postToken(body);
+		expect(retry.status).toBe(400);
+		expect(await retry.json()).toMatchObject({ error: 'invalid_grant' });
 	});
 
 	it('rejects unsupported grant_type', async () => {

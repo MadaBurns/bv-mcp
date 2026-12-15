@@ -1,7 +1,7 @@
 import { env, createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from '../../src/index';
-import { signJwt, newJti } from '../../src/oauth/jwt';
+import { signJwt, newJti, verifyJwt } from '../../src/oauth/jwt';
 import { revokeJti } from '../../src/oauth/storage';
 import { OAUTH_JWT_TTL_SECONDS } from '../../src/lib/config';
 import { clearKvPrefix } from '../helpers/kv';
@@ -15,6 +15,7 @@ import { resetQuotaCoordinatorState } from '../../src/lib/quota-coordinator';
 // body so the auth middleware runs in isolation from DNS / tools dispatch.
 
 const TEST_SIGNING_SECRET = 'a'.repeat(32);
+const PREVIOUS_SIGNING_SECRET = 'b'.repeat(32);
 const TEST_API_KEY = 'testkey';
 
 type TestEnv = typeof env & { BV_API_KEY?: string; OAUTH_SIGNING_SECRET?: string; OAUTH_ISSUER?: string };
@@ -28,6 +29,7 @@ const jwtEnv = {
 
 async function mintOAuthJwt(opts?: {
 	secret?: string;
+	now?: number;
 	issuer?: string;
 	audience?: string;
 	jti?: string;
@@ -39,7 +41,7 @@ async function mintOAuthJwt(opts?: {
 	const jti = opts?.jti ?? newJti();
 	const token = await signJwt(
 		{ sub: opts?.sub ?? 'owner', jti, tier: opts?.tier ?? 'owner', client_id: 'test-client' },
-		{ secret: opts?.secret ?? TEST_SIGNING_SECRET, ttlSeconds: OAUTH_JWT_TTL_SECONDS, issuer, audience },
+		{ secret: opts?.secret ?? TEST_SIGNING_SECRET, ttlSeconds: OAUTH_JWT_TTL_SECONDS, issuer, audience, now: opts?.now },
 	);
 	return { token, jti };
 }
@@ -55,6 +57,27 @@ function mcpInitRequest(token: string): Request<unknown, IncomingRequestCfProper
 		},
 		body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }),
 	});
+}
+
+// A normal, positive lifetime ending well outside the verifier's clock-skew window.
+function expiredIssuedAt(): number {
+	return Math.floor(Date.now() / 1000) - OAUTH_JWT_TTL_SECONDS - 60;
+}
+
+async function initializeDuringOpaqueKeyOutage(token: string, oauthEnabled = true) {
+	const validateKey = vi.fn(async () => new Response(null, { status: 503 }));
+	const bindings = {
+		...jwtEnv,
+		ENABLE_OAUTH: oauthEnabled ? 'true' : 'false',
+		OAUTH_SIGNING_SECRET_PREVIOUS: PREVIOUS_SIGNING_SECRET,
+		BV_WEB: { fetch: validateKey } as unknown as Fetcher,
+		BV_WEB_INTERNAL_KEY: 'synthetic-validation-key',
+	};
+	const ctx = createExecutionContext();
+	// The test intentionally switches the deployment's literal ENABLE_OAUTH flag.
+	const res = await worker.fetch(mcpInitRequest(token), bindings as TestEnv, ctx);
+	await waitOnExecutionContext(ctx);
+	return { res, validateKey };
 }
 
 beforeEach(async () => {
@@ -84,8 +107,8 @@ describe('POST /mcp Bearer JWT acceptance', () => {
 
 	it('rotation window: JWT signed with OAUTH_SIGNING_SECRET_PREVIOUS → authenticated; a third secret → 401', async () => {
 		// SQ-586: the retired secret is accepted on verify only while it is configured.
-		const rotatingEnv = { ...jwtEnv, OAUTH_SIGNING_SECRET_PREVIOUS: 'b'.repeat(32) } as TestEnv;
-		const retired = await mintOwnerJwt({ secret: 'b'.repeat(32) });
+		const rotatingEnv = { ...jwtEnv, OAUTH_SIGNING_SECRET_PREVIOUS: PREVIOUS_SIGNING_SECRET } as TestEnv;
+		const retired = await mintOwnerJwt({ secret: PREVIOUS_SIGNING_SECRET });
 		const ctx = createExecutionContext();
 		const accepted = await worker.fetch(mcpInitRequest(retired.token), rotatingEnv, ctx);
 		await waitOnExecutionContext(ctx);
@@ -107,21 +130,10 @@ describe('POST /mcp Bearer JWT acceptance', () => {
 		expect(res.status).toBe(401);
 	});
 
-	it('static BV_API_KEY still authenticates (self-hosted fallback preserved)', async () => {
-		// Regression guard: adding the JWT branch must not break the existing BV_API_KEY path.
-		const request = new Request<unknown, IncomingRequestCfProperties>('https://example.com/mcp', {
-			method: 'POST',
-			headers: {
-				'Content-Type': 'application/json',
-				Authorization: `Bearer ${TEST_API_KEY}`,
-			},
-			body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }),
-		});
+	it.each([TEST_API_KEY, 'synthetic.dotted.key'])('accepts the configured static API key %s', async (key) => {
 		const ctx = createExecutionContext();
-		const res = await worker.fetch(request, jwtEnv, ctx);
+		const res = await worker.fetch(mcpInitRequest(key), { ...jwtEnv, BV_API_KEY: key }, ctx);
 		await waitOnExecutionContext(ctx);
-		// Tighter than `not.toBe(401)` — prove we actually reached the MCP handler and got a
-		// healthy JSON-RPC response, not some other non-401 error status.
 		expect(res.status).toBe(200);
 	});
 
@@ -207,18 +219,57 @@ describe('POST /mcp Bearer JWT acceptance', () => {
 		expect(res.status).toBe(401);
 	});
 
-	it('expired JWT → 401', async () => {
-		// ttlSeconds: -60 puts exp well past the clock-skew window, so verifyJwt throws
-		// `token expired`. Control flow falls through to the static-key branch which also
-		// rejects (token string != BV_API_KEY) → 401.
-		const jti = newJti();
+	it('rejects a JWT whose expiry precedes issuance', async () => {
 		const token = await signJwt(
-			{ sub: 'owner', jti, tier: 'owner', client_id: 'test-client' },
+			{ sub: 'owner', jti: newJti(), tier: 'owner', client_id: 'test-client' },
 			{ secret: TEST_SIGNING_SECRET, ttlSeconds: -60, issuer: 'https://example.com', audience: 'https://example.com/mcp' },
 		);
 		const ctx = createExecutionContext();
 		const res = await worker.fetch(mcpInitRequest(token), jwtEnv, ctx);
 		await waitOnExecutionContext(ctx);
 		expect(res.status).toBe(401);
+	});
+
+	it.each(['current', 'previous'])('challenges expired JWTs signed by the %s key even during an opaque-key outage', async (key) => {
+		const { token } = await mintOAuthJwt({
+			sub: 'synthetic-tenant',
+			tier: 'developer',
+			secret: key === 'current' ? TEST_SIGNING_SECRET : PREVIOUS_SIGNING_SECRET,
+			now: expiredIssuedAt(),
+		});
+		const { res, validateKey } = await initializeDuringOpaqueKeyOutage(token);
+		expect(res.status).toBe(401);
+		expect(validateKey).not.toHaveBeenCalled();
+		const challenge = res.headers.get('www-authenticate');
+		expect(challenge).toContain('Bearer error="invalid_token"');
+		expect(challenge).toContain('resource_metadata="https://example.com/.well-known/oauth-protected-resource"');
+		expect(challenge).toContain('scope="mcp"');
+		expect(res.headers.has('mcp-session-id')).toBe(false);
+	});
+
+	it('does not advertise sign-in for an expired JWT when OAuth is disabled', async () => {
+		const { token } = await mintOAuthJwt({ now: expiredIssuedAt() });
+		const { res, validateKey } = await initializeDuringOpaqueKeyOutage(token, false);
+		expect(res.status).toBe(401);
+		expect(validateKey).not.toHaveBeenCalled();
+		expect(res.headers.has('www-authenticate')).toBe(false);
+	});
+
+	it.each([
+		{ error: 'invalid signature', opts: { secret: 'c'.repeat(32) } },
+		{ error: 'invalid issuer', opts: { issuer: 'https://other.example' } },
+		{ error: 'invalid audience', opts: { audience: 'https://example.com/other' } },
+	])('checks for $error before classifying a JWT as expired', async ({ error, opts }) => {
+		const { token } = await mintOAuthJwt({ ...opts, now: expiredIssuedAt() });
+		await expect(
+			verifyJwt(token, { secret: TEST_SIGNING_SECRET, issuer: 'https://example.com', audience: 'https://example.com/mcp' }),
+		).rejects.toThrow(error);
+	});
+
+	it('keeps opaque-key validation and its retryable outage response for dotted credentials', async () => {
+		const { res, validateKey } = await initializeDuringOpaqueKeyOutage('synthetic.dotted.credential');
+		expect(validateKey).toHaveBeenCalledTimes(1);
+		expect(res.status).toBe(503);
+		expect(res.headers.has('www-authenticate')).toBe(false);
 	});
 });

@@ -153,6 +153,14 @@ async function signatureVerifies(signingInput: string, given: Uint8Array, opts: 
 	return previous !== undefined && (await hmacMatches(previous, signingInput, given));
 }
 
+// Only a verified token for this issuer and audience can conclusively expire here.
+export class ExpiredJwtError extends Error {
+	constructor() {
+		super('token expired');
+		this.name = 'ExpiredJwtError';
+	}
+}
+
 async function verifyJwtWithPolicy(token: string, opts: JwtVerifyOptions, allowExpired: boolean): Promise<JwtClaims> {
 	const parts = token.split('.');
 	if (parts.length !== 3) throw new Error('malformed token');
@@ -215,9 +223,9 @@ async function verifyJwtWithPolicy(token: string, opts: JwtVerifyOptions, allowE
 	) {
 		throw new Error('token lifetime exceeds maximum');
 	}
-	if (!allowExpired && claims.exp <= now - skew) throw new Error('token expired');
 	if (claims.iss !== opts.issuer) throw new Error('invalid issuer');
 	if (claims.aud !== opts.audience) throw new Error('invalid audience');
+	if (!allowExpired && claims.exp <= now - skew) throw new ExpiredJwtError();
 	return claims;
 }
 
