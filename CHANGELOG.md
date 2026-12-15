@@ -8,6 +8,14 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.129.2] - 2026-12-15
+
+### Fixed
+
+- Signed-out callers now see how to sign in before receiving plan advice. Connectors still receive HTTP 401 to start sign-in. Signed-in accounts without access still receive HTTP 403 (#1551).
+- A verified expired OAuth token prompts a fresh sign-in even when API key validation is unavailable (#1551).
+- If a temporary failure prevents the server from reading revocation or entitlement state, the caller can retry with the same authorization code until its original expiry. Only one exchange can succeed (#1551).
+
 ## [3.129.1] - 2026-12-15
 
 ### Fixed
