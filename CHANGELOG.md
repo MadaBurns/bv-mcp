@@ -8,6 +8,17 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.129.0] - 2026-12-15
+
+### Added
+
+- The certificate-index sidecar (`bv-ct-index`) has a read-only `GET /ops/ledger?days=N` route (N from 1 to 14) that returns its per-day write counts. It answers the admin caller and the main Worker's caller only; every other read caller is refused.
+- The Worker (`v3.129.0`) checks the certificate index's write counts once a day, from its 08:00 UTC cron. When yesterday's R2 Class A writes pass 600,000 or its ledger D1 rows pass 2,500,000, it sends one alert naming the day, both numbers and both ceilings. It logs `ct_index_ledger_unavailable` when the sidecar does not answer and `ct_index_ledger_day_missing` when yesterday has no ledger row. It only alerts: it never sets the kill switch.
+
+### Fixed
+
+- The certificate index's daily writes no longer rise while ingest is flat (#1341). The compaction planner chose key-range boundaries partly by a hash of a shard's first key. Such a boundary never went away once made, so every rewrite added more ranges, and each range costs every compaction step at least one output a day. Boundaries are now chosen by position only: after 24 shards, or when a range would pass 750,000 rows. On the catalog of 2026-12-15 that is 1,819 ranges where the old rule gave 8,320. The change takes effect when the sidecar is deployed; lookups do not use these boundaries and are unaffected.
+
 ## [3.128.3] - 2026-12-14
 
 ### Changed
