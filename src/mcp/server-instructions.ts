@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: BUSL-1.1
 
+import { GATED_PAID_ONLY_TOOLS, isInternalOnlyTool } from '../lib/config';
+
+// Some clients omit _meta when presenting tools to the model. Mirror the public
+// gate here without changing the reviewed catalog or naming internal tools.
+const publicPaidTools = [...GATED_PAID_ONLY_TOOLS].filter((name) => !isInternalOnlyTool(name)).join(', ');
+
 /**
  * The MCP `instructions` string returned at `initialize`. This is one of the
  * few channels that actually reaches the model's tool-selection context (unlike
@@ -20,7 +26,10 @@
 export const SERVER_INSTRUCTIONS =
 	"DNS and email security scanner. Use scan_domain for comprehensive audits (score, grade, findings). Use individual check_* tools for targeted investigation. Use explain_finding for remediation guidance. Use compare_baseline for policy enforcement. Checks are read-only and never modify a target. Most are passive lookups; check_authoritative_dns_infra, check_root_server_set and check_ns query authoritative and root nameservers directly over TCP/53, and for authenticated callers check_authoritative_dns_infra also tests whether a domain's nameservers refuse a zone transfer (no zone data is retrieved). " +
 	'Long jobs run asynchronously: a *_start tool returns a handle at once (jobId, auditId, scanId or investigationId); pass it to the matching *_status tool until the job completes, then fetch the results with the findings or report tool that the start tool names. ' +
-	'Some tools, mainly multi-domain, brand-discovery and reconnaissance tools, need a paid tier (developer or above; a few need enterprise): tools/list marks each with _meta.paidOnly, and an anonymous, free or agent-tier caller gets a 401 or 403 from them. get_access_context reports your own tier. ' +
+	'Use scan_domain for one domain. Multi-domain tools such as batch_scan require paid access. Before adding optional paid checks, call get_access_context separately if available. Skip those checks if access is absent or unknown and report them as unmeasured. ' +
+	'For explicitly requested paid work, one call can start sign-in. On HTTP 401, wait for sign-in and let the connector retry. Never request credentials in chat. On HTTP 403, explain the access restriction and stop retrying. ' +
 	'format: "compact" returns shorter text and is the default for interactive clients; "full" returns everything. ' +
 	'The server also offers guides as resources (URIs start with dns-security://guides/) and prompts. ' +
-	'Most results are cached for a few minutes and some slower lookups for up to six hours; set force_refresh to rescan, which is limited per day on the free tier.';
+	'Most results are cached for a few minutes and some slower lookups for up to six hours; set force_refresh to rescan, which is limited per day on the free tier. ' +
+	'Tools marked _meta.paidOnly require at least the developer tier. Some require enterprise. ' +
+	`The paid tools are ${publicPaidTools}.`;

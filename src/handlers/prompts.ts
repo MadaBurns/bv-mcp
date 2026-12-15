@@ -204,7 +204,8 @@ Compare: percentile rank, provider cohort standing, top failing categories, impr
 					role: 'user',
 					content: {
 						type: 'text',
-						text: `Use scan_domain, assess_spoofability, check_lookalikes, and check_shadow_domains on ${domain}.
+						text: `Use scan_domain and assess_spoofability on ${domain}.
+If available, call get_access_context separately. Only with confirmed paid access, add check_lookalikes and check_shadow_domains. Report skipped checks as unmeasured.
 Synthesize: spoofability risk, brand impersonation threats, shadow domain exposure, mitigation priorities.`,
 					},
 				},

@@ -1327,10 +1327,10 @@ export function validateQuotaPayload(raw: unknown): { valid: true; payload: Quot
 }
 
 export class QuotaCoordinator extends DurableObject<Env> {
-	private async ensureCleanupAlarm(): Promise<void> {
-		const currentAlarm = await this.ctx.storage.getAlarm();
+	private async ensureCleanupAlarm(storage: Pick<DurableObjectStorage, 'getAlarm' | 'setAlarm'> = this.ctx.storage): Promise<void> {
+		const currentAlarm = await storage.getAlarm();
 		if (currentAlarm !== null) return;
-		await this.ctx.storage.setAlarm(Date.now() + CLEANUP_ALARM_INTERVAL_MS);
+		await storage.setAlarm(Date.now() + CLEANUP_ALARM_INTERVAL_MS);
 	}
 
 	private async getCounter(txn: DurableObjectTransaction, key: string, now: number): Promise<CounterRecord | undefined> {
@@ -1640,16 +1640,17 @@ export class QuotaCoordinator extends DurableObject<Env> {
 	}
 
 	private async handleClaimOnce(payload: Extract<QuotaCoordinatorRequest, { kind: 'claim-once' }>): Promise<ClaimOnceResult> {
-		const now = Date.now();
-		if (payload.expiresAt <= now) return { claimed: false };
 		const key = coordinatedCounterKey('claim', payload.coordinationKey);
-		const result = await this.ctx.storage.transaction(async (txn: DurableObjectTransaction) => {
+		return this.ctx.storage.transaction(async (txn: DurableObjectTransaction) => {
+			const now = Date.now();
+			if (payload.expiresAt <= now) return { claimed: false };
 			if (await this.getCounter(txn, key, now)) return { claimed: false };
 			await txn.put(key, { count: 1, expiresAt: payload.expiresAt });
+			// A scheduling failure must roll back the claim. Otherwise a retryable
+			// error would strand a one-time grant that no caller can redeem.
+			await this.ensureCleanupAlarm(txn);
 			return { claimed: true };
 		});
-		await this.ensureCleanupAlarm();
-		return result;
 	}
 
 	private async handleMarkerSet(payload: Extract<QuotaCoordinatorRequest, { kind: 'marker-set' }>): Promise<MarkerResult> {

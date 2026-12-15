@@ -197,6 +197,23 @@ describe('POST /internal/oauth/grants', () => {
 		});
 		expect(claims?.client_id).toBe(clientId);
 		expect(claims?.tier).toBe('developer');
+
+		// The connector's newly issued token must also pass the actual MCP verifier.
+		const mcpCtx = createExecutionContext();
+		const receipt = await worker.fetch(
+			new Request('https://example.com/mcp', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token.access_token}` },
+				body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_access_context', arguments: {} } }),
+			}),
+			customEnv,
+			mcpCtx,
+		);
+		await waitOnExecutionContext(mcpCtx);
+		expect(receipt.status).toBe(200);
+		expect(await receipt.json()).toMatchObject({
+			result: { structuredContent: { available: true, authenticated: true, effectiveTier: 'developer', ownerVerified: false } },
+		});
 	});
 
 	it('matches a CIMD loopback redirect with the port ignored, as /oauth/authorize does', async () => {
