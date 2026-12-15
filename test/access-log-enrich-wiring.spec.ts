@@ -1,10 +1,15 @@
 // test/access-log-enrich-wiring.spec.ts
 // Guards that the enrichment fields exist on ExecuteMcpRequestOptions and are
-// read at the index.ts seam. Source-level assertion (no Worker boot needed).
+// read by the shared HTTP options builder. Source-level assertion (no Worker boot needed).
 import { describe, expect, it } from 'vitest';
 
-const execSrc = (import.meta.glob('../src/mcp/execute.ts', { query: '?raw', import: 'default', eager: true }) as Record<string, string>)['../src/mcp/execute.ts'];
-const indexSrc = (import.meta.glob('../src/index.ts', { query: '?raw', import: 'default', eager: true }) as Record<string, string>)['../src/index.ts'];
+const sources = import.meta.glob(['../src/mcp/execute.ts', '../src/mcp/http-request.ts'], {
+	query: '?raw',
+	import: 'default',
+	eager: true,
+}) as Record<string, string>;
+const execSrc = sources['../src/mcp/execute.ts'];
+const httpSrc = sources['../src/mcp/http-request.ts'];
 
 describe('access-log enrichment wiring', () => {
 	it('ExecuteMcpRequestOptions declares the new enrichment fields', () => {
@@ -12,9 +17,10 @@ describe('access-log enrichment wiring', () => {
 			expect(execSrc).toContain(f);
 		}
 	});
-	it('index.ts reads cf.asn/asOrganization and passes analyticsQueue + pii level', () => {
-		expect(indexSrc).toContain('asOrganization');
-		expect(indexSrc).toContain('analyticsQueue: c.env.MCP_ANALYTICS_QUEUE');
-		expect(indexSrc).toContain('parseAnalyticsPiiLevel(c.env.ANALYTICS_PII_LEVEL)');
+	it('the HTTP builder reads cf.asn/asOrganization and passes analyticsQueue + pii level', () => {
+		expect(httpSrc).toContain("asn: typeof cfProps?.asn === 'number' ? cfProps.asn : undefined");
+		expect(httpSrc).toContain('asOrg: cfProps?.asOrganization');
+		expect(httpSrc).toContain('analyticsQueue: c.env.MCP_ANALYTICS_QUEUE');
+		expect(httpSrc).toContain('parseAnalyticsPiiLevel(c.env.ANALYTICS_PII_LEVEL)');
 	});
 });

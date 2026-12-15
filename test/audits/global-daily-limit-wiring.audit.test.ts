@@ -7,7 +7,7 @@
 
 import { describe, it, expect } from 'vitest';
 
-const sources = import.meta.glob(['../../src/index.ts', '../../src/mcp/execute.ts'], {
+const sources = import.meta.glob(['../../src/index.ts', '../../src/mcp/http-request.ts', '../../src/mcp/execute.ts'], {
 	query: '?raw',
 	import: 'default',
 	eager: true,
@@ -20,12 +20,12 @@ function source(suffix: string): string {
 }
 
 describe('GLOBAL_DAILY_TOOL_LIMIT env override wiring', () => {
-	it('index.ts parses the env override at every executeMcpRequest construction site plus the badge route', () => {
+	it('the HTTP options builder and badge route both parse the env override', () => {
+		// The request-context tests also exercise both HTTP transports with a non-default cap.
+		const http = source('src/mcp/http-request.ts');
+		expect(http).toContain('globalDailyLimit: parseGlobalDailyLimit(c.env.GLOBAL_DAILY_TOOL_LIMIT)');
 		const idx = source('src/index.ts');
-		const parseCalls = idx.match(/parseGlobalDailyLimit\(/g) ?? [];
-		// 3 executeMcpRequest construction sites + 1 unauthenticated /badge site.
-		expect(parseCalls.length).toBeGreaterThanOrEqual(4);
-		// The badge route must not fall back to the raw constant.
+		expect(idx).toMatch(/checkGlobalDailyLimit\(\s*parseGlobalDailyLimit\(c\.env\.GLOBAL_DAILY_TOOL_LIMIT\),/);
 		expect(idx).not.toMatch(/checkGlobalDailyLimit\(\s*GLOBAL_DAILY_TOOL_LIMIT/);
 	});
 
