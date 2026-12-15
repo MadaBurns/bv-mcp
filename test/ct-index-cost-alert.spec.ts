@@ -45,7 +45,10 @@ function binding(respond: () => Response | Promise<Response>) {
 	return { fetcher, calls };
 }
 
-const ledger = (...days: LedgerDay[]) => () => Response.json({ days });
+const ledger =
+	(...days: LedgerDay[]) =>
+	() =>
+		Response.json({ days });
 
 async function runDigest(env: Record<string, unknown>) {
 	const { handleDailyDigest } = await import('../src/scheduled');
