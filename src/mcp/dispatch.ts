@@ -243,6 +243,7 @@ export interface DispatchMcpMethodOptions {
 	sessionId?: string;
 	certstream?: { fetch: typeof fetch };
 	certstreamAuthToken?: string;
+	certspotterToken?: string;
 	whoisBinding?: { fetch: typeof fetch };
 	/** Operator-only bv-recon service binding. Fail-soft; absent on BSL self-hosts. */
 	reconBinding?: { fetch: typeof fetch };
@@ -417,6 +418,7 @@ function buildToolsCallRuntimeOptions(options: DispatchMcpMethodOptions): NonNul
 		sessionId: options.sessionId,
 		certstream: options.certstream,
 		certstreamAuthToken: options.certstreamAuthToken,
+		certspotterToken: options.certspotterToken,
 		whoisBinding: options.whoisBinding,
 		reconBinding: options.reconBinding,
 		reconAuthToken: options.reconAuthToken,

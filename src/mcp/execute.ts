@@ -1012,6 +1012,7 @@ async function dispatchAndRecord(
 			asn: options.asn,
 			certstream: options.certstream,
 			certstreamAuthToken: options.certstreamAuthToken,
+			certspotterToken: options.certspotterToken,
 			whoisBinding: options.whoisBinding,
 			reconBinding: options.reconBinding,
 			reconAuthToken: options.reconAuthToken,

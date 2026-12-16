@@ -26,12 +26,7 @@ import { acceptsSSE, prefersSSE, sseErrorResponse } from '../lib/sse';
 import type { TierAuthResult } from '../lib/tier-auth';
 import { resolveWatchWebhookSigningSecret } from '../lib/watch-webhook-signing';
 import { parseWebPostureEnabled } from '../tools/scan/web-posture';
-import {
-	resolveCertspotterToken as certspotterToken,
-	resolveCertstreamAuthToken as certstreamAuthToken,
-	resolveQuotaShardRouting,
-	resolveTypesafeApiKey as typesafeApiKey,
-} from '../worker/runtime-config';
+import { ctSourceOptions, resolveQuotaShardRouting, resolveTypesafeApiKey as typesafeApiKey } from '../worker/runtime-config';
 import { classifyProtocolVersionHeader, labelRejectedProtocolVersion, unsupportedProtocolVersionError } from './dispatch';
 import { executeMcpRequest, type ExecuteMcpRequestOptions, type ProcessedRequestResult } from './execute';
 import { isHandshakeFallbackProbe, normalizeHeaders } from './request';
@@ -198,9 +193,7 @@ export function buildHttpExecutionOptions(
 		webPostureEnabled: parseWebPostureEnabled(c.env.WEB_POSTURE_ENABLED),
 		secondaryDohEndpoint: c.env.BV_DOH_ENDPOINT,
 		secondaryDohToken: c.env.BV_DOH_TOKEN,
-		certstream: c.env.BV_CERTSTREAM,
-		certstreamAuthToken: certstreamAuthToken(c.env),
-		certspotterToken: certspotterToken(c.env),
+		...ctSourceOptions(c.env),
 		typesafeApiKey: typesafeApiKey(c.env),
 		whoisBinding: c.env.BV_WHOIS,
 		reconBinding: c.env.BV_RECON,

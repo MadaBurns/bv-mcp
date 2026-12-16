@@ -452,8 +452,8 @@ const authedPaths = [...mcpPaths, '/reports/*'] as const;
 
 import { buildBrandTierLookups } from './lib/brand-tier-lookups';
 import {
-	resolveCertspotterToken as certspotterToken,
-	resolveCertstreamAuthToken as certstreamAuthToken,
+	certificateIndexOptions,
+	ctSourceOptions,
 	resolveOAuthAvailability as oauthAvailability,
 	resolveQuotaShardRouting,
 } from './worker/runtime-config';
@@ -980,6 +980,7 @@ app.get('/badge/:domain', async (c) => {
 
 	try {
 		const result = await scanDomain(domain, c.env.SCAN_CACHE, {
+			...certificateIndexOptions(c.env),
 			profileAccumulator: c.env.PROFILE_ACCUMULATOR,
 			profileAccumulatorShardMode: resolveAccumulatorShardModeFromEnv(c.env.PROFILE_ACCUMULATOR_SHARDING),
 			waitUntil: (promise: Promise<unknown>) => c.executionCtx.waitUntil(promise),
@@ -1776,6 +1777,7 @@ export default {
 					const verdict = await processAsyncBatchMessage(message.body, {
 						kv: env.SCAN_CACHE,
 						runtimeOptions: {
+							...certificateIndexOptions(env),
 							providerSignaturesUrl: env.PROVIDER_SIGNATURES_URL,
 							providerSignaturesSha256: env.PROVIDER_SIGNATURES_SHA256,
 							scoringConfig: parseScoringConfigCached(env.SCORING_CONFIG),
@@ -1838,8 +1840,7 @@ export default {
 						secondaryDoh: queueEnv.BV_DOH_ENDPOINT ? { endpoint: queueEnv.BV_DOH_ENDPOINT, token: queueEnv.BV_DOH_TOKEN } : undefined,
 						whoisBinding: queueEnv.BV_WHOIS,
 						infraProbe: queueEnv.BV_INFRA_PROBE,
-						certstream: queueEnv.BV_CERTSTREAM,
-						certstreamAuthToken: certstreamAuthToken(queueEnv),
+						...ctSourceOptions(queueEnv),
 						profileAccumulator: queueEnv.PROFILE_ACCUMULATOR,
 						profileAccumulatorShardMode: resolveAccumulatorShardModeFromEnv(queueEnv.PROFILE_ACCUMULATOR_SHARDING),
 						...buildBrandTierLookups(queueEnv),
@@ -1855,9 +1856,7 @@ export default {
 					watchWebhookSigningSecret: resolveWatchWebhookSigningSecret(env),
 					discoveryModeDefault,
 					whoisBinding: env.BV_WHOIS,
-					certstream: env.BV_CERTSTREAM,
-					certstreamAuthToken: certstreamAuthToken(env),
-					certspotterToken: certspotterToken(env),
+					...ctSourceOptions(env),
 					internalCall,
 					...tierLookups,
 				};
