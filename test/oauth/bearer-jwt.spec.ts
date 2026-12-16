@@ -7,9 +7,8 @@ import { OAUTH_JWT_TTL_SECONDS } from '../../src/lib/config';
 import { clearKvPrefix } from '../helpers/kv';
 import { resetQuotaCoordinatorState } from '../../src/lib/quota-coordinator';
 
-// Phase 8: /mcp must accept a valid OAuth 2.1 JWT issued by /oauth/token in the
-// `Authorization: Bearer` header and resolve it as owner tier without re-running
-// the OWNER_ALLOW_IPS gate (consent already enforced it — see Phase 6 amendment).
+// /mcp accepts a valid OAuth JWT in the Authorization header. The owner tier
+// remains subject to OWNER_ALLOW_IPS at request time (see e2e.spec.ts).
 //
 // These tests hit the real `/mcp` POST path with a minimal JSON-RPC `initialize`
 // body so the auth middleware runs in isolation from DNS / tools dispatch.
