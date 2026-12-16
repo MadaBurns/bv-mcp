@@ -242,6 +242,10 @@ describe('MCP connector measurements', () => {
 		expect((await send({ Origin: 'invalid-origin' })).status).toBe(403);
 		if (method === 'GET') {
 			expect((await send({ Accept: 'text/html' })).status).toBe(405);
+			const rejected = await send({ Accept: 'text/event-stream;q=0, */*' });
+			expect(rejected.status).toBe(405);
+			expect(rejected.headers.get('cache-control')).toBe('no-store');
+			expect((await send({ Accept: 'text/event-stream-extra' })).status).toBe(405);
 			expect((await send({ Accept: 'text/html, */*', 'Sec-Fetch-Mode': 'navigate' })).status).toBe(400);
 			expect((await send({}, false, 'HEAD')).status).toBe(400);
 		}
@@ -249,8 +253,14 @@ describe('MCP connector measurements', () => {
 
 		const missing = await send();
 		expect(missing.status).toBe(400);
-		expect(await missing.json()).toMatchObject({ error: { message: expect.stringContaining('initialize') } });
-		expect((await send({ 'Mcp-Session-Id': 'private-marker' })).status).toBe(404);
+		expect(missing.headers.get('cache-control')).toBe('no-store');
+		expect(await missing.json()).toMatchObject({
+			error: { message: expect.stringMatching(/Mcp-Session-Id.*initialize|initialize.*Mcp-Session-Id/i) },
+		});
+		const closed = await send({ 'Mcp-Session-Id': 'private-marker' });
+		expect(closed.status).toBe(404);
+		expect(closed.headers.get('cache-control')).toBe('no-store');
+		expect(await closed.json()).toMatchObject({ error: { message: expect.stringContaining('initialize') } });
 		expect((await send({ 'MCP-Protocol-Version': 'unexpected' })).status).toBe(400);
 		expect(rows('mcp_request')).toEqual([]);
 		const ok = await send({ 'Mcp-Session-Id': await startSession(bindings) });
@@ -286,6 +296,90 @@ describe('MCP connector measurements', () => {
 		}
 	});
 
+	it('reports failed session revocation as retryable and only counts a confirmed termination', async () => {
+		const { bindings, rows } = capture();
+		const records = new Map<string, string>();
+		let unavailable = true;
+		const store = {
+			get: async (key: string, type?: string) => {
+				const value = records.get(key);
+				if (value === undefined) return null;
+				return type === 'json' ? JSON.parse(value) : value;
+			},
+			put: async (key: string, value: string) => {
+				if (unavailable && key.startsWith('session-tombstone:')) throw new Error('Synthetic outage');
+				records.set(key, value);
+			},
+			delete: async (key: string) => records.delete(key),
+		};
+		const target = { ...bindings, SESSION_STORE: store } as unknown as Env;
+		const session = await startSession(target);
+		const headers = { ...auth, 'Mcp-Session-Id': session };
+		const terminate = async () => {
+			const ctx = createExecutionContext();
+			const response = await worker.fetch(new Request(issuer + '/mcp', { method: 'DELETE', headers }), target, ctx);
+			await waitOnExecutionContext(ctx);
+			return response;
+		};
+		const failed = await terminate();
+		expect(failed.status).toBe(503);
+		expect(failed.headers.get('retry-after')).toBe('5');
+		expect(failed.headers.get('cache-control')).toBe('no-store');
+		expect(await failed.text()).not.toContain(session);
+		expect(rows('mcp_http_error')).toMatchObject([{ blobs: ['DELETE', 'unknown', 'session_unavailable'], doubles: [503] }]);
+		expect(rows('session').some(({ blobs }) => blobs[0] === 'terminated')).toBe(false);
+		unavailable = false;
+		expect((await terminate()).status).toBe(204);
+		expect(rows('session').filter(({ blobs }) => blobs[0] === 'terminated')).toHaveLength(1);
+		resetSessions();
+		expect((await post(ping, headers, target)).status).toBe(404);
+	});
+
+	it('negotiates single and batch replies without caching rejected sessions', async () => {
+		const headers = { Accept: 'application/json, text/event-stream;q=0.2' };
+		for (const message of [ping, [ping]]) {
+			const missing = await post(message, headers);
+			expect(missing.status).toBe(400);
+			expect(missing.headers.get('cache-control')).toBe('no-store');
+			expect(missing.headers.get('content-type')).toContain('application/json');
+			expect(await missing.text()).toContain('initialize');
+			const stale = await post(message, { ...auth, 'Mcp-Session-Id': 'stale', Accept: 'TEXT/EVENT-STREAM' });
+			expect(stale.status).toBe(404);
+			expect(stale.headers.get('cache-control')).toBe('no-store');
+			expect(stale.headers.get('content-type')).toContain('text/event-stream');
+			expect(await stale.text()).toContain('initialize');
+			const ok = await post(message, { ...auth, ...headers });
+			expect(ok.status).toBe(200);
+			expect(ok.headers.get('content-type')).toContain('application/json');
+			const reply = { jsonrpc: '2.0', id: ping.id, result: {} };
+			expect(await ok.json()).toEqual(Array.isArray(message) ? [reply] : reply);
+		}
+	});
+
+	it('guides a sessionless modern tools/list toward initialize while keeping the protocol warning', async () => {
+		const { bindings, rows } = capture();
+		const logs = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+		try {
+			const headers = { 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'tools/list', Accept: 'application/json; q=1, text/event-stream' };
+			const list = { ...ping, method: 'tools/list' };
+			const response = await post(list, headers, bindings);
+			expect(response.status).toBe(400);
+			expect(response.headers.get('content-type')).toContain('application/json');
+			expect(response.headers.has('mcp-session-id')).toBe(false);
+			const body = await response.json<{ error: { message: string } }>();
+			expect(body).toMatchObject({ id: ping.id, error: { code: -32600, message: expect.stringContaining('initialize') } });
+			expect(body.error).not.toHaveProperty('data');
+			expect(rows('mcp_http_error')).toMatchObject([{ blobs: ['tools/list', 'unknown', 'protocol_unsupported', '2026-07-28'], doubles: [400] }]);
+			const lines = logs.mock.calls.map(([line]) => String(line)).filter((line) => line.includes('"category":"protocol"'));
+			expect(lines).toEqual([expect.stringContaining('"severity":"warn"')]);
+			const session = await startSession(bindings);
+			const replay = await post(list, { 'Mcp-Session-Id': session, 'MCP-Protocol-Version': '2025-11-25' }, bindings);
+			expect((await replay.json<{ result: { tools: unknown[] } }>()).result.tools.length).toBeGreaterThan(0);
+		} finally {
+			logs.mockRestore();
+		}
+	});
+
 	it('returns a readable fallback to a dual-format client, then reinitializes and lists tools', async () => {
 		const { bindings, rows } = capture();
 		const logs = vi.spyOn(console, 'log').mockImplementation(() => undefined);
@@ -297,7 +391,11 @@ describe('MCP connector measurements', () => {
 				method: 'server/discover',
 				params: { _meta: { 'io.modelcontextprotocol/protocolVersion': version } },
 			};
-			const headers = { Accept: 'application/json, text/event-stream', 'MCP-Protocol-Version': version, 'Mcp-Method': 'server/discover' };
+			const headers = {
+				Accept: 'application/json; charset=utf-8, text/event-stream',
+				'MCP-Protocol-Version': version,
+				'Mcp-Method': 'server/discover',
+			};
 			const response = await post(request, headers, bindings);
 			expect(response.status).toBe(400);
 			expect(response.headers.get('content-type')).toMatch(/^application\/json/);
@@ -332,7 +430,7 @@ describe('MCP connector measurements', () => {
 		try {
 			const discover = { ...ping, method: 'server/discover' };
 			const version = { 'MCP-Protocol-Version': '2026-07-28' };
-			for (const accept of ['text/event-stream', 'text/event-stream, application/json;q=0']) {
+			for (const accept of ['text/event-stream', 'text/event-stream, application/json;q=0', 'text/event-stream, application/json;q=0.4']) {
 				const sse = await post(discover, { ...version, Accept: accept });
 				expect(sse.status).toBe(400);
 				expect(sse.headers.get('content-type')).toContain('text/event-stream');
@@ -352,9 +450,13 @@ describe('MCP connector measurements', () => {
 				.map(([line]) => String(line))
 				.filter((line) => line.startsWith('{'))
 				.map((line) => JSON.parse(line));
-			expect(events.filter((e) => e.result === 'discovery_fallback').map((e) => e.severity)).toEqual(['info', 'info', 'info']);
+			expect(events.filter((e) => e.result === 'discovery_fallback').map((e) => e.severity)).toEqual(['info', 'info', 'info', 'info']);
 			expect(events.filter((e) => e.category === 'protocol' && e.severity === 'warn')).toHaveLength(3);
-			expect(events.filter((e) => e.result === 'method_not_found' && e.severity === 'error')).toHaveLength(2);
+			expect(events.filter((e) => e.result === 'method_not_found' && e.severity === 'error').map((e) => e.details)).toEqual([
+				{ method: 'server/discover', hasSession: true },
+				{ method: 'other', hasSession: true },
+			]);
+			expect(events.some((e) => e.result === 'discovery_fallback' && e.details?.hasSession === false)).toBe(true);
 		} finally {
 			logs.mockRestore();
 		}
@@ -510,6 +612,7 @@ describe('MCP connector measurements', () => {
 			})),
 		);
 		expect(rows('mcp_request').map(({ blobs }) => blobs[12])).toEqual(['session_missing', 'session_invalid', 'auth_required', 'rpc_ok']);
+		expect(rows('mcp_request').map(({ doubles }) => doubles?.[1])).toEqual([32600, 32600, 32003, 0]);
 	});
 
 	it.each([
@@ -555,6 +658,7 @@ describe('MCP connector measurements', () => {
 		expect(response.headers.get('retry-after')).toBe('15');
 		expect(response.headers.has('www-authenticate')).toBe(false);
 		expect(rows('mcp_request').map(({ blobs }) => blobs[12])).toEqual(['rate_limited']);
+		expect(rows('mcp_request')[0]?.doubles?.[1]).toBe(32029);
 		expect(rows('mcp_http_error')).toMatchObject([{ blobs: ['batch', 'unknown', 'rate_limited'], doubles: [429] }]);
 		expect(send.mock.calls.map(([event]) => event.rateLimited)).toEqual([true]);
 	});
@@ -607,11 +711,9 @@ describe('MCP connector measurements', () => {
 			expect(disabled.headers.has('www-authenticate')).toBe(false);
 			expect(disabled.headers.has('retry-after')).toBe(false);
 			expect(await disabled.json()).toMatchObject({ error: { code: -32001, message: expect.stringMatching(/^Access denied/) } });
-			expect(
-				rows('mcp_request')
-					.filter(({ blobs }) => blobs[0] === 'tools/call')
-					.map(({ blobs }) => blobs[12]),
-			).toEqual(['auth_required', 'auth_required', 'forbidden']);
+			const calls = rows('mcp_request').filter(({ blobs }) => blobs[0] === 'tools/call');
+			expect(calls.map(({ blobs }) => blobs[12])).toEqual(['auth_required', 'auth_required', 'forbidden']);
+			expect(calls.map(({ doubles }) => doubles?.[1])).toEqual([32001, 32001, 32001]);
 			expect(rows('rate_limit').map(({ blobs }) => blobs.slice(0, 2))).toEqual(Array(3).fill(['gated_tool', name]));
 			expect(rows('mcp_http_error').map(({ blobs }) => blobs[2])).toEqual(['auth_required', 'auth_required', 'forbidden']);
 			expect(rows('tool_call')).toHaveLength(0);

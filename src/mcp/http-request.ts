@@ -22,7 +22,7 @@ import { logEvent } from '../lib/log';
 import { resolveAccumulatorShardModeFromEnv } from '../lib/profile-accumulator';
 import { parseScoringConfigCached } from '../lib/scoring-config';
 import { SERVER_VERSION } from '../lib/server-version';
-import { acceptsSSE, sseErrorResponse } from '../lib/sse';
+import { acceptsSSE, prefersSSE, sseErrorResponse } from '../lib/sse';
 import type { TierAuthResult } from '../lib/tier-auth';
 import { resolveWatchWebhookSigningSecret } from '../lib/watch-webhook-signing';
 import { parseWebPostureEnabled } from '../tools/scan/web-posture';
@@ -34,7 +34,7 @@ import {
 } from '../worker/runtime-config';
 import { classifyProtocolVersionHeader, labelRejectedProtocolVersion, unsupportedProtocolVersionError } from './dispatch';
 import { executeMcpRequest, type ExecuteMcpRequestOptions, type ProcessedRequestResult } from './execute';
-import { isDiscoveryFallbackProbe, normalizeHeaders } from './request';
+import { isHandshakeFallbackProbe, normalizeHeaders } from './request';
 import { resolveToolProfile } from './tool-profile';
 
 /** Stream setup and session termination have no JSON-RPC method. Browser
@@ -53,9 +53,10 @@ export function rejectUnsupportedVersion(c: Context<AppEnv>, body?: JsonRpcReque
 	if (single?.method === 'initialize' || classifyProtocolVersionHeader(version) !== 'unsupported') return;
 
 	const protocolVersion = labelRejectedProtocolVersion(version);
-	// A dual-era client probes before initialize. Only this known, sessionless
-	// request is normal negotiation. Keep counting its real HTTP status.
-	const discoveryFallback = protocolVersion === '2026-07-28' && isDiscoveryFallbackProbe(single, c.req.raw.headers);
+	// A client may try tools/list before initialize. Offer the same recovery
+	// guidance, but only a genuine discovery probe is routine negotiation.
+	const handshakeFallback = protocolVersion === '2026-07-28' && isHandshakeFallbackProbe(single, c.req.raw.headers);
+	const discoveryFallback = handshakeFallback && single?.method === 'server/discover';
 	c.set('mcpHttpFailure', 'protocol_unsupported');
 	c.set('mcpRejectedProtocolVersion', protocolVersion);
 	const ip = resolveClientIpFromRequestHeaders(c.req.raw.headers);
@@ -67,11 +68,11 @@ export function rejectUnsupportedVersion(c: Context<AppEnv>, body?: JsonRpcReque
 		details: { method: body ? mcpMethodLabel(body) : c.req.method, protocolVersion },
 		ipHash: ip !== 'unknown' ? hashIpForAnalytics(ip) : undefined,
 	});
-	const error = unsupportedProtocolVersionError(single?.id, version, discoveryFallback);
+	const error = unsupportedProtocolVersionError(single?.id, version, handshakeFallback);
 	const accept = c.req.header('accept');
 	// Clients inspect the 400 body before selecting the handshake. Prefer a
 	// directly parseable error when JSON is explicitly offered alongside SSE.
-	if (discoveryFallback && accept?.split(',').some((type) => type.trim().toLowerCase() === 'application/json')) {
+	if (handshakeFallback && !prefersSSE(accept, true)) {
 		return Response.json(error, { status: 400 });
 	}
 	return body ? sseErrorResponse(error, 400, accept) : Response.json(error, { status: 400 });
@@ -256,12 +257,11 @@ export function buildHttpExecutionOptions(
 	return {
 		...common,
 		allowStreaming: !batchMode,
-		responseTransport: acceptsSSE(accept) ? 'sse' : 'json',
+		responseTransport: prefersSSE(accept) ? 'sse' : 'json',
 		accept,
 		// Only the named entry point can mark a request as bound, never an HTTP header.
 		source: isBoundDoorRequest(c.req.raw) ? BOUND_DOOR_SOURCE : undefined,
 		validateSession: true,
-		sessionErrorMessage: 'Bad Request: missing session. Send an initialize request first to create a session.',
 		createSessionOnInitialize: true,
 		toolProfile: resolveToolProfile(c.req.query('tool_profile')),
 		protocolVersionHeader: headersLc['mcp-protocol-version'],

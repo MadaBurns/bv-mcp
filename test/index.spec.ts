@@ -107,7 +107,7 @@ describe('DNS Security MCP Server', () => {
 				headers: {
 					Origin: 'http://example.com',
 					'Access-Control-Request-Method': 'POST',
-					'Access-Control-Request-Headers': 'MCP-Protocol-Version, Last-Event-ID',
+					'Access-Control-Request-Headers': 'MCP-Protocol-Version, Mcp-Method, Last-Event-ID',
 				},
 			});
 			const ctx = createExecutionContext();
@@ -117,6 +117,7 @@ describe('DNS Security MCP Server', () => {
 			expect(response.status).toBe(204);
 			const allowedHeaders = response.headers.get('access-control-allow-headers')?.toLowerCase() ?? '';
 			expect(allowedHeaders).toContain('mcp-protocol-version');
+			expect(allowedHeaders).toContain('mcp-method');
 			expect(allowedHeaders).toContain('last-event-id');
 		});
 	});
@@ -2495,6 +2496,7 @@ describe('DNS Security MCP Server', () => {
 			const response = await worker.fetch(request, oauthEnv, ctx);
 			await waitOnExecutionContext(ctx);
 			expect(response.headers.get('access-control-expose-headers')).toContain('WWW-Authenticate');
+			expect(response.headers.get('access-control-expose-headers')).toContain('Retry-After');
 		});
 	});
 });

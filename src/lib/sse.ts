@@ -7,28 +7,44 @@
  * MCP Streamable HTTP transport layer.
  */
 
+import { parseAccept } from 'hono/utils/accept';
 import { sanitizeErrorMessage } from './json-rpc';
 
 /** Format a JSON-RPC message as an SSE `message` event */
 export function sseEvent(data: unknown, eventId?: string): string {
 	let event = '';
-	if (eventId) {
+	// An SSE ID is a single line without NUL. The JSON payload retains the
+	// original request ID even when it cannot be echoed in the optional field.
+	if (eventId && !eventId.includes('\0') && !/[\r\n]/.test(eventId)) {
 		event += `id: ${eventId}\n`;
 	}
 	event += `event: message\ndata: ${JSON.stringify(data)}\n\n`;
 	return event;
 }
 
-/**
- * Check whether the Accept header can satisfy a text/event-stream (SSE) response.
- *
- * Returns true for an explicit text/event-stream, or an RFC 9110 wildcard that includes it
- * (a full-wildcard or a text-type-wildcard range). A bare substring check for the exact media
- * type alone wrongly 406s clients that send a wildcard Accept even though a wildcard accepts SSE.
- */
+/** RFC 9110 §12.5.1. The most specific matching range wins, even at q=0.
+ * Hono handles quoted parameters and sorts duplicate ranges by quality. */
+function responseQualities(accept: string | undefined) {
+	const ranges = parseAccept(accept ?? '');
+	const quality = (media: string) => ranges.find(({ type }) => type.toLowerCase() === media)?.q;
+	const any = quality('*/*') ?? 0;
+	const json = quality('application/json');
+	return {
+		stream: quality('text/event-stream') ?? quality('text/*') ?? any,
+		json: json ?? quality('application/*') ?? any,
+		explicitJson: json !== undefined,
+	};
+}
+
+/** GET can only offer a stream, even when JSON would be preferred on POST. */
 export function acceptsSSE(accept: string | undefined): boolean {
-	if (!accept) return false;
-	return accept.includes('text/event-stream') || accept.includes('*/*') || accept.includes('text/*');
+	return responseQualities(accept).stream > 0;
+}
+
+/** Keep SSE on ties, except for clients explicitly offering JSON during handshake fallback. */
+export function prefersSSE(accept: string | undefined, handshakeFallback = false): boolean {
+	const { stream, json, explicitJson } = responseQualities(accept);
+	return stream > 0 && (stream > json || (stream === json && !(handshakeFallback && explicitJson)));
 }
 
 /**
@@ -46,7 +62,7 @@ export function sseErrorResponse(
 	extraHeaders?: Record<string, string>,
 	eventId?: string,
 ): Response {
-	if (acceptsSSE(accept)) {
+	if (prefersSSE(accept)) {
 		const body = sseEvent(payload, eventId);
 		return new Response(body, {
 			status,
