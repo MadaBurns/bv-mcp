@@ -33,6 +33,8 @@ import { Hono } from 'hono';
 import { z, ZodError } from 'zod';
 import { logError, logEvent } from './lib/log';
 import { tenantRoutes } from './tenants/routes';
+import { ctSourceOptions, type CtSourceEnv } from './worker/runtime-config';
+import { parseWebPostureEnabled } from './tools/scan/web-posture';
 import { handleToolsCall, INTERNAL_BATCH_SAFE_TOOLS } from './handlers/tools';
 import { isAuthorizedRequest } from './lib/auth';
 import { BOUND_DOOR_SOURCE } from './lib/bound-door';
@@ -126,7 +128,7 @@ import {
 	resolveAnalyticsDataset,
 } from './lib/analytics-queries';
 
-type InternalEnv = Partial<Record<McpSecurityCriticalSecretKey, string | undefined>> & {
+type InternalEnv = Partial<Record<McpSecurityCriticalSecretKey, string | undefined>> & CtSourceEnv & {
 	SESSION_STORE?: KVNamespace;
 	SCAN_CACHE?: KVNamespace;
 	RATE_LIMIT?: KVNamespace;
@@ -148,6 +150,7 @@ type InternalEnv = Partial<Record<McpSecurityCriticalSecretKey, string | undefin
 	CACHE_TTL_SECONDS?: string;
 	SCAN_TIMEOUT_MS?: string;
 	PER_CHECK_TIMEOUT_MS?: string;
+	WEB_POSTURE_ENABLED?: string;
 	BV_DOH_ENDPOINT?: string;
 	BV_DOH_TOKEN?: string;
 	BV_WHOIS?: Fetcher;
@@ -880,6 +883,8 @@ internalRoutes.post('/tools/call', async (c) => {
 		secondaryDoh: c.env.BV_DOH_ENDPOINT ? { endpoint: c.env.BV_DOH_ENDPOINT, token: c.env.BV_DOH_TOKEN } : undefined,
 		whoisBinding: c.env.BV_WHOIS,
 		infraProbe: c.env.BV_INFRA_PROBE,
+		...ctSourceOptions(c.env),
+		webPostureEnabled: parseWebPostureEnabled(c.env.WEB_POSTURE_ENABLED),
 		// Recon backend (bv2-recon) — powers scan_buckets_* / osint_investigate_*.
 		// The internal door (recon-sweep caller) MUST wire these or those tools
 		// always degrade to the "unprovisioned" stub even when BV_RECON is bound,
@@ -1308,6 +1313,8 @@ internalRoutes.post('/tools/batch', async (c) => {
 						secondaryDoh: c.env.BV_DOH_ENDPOINT ? { endpoint: c.env.BV_DOH_ENDPOINT, token: c.env.BV_DOH_TOKEN } : undefined,
 						whoisBinding: c.env.BV_WHOIS,
 						infraProbe: c.env.BV_INFRA_PROBE,
+						...ctSourceOptions(c.env),
+						webPostureEnabled: parseWebPostureEnabled(c.env.WEB_POSTURE_ENABLED),
 						// Async brand-audit subsystem — parity with the single-call door
 						// so a batched brand tool can also reach the D1 store + queue.
 						brandAuditDb: c.env.BRAND_AUDIT_DB,

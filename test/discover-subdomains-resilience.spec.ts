@@ -167,6 +167,7 @@ describe('discoverSubdomains — multi-source resilience', () => {
 		const ctLogs = logged.filter((l) => l.includes('ct_source'));
 		expect(ctLogs.some((l) => l.includes('crtsh') && l.includes('http_error'))).toBe(true);
 		expect(ctLogs.some((l) => l.includes('certspotter') && l.includes('ok'))).toBe(true);
+		expect(ctLogs.map((line) => JSON.parse(line).details)).toContainEqual({ source: 'crtsh', attempted: true, httpStatus: 500 });
 	});
 
 	it('caches a successful enumeration and serves it stale when every source later fails', async () => {
@@ -242,6 +243,7 @@ describe('discoverSubdomains — multi-source resilience', () => {
 
 	it('shares a Certspotter Retry-After cooldown across domains instead of extending the lockout', async () => {
 		const { discoverSubdomains } = await import('../src/tools/discover-subdomains');
+		const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
 		const kv = makeKv();
 		let certspotterCalls = 0;
 		globalThis.fetch = vi.fn(async (url: string | URL | Request) => {
@@ -261,6 +263,57 @@ describe('discoverSubdomains — multi-source resilience', () => {
 		const second = await discoverSubdomains('second.example.com', undefined, undefined, { cacheKv: asKv(kv) });
 		expect(second.coverage?.perSource.some((s) => s.source === 'certspotter' && s.outcome === 'rate_limited')).toBe(true);
 		expect(certspotterCalls).toBe(1);
+		const diagnostics = logSpy.mock.calls
+			.map(([line]) => String(line))
+			.filter((line) => line.includes('"category":"ct_source"') && line.includes('"source":"certspotter"'))
+			.map((line) => JSON.parse(line).details);
+		expect(diagnostics.filter((d) => d.attempted)).toEqual([{ source: 'certspotter', attempted: true, httpStatus: 429 }]);
+		expect(diagnostics).toContainEqual({ source: 'certspotter', attempted: false, skipReason: 'cooldown' });
+	});
+
+	it('keeps the configured provider quota separate from old uncredentialed cooldowns', async () => {
+		const { discoverSubdomains } = await import('../src/tools/discover-subdomains');
+		const kv = makeKv();
+		const attempts: (string | null)[] = [];
+		const token = 'synthetic-provider-key';
+		globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = new URL(input instanceof Request ? input.url : input);
+			if (url.hostname === 'crt.sh') return Response.json([]);
+			attempts.push(new Headers(init?.headers).get('authorization'));
+			return new Response(null, { status: 429, headers: { 'Retry-After': '600' } });
+		});
+		const options = { cacheKv: asKv(kv) };
+		await discoverSubdomains('first.example.com', undefined, undefined, options);
+		await discoverSubdomains('second.example.com', undefined, undefined, { ...options, certspotterToken: token });
+		await discoverSubdomains('third.example.com', undefined, undefined, { ...options, certspotterToken: token, forceRefresh: true });
+		await discoverSubdomains('fourth.example.com', undefined, undefined, options);
+		expect(attempts).toEqual([null, 'Bearer ' + token]);
+		expect(JSON.stringify([...kv.store])).not.toContain(token);
+	});
+
+	it('preserves earlier results and honors Retry-After when a subsequent page is throttled', async () => {
+		const { discoverSubdomains } = await import('../src/tools/discover-subdomains');
+		const kv = makeKv();
+		const options = { cacheKv: asKv(kv), certspotterToken: 'synthetic-provider-key' };
+		let pages = 0;
+		globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+			const url = new URL(input instanceof Request ? input.url : input);
+			if (url.hostname === 'crt.sh') return Response.json([]);
+			pages++;
+			if (pages === 1) {
+				return Response.json([{ id: '1', dns_names: ['api.example.com'] }], {
+					headers: { Link: '<https://example.test/next>; rel="next"' },
+				});
+			}
+			return new Response(null, { status: 429, headers: { 'Retry-After': '600' } });
+		});
+		const partial = await discoverSubdomains('example.com', undefined, undefined, options);
+		expect(partial.subdomains.map((s) => s.subdomain)).toEqual(['api.example.com']);
+		expect(partial.sourceIndexExhausted).toBe(false);
+		expect(partial.countBasis).toBe('floor');
+		expect(pages).toBe(2);
+		await discoverSubdomains('other.example.com', undefined, undefined, options);
+		expect(pages).toBe(2);
 	});
 
 	it('still records a non-429 upstream failure as http_error (#735 control)', async () => {
@@ -417,6 +470,155 @@ describe('discoverSubdomains — multi-source resilience', () => {
 		await discoverSubdomains('example.com', undefined, undefined, { cacheKv: asKv(kv) });
 
 		expect(kv.store.get([...kv.store.keys()][0])).toBe(afterSeed);
+	});
+});
+
+describe('discovery handler — caller result and Analytics Engine wire format', () => {
+	async function harness() {
+		const { handleToolsCall } = await import('../src/handlers/tools');
+		const { createAnalyticsClient } = await import('../src/lib/analytics');
+		const calls: { blobs: string[]; units: number[] }[] = [];
+		const analytics = createAnalyticsClient({
+			writeDataPoint({ indexes, blobs, doubles }) {
+				if (indexes?.[0] === 'tool_call') calls.push({ blobs: blobs ?? [], units: doubles?.slice(2, 4) ?? [] });
+			},
+		});
+		const kv = makeKv();
+		const discover = () => handleToolsCall({ name: 'discover_subdomains', arguments: { domain: 'example.com' } }, asKv(kv), { analytics });
+		return { kv, calls, analytics, discover, handleToolsCall };
+	}
+
+	it('emits exactly one AE error for an unavailable source, with the caller-visible status and live units', async () => {
+		const { discover, calls } = await harness();
+		globalThis.fetch = vi.fn(async () => Response.json({}, { status: 429 }));
+		const result = await discover();
+		expect(result.isError).toBe(true);
+		expect(calls).toHaveLength(1);
+		expect(calls[0].blobs.slice(0, 3)).toEqual(['discover_subdomains', 'error', 'error']);
+		expect(calls[0].blobs[7]).toBe('miss');
+		expect(calls[0].blobs[15]).toBe('upstream_rate_limited');
+		expect(calls[0].units).toEqual([2, 0]);
+	});
+
+	it('marks the failed certificate window as a tool error without logging the domain', async () => {
+		const { handleToolsCall, analytics, calls } = await harness();
+		const result = await handleToolsCall(
+			{ name: 'list_certificates_issued', arguments: { domain: 'example.com', since: '2026-01-01' } },
+			undefined,
+			{ analytics },
+		);
+		expect(result.isError).toBe(true);
+		expect(calls).toHaveLength(1);
+		expect(calls[0].blobs.slice(0, 3)).toEqual(['list_certificates_issued', 'error', 'error']);
+		expect(calls[0].blobs.join(' ')).not.toContain('example.com');
+	});
+
+	it('keeps cached coverage intact and counts only this call’s live sources, including cooldown skips', async () => {
+		const { kv, calls, discover } = await harness();
+		const fetch = vi.fn(async () => Response.json([crtEntry('api.example.com')]));
+		globalThis.fetch = fetch;
+		const live = await discover();
+		expect(live.isError).toBeFalsy();
+		const contactCount = fetch.mock.calls.length;
+		expect(contactCount).toBeGreaterThan(0);
+		const hit = await discover();
+		expect(hit.structuredContent).toMatchObject({ cached: true });
+		expect(fetch).toHaveBeenCalledTimes(contactCount);
+		advanceCacheAge(kv, FRESH_TTL_MS + 60_000);
+		globalThis.fetch = vi.fn(async () => Response.json({}, { status: 429, headers: { 'Retry-After': '300' } }));
+		const stale = await discover();
+		expect(stale.isError).toBeFalsy();
+		expect(stale.structuredContent).toMatchObject({ stale: true, coverage: live.structuredContent?.coverage });
+		expect(stale.structuredContent).not.toHaveProperty('liveAttempts');
+		const followup = vi.fn(async () => Response.json({}, { status: 503 }));
+		globalThis.fetch = followup;
+		await discover();
+		expect(ctFetchCount(followup)).toBeGreaterThan(0);
+		expect(calls.map(({ blobs, units }) => [blobs[1], blobs[2], blobs[7], blobs[15], ...units])).toEqual([
+			['pass', 'ok', 'miss', 'completed', 1, 1],
+			['pass', 'ok', 'hit', 'completed', 0, 0],
+			['pass', 'ok', 'stale', 'upstream_rate_limited', 2, 0],
+			['pass', 'ok', 'stale', 'upstream_rate_limited', 1, 0],
+		]);
+	});
+
+	it('preserves the stale fallback and the current timeout when the index consumes the whole deadline', async () => {
+		const { kv, calls, analytics, discover, handleToolsCall } = await harness();
+		globalThis.fetch = vi.fn(async () => Response.json([crtEntry('api.example.com')]));
+		const live = await discover();
+		advanceCacheAge(kv, FRESH_TTL_MS + 60_000);
+		const then = Date.now();
+		const clock = vi.spyOn(Date, 'now').mockReturnValue(then);
+		const index = vi.fn(async () => {
+			clock.mockReturnValue(then + 30_000);
+			return Response.json({ subdomains: [], timedOut: true });
+		});
+		try {
+			const stale = await handleToolsCall({ name: 'discover_subdomains', arguments: { domain: 'example.com' } }, asKv(kv), {
+				analytics,
+				certstream: { fetch: index },
+			});
+			expect(index).toHaveBeenCalledTimes(1);
+			expect(stale.isError).toBeFalsy();
+			expect(stale.structuredContent).toMatchObject({ stale: true, partial: true, coverage: live.structuredContent?.coverage });
+			expect(calls).toHaveLength(2);
+			expect(calls[1].blobs[7]).toBe('stale');
+			expect(calls[1].blobs[15]).toBe('upstream_timeout');
+			expect(calls[1].units).toEqual([1, 0]);
+		} finally {
+			clock.mockRestore();
+		}
+	});
+
+	it.each([
+		[400, 'input_error'],
+		[429, 'upstream_rate_limited'],
+		[503, 'upstream_unavailable'],
+		[504, 'upstream_timeout'],
+	] as const)('records index HTTP %i without putting upstream text into Analytics Engine', async (status, reason) => {
+		const { calls, analytics, handleToolsCall } = await harness();
+		const index = vi.fn(async () => Response.json({ error: 'synthetic-index-detail' }, { status }));
+		const res = await handleToolsCall(
+			{ name: 'list_certificates_issued', arguments: { domain: 'example.com', since: '2026-01-01' } },
+			undefined,
+			{ analytics, certstream: { fetch: index } },
+		);
+		expect(res.isError).toBe(true);
+		expect(index).toHaveBeenCalledTimes(1);
+		expect(calls).toHaveLength(1);
+		expect(calls[0].blobs[2]).toBe('error');
+		expect(calls[0].blobs[15]).toBe(reason);
+		expect(calls[0].blobs.join(' ')).not.toContain('synthetic-index-detail');
+	});
+
+	it('reports a missing certificate window as an input error without calling the index', async () => {
+		const { calls, analytics, handleToolsCall } = await harness();
+		const index = vi.fn(async () => Response.json({}));
+		const res = await handleToolsCall({ name: 'list_certificates_issued', arguments: { domain: 'example.com' } }, undefined, {
+			analytics,
+			certstream: { fetch: index },
+		});
+		expect(res.isError).toBe(true);
+		expect(index).not.toHaveBeenCalled();
+		expect(calls).toHaveLength(1);
+		expect(calls[0].blobs[2]).toBe('error');
+		expect(calls[0].blobs[15]).toBe('input_error');
+	});
+
+	it('treats an authoritative empty as a completed observation, distinct from a source failure', async () => {
+		const { discover, calls } = await harness();
+		globalThis.fetch = vi.fn(async () => Response.json([]));
+		const result = await discover();
+		expect(result.isError).toBeFalsy();
+		expect(calls[0].blobs.slice(1, 3)).toEqual(['pass', 'ok']);
+		expect(calls[0].units).toEqual([2, 2]);
+	});
+
+	it('keeps a negative check verdict distinct from an execution error', async () => {
+		const { analytics, calls } = await harness();
+		const { logToolSuccess } = await import('../src/handlers/tool-execution');
+		logToolSuccess({ toolName: 'check_spf', durationMs: 1, status: 'fail', logResult: 'fail', logDetails: {}, analytics });
+		expect(calls[0].blobs.slice(0, 3)).toEqual(['check_spf', 'fail', 'ok']);
 	});
 });
 

@@ -81,7 +81,13 @@ describe('Tenant Discovery Route Integration', () => {
 	});
 
 	it('should successfully run discovery and return candidates', async () => {
-		const e = env as TestEnv;
+		const index = { fetch: vi.fn() };
+		const e = {
+			...env,
+			BV_CERTSTREAM: index,
+			BV_CERTSTREAM_ADMIN_KEY: 'synthetic-index',
+			CERTSPOTTER_TOKEN: 'synthetic-provider',
+		} as TestEnv;
 		e.BV_MCP_TENANT_KEY = TEST_INTERNAL_KEY;
 		e.REQUIRE_INTERNAL_AUTH = 'true';
 
@@ -125,6 +131,12 @@ describe('Tenant Discovery Route Integration', () => {
 		expect(body.candidates).toHaveLength(1);
 		expect(body.candidates[0].domain).toBe('candidate.com');
 		expect(body.imported).toBe(1);
+		expect(discoverSpy.mock.calls[0]![1]).toMatchObject({
+			certstream: index,
+			certstreamAuthToken: 'synthetic-index',
+			certspotterToken: 'synthetic-provider',
+		});
+		expect(JSON.stringify(body)).not.toContain('synthetic-');
 
 		expect(discoverSpy).toHaveBeenCalledWith('seed.com', expect.anything());
 		

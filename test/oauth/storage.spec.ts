@@ -1,6 +1,7 @@
 import { env } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clearKvPrefix } from '../helpers/kv';
+import { OAUTH_CODE_TTL_SECONDS } from '../../src/lib/config';
 import { resetQuotaCoordinatorState } from '../../src/lib/quota-coordinator';
 
 afterEach(async () => {
@@ -79,6 +80,53 @@ describe('oauth/storage — authorization codes', () => {
 		expect(second).toBeNull();
 	});
 
+	it('defers the claim without extending the original deadline or deleting a losing KV copy', async () => {
+		const { prepareAuthorizationCode } = await import('../../src/oauth/storage');
+		const issuedAt = Math.floor(Date.now() / 1000) - 10;
+		const kv = kvReturning(
+			JSON.stringify({
+				client_id: 'client',
+				redirect_uri: 'https://example.test/cb',
+				code_challenge: 'x'.repeat(43),
+				issued_at: issuedAt,
+			}),
+		);
+		const dispatch = vi.fn().mockResolvedValue({ claimed: false });
+		const coordinator = { getByName: () => ({ dispatch }) } as unknown as typeof env.QUOTA_COORDINATOR;
+		const pending = await prepareAuthorizationCode(kv, 'delayed-code', undefined, coordinator);
+		expect(pending?.record.client_id).toBe('client');
+		expect(dispatch).not.toHaveBeenCalled();
+		expect(await pending?.claim()).toBe(false);
+		expect(dispatch).toHaveBeenCalledWith(
+			expect.objectContaining({ kind: 'claim-once', expiresAt: (issuedAt + OAUTH_CODE_TTL_SECONDS) * 1000 }),
+		);
+		expect(kv.delete).not.toHaveBeenCalled();
+	});
+
+	it('rejects a stale KV copy once the original code and its claim marker have expired', async () => {
+		const { prepareAuthorizationCode } = await import('../../src/oauth/storage');
+		const kv = kvReturning(
+			JSON.stringify({
+				client_id: 'client',
+				redirect_uri: 'https://example.test/cb',
+				code_challenge: 'x'.repeat(43),
+				issued_at: Math.floor(Date.now() / 1000) - OAUTH_CODE_TTL_SECONDS,
+			}),
+		);
+		const coordinator = coordinatorReturning({ claimed: true });
+		expect(await prepareAuthorizationCode(kv, 'stale-code', undefined, coordinator)).toBeNull();
+		expect(coordinator.getByName).not.toHaveBeenCalled();
+	});
+
+	it('fails closed when invalidation of a malformed code fails before a claim', async () => {
+		const { prepareAuthorizationCode, StrongStateUnavailableError } = await import('../../src/oauth/storage');
+		const kv = kvReturning('not-json');
+		vi.mocked(kv.delete).mockRejectedValue(new Error('synthetic delete outage'));
+		const coordinator = coordinatorReturning({ claimed: true });
+		await expect(prepareAuthorizationCode(kv, 'bad-code', undefined, coordinator)).rejects.toBeInstanceOf(StrongStateUnavailableError);
+		expect(coordinator.getByName).not.toHaveBeenCalled();
+	});
+
 	it('allows exactly one concurrent code exchange', async () => {
 		const { putCode, consumeCode } = await import('../../src/oauth/storage');
 		await putCode(env.SESSION_STORE as unknown as KVNamespace, 'code-race', {
@@ -136,7 +184,7 @@ function coordinatorReturning(value: unknown): typeof env.QUOTA_COORDINATOR {
 }
 
 describe('oauth/storage — malformed coordinator responses fail closed', () => {
-	it('rejects a malformed single-use-code claim response', async () => {
+	it.each([undefined, { claimed: 'yes' }, { claimed: true, extra: true }])('rejects uncertain code claims (%j)', async (result) => {
 		const { consumeCode, StrongStateUnavailableError } = await import('../../src/oauth/storage');
 		const kv = kvReturning(
 			JSON.stringify({
@@ -147,9 +195,9 @@ describe('oauth/storage — malformed coordinator responses fail closed', () => 
 			}),
 		);
 
-		await expect(
-			consumeCode(kv, 'malformed-claim', undefined, coordinatorReturning({ claimed: 'yes' })),
-		).rejects.toBeInstanceOf(StrongStateUnavailableError);
+		const coordinator = result === undefined ? undefined : coordinatorReturning(result);
+		await expect(consumeCode(kv, 'malformed-claim', undefined, coordinator)).rejects.toBeInstanceOf(StrongStateUnavailableError);
+		expect(kv.delete).not.toHaveBeenCalled();
 	});
 
 	it('rejects malformed revocation marker write and read responses', async () => {

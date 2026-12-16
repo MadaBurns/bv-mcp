@@ -32,7 +32,7 @@ import { normalizeDriftBaselineInput, savedScanDomain } from '../lib/drift-basel
 import { computeDrift, formatDriftReport, isUsableDriftBaseline } from '../tools/analyze-drift';
 import { resolveSpfChain, formatSpfChain } from '../tools/resolve-spf-chain';
 import { discoverSubdomains, formatSubdomainDiscovery, DISCOVER_SUBDOMAINS_SYNC_BUDGET_MS } from '../tools/discover-subdomains';
-import { listCertificatesIssued, formatCertificatesIssued } from '../tools/list-certificates-issued';
+import { listCertificatesIssued, formatCertificatesIssued, type CertificateLookupFailure } from '../tools/list-certificates-issued';
 import {
 	correlateCertificates,
 	formatCertificateCorrelation,
@@ -61,9 +61,10 @@ import {
 	extractScanProfile,
 	type OutputFormat,
 } from './tool-args';
-import { buildLogContext, logToolFailure, logToolSuccess } from './tool-execution';
+import type { CtSourceOutcome } from '../lib/ct-coverage';
+import { buildLogContext, logToolFailure, logToolResult, logToolSuccess } from './tool-execution';
 import { mcpError, buildToolResult } from './tool-formatters';
-import { QUERY_UAL_LIFECYCLE, TOOL_STATUS_META_KEY } from '../schemas/tool-definitions';
+import { QUERY_UAL_LIFECYCLE, TOOL_STATUS_META_KEY, type ToolName } from '../schemas/tool-definitions';
 import type { McpToolResult, ToolRuntimeOptions } from './tool-types';
 import { buildDnsOptions } from './tool-registry';
 
@@ -137,19 +138,43 @@ export interface DirectDispatchContext {
 	ctx: () => ReturnType<typeof buildLogContext>;
 }
 
-/**
- * Run a tool that has no TOOL_REGISTRY entry. Every arm returns or throws; handleToolsCall's
- * idempotency/dedup wrappers, timeout race and catch still wrap this call.
- */
-export async function dispatchDirectTool(c: DirectDispatchContext): Promise<McpToolResult> {
-	const { name, args, startTime, validatedArgs, validDomain, effectiveFormat, scanCacheKV, runtimeOptions, ctx } = c;
-	let logResult = 'unknown';
-	let logDetails: unknown;
-	switch (name) {
-		case 'get_access_context':
-			// Only the public request seam can bind verified authentication context.
-			return unavailableAccessContextResult('unavailable');
-		case 'scan_domain': {
+async function readBatchJob({ name, validatedArgs, effectiveFormat, runtimeOptions, ctx }: DirectDispatchContext): Promise<McpToolResult> {
+	const principalId = runtimeOptions?.principalId;
+	const kv = runtimeOptions?.asyncBatchKv;
+	if (!principalId || !kv) return buildToolErrorResult('Async batch scanning is not provisioned');
+	const job = await getAsyncBatchJobForRead(String(validatedArgs.job_id), principalId, kv);
+	if (!job) return buildToolErrorResult('Batch scan job not found');
+	const payload =
+		name === 'batch_scan_findings'
+			? {
+					jobId: job.jobId,
+					status: job.status,
+					expiresAt: job.expiresAt,
+					result: job.status === 'completed' ? job.result : undefined,
+				}
+			: {
+					jobId: job.jobId,
+					status: job.status,
+					createdAt: job.createdAt,
+					updatedAt: job.updatedAt,
+					expiresAt: job.expiresAt,
+					error: job.error,
+					// A `completed` job whose budget cut off a tail is NOT a clean completion (SQ-291).
+					...(job.incomplete !== undefined && { incomplete: job.incomplete, unscanned: job.unscanned ?? [] }),
+				};
+	logToolSuccess({ ...ctx(), status: 'pass', logResult: job.status, logDetails: payload, severity: 'info' });
+	return buildToolResult(JSON.stringify(payload, null, 2), payload, effectiveFormat);
+}
+
+type DirectToolHandler = (context: DirectDispatchContext) => McpToolResult | Promise<McpToolResult>;
+
+// The keys are the executable routes. TOOL_REGISTRY must cover exactly the remaining names.
+// Only functions are captured at module load; request data stays in the invocation context.
+const DIRECT_HANDLERS = Object.freeze(
+	{
+		// Only the public request seam can bind verified authentication context.
+		get_access_context: () => unavailableAccessContextResult('unavailable'),
+		async scan_domain({ validatedArgs, validDomain, effectiveFormat, scanCacheKV, runtimeOptions, ctx }) {
 			const profile = extractScanProfile(validatedArgs);
 			const forceRefresh = extractForceRefresh(validatedArgs);
 			// `webPosture: true`: scan_domain is the only caller that renders the non-scoring web
@@ -162,13 +187,13 @@ export async function dispatchDirectTool(c: DirectDispatchContext): Promise<McpT
 			runtimeOptions?.scanResultCapture?.(result);
 			// `grade` is nullable on an ungraded scan; the analytics log label
 			// abstains explicitly rather than emitting an empty/`null` result field.
-			logResult = result.score.grade ?? 'ungraded';
+			const logResult = result.score.grade ?? 'ungraded';
 			// Summary only, not the full result: scan_domain's ~19-category CheckResult[]
 			// (with per-category findings + metadata) logged in full on every call was the
 			// dominant contributor to "Log size limit exceeded" warnings on the tenant
 			// scan-queue path, where a whole MessageBatch's worth of domains accumulate
 			// against the Workers 256KB-per-invocation log cap in one queue invocation.
-			logDetails = {
+			const logDetails = {
 				grade: result.score.grade,
 				overall: result.score.overall,
 				cached: result.cached,
@@ -199,8 +224,8 @@ export async function dispatchDirectTool(c: DirectDispatchContext): Promise<McpT
 			// Compact is a presentation transform over the complete structured result; full is untouched.
 			const presented = effectiveFormat === 'compact' ? compactStructuredScanResult(structured) : structured;
 			return buildToolResult(formatScanReport(result, effectiveFormat), presented, effectiveFormat);
-		}
-		case 'batch_scan': {
+		},
+		async batch_scan({ validatedArgs, effectiveFormat, scanCacheKV, runtimeOptions, ctx }) {
 			const domains = validatedArgs.domains as string[];
 			const forceRefresh = extractForceRefresh(validatedArgs);
 			const batchResults = await batchScan(domains, {
@@ -241,8 +266,8 @@ export async function dispatchDirectTool(c: DirectDispatchContext): Promise<McpT
 				effectiveFormat === 'compact' ? compactBatchScanResults(batchResults) : batchResults,
 				effectiveFormat,
 			);
-		}
-		case 'batch_scan_start': {
+		},
+		async batch_scan_start({ validatedArgs, effectiveFormat, runtimeOptions, ctx }) {
 			const principalId = runtimeOptions?.principalId;
 			const kv = runtimeOptions?.asyncBatchKv;
 			const queue = runtimeOptions?.asyncBatchQueue;
@@ -258,36 +283,10 @@ export async function dispatchDirectTool(c: DirectDispatchContext): Promise<McpT
 			);
 			logToolSuccess({ ...ctx(), status: 'pass', logResult: job.status, logDetails: job, severity: 'info' });
 			return buildToolResult(JSON.stringify(job, null, 2), job, effectiveFormat);
-		}
-		case 'batch_scan_status':
-		case 'batch_scan_findings': {
-			const principalId = runtimeOptions?.principalId;
-			const kv = runtimeOptions?.asyncBatchKv;
-			if (!principalId || !kv) return buildToolErrorResult('Async batch scanning is not provisioned');
-			const job = await getAsyncBatchJobForRead(String(validatedArgs.job_id), principalId, kv);
-			if (!job) return buildToolErrorResult('Batch scan job not found');
-			const payload =
-				name === 'batch_scan_findings'
-					? {
-							jobId: job.jobId,
-							status: job.status,
-							expiresAt: job.expiresAt,
-							result: job.status === 'completed' ? job.result : undefined,
-						}
-					: {
-							jobId: job.jobId,
-							status: job.status,
-							createdAt: job.createdAt,
-							updatedAt: job.updatedAt,
-							expiresAt: job.expiresAt,
-							error: job.error,
-							// A `completed` job whose budget cut off a tail is NOT a clean completion (SQ-291).
-							...(job.incomplete !== undefined && { incomplete: job.incomplete, unscanned: job.unscanned ?? [] }),
-						};
-			logToolSuccess({ ...ctx(), status: 'pass', logResult: job.status, logDetails: payload, severity: 'info' });
-			return buildToolResult(JSON.stringify(payload, null, 2), payload, effectiveFormat);
-		}
-		case 'count_cohort_fields': {
+		},
+		batch_scan_status: readBatchJob,
+		batch_scan_findings: readBatchJob,
+		async count_cohort_fields({ validatedArgs, effectiveFormat, runtimeOptions, ctx }) {
 			const principalId = runtimeOptions?.principalId;
 			const kv = runtimeOptions?.asyncBatchKv;
 			if (!principalId || !kv) return buildToolErrorResult('Async batch scanning is not provisioned');
@@ -299,8 +298,8 @@ export async function dispatchDirectTool(c: DirectDispatchContext): Promise<McpT
 			const cohort = countCohortFields(jobs.filter((job) => job !== null));
 			logToolSuccess({ ...ctx(), status: 'pass', logResult: 'counted', logDetails: { jobs: jobIds.length }, severity: 'info' });
 			return buildToolResult(JSON.stringify(cohort, null, 2), cohort, effectiveFormat);
-		}
-		case 'compare_domains': {
+		},
+		async compare_domains({ validatedArgs, effectiveFormat, scanCacheKV, runtimeOptions, ctx }) {
 			const domains = validatedArgs.domains as string[];
 			const forceRefresh = extractForceRefresh(validatedArgs);
 			const compareResults = await compareDomains(domains, {
@@ -333,8 +332,8 @@ export async function dispatchDirectTool(c: DirectDispatchContext): Promise<McpT
 				severity: 'info',
 			});
 			return buildToolResult(compareText, compareResults, effectiveFormat);
-		}
-		case 'compare_baseline': {
+		},
+		async compare_baseline({ validatedArgs, validDomain, effectiveFormat, scanCacheKV, runtimeOptions, ctx }) {
 			const baseline = extractBaseline(validatedArgs) as PolicyBaseline;
 			const forceRefresh = extractForceRefresh(validatedArgs);
 			const scanOptions = { ...runtimeOptions, ...(forceRefresh && { forceRefresh }) };
@@ -344,12 +343,12 @@ export async function dispatchDirectTool(c: DirectDispatchContext): Promise<McpT
 			// Collapsing it to 'fail' via a boolean test would misreport an unmeasured
 			// domain as a policy breach in the analytics/log stream.
 			const baselineStatus = result.passed === null ? 'inconclusive' : result.passed ? 'pass' : 'fail';
-			logResult = baselineStatus;
-			logDetails = result;
+			const logResult = baselineStatus;
+			const logDetails = result;
 			logToolSuccess({ ...ctx(), status: baselineStatus, logResult, logDetails, severity: 'info' });
 			return buildToolResult(formatBaselineResult(result, effectiveFormat), result, effectiveFormat);
-		}
-		case 'generate': {
+		},
+		async generate({ validatedArgs, validDomain, effectiveFormat, scanCacheKV, runtimeOptions, ctx }) {
 			// Consolidated remediation generator; `artifact` selects the output.
 			// Zod has already validated `artifact` against the enum, so the
 			// default branch is a defensive backstop only.
@@ -359,8 +358,8 @@ export async function dispatchDirectTool(c: DirectDispatchContext): Promise<McpT
 					const forceRefresh = extractForceRefresh(validatedArgs);
 					const scanOptions = { ...runtimeOptions, ...(forceRefresh && { forceRefresh }) };
 					const plan = await generateFixPlan(validDomain, scanCacheKV, scanOptions);
-					logResult = plan.grade ?? 'ungraded';
-					logDetails = plan;
+					const logResult = plan.grade ?? 'ungraded';
+					const logDetails = plan;
 					logToolSuccess({ ...ctx(), status: 'pass', logResult, logDetails, severity: 'info' });
 					return buildToolResult(formatFixPlan(plan, effectiveFormat), plan, effectiveFormat);
 				}
@@ -397,16 +396,16 @@ export async function dispatchDirectTool(c: DirectDispatchContext): Promise<McpT
 							? (validatedArgs.timeline as 'aggressive' | 'standard' | 'conservative')
 							: 'standard';
 					const result = await generateRolloutPlan(validDomain, targetPolicy, timeline, buildDnsOptions(runtimeOptions));
-					logResult = result.atTarget ? 'at_target' : `${result.phases.length} phases`;
-					logDetails = result;
+					const logResult = result.atTarget ? 'at_target' : `${result.phases.length} phases`;
+					const logDetails = result;
 					logToolSuccess({ ...ctx(), status: 'pass', logResult, logDetails, severity: 'info' });
 					return buildToolResult(formatRolloutPlan(result, effectiveFormat), result, effectiveFormat);
 				}
 				default:
 					return buildToolErrorResult(`Invalid artifact: ${artifact}`);
 			}
-		}
-		case 'get_domain_rank': {
+		},
+		async get_domain_rank({ validatedArgs, validDomain, effectiveFormat, runtimeOptions, ctx }) {
 			if (!validDomain) {
 				return buildToolErrorResult('Missing required parameter: domain');
 			}
@@ -420,7 +419,7 @@ export async function dispatchDirectTool(c: DirectDispatchContext): Promise<McpT
 			const result = await getDomainRank(validDomain, score, { country: rankCountry, sector: rankSector }, runtimeOptions?.bvWebBenchmark, {
 				authToken: runtimeOptions?.bvWebBenchmarkAuthToken,
 			});
-			logDetails = result;
+			const logDetails = result;
 			logToolSuccess({
 				...ctx(),
 				status: result.representative ? 'pass' : 'pass',
@@ -429,14 +428,14 @@ export async function dispatchDirectTool(c: DirectDispatchContext): Promise<McpT
 				severity: 'info',
 			});
 			return buildToolResult(formatDomainRank(result, effectiveFormat), result, effectiveFormat);
-		}
-		case 'get_benchmark': {
+		},
+		async get_benchmark({ validatedArgs, effectiveFormat, runtimeOptions, ctx }) {
 			const profile = typeof validatedArgs.profile === 'string' ? validatedArgs.profile : 'mail_enabled';
 			const result = await getBenchmark(runtimeOptions?.profileAccumulator, profile, runtimeOptions?.profileAccumulatorShardMode);
 			logToolSuccess({ ...ctx(), status: 'pass', logResult: result.status, logDetails: result, severity: 'info' });
 			return buildToolResult(formatBenchmark(result, effectiveFormat), result, effectiveFormat);
-		}
-		case 'get_provider_insights': {
+		},
+		async get_provider_insights({ validatedArgs, effectiveFormat, runtimeOptions, ctx }) {
 			const provider = typeof validatedArgs.provider === 'string' ? validatedArgs.provider : '';
 			if (!provider) {
 				return buildToolErrorResult('Missing required parameter: provider');
@@ -450,14 +449,14 @@ export async function dispatchDirectTool(c: DirectDispatchContext): Promise<McpT
 			);
 			logToolSuccess({ ...ctx(), status: 'pass', logResult: result.status, logDetails: result, severity: 'info' });
 			return buildToolResult(formatProviderInsights(result, effectiveFormat), result, effectiveFormat);
-		}
-		case 'assess_spoofability': {
+		},
+		async assess_spoofability({ validDomain, effectiveFormat, runtimeOptions, ctx }) {
 			const result = await assessSpoofability(validDomain, buildDnsOptions(runtimeOptions));
 			// riskLevel/spoofabilityScore are null when NO control could be measured
 			// (total resolver outage). That is neither a pass nor a measured failure —
 			// log it as its own state rather than letting `null <= 30` read as a pass.
-			logResult = result.riskLevel ?? 'unmeasured';
-			logDetails = result;
+			const logResult = result.riskLevel ?? 'unmeasured';
+			const logDetails = result;
 			logToolSuccess({
 				...ctx(),
 				status: result.spoofabilityScore !== null && result.spoofabilityScore <= 30 ? 'pass' : 'fail',
@@ -466,17 +465,17 @@ export async function dispatchDirectTool(c: DirectDispatchContext): Promise<McpT
 				severity: 'info',
 			});
 			return buildToolResult(formatSpoofability(result, effectiveFormat), result, effectiveFormat);
-		}
-		case 'check_resolver_consistency': {
+		},
+		async check_resolver_consistency({ validatedArgs, validDomain, effectiveFormat, runtimeOptions, ctx }) {
 			const recordType = extractRecordType(validatedArgs);
 			const result = await checkResolverConsistency(validDomain, recordType);
 			runtimeOptions?.resultCapture?.(result);
-			logResult = result.passed ? 'pass' : 'fail';
-			logDetails = result;
+			const logResult = result.passed ? 'pass' : 'fail';
+			const logDetails = result;
 			logToolSuccess({ ...ctx(), status: result.passed ? 'pass' : 'fail', logResult, logDetails, severity: 'info' });
 			return buildToolResult(formatResolverConsistency(result, effectiveFormat), result, effectiveFormat);
-		}
-		case 'explain_finding': {
+		},
+		explain_finding({ args, startTime, validatedArgs, effectiveFormat, runtimeOptions, ctx }) {
 			let explainArgs: ReturnType<typeof extractExplainFindingArgs>;
 			try {
 				explainArgs = extractExplainFindingArgs(validatedArgs);
@@ -487,24 +486,24 @@ export async function dispatchDirectTool(c: DirectDispatchContext): Promise<McpT
 			const result = explainFinding(checkType, status, details);
 			logToolSuccess({ ...ctx(), status: 'pass', logResult: status, logDetails: { checkType, details }, severity: 'info' });
 			return buildToolResult(formatExplanation(result, effectiveFormat), result, effectiveFormat);
-		}
-		case 'validate_fix': {
+		},
+		async validate_fix({ validatedArgs, validDomain, effectiveFormat, runtimeOptions, ctx }) {
 			const check = typeof validatedArgs.check === 'string' ? validatedArgs.check : '';
 			const expected = typeof validatedArgs.expected === 'string' ? validatedArgs.expected : undefined;
 			const result = await validateFix(validDomain, check, expected, buildDnsOptions(runtimeOptions));
-			logResult = result.verdict;
-			logDetails = result;
+			const logResult = result.verdict;
+			const logDetails = result;
 			logToolSuccess({ ...ctx(), status: result.verdict === 'fixed' ? 'pass' : 'fail', logResult, logDetails, severity: 'info' });
 			return buildToolResult(formatValidateFix(result, effectiveFormat), result, effectiveFormat);
-		}
-		case 'map_supply_chain': {
+		},
+		async map_supply_chain({ validDomain, effectiveFormat, runtimeOptions, ctx }) {
 			const result = await mapSupplyChain(validDomain, { dnsOptions: buildDnsOptions(runtimeOptions) });
-			logResult = `${result.summary.totalProviders} providers`;
-			logDetails = result;
+			const logResult = `${result.summary.totalProviders} providers`;
+			const logDetails = result;
 			logToolSuccess({ ...ctx(), status: 'pass', logResult, logDetails, severity: 'info' });
 			return buildToolResult(formatSupplyChain(result, effectiveFormat), result, effectiveFormat);
-		}
-		case 'analyze_drift': {
+		},
+		async analyze_drift({ validatedArgs, validDomain, effectiveFormat, scanCacheKV, runtimeOptions, ctx }) {
 			const baselineStr = typeof validatedArgs.baseline === 'string' ? validatedArgs.baseline : '';
 
 			let baselineScore: import('@blackveil/dns-checks/scoring').ScanScore;
@@ -582,21 +581,29 @@ export async function dispatchDirectTool(c: DirectDispatchContext): Promise<McpT
 				);
 			}
 			const drift = computeDrift(validDomain, baselineScore, scanResult.score);
-			logResult = drift.classification;
-			logDetails = drift;
+			const logResult = drift.classification;
+			const logDetails = drift;
 			logToolSuccess({ ...ctx(), status: 'pass', logResult, logDetails, severity: 'info' });
 			return buildToolResult(formatDriftReport(drift, effectiveFormat), drift, effectiveFormat);
-		}
-		case 'resolve_spf_chain': {
+		},
+		async resolve_spf_chain({ validDomain, effectiveFormat, runtimeOptions, ctx }) {
 			const result = await resolveSpfChain(validDomain, buildDnsOptions(runtimeOptions));
-			logResult = result.overLimit ? 'over_limit' : 'ok';
-			logDetails = { totalLookups: result.totalLookups, maxDepth: result.maxDepth, issues: result.issues.length };
+			const logResult = result.overLimit ? 'over_limit' : 'ok';
+			const logDetails = { totalLookups: result.totalLookups, maxDepth: result.maxDepth, issues: result.issues.length };
 			logToolSuccess({ ...ctx(), status: result.overLimit ? 'fail' : 'pass', logResult, logDetails, severity: 'info' });
 			return buildToolResult(formatSpfChain(result, effectiveFormat), result, effectiveFormat);
-		}
-		case 'discover_subdomains': {
+		},
+		async discover_subdomains({ validatedArgs, validDomain, effectiveFormat, scanCacheKV, runtimeOptions, ctx }) {
 			const forceRefresh = extractForceRefresh(validatedArgs);
+			// Coverage travels with the names. Count only live sources reached on this call,
+			// once per source across retries. A cooldown can still explain a stale answer.
+			const live = new Map<string, CtSourceOutcome>();
+			let rateLimited = false;
 			const result = await discoverSubdomains(validDomain, runtimeOptions?.certstream, runtimeOptions?.certstreamAuthToken, {
+				onSourceOutcome(source, outcome, attempted) {
+					if (attempted) live.set(source, outcome);
+					if (outcome === 'rate_limited') rateLimited = true;
+				},
 				signal: AbortSignal.timeout(DISCOVER_SUBDOMAINS_SYNC_BUDGET_MS),
 				deadlineMs: Date.now() + DISCOVER_SUBDOMAINS_SYNC_BUDGET_MS,
 				...(forceRefresh && { forceRefresh }),
@@ -609,8 +616,21 @@ export async function dispatchDirectTool(c: DirectDispatchContext): Promise<McpT
 				...(scanCacheKV && { cacheKv: scanCacheKV }),
 				...(runtimeOptions?.waitUntil && { waitUntil: runtimeOptions.waitUntil }),
 			});
-			logResult = `${result.countBasis === 'floor' ? '>=' : ''}${result.totalSubdomains} subdomains`;
-			logDetails = {
+			const outcomes = [...live.values()];
+			const units = {
+				unitsAttempted: live.size,
+				unitsCompleted: outcomes.filter((outcome) => outcome === 'ok' || outcome === 'empty').length,
+			};
+			const failureReason = rateLimited
+				? 'upstream_rate_limited'
+				: outcomes.includes('timeout') || result.partial || !live.size
+					? 'upstream_timeout'
+					: 'upstream_unavailable';
+			const cacheStatus = result.stale ? 'stale' : result.cached ? 'hit' : scanCacheKV ? 'miss' : 'n/a';
+			const logResult = `${result.countBasis === 'floor' ? '>=' : ''}${result.totalSubdomains} subdomains`;
+			const logDetails = {
+				...units,
+				...(result.stale || result.sourceUnavailable ? { liveFailure: failureReason } : {}),
 				totalSubdomains: result.totalSubdomains,
 				// #866: a floor must read as a floor in tail too — a rising floor
 				// rate is the alarm for a CT source that has started failing.
@@ -638,72 +658,54 @@ export async function dispatchDirectTool(c: DirectDispatchContext): Promise<McpT
 				...(result.sources ? { sources: result.sources.join(',') } : {}),
 				...(result.stale || result.cached ? { cacheAgeMinutes: result.cacheAgeMinutes ?? 0 } : {}),
 			};
-			// A CT-source outage (sourceUnavailable) is NOT a clean "0 subdomains found" — for a
-			// security tool the two are dangerously indistinguishable. Surface it as a failed/
-			// inconclusive tool call (isError) so a machine consumer cannot read "source down" as
-			// "genuinely no subdomains". The formatted text already explains the outage + suggests
-			// a retry; the structured payload carries sourceUnavailable:true for programmatic checks.
+			// A stale result carries usable data. Only a failed call without a fallback
+			// is an MCP error, even when both observed the same upstream outage.
+			const response = buildToolResult(formatSubdomainDiscovery(result, effectiveFormat), result, effectiveFormat);
+			const context = { ...ctx(), ...units, logDetails, cacheStatus } as const;
 			if (result.sourceUnavailable) {
-				const sourceOutcomes = result.coverage?.perSource.map((source) => source.outcome) ?? [];
-				logToolSuccess({
-					...ctx(),
-					status: 'fail',
-					logResult: 'CT source unavailable',
-					logDetails,
-					severity: 'warn',
-					outcomeReason: sourceOutcomes.includes('rate_limited')
-						? 'upstream_rate_limited'
-						: sourceOutcomes.includes('timeout')
-							? 'upstream_timeout'
-							: 'internal_error',
-					unitsAttempted: result.coverage?.perSource.length,
-					unitsCompleted: result.coverage?.contributing.length,
-				});
-				return { ...buildToolResult(formatSubdomainDiscovery(result, effectiveFormat), result, effectiveFormat), isError: true };
+				logToolResult({ ...context, status: 'error', logResult: 'CT source unavailable', outcomeReason: failureReason });
+				return { ...response, isError: true };
 			}
-			// A stale (last-known-good) result carries real data, so it is NOT an error —
-			// but log it warn-level so a live-source outage is still visible in tail.
-			if (result.stale) {
-				logToolSuccess({
-					...ctx(),
-					status: 'pass',
-					logResult: `${logResult} (stale)`,
-					logDetails,
-					severity: 'warn',
-					outcomeReason: result.coverage?.perSource.some((source) => source.outcome === 'rate_limited')
-						? 'upstream_rate_limited'
-						: result.coverage?.perSource.some((source) => source.outcome === 'timeout')
-							? 'upstream_timeout'
-							: 'completed',
-					unitsAttempted: result.coverage?.perSource.length,
-					unitsCompleted: result.coverage?.contributing.length,
-				});
-				return buildToolResult(formatSubdomainDiscovery(result, effectiveFormat), result, effectiveFormat);
-			}
-			logToolSuccess({ ...ctx(), status: 'pass', logResult, logDetails, severity: 'info' });
-			return buildToolResult(formatSubdomainDiscovery(result, effectiveFormat), result, effectiveFormat);
-		}
-		case 'list_certificates_issued': {
+			logToolSuccess({
+				...context,
+				status: 'pass',
+				logResult: result.stale ? `${logResult} (stale)` : logResult,
+				severity: result.stale ? 'warn' : 'info',
+				outcomeReason: result.stale ? failureReason : 'completed',
+			});
+			return response;
+		},
+		async list_certificates_issued({ validatedArgs, validDomain, effectiveFormat, runtimeOptions, ctx }) {
 			const since = typeof validatedArgs.since === 'string' ? validatedArgs.since : undefined;
 			const until = typeof validatedArgs.until === 'string' ? validatedArgs.until : undefined;
-			if (!since && !until) return buildToolErrorResult('Missing required parameter: give since, until or both');
+			if (!since && !until) {
+				logToolResult({ ...ctx(), status: 'error', logResult: 'missing certificate window', logDetails: {}, outcomeReason: 'input_error' });
+				return buildToolErrorResult('Missing required parameter: give since, until or both');
+			}
+			let outcomeReason: CertificateLookupFailure = 'internal_error';
 			const result = await listCertificatesIssued(validDomain, runtimeOptions?.certstream, runtimeOptions?.certstreamAuthToken, {
 				since,
 				until,
+				onFailure: (reason) => { outcomeReason = reason; },
 				...(typeof validatedArgs.cursor === 'string' && { cursor: validatedArgs.cursor }),
 				signal: AbortSignal.timeout(DISCOVER_SUBDOMAINS_SYNC_BUDGET_MS),
 			});
-			logResult = result.status === 'ok' ? `${result.returned} names (${result.window?.status})` : 'index unavailable';
-			logDetails = { status: result.status, returned: result.returned, truncated: result.truncated, window: result.window?.status ?? null };
+			const logResult = result.status === 'ok' ? `${result.returned} names (${result.window?.status})` : 'index unavailable';
+			const logDetails = {
+				status: result.status,
+				returned: result.returned,
+				truncated: result.truncated,
+				window: result.window?.status ?? null,
+			};
 			// A failed lookup is not an empty window: mark it an error so a machine consumer cannot read it as "none issued".
 			if (result.status === 'unavailable') {
-				logToolSuccess({ ...ctx(), status: 'fail', logResult, logDetails, severity: 'warn', outcomeReason: 'internal_error' });
+				logToolResult({ ...ctx(), status: 'error', logResult, logDetails, outcomeReason });
 				return { ...buildToolResult(formatCertificatesIssued(result, effectiveFormat), result, effectiveFormat), isError: true };
 			}
 			logToolSuccess({ ...ctx(), status: 'pass', logResult, logDetails, severity: 'info' });
 			return buildToolResult(formatCertificatesIssued(result, effectiveFormat), result, effectiveFormat);
-		}
-		case 'correlate_certificates': {
+		},
+		async correlate_certificates({ validatedArgs, validDomain, effectiveFormat, runtimeOptions, ctx }) {
 			const requested = Array.isArray(validatedArgs.candidate_domains) ? (validatedArgs.candidate_domains as string[]) : [];
 			const candidates = requested.map((candidate) => sanitizeDomain(candidate));
 			const refusal = checkCorrelationRequest(validDomain, candidates);
@@ -712,8 +714,8 @@ export async function dispatchDirectTool(c: DirectDispatchContext): Promise<McpT
 				...(typeof validatedArgs.window_seconds === 'number' && { windowSeconds: validatedArgs.window_seconds }),
 				signal: AbortSignal.timeout(CORRELATE_CERTIFICATES_BUDGET_MS),
 			});
-			logResult = result.status === 'ok' ? `${result.candidates.length} candidates compared` : 'index unavailable';
-			logDetails = { status: result.status, candidates: result.candidates.length, truncated: result.truncated };
+			const logResult = result.status === 'ok' ? `${result.candidates.length} candidates compared` : 'index unavailable';
+			const logDetails = { status: result.status, candidates: result.candidates.length, truncated: result.truncated };
 			// An index that did not answer is a labelled not-assessed result, not a tool error: warn-level so tail still shows it.
 			logToolSuccess({
 				...ctx(),
@@ -724,37 +726,37 @@ export async function dispatchDirectTool(c: DirectDispatchContext): Promise<McpT
 				...(result.status === 'ok' ? {} : { outcomeReason: 'internal_error' as const }),
 			});
 			return buildToolResult(formatCertificateCorrelation(result, effectiveFormat), result, effectiveFormat);
-		}
-		case 'map_compliance': {
+		},
+		async map_compliance({ validatedArgs, validDomain, effectiveFormat, scanCacheKV, runtimeOptions, ctx }) {
 			const forceRefresh = extractForceRefresh(validatedArgs);
 			const scanOptions = { ...runtimeOptions, ...(forceRefresh && { forceRefresh }) };
 			const result = await mapCompliance(validDomain, scanCacheKV, scanOptions);
-			logResult = 'mapped';
-			logDetails = result;
+			const logResult = 'mapped';
+			const logDetails = result;
 			logToolSuccess({ ...ctx(), status: 'pass', logResult, logDetails, severity: 'info' });
 			return buildToolResult(formatCompliance(result, effectiveFormat), result, effectiveFormat);
-		}
-		case 'sge_quickscan': {
+		},
+		async sge_quickscan({ validatedArgs, validDomain, effectiveFormat, scanCacheKV, runtimeOptions, ctx }) {
 			const forceRefresh = extractForceRefresh(validatedArgs);
 			const scanOptions = { ...runtimeOptions, ...(forceRefresh && { forceRefresh }) };
 			const result = await sgeQuickscan(validDomain, scanCacheKV, scanOptions);
 			// The log line carries the VERDICT, never a count of ticks: "5 satisfied"
 			// in a log is the same misreading the rendered output is built to prevent.
-			logResult = result.verdict;
-			logDetails = result;
+			const logResult = result.verdict;
+			const logDetails = result;
 			logToolSuccess({ ...ctx(), status: 'pass', logResult, logDetails, severity: 'info' });
 			return buildToolResult(formatSgeQuickscan(result, effectiveFormat), result, effectiveFormat);
-		}
-		case 'map_registrar_products': {
+		},
+		async map_registrar_products({ validatedArgs, validDomain, effectiveFormat, scanCacheKV, runtimeOptions, ctx }) {
 			const forceRefresh = extractForceRefresh(validatedArgs);
 			const scanOptions = { ...runtimeOptions, ...(forceRefresh && { forceRefresh }) };
 			const result = await mapRegistrarProducts(validDomain, scanCacheKV, scanOptions);
-			logResult = `${result.recommendedCount} recommended`;
-			logDetails = result;
+			const logResult = `${result.recommendedCount} recommended`;
+			const logDetails = result;
 			logToolSuccess({ ...ctx(), status: 'pass', logResult, logDetails, severity: 'info' });
 			return buildToolResult(formatRegistrarProducts(result, effectiveFormat), result, effectiveFormat);
-		}
-		case 'prioritize_portfolio_leads': {
+		},
+		async prioritize_portfolio_leads({ validatedArgs, effectiveFormat, scanCacheKV, runtimeOptions, ctx }) {
 			const forceRefresh = extractForceRefresh(validatedArgs);
 			const scanOptions = { ...runtimeOptions, ...(forceRefresh && { forceRefresh }) };
 			const result = await prioritizePortfolioLeads(
@@ -766,15 +768,15 @@ export async function dispatchDirectTool(c: DirectDispatchContext): Promise<McpT
 				scanCacheKV,
 				scanOptions,
 			);
-			logResult = `${result.rankedLeads.length} leads, ${result.summary.hotLeads} hot`;
-			logDetails = { totalDomains: result.totalDomains, hotLeads: result.summary.hotLeads };
+			const logResult = `${result.rankedLeads.length} leads, ${result.summary.hotLeads} hot`;
+			const logDetails = { totalDomains: result.totalDomains, hotLeads: result.summary.hotLeads };
 			logToolSuccess({ ...ctx(), status: 'pass', logResult, logDetails, severity: 'info' });
 			return buildToolResult(formatPortfolioLeads(result, effectiveFormat), result, effectiveFormat);
-		}
-		case 'simulate_attack_paths': {
+		},
+		async simulate_attack_paths({ validDomain, effectiveFormat, runtimeOptions, ctx }) {
 			const result = await simulateAttackPaths(validDomain, buildDnsOptions(runtimeOptions));
-			logResult = result.overallRisk === null ? 'not assessed' : `${result.totalPaths} paths, risk: ${result.overallRisk}`;
-			logDetails = { totalPaths: result.totalPaths, overallRisk: result.overallRisk };
+			const logResult = result.overallRisk === null ? 'not assessed' : `${result.totalPaths} paths, risk: ${result.overallRisk}`;
+			const logDetails = { totalPaths: result.totalPaths, overallRisk: result.overallRisk };
 			logToolSuccess({
 				...ctx(),
 				status: result.overallRisk === null ? 'inconclusive' : result.overallRisk === 'low' ? 'pass' : 'fail',
@@ -783,8 +785,8 @@ export async function dispatchDirectTool(c: DirectDispatchContext): Promise<McpT
 				severity: 'info',
 			});
 			return buildToolResult(formatAttackPaths(result, effectiveFormat), result, effectiveFormat);
-		}
-		case 'query_signins': {
+		},
+		async query_signins({ validatedArgs, effectiveFormat, runtimeOptions, ctx }) {
 			const result = await querySignins(
 				{
 					ms_tenant_id: String(validatedArgs.ms_tenant_id),
@@ -795,13 +797,13 @@ export async function dispatchDirectTool(c: DirectDispatchContext): Promise<McpT
 				runtimeOptions?.m365Proxy,
 				{ authToken: runtimeOptions?.m365ProxyAuthToken, identity: runtimeOptions?.m365Identity },
 			);
-			logResult = result.ok ? 'ok' : 'error';
-			logDetails = summarizeM365LogResult(result);
+			const logResult = result.ok ? 'ok' : 'error';
+			const logDetails = summarizeM365LogResult(result);
 			logToolSuccess({ ...ctx(), status: result.ok ? 'pass' : 'fail', logResult, logDetails, severity: 'info' });
 			const text = JSON.stringify(result, null, effectiveFormat === 'compact' ? 0 : 2);
 			return buildToolResult(text, result, effectiveFormat);
-		}
-		case 'query_ual': {
+		},
+		async query_ual({ validatedArgs, effectiveFormat, runtimeOptions, ctx }) {
 			const result = await queryUal(
 				{
 					ms_tenant_id: String(validatedArgs.ms_tenant_id),
@@ -812,8 +814,8 @@ export async function dispatchDirectTool(c: DirectDispatchContext): Promise<McpT
 				runtimeOptions?.m365Proxy,
 				{ authToken: runtimeOptions?.m365ProxyAuthToken, identity: runtimeOptions?.m365Identity },
 			);
-			logResult = result.ok ? 'ok' : 'error';
-			logDetails = summarizeM365LogResult(result);
+			const logResult = result.ok ? 'ok' : 'error';
+			const logDetails = summarizeM365LogResult(result);
 			logToolSuccess({ ...ctx(), status: result.ok ? 'pass' : 'fail', logResult, logDetails, severity: 'info' });
 			const text = JSON.stringify(result, null, effectiveFormat === 'compact' ? 0 : 2);
 			return {
@@ -821,31 +823,45 @@ export async function dispatchDirectTool(c: DirectDispatchContext): Promise<McpT
 				isError: true,
 				_meta: { [TOOL_STATUS_META_KEY]: QUERY_UAL_LIFECYCLE },
 			};
-		}
-		case 'get_ca_policies': {
+		},
+		async get_ca_policies({ validatedArgs, effectiveFormat, runtimeOptions, ctx }) {
 			const result = await getCaPolicies({ ms_tenant_id: String(validatedArgs.ms_tenant_id) }, runtimeOptions?.m365Proxy, {
 				authToken: runtimeOptions?.m365ProxyAuthToken,
 				identity: runtimeOptions?.m365Identity,
 			});
-			logResult = result.ok ? 'ok' : 'error';
-			logDetails = summarizeM365LogResult(result);
+			const logResult = result.ok ? 'ok' : 'error';
+			const logDetails = summarizeM365LogResult(result);
 			logToolSuccess({ ...ctx(), status: result.ok ? 'pass' : 'fail', logResult, logDetails, severity: 'info' });
 			const text = JSON.stringify(result, null, effectiveFormat === 'compact' ? 0 : 2);
 			return buildToolResult(text, result, effectiveFormat);
-		}
-		case 'assess_coverage': {
+		},
+		async assess_coverage({ validatedArgs, effectiveFormat, runtimeOptions, ctx }) {
 			const result = await assessCoverage({ ms_tenant_id: String(validatedArgs.ms_tenant_id) }, runtimeOptions?.m365Proxy, {
 				authToken: runtimeOptions?.m365ProxyAuthToken,
 				identity: runtimeOptions?.m365Identity,
 			});
-			logResult = result.ok ? 'ok' : 'error';
-			logDetails = summarizeM365LogResult(result);
+			const logResult = result.ok ? 'ok' : 'error';
+			const logDetails = summarizeM365LogResult(result);
 			logToolSuccess({ ...ctx(), status: result.ok ? 'pass' : 'fail', logResult, logDetails, severity: 'info' });
 			const text = JSON.stringify(result, null, effectiveFormat === 'compact' ? 0 : 2);
 			return buildToolResult(text, result, effectiveFormat);
-		}
-		default:
-			logToolFailure({ ...ctx(), error: `Unknown tool: ${name}`, args });
-			return buildToolErrorResult(buildUnknownToolMessage(name));
+		},
+	} satisfies Partial<Record<ToolName, DirectToolHandler>>,
+);
+
+export type DirectToolName = keyof typeof DIRECT_HANDLERS;
+export const DIRECT_DISPATCH_TOOLS = new Set(Object.keys(DIRECT_HANDLERS));
+
+function hasDirectHandler(name: string): name is DirectToolName {
+	return Object.hasOwn(DIRECT_HANDLERS, name);
+}
+
+/** handleToolsCall wraps direct handlers with the same idempotency, timeout and error handling as registry tools. */
+export async function dispatchDirectTool(context: DirectDispatchContext): Promise<McpToolResult> {
+	const { name } = context;
+	if (!hasDirectHandler(name)) {
+		logToolFailure({ ...context.ctx(), error: `Unknown tool: ${name}`, args: context.args });
+		return buildToolErrorResult(buildUnknownToolMessage(name));
 	}
+	return DIRECT_HANDLERS[name](context);
 }

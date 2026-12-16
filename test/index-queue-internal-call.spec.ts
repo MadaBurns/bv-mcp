@@ -104,6 +104,19 @@ describe('Worker queue entry — brand-audit internalCall closure', () => {
 		});
 	});
 
+	it('resolves the same CT sources for registrar discovery and the enclosing queue job', async () => {
+		const certstream = { fetch: vi.fn() };
+		const deps = await capturedDeps({
+			BV_CERTSTREAM: certstream,
+			BV_CERTSTREAM_ADMIN_KEY: 'synthetic-index',
+			CERTSPOTTER_TOKEN: 'synthetic-provider',
+		});
+		await deps.internalCall!('discover_subdomains', { domain: 'example.com' });
+		const options = { certstream, certstreamAuthToken: 'synthetic-index', certspotterToken: 'synthetic-provider' };
+		expect(deps).toMatchObject(options);
+		expect(mocks.handleToolsCall.mock.calls[0]![2]).toMatchObject(options);
+	});
+
 	it('omits the secondary DoH resolver when BV_DOH_ENDPOINT is unset and propagates tool failures', async () => {
 		mocks.handleToolsCall.mockRejectedValue(new Error('discover_subdomains exploded'));
 

@@ -123,7 +123,7 @@ export default {
 			return Response.json({ ok: true, worker: 'bv-ct-index' });
 		}
 		// /enumerate, /sans and /cert-meta (src/api/): bearer-authenticated, answered from the run index.
-		return handleApiRequest(request, env, { reader: createReader(env) });
+		return handleApiRequest(request, env, { reader: createReader(env), ledgerDb: env.CURSORS });
 	},
 	async scheduled(controller, env) {
 		switch (controller.cron) {

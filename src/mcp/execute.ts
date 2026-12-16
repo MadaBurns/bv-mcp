@@ -59,6 +59,7 @@ import {
 	buildGatedToolResponse,
 	buildInternalOnlyToolResponse,
 	buildTierQuotaExceededResponse,
+	buildToolRateLimitResponse,
 	type TierQuotaDenial,
 } from './responses';
 
@@ -298,12 +299,19 @@ function isUnknownToolName(rawName: unknown, normalizedName: string): boolean {
 	return typeof rawName === 'string' && !isRegisteredToolName(normalizedName);
 }
 
+/** Session and batch preflights must see the same challenge as dispatch. An absent quota is not a denial. */
+function anonymousToolGate(toolName: string, dailyLimit: number | undefined) {
+	const policy = evaluateToolPolicy({ surface: 'public', tool: toolName, authenticated: false, tier: null });
+	if (!policy.allowed) return policy.block === 'auth_required' || policy.block === 'paid_only' ? policy.block : undefined;
+	return dailyLimit === 0 ? 'account' : undefined;
+}
+
 /** True when `params.name` is a tool the public surface refuses to an unauthenticated caller (401/403, never executed). */
 function isUnauthGatedTool(params: unknown): boolean {
 	const rawName = typeof params === 'object' && params !== null && 'name' in params ? (params as Record<string, unknown>).name : undefined;
 	if (typeof rawName !== 'string') return false;
-	const policy = evaluateToolPolicy({ surface: 'public', tool: normalizeToolName(rawName), authenticated: false, tier: null });
-	return !policy.allowed && (policy.block === 'auth_required' || policy.block === 'paid_only');
+	const toolName = normalizeToolName(rawName);
+	return anonymousToolGate(toolName, freeToolDailyLimit(toolName)) !== undefined;
 }
 
 /** Preflight only real, public requests that would reach the unauthenticated tool gate. */
@@ -397,7 +405,9 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 	}
 	const validationError = validateJsonRpcRequest(options.body);
 	if (validationError) {
-		emitRequestAnalytics(options, typeof options.body?.method === 'string' ? options.body.method : 'invalid', 'invalid_request');
+		emitRequestAnalytics(options, typeof options.body?.method === 'string' ? options.body.method : 'invalid', 'invalid_request', {
+			code: validationError.payload.error.code,
+		});
 		return {
 			kind: 'response',
 			payload: validationError.payload,
@@ -413,14 +423,15 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 	const accessLogInput = getToolCallLogInput(method, params as Record<string, unknown> | undefined);
 
 	if (options.batchMode && options.batchSize > 1 && method === 'initialize') {
-		emitRequestAnalytics(options, method, 'invalid_request');
+		const payload = jsonRpcError(
+			id,
+			JSON_RPC_ERRORS.INVALID_REQUEST,
+			'Invalid JSON-RPC batch request: initialize cannot be batched with other messages',
+		);
+		emitRequestAnalytics(options, method, 'invalid_request', { code: payload.error.code });
 		return {
 			kind: 'response',
-			payload: jsonRpcError(
-				id,
-				JSON_RPC_ERRORS.INVALID_REQUEST,
-				'Invalid JSON-RPC batch request: initialize cannot be batched with other messages',
-			),
+			payload,
 			headers: {},
 			httpStatus: 400,
 			useErrorEnvelope: true,
@@ -493,10 +504,11 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 			options.quotaShardRouting,
 		);
 		if (controlPlaneLimited) {
-			emitRequestAnalytics(options, method, 'rate_limited');
+			const payload = await readJsonRpcErrorPayload(controlPlaneLimited);
+			emitRequestAnalytics(options, method, 'rate_limited', { code: payload.error.code });
 			return {
 				kind: 'response',
-				payload: await readJsonRpcErrorPayload(controlPlaneLimited),
+				payload,
 				headers: extractProtocolHeaders(controlPlaneLimited),
 				httpStatus: controlPlaneLimited.status,
 				useErrorEnvelope: true,
@@ -534,19 +546,14 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 	// Notifications are fire-and-forget at the JSON-RPC layer, but they are still
 	// subsequent HTTP requests and therefore must carry a valid assigned session.
 	if (options.validateSession && method !== 'initialize' && !isSessionlessProtocolMethod && !isUnauthGatedToolCall && !isDiscoveryProbe) {
-		const sessionError = await validateSessionRequest(
-			options.sessionId,
-			options.sessionStore,
-			id,
-			options.sessionErrorMessage ?? 'Bad Request: missing session. Send an initialize request first to create a session.',
-		);
+		const sessionError = await validateSessionRequest(options.sessionId, options.sessionStore, id, options.sessionErrorMessage);
 		if (sessionError) {
 			// An unrecognized or expired caller-supplied ID is never recreated. A random
 			// 256-bit value proves possession, not that this server issued it; reviving it
 			// would let authenticated callers turn arbitrary IDs into durable KV writes.
 			// MCP clients must initialize again and accept the newly assigned session ID.
 			const sessionFailure = sessionError.status === 400 ? 'session_missing' : 'session_invalid';
-			emitRequestAnalytics(options, method, sessionFailure);
+			emitRequestAnalytics(options, method, sessionFailure, { code: sessionError.payload.error.code });
 			return {
 				kind: 'response',
 				sessionFailure,
@@ -585,9 +592,8 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 		// tool-daily check). Preserve that EXACTLY by excluding tool-daily from the
 		// batch for those tools — scoped-rate still runs for everyone (slot consumed),
 		// matching the prior checkRateLimit-first ordering.
-		const unauthPolicy = evaluateToolPolicy({ surface: 'public', tool: toolName, authenticated: false, tier: null });
-		const toolGated = !unauthPolicy.allowed && (unauthPolicy.block === 'auth_required' || unauthPolicy.block === 'paid_only');
-		const batchToolDailyLimit = !toolGated && !isNotification ? toolDailyLimit : undefined;
+		const gate = anonymousToolGate(toolName, toolDailyLimit);
+		const batchToolDailyLimit = !gate && !isNotification ? toolDailyLimit : undefined;
 
 		const quotaBatch = await checkIpScopedQuotaBatch(options.ip, toolName, batchToolDailyLimit, {
 			kv: options.rateLimitKv,
@@ -645,22 +651,12 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 				country: options.country,
 				authTier: options.authTier,
 			});
-			emitRequestAnalytics(options, method, 'rate_limited');
-			if (accessLogInput) {
-				recordMcpAccessLog(options, { ...accessLogInput, rateLimited: true, status: 'unknown' });
-			}
-			return {
-				kind: 'response',
-				payload: jsonRpcError(
-					id,
-					JSON_RPC_ERRORS.RATE_LIMITED,
-					`Rate limit exceeded. Retry after ${Math.ceil((rateResult.retryAfterMs ?? 0) / 1000)}s`,
-				),
-				headers: rateHeaders,
-				httpStatus: 429,
-				useErrorEnvelope: true,
-				eventId,
-			};
+			const payload = jsonRpcError(
+				id,
+				JSON_RPC_ERRORS.RATE_LIMITED,
+				`Rate limit exceeded. Retry after ${Math.ceil((rateResult.retryAfterMs ?? 0) / 1000)}s`,
+			);
+			return buildToolRateLimitResponse(options, method, payload, rateHeaders, eventId, accessLogInput);
 		}
 
 		// SQ-560: an anonymous tools/call notification spends its one minute/hour unit (test/index.spec.ts
@@ -684,22 +680,12 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 				country: options.country,
 				authTier: options.authTier,
 			});
-			emitRequestAnalytics(options, method, 'rate_limited');
-			if (accessLogInput) {
-				recordMcpAccessLog(options, { ...accessLogInput, rateLimited: true, status: 'unknown' });
-			}
-			return {
-				kind: 'response',
-				payload: jsonRpcError(
-					id,
-					JSON_RPC_ERRORS.RATE_LIMITED,
-					'Service capacity reached for today. Please try again tomorrow or deploy your own instance.',
-				),
-				headers: globalHeaders,
-				httpStatus: 429,
-				useErrorEnvelope: true,
-				eventId,
-			};
+			const payload = jsonRpcError(
+				id,
+				JSON_RPC_ERRORS.RATE_LIMITED,
+				'Service capacity reached for today. Please try again tomorrow or deploy your own instance.',
+			);
+			return buildToolRateLimitResponse(options, method, payload, globalHeaders, eventId, accessLogInput);
 		}
 
 		// FIND-02: per-IP daily cap prevents one source consuming a disproportionate share
@@ -718,37 +704,27 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 				country: options.country,
 				authTier: options.authTier,
 			});
-			emitRequestAnalytics(options, method, 'rate_limited');
-			if (accessLogInput) {
-				recordMcpAccessLog(options, { ...accessLogInput, rateLimited: true, status: 'unknown' });
-			}
-			return {
-				kind: 'response',
-				payload: jsonRpcError(
-					id,
-					JSON_RPC_ERRORS.RATE_LIMITED,
-					'Rate limit exceeded. Daily request limit reached for this IP. Please try again tomorrow.',
-					// Cross-tool per-IP daily ceiling — a free-tier volume limit an upgrade
-					// raises. Anchored to the free spine (scan_domain); channel is self_serve
-					// regardless of tool (isVolume429). Prose unchanged (no public-surface churn).
-					buildUpgradeData('scan_domain', true),
-				),
-				headers: ipDailyHeaders,
-				httpStatus: 429,
-				useErrorEnvelope: true,
-				eventId,
-			};
+			const payload = jsonRpcError(
+				id,
+				JSON_RPC_ERRORS.RATE_LIMITED,
+				'Rate limit exceeded. Daily request limit reached for this IP. Please try again tomorrow.',
+				// Cross-tool per-IP daily ceiling — a free-tier volume limit an upgrade
+				// raises. Anchored to the free spine (scan_domain); channel is self_serve
+				// regardless of tool (isVolume429). Prose unchanged (no public-surface churn).
+				buildUpgradeData('scan_domain', true),
+			);
+			return buildToolRateLimitResponse(options, method, payload, ipDailyHeaders, eventId, accessLogInput);
 		}
 
 		// Auth-required tools (identity_secops M365 reads) must NEVER be reached by an
 		// unauthenticated caller: dispatch would forward to bv-web's internal M365 proxy
 		// carrying the trusted internal bearer with keyHash:undefined. Reject before
 		// dispatch with HTTP 401 + an allowlisted ("Invalid") message prefix.
-		if (!unauthPolicy.allowed && unauthPolicy.block === 'auth_required') {
+		if (gate === 'auth_required') {
 			return buildAuthRequiredResponse(id, toolName, method, options, eventId, accessLogInput);
 		}
-		if (!unauthPolicy.allowed && unauthPolicy.block === 'paid_only') {
-			return buildGatedToolResponse(id, toolName, method, options, eventId, accessLogInput, options.unauthChallenge);
+		if (gate) {
+			return buildGatedToolResponse(id, toolName, method, options, eventId, accessLogInput, options.unauthChallenge, gate);
 		}
 		if (toolDailyLimit !== undefined) {
 			// Verdict came from the batched evaluate above (same round trip as scoped-rate).
@@ -773,26 +749,16 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 					country: options.country,
 					authTier: options.authTier ?? 'anon',
 				});
-				emitRequestAnalytics(options, method, 'rate_limited');
-				if (accessLogInput) {
-					recordMcpAccessLog(options, { ...accessLogInput, rateLimited: true, status: 'unknown' });
-				}
-				return {
-					kind: 'response',
-					payload: jsonRpcError(
-						id,
-						JSON_RPC_ERRORS.RATE_LIMITED,
-						`Rate limit exceeded. ${toolName} is limited to ${toolDailyLimit} requests per day for free tier users.`,
-						// Additive self-serve upgrade affordance (prose unchanged): a free caller
-						// who exhausted a per-tool daily allotment converts by upgrading. Volume
-						// ceilings are always self_serve (see resolveUpgradeChannel isVolume429).
-						buildUpgradeData(toolName, true),
-					),
-					headers: rateHeaders,
-					httpStatus: 429,
-					useErrorEnvelope: true,
-					eventId,
-				};
+				const payload = jsonRpcError(
+					id,
+					JSON_RPC_ERRORS.RATE_LIMITED,
+					`Rate limit exceeded. ${toolName} is limited to ${toolDailyLimit} requests per day for free tier users.`,
+					// Additive self-serve upgrade affordance (prose unchanged): a free caller
+					// who exhausted a per-tool daily allotment converts by upgrading. Volume
+					// ceilings are always self_serve (see resolveUpgradeChannel isVolume429).
+					buildUpgradeData(toolName, true),
+				);
+				return buildToolRateLimitResponse(options, method, payload, rateHeaders, eventId, accessLogInput);
 			}
 		}
 
@@ -826,22 +792,12 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 					country: options.country,
 					authTier: options.authTier ?? 'anon',
 				});
-				emitRequestAnalytics(options, method, 'rate_limited');
-				if (accessLogInput) {
-					recordMcpAccessLog(options, { ...accessLogInput, rateLimited: true, status: 'unknown' });
-				}
-				return {
-					kind: 'response',
-					payload: jsonRpcError(
-						id,
-						JSON_RPC_ERRORS.RATE_LIMITED,
-						`Rate limit exceeded. force_refresh is limited to ${FORCE_REFRESH_DAILY_LIMIT} requests per day for free tier users.`,
-					),
-					headers: rateHeaders,
-					httpStatus: 429,
-					useErrorEnvelope: true,
-					eventId,
-				};
+				const payload = jsonRpcError(
+					id,
+					JSON_RPC_ERRORS.RATE_LIMITED,
+					`Rate limit exceeded. force_refresh is limited to ${FORCE_REFRESH_DAILY_LIMIT} requests per day for free tier users.`,
+				);
+				return buildToolRateLimitResponse(options, method, payload, rateHeaders, eventId, accessLogInput);
 			}
 		}
 
@@ -878,23 +834,13 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 					country: options.country,
 					authTier: options.authTier ?? 'anon',
 				});
-				emitRequestAnalytics(options, method, 'rate_limited');
-				if (accessLogInput) {
-					recordMcpAccessLog(options, { ...accessLogInput, rateLimited: true, status: 'unknown' });
-				}
-				return {
-					kind: 'response',
-					payload: jsonRpcError(
-						id,
-						JSON_RPC_ERRORS.RATE_LIMITED,
-						`Rate limit exceeded. Free tier is limited to ${FREE_DISTINCT_DOMAIN_DAILY_LIMIT} distinct domains per day. Authenticate for a higher limit.`,
-						buildUpgradeData(toolName || 'scan_domain', true, 'domain'),
-					),
-					headers: ddcHeaders,
-					httpStatus: 429,
-					useErrorEnvelope: true,
-					eventId,
-				};
+				const payload = jsonRpcError(
+					id,
+					JSON_RPC_ERRORS.RATE_LIMITED,
+					`Rate limit exceeded. Free tier is limited to ${FREE_DISTINCT_DOMAIN_DAILY_LIMIT} distinct domains per day. Authenticate for a higher limit.`,
+					buildUpgradeData(toolName || 'scan_domain', true, 'domain'),
+				);
+				return buildToolRateLimitResponse(options, method, payload, ddcHeaders, eventId, accessLogInput);
 			}
 		}
 	} else if (options.tierAuthResult?.authenticated && options.tierAuthResult.tier && method === 'tools/call') {
@@ -931,6 +877,12 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 			return buildGatedToolResponse(id, toolName, method, options, eventId, accessLogInput);
 		}
 
+		// A zero tier override can also cover a reader outside the paid-only catalog.
+		// Waiting for the next reset cannot unlock it. Leave notifications unacknowledged on the wire.
+		if (dailyLimit === 0 && !isNotification) {
+			return buildGatedToolResponse(id, toolName, method, options, eventId, accessLogInput, undefined, 'account');
+		}
+
 		// SQ-494/SQ-520/SQ-560: both daily counters (per tool, then the per-key total) are only recorded
 		// here and consumed after the concurrency gate below, so a call that gate rejects spends neither.
 		tierQuota = { tier, principalId, toolName, dailyLimit, aggregateLimit: TIER_AGGREGATE_DAILY_LIMITS[tier] };
@@ -963,22 +915,12 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 					country: options.country,
 					authTier: options.authTier ?? tier,
 				});
-				emitRequestAnalytics(options, method, 'rate_limited');
-				if (accessLogInput) {
-					recordMcpAccessLog(options, { ...accessLogInput, rateLimited: true, status: 'unknown' });
-				}
-				return {
-					kind: 'response',
-					payload: jsonRpcError(
-						id,
-						JSON_RPC_ERRORS.RATE_LIMITED,
-						`Rate limit exceeded. ${tier} tier is limited to ${concurrencyLimit} concurrent requests.`,
-					),
-					headers: concurrencyHeaders,
-					httpStatus: 429,
-					useErrorEnvelope: true,
-					eventId,
-				};
+				const payload = jsonRpcError(
+					id,
+					JSON_RPC_ERRORS.RATE_LIMITED,
+					`Rate limit exceeded. ${tier} tier is limited to ${concurrencyLimit} concurrent requests.`,
+				);
+				return buildToolRateLimitResponse(options, method, payload, concurrencyHeaders, eventId, accessLogInput);
 			}
 		} else {
 			// owner tier: unlimited, no slot tracking needed
@@ -1070,6 +1012,7 @@ async function dispatchAndRecord(
 			asn: options.asn,
 			certstream: options.certstream,
 			certstreamAuthToken: options.certstreamAuthToken,
+			certspotterToken: options.certspotterToken,
 			whoisBinding: options.whoisBinding,
 			reconBinding: options.reconBinding,
 			reconAuthToken: options.reconAuthToken,
@@ -1102,7 +1045,9 @@ async function dispatchAndRecord(
 		});
 
 		if (dispatchResult.kind === 'early-error') {
-			emitRequestAnalytics(options, method, dispatchResult.status === 429 ? 'rate_limited' : 'rpc_error');
+			emitRequestAnalytics(options, method, dispatchResult.status === 429 ? 'rate_limited' : 'rpc_error', {
+				code: dispatchResult.payload.error.code,
+			});
 			return {
 				kind: 'response',
 				payload: dispatchResult.payload,

@@ -23,7 +23,7 @@
  * logs. An entry whose leaf or certificate does not parse is skipped and counted, so it cannot wedge a log.
  *
  * Three answers are not errors but a deferral: the visit ends, progress so far stands, nothing goes to
- * last_error, and the next tick retries from the cursor (TickSummary.deferred names them). They are an empty
+ * last_error, and a later tick retries from the cursor after any explicit Retry-After. They are an empty
  * get-entries page (a log serves a range from a replica that does not hold it yet: Sectigo answers 200 with
  * no entries), a 404 for a data tile the checkpoint covers (a CDN serves a 404 it cached before the tile was
  * published: TrustAsia Luoshu, for about a minute), and an HTTP 429 (TrustAsia, with no Retry-After).
@@ -37,6 +37,7 @@
 import type { Env } from '../index';
 import { limiter } from '../indexer/blocks';
 import type { CtLeaf, ObservationBatch, RunRow } from '../types';
+import { commitCursors, readCursors, rowsTouched, type CursorState } from './cursors';
 import {
 	LOG_LIST_URL,
 	TILE_WIDTH,
@@ -54,17 +55,22 @@ import {
 	STEPPED_DOWN_PAGE,
 	STEP_UP_AFTER_PAGES,
 	MAX_STEP_UP_AFTER_PAGES,
+	WINDOW,
 	isAligned,
 	learnCap,
 	pageInterrupted,
 	pageServed,
 	pageSizeOf,
+	recoverWindow,
+	reduceWindow,
 	resetPaging,
+	retryPending,
 	stepDown,
+	windowSizeOf,
 } from './paging';
 import { parseTbsCertificate } from './x509';
 
-export { MAX_STEP_UP_AFTER_PAGES, RFC6962_PAGE, STEPPED_DOWN_PAGE, STEP_UP_AFTER_PAGES, pageSizeOf };
+export { MAX_STEP_UP_AFTER_PAGES, RFC6962_PAGE, STEPPED_DOWN_PAGE, STEP_UP_AFTER_PAGES, WINDOW, pageSizeOf };
 
 export const LOG_LIST_TTL_MS = 60 * 60 * 1000;
 /** Logs visited at once. More than HEADER_SLOTS, so one log's slow body read does not hold a slot it no longer needs. */
@@ -74,8 +80,6 @@ export const LANES = 24;
  * connection stops counting once its headers arrive, so the body is read outside the slot.
  */
 export const HEADER_SLOTS = 6;
-/** Pages or tiles of one log requested together in a visit. */
-export const WINDOW = 4;
 /** No new fetch starts after this. With FETCH_TIMEOUT_MS the fetch phase ends by ~40 s, before the next minute's tick. */
 export const FETCH_PHASE_MS = 35_000;
 export const FETCH_TIMEOUT_MS = 5_000;
@@ -107,14 +111,7 @@ const MAX_ERROR_LENGTH = 500;
 const USER_AGENT = 'bv-ct-index (+https://blackveilsecurity.com)';
 
 const SELECT_KILLED = 'SELECT 1 AS killed FROM ops_ledger WHERE killed = 1 LIMIT 1';
-const SELECT_CURSORS = 'SELECT log_id, next_index FROM log_cursors';
 const SELECT_BACKLOG = 'SELECT log_id, tree_size - next_index AS behind FROM log_cursors';
-const UPSERT_CURSOR = `INSERT INTO log_cursors (log_id, kind, url, next_index, tree_size, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-ON CONFLICT (log_id) DO UPDATE SET kind = excluded.kind, url = excluded.url, next_index = excluded.next_index,
-	tree_size = excluded.tree_size, updated_at = excluded.updated_at
-WHERE log_cursors.next_index IS ?7`;
-const RECORD_ERROR = `INSERT INTO log_cursors (log_id, kind, url, last_error, last_error_at) VALUES (?1, ?2, ?3, ?4, ?5)
-ON CONFLICT (log_id) DO UPDATE SET last_error = excluded.last_error, last_error_at = excluded.last_error_at`;
 const ADD_TO_LEDGER = `INSERT INTO ops_ledger (day, r2_class_a, r2_class_b, d1_rows, killed) VALUES (?1, 0, ?2, ?3, 0)
 ON CONFLICT (day) DO UPDATE SET r2_class_b = COALESCE(r2_class_b, 0) + excluded.r2_class_b, d1_rows = COALESCE(d1_rows, 0) + excluded.d1_rows`;
 
@@ -154,23 +151,16 @@ export interface TickSummary {
 	d1Rows: number;
 	/** logId -> error, for the logs that recorded one. */
 	errors: Record<string, string>;
-	/** logId -> why its visit ended early without an error (not served yet, rate limited); not written to D1. */
+	/** logId -> why its visit ended early without an error (not served yet, rate limited). Only explicit cross-tick holds persist. */
 	deferred: Record<string, string>;
 	/** logId -> page latency, timeouts, short pages and 429s, for logs at least LAG_REPORT_THRESHOLD behind. */
 	lagging: Record<string, LagReport>;
 }
 
-interface LogState {
-	log: TailedLog;
-	/** next_index as read at tick start: null for a new or never-initialized log. The compare-and-set guard. */
-	cursorAt: number | null;
+interface LogState extends CursorState {
 	/** The next leaf index to read; null until a new log's head is known. */
 	next: number | null;
-	/** The entry the sent rows cover up to: the cursor this tick writes. */
-	sentThrough: number | null;
-	treeSize: number | null;
 	observations: ObservationSet;
-	error: string | null;
 	deferred: string | null;
 	/** Fetch measurements this tick (get-entries pages and data tiles). */
 	stats: FetchStats;
@@ -202,6 +192,7 @@ export interface LagReport {
 
 interface Tick {
 	fetch: typeof fetch;
+	now: () => number;
 	queue: Pick<Queue<unknown>, 'send'>;
 	slot: <T>(task: () => Promise<T>) => Promise<T>;
 	fetchUntil: number;
@@ -263,10 +254,6 @@ function describe(error: unknown): string {
 	return (error instanceof Error ? error.message : String(error)).slice(0, MAX_ERROR_LENGTH);
 }
 
-function rowsTouched(meta: { rows_read?: number; rows_written?: number } | undefined): number {
-	return (meta?.rows_read ?? 0) + (meta?.rows_written ?? 0);
-}
-
 function held(state: LogState): number {
 	return state.observations.names.size + state.observations.siblings.size;
 }
@@ -284,24 +271,36 @@ function canFetch(tick: Tick): boolean {
  * queued requests cannot run into the next tick. A 429 is a Deferral, any other non-2xx an HttpError; a network
  * failure or timeout names the URL (the bare abort message does not).
  */
-async function get<T>(tick: Tick, url: string, read: (response: Response) => Promise<T>, state?: LogState): Promise<T> {
+async function get<T>(tick: Tick, url: string, read: (response: Response) => Promise<T>, state?: LogState, head = false): Promise<T> {
 	let startedAt = 0;
 	const named = (error: unknown) => {
 		if (error instanceof Deferral) return error;
 		const name = (error as { name?: unknown } | null)?.name;
 		if (name === 'TimeoutError' || name === 'AbortError') {
-			if (state) state.stats.timeouts++;
+			if (state && !head) state.stats.timeouts++;
 			return new FetchTimeout(`${describe(error)} (${url})`);
 		}
 		return new Error(`${describe(error)} (${url})`);
 	};
 	let response: Response;
 	try {
-		response = await tick.slot(() => {
+		response = await tick.slot(async () => {
 			if (Date.now() >= tick.fetchUntil) throw new Deferral('fetch phase ended before this request had a slot');
+			if (tick.sendFailed || tick.fetches >= MAX_LOG_FETCHES) throw new Deferral('fetch budget exhausted');
+			if (state?.deferred) throw new Deferral(state.deferred);
+			if (state?.log.kind === 'rfc6962' && retryPending(state.log.logId, tick.now())) {
+				throw new Deferral('rate limited: HTTP 429 Retry-After is still in effect');
+			}
 			tick.fetches++;
 			startedAt = Date.now();
-			return tick.fetch(url, { headers: { 'user-agent': USER_AGENT }, signal: AbortSignal.timeout(tick.fetchTimeoutMs) });
+			const reply = await tick.fetch(url, { headers: { 'user-agent': USER_AGENT }, signal: AbortSignal.timeout(tick.fetchTimeoutMs) });
+			// A later page can be throttled before an earlier short page ends its window. Block even requests still
+			// waiting for a slot, before this slot is handed on. Pages already fetched are consumed in order.
+			if (reply.status === 429 && state?.log.kind === 'rfc6962') {
+				state.deferred = `rate limited: HTTP 429 from ${url}`;
+				state.retryAt = reduceWindow(state.log.logId, tick.now(), reply.headers.get('Retry-After'));
+			}
+			return reply;
 		});
 	} catch (error) {
 		throw named(error);
@@ -316,7 +315,7 @@ async function get<T>(tick: Tick, url: string, read: (response: Response) => Pro
 	}
 	try {
 		const value = await read(response);
-		state?.stats.latencies.push(Date.now() - startedAt);
+		if (!head) state?.stats.latencies.push(Date.now() - startedAt);
 		return value;
 	} catch (error) {
 		throw named(error);
@@ -330,9 +329,16 @@ async function loadLogs(tick: Tick, now: number): Promise<TailedLog[]> {
 	return logs;
 }
 
-async function readHead(tick: Tick, log: TailedLog): Promise<number> {
+async function readHead(tick: Tick, state: LogState): Promise<number> {
+	const { log } = state;
 	if (log.kind === 'static') return checkpointTreeSize(await get(tick, `${log.url}checkpoint`, (response) => response.text()));
-	const { tree_size: size } = await get(tick, `${log.url}ct/v1/get-sth`, (response) => response.json<{ tree_size?: unknown }>());
+	const { tree_size: size } = await get(
+		tick,
+		`${log.url}ct/v1/get-sth`,
+		(response) => response.json<{ tree_size?: unknown }>(),
+		state,
+		true,
+	);
 	if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0)
 		throw new Error(`get-sth: bad tree_size ${JSON.stringify(size)}`);
 	return size;
@@ -395,18 +401,24 @@ async function readEntries(tick: Tick, state: LogState, visitEnd: number): Promi
 			entries = await pages[i]!;
 			observePage(tick, state, entries, start, end);
 		} catch (error) {
+			// A discarded page can still carry a longer Retry-After. Its entries cannot bridge the failed range.
+			await Promise.allSettled(pages.slice(i + 1));
 			if (!(error instanceof FetchTimeout)) {
 				pageInterrupted(logId);
 				throw error;
 			}
 			state.error = describe(error);
 			state.timeoutsHandled++;
-			stepDown(logId);
+			// On a parallel recovery probe the first page already succeeded at this size.
+			// Retry the gap alone before shrinking every subsequent request again.
+			if (i === 0 || windowSizeOf(logId) === WINDOW) stepDown(logId);
+			state.retryAt = reduceWindow(logId, tick.now());
 			return;
 		}
 		pageServed(logId);
 		if (entries.length < end - start + 1) {
 			state.stats.shortPages++;
+			await Promise.allSettled(pages.slice(i + 1));
 			if (entries.length < STEPPED_DOWN_PAGE && (start + entries.length) % STEPPED_DOWN_PAGE === 0) stepDown(logId);
 			else if (await hasEntries(pages[i + 1])) learnCap(logId, entries.length);
 			return;
@@ -421,7 +433,7 @@ async function readEntries(tick: Tick, state: LogState, visitEnd: number): Promi
 function pageRanges(tick: Tick, state: LogState, visitEnd: number): Array<[number, number]> {
 	const size = pageSizeOf(state.log.logId);
 	const aligned = isAligned(state.log.logId);
-	const count = Math.min(WINDOW, fetchesLeft(tick));
+	const count = Math.min(windowSizeOf(state.log.logId), fetchesLeft(tick));
 	const ranges: Array<[number, number]> = [];
 	let start = state.next!;
 	while (start < visitEnd && ranges.length < count) {
@@ -543,7 +555,7 @@ async function flush(tick: Tick, state: LogState): Promise<void> {
  */
 async function readHeadOnce(tick: Tick, state: LogState): Promise<boolean> {
 	if (state.treeSize !== null) return true;
-	state.treeSize = await readHead(tick, state.log);
+	state.treeSize = await readHead(tick, state);
 	if (state.next !== null) {
 		state.startBehind = Math.max(0, state.treeSize - state.next);
 		return true;
@@ -576,7 +588,7 @@ async function visit(tick: Tick, state: LogState): Promise<boolean> {
 		if (!canFetch(tick)) return false;
 		await (state.log.kind === 'static' ? readTiles(tick, state, end) : readEntries(tick, state, visitEnd));
 		if (held(state) >= tick.flushRows) await flush(tick, state);
-		if (state.timeoutsHandled >= MAX_TIMEOUTS_PER_TICK) return false;
+		if (state.deferred || state.timeoutsHandled >= MAX_TIMEOUTS_PER_TICK) return false;
 	}
 	return state.next! < end;
 }
@@ -601,6 +613,11 @@ async function fetchPhase(tick: Tick, order: LogState[]): Promise<void> {
 		}
 	};
 	await Promise.all(Array.from({ length: LANES }, lane));
+	for (const state of order) {
+		if (state.log.kind === 'rfc6962' && !state.error && !state.deferred && state.stats.latencies.length >= WINDOW) {
+			recoverWindow(state.log.logId, tick.now());
+		}
+	}
 }
 
 /** Sends what each log still holds, log by log in the tick's order; the first failure stops it. */
@@ -659,10 +676,11 @@ function summarize(tick: Tick, killed: boolean, cursorsWritten: number): TickSum
 
 function newTick(
 	env: Pick<Env, 'ENTRIES' | 'CERT_DETAILS' | 'LAST_ISSUED'>,
-	options: Omit<TailerOptions, 'scheduledTime' | 'now' | 'logIds'>,
+	options: Omit<TailerOptions, 'scheduledTime' | 'logIds'>,
 ): Tick {
 	return {
 		fetch: options.fetch ?? globalThis.fetch.bind(globalThis),
+		now: () => options.now ?? Date.now(),
 		queue: env.ENTRIES,
 		slot: limiter(HEADER_SLOTS),
 		fetchUntil: Date.now() + (options.fetchPhaseMs ?? FETCH_PHASE_MS),
@@ -707,9 +725,8 @@ export async function runTailer(
 	if (await isKilled(tick, db)) return summarize(tick, true, 0);
 
 	const logs = (await loadLogs(tick, now)).filter((log) => !options.logIds || options.logIds.has(log.logId));
-	const cursors = await db.prepare(SELECT_CURSORS).all<{ log_id: string; next_index: number | null }>();
-	tick.d1Rows += rowsTouched(cursors.meta);
-	const cursorAt = new Map(cursors.results.map((row) => [row.log_id, row.next_index]));
+	const { cursorAt, rows } = await readCursors(db, logs, now);
+	tick.d1Rows += rows;
 	const offset = logs.length > 0 ? Math.floor(options.scheduledTime / 60_000) % logs.length : 0;
 	tick.states = [...logs.slice(offset), ...logs.slice(0, offset)].map((log) => {
 		const at = cursorAt.get(log.logId) ?? null;
@@ -722,6 +739,7 @@ export async function runTailer(
 			observations: newObservationSet(),
 			error: null,
 			deferred: null,
+			retryAt: 0,
 			stats: { latencies: [], timeouts: 0, shortPages: 0, rateLimited: 0 },
 			timeoutsHandled: 0,
 			startBehind: 0,
@@ -731,14 +749,9 @@ export async function runTailer(
 	await fetchPhase(tick, tick.states);
 	await sendPhase(tick, tick.states);
 
-	const at = new Date(now).toISOString();
-	const writable = tick.states.filter((s) => s.treeSize !== null);
-	const statements = [
-		...writable.map((s) => db.prepare(UPSERT_CURSOR).bind(s.log.logId, s.log.kind, s.log.url, s.sentThrough, s.treeSize, at, s.cursorAt)),
-		...tick.states.filter((s) => s.error).map((s) => db.prepare(RECORD_ERROR).bind(s.log.logId, s.log.kind, s.log.url, s.error, at)),
-	];
-	for (const result of statements.length > 0 ? await db.batch(statements) : []) tick.d1Rows += rowsTouched(result.meta);
-	const summary = summarize(tick, false, writable.length);
+	const committed = await commitCursors(db, tick.states, now);
+	tick.d1Rows += committed.rows;
+	const summary = summarize(tick, false, committed.written);
 	await addToLedger(db, now, summary.subrequests, summary.d1Rows);
 	return summary;
 }

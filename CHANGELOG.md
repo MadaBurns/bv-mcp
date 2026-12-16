@@ -8,6 +8,75 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.129.7] - 2026-12-16
+
+### Fixed
+
+- Certificate lookups now use the BlackVeil index across MCP, internal calls, batches and background scans. Discovery can still supplement incomplete coverage with public sources (#1569).
+- A cached public result can no longer hide a missing index lookup. Tenant scans honor `force_refresh`, and internal scans respect the web posture setting (#1569).
+- Discovery uses the configured Cert Spotter credential and honors rate limits even when a later page is throttled. Source logs now record live index attempts (#1569).
+
+## [3.129.6] - 2026-12-16
+
+### Fixed
+
+- The CLI can restart an interrupted session once during startup or a read, within the original deadline. It never retries a write (#1567).
+- A stale session read can no longer erase a newer record. If the server cannot save a shared revocation, `DELETE /mcp` now returns HTTP 503 with `Retry-After` so clients can retry safely (#1567).
+- Connector responses respect client preferences for JSON and server-sent events. Clients that request `tools/list` before a session with an unsupported protocol version get guidance to send `initialize` (#1567).
+- Error metrics retain JSON-RPC codes for early rejections. DNS diagnostics distinguish cancellations from timeouts, and certificate searches distinguish local cooldowns from provider refusals (#1567).
+
+## [3.129.5] - 2026-12-16
+
+### Fixed
+
+- Clients probing `server/discover` with protocol `2026-07-28` before starting a session now get a hint to send `initialize`. The HTTP 400 response uses JSON when the client explicitly offers both JSON and SSE. SSE-only clients keep their existing format (#1565).
+- HTTP error metrics now cover failed stream connections and session termination requests. They distinguish missing sessions from invalid or expired sessions without recording session IDs. Discovery attempts still count toward HTTP and RPC errors where applicable (#1565).
+
+## [3.129.4] - 2026-12-16
+
+### Fixed
+
+- Developer upgrade links for `batch_scan`, `compare_domains` and volume limits now open the Developer access request form. Tools that require separate approval still use the sales contact form (#1555).
+
+## [3.129.3] - 2026-12-16
+
+### Fixed
+
+- The certificate index remembers provider backoff across restarts and advances its cursor only over contiguous entries sent to the queue (#1553).
+- ASN lookups share a time budget and count distinct addresses. Supply chain results flag incomplete evidence and withhold hosting attribution when an unchecked address could belong to a CDN (#1553).
+- Calls without a tool allowance now return a sign-in challenge or access denial. Exhausting an available quota still returns HTTP 429 (#1553).
+- Discovery metrics distinguish live lookups from cached results and record failures seen by callers. Latency alerts use the scheduled UTC window and retain the sample counts behind each percentile (#1553).
+
+## [3.129.2] - 2026-12-15
+
+### Fixed
+
+- Signed-out callers now see how to sign in before receiving plan advice. Connectors still receive HTTP 401 to start sign-in. Signed-in accounts without access still receive HTTP 403 (#1551).
+- A verified expired OAuth token prompts a fresh sign-in even when API key validation is unavailable (#1551).
+- If a temporary failure prevents the server from reading revocation or entitlement state, the caller can retry with the same authorization code until its original expiry. Only one exchange can succeed (#1551).
+
+## [3.129.1] - 2026-12-15
+
+### Fixed
+
+- The stdio server clears the timeout when a tool call finishes, so closing stdin no longer leaves the process waiting for the 28-second deadline. Requests now require a successful `initialize` handshake (#1549).
+- `GET /mcp` and `DELETE /mcp` now return HTTP 400 for an unsupported `MCP-Protocol-Version` before opening a stream or deleting a session. Clients that omit the header can continue to do so (#1549).
+
+### Changed
+
+- Tool discovery and argument validation now use the same input schemas. TypeScript checks that every registered tool has a handler. Tool names, schemas and permissions are unchanged (#1549).
+
+## [3.129.0] - 2026-12-15
+
+### Added
+
+- The certificate-index sidecar (`bv-ct-index`) has a read-only `GET /ops/ledger?days=N` route (N from 1 to 14) that returns its per-day write counts. It answers the admin caller and the main Worker's caller only; every other read caller is refused.
+- The Worker (`v3.129.0`) checks the certificate index's write counts once a day, from its 08:00 UTC cron. When yesterday's R2 Class A writes pass 600,000 or its ledger D1 rows pass 2,500,000, it sends one alert naming the day, both numbers and both ceilings. It logs `ct_index_ledger_unavailable` when the sidecar does not answer and `ct_index_ledger_day_missing` when yesterday has no ledger row. It only alerts: it never sets the kill switch.
+
+### Fixed
+
+- The certificate index's daily writes no longer rise while ingest is flat (#1341). The compaction planner chose key-range boundaries partly by a hash of a shard's first key. Such a boundary never went away once made, so every rewrite added more ranges, and each range costs every compaction step at least one output a day. Boundaries are now chosen by position only: after 24 shards, or when a range would pass 750,000 rows. On the catalog of 2026-12-15 that is 1,819 ranges where the old rule gave 8,320. The change takes effect when the sidecar is deployed; lookups do not use these boundaries and are unaffected.
+
 ## [3.128.3] - 2026-12-14
 
 ### Changed

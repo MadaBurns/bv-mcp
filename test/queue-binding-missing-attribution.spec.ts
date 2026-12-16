@@ -173,6 +173,24 @@ describe('async-batch-scan-queue without SCAN_CACHE', () => {
 	});
 });
 
+it('resolves certificate metadata at async scan consumption without passing provider secrets', async () => {
+	const { processAsyncBatchMessage } = await import('../src/tools/batch-scan-async');
+	const processBatch = vi.mocked(processAsyncBatchMessage).mockResolvedValueOnce({ action: 'ack' });
+	const index = { fetch: vi.fn() };
+	const result = await dispatch('async-batch-scan-queue', 1, {
+		SCAN_CACHE: {},
+		BV_CERTSTREAM: index,
+		BV_CERTSTREAM_ADMIN_KEY: 'synthetic-index',
+		CERTSPOTTER_TOKEN: 'synthetic-provider',
+	});
+	expect(result.thrown).toBeUndefined();
+	const [message, deps] = processBatch.mock.calls[0]!;
+	expect(deps.runtimeOptions).toMatchObject({ certstream: index, certstreamAuthToken: 'synthetic-index' });
+	expect(deps.runtimeOptions).not.toHaveProperty('certspotterToken');
+	expect(JSON.stringify(message)).not.toContain('synthetic-');
+	expect(result.logged).not.toContain('synthetic-');
+});
+
 describe('control: a provisioned brand-audit batch', () => {
 	it('reports failureCount=0 and emits no binding_missing line', async () => {
 		const { handleBrandAuditQueue } = await import('../src/queue/brand-audit-consumer');

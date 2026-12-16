@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+	ACTIVE_SESSIONS,
 	createSession,
 	validateSession,
 	deleteSession,
@@ -29,11 +30,40 @@ describe('session', () => {
 		tombstones.add(`session-tombstone:${id}`);
 		expect(await validateSession(id, kv)).toBe(false);
 
-		// Tombstone TTL (10 min) lapses in KV and locally; session TTL (2h) has not.
+		// Simulate loss of the KV marker after the local marker expires.
 		tombstones.clear();
 		const now = Date.now();
 		vi.spyOn(Date, 'now').mockReturnValue(now + 11 * 60 * 1000);
 		expect(await validateSession(id, kv)).toBe(false);
+	});
+
+	it.each([11 * 60_000, SESSION_TTL_MS])('keeps a deleted session closed on an isolate idle for %i ms', async (idle) => {
+		const start = Date.now();
+		const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+		const entries = new Map<string, { value: string; expires: number }>();
+		const kv = {
+			async put(key: string, value: string, { expirationTtl }: { expirationTtl: number }) {
+				entries.set(key, { value, expires: Date.now() + expirationTtl * 1000 });
+			},
+			async get(key: string) {
+				const entry = entries.get(key);
+				return entry && entry.expires > Date.now() ? entry.value : null;
+			},
+			async delete(key: string) {
+				entries.delete(key);
+			},
+		} as unknown as KVNamespace;
+
+		const id = await createSession(kv);
+		const cached = { ...ACTIVE_SESSIONS.get(id)! };
+		expect(await deleteSession(id, kv)).toBe(true);
+		// A different isolate still holds its copy and has never observed the DELETE.
+		resetSessions();
+		ACTIVE_SESSIONS.set(id, cached);
+		clock.mockReturnValue(start + idle);
+		expect(await validateSession(id, kv)).toBe(false);
+		expect(ACTIVE_SESSIONS.has(id)).toBe(false);
+		expect(entries.has(`session:${id}`)).toBe(false);
 	});
 
 	it('uses KV-backed session lifecycle when SESSION_STORE is provided', async () => {

@@ -58,6 +58,7 @@ export type ToolOutcomeReason =
 	| 'scan_timeout'
 	| 'batch_budget_exceeded'
 	| 'upstream_rate_limited'
+	| 'upstream_unavailable'
 	| 'client_aborted'
 	| 'internal_error';
 
@@ -83,6 +84,7 @@ export type McpHttpFailure =
 	| 'auth_unavailable'
 	| 'protocol_unsupported'
 	| 'batch_too_large'
+	| 'session_unavailable'
 	| 'session_missing'
 	| 'session_invalid';
 
@@ -116,7 +118,7 @@ export function mcpMethodLabel(body: unknown): string {
 	return typeof method === 'string' && HTTP_METHODS.has(method) ? method : 'other';
 }
 
-/** One per failed public POST, independently of per-message RPC events. No identifiers, raw headers or payload. */
+/** One per failed public RPC POST, stream GET or session DELETE. No identifiers, raw headers or payload. */
 export function emitMcpHttpError(
 	dataset: AnalyticsDatasetLike | undefined,
 	method: string,
@@ -160,7 +162,7 @@ export interface AnalyticsClient {
 			domain?: string;
 			isError: boolean;
 			score?: number;
-			cacheStatus?: 'hit' | 'miss' | 'n/a';
+			cacheStatus?: 'hit' | 'miss' | 'stale' | 'n/a';
 			/**
 			 * blob12 — canonical name of the tool called immediately before this one
 			 * in the same MCP session. 'none' = first call; 'unknown' = continuity

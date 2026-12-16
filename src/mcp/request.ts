@@ -122,6 +122,23 @@ export function parseJsonRpcRequest(rawBody: string): ParsedJsonRpcRequestResult
 	}
 }
 
+/**
+ * Recognize sessionless discovery and tool listing for handshake guidance
+ * only. The unsupported-version guard runs before the normal RPC validator.
+ * Keep malformed probes, contradictory mirrors and stale sessions visible.
+ */
+export function isHandshakeFallbackProbe(body: JsonRpcRequest | undefined, headers: Headers): boolean {
+	if (body?.method !== 'server/discover' && body?.method !== 'tools/list') return false;
+	if (body.id == null || headers.has('mcp-session-id')) return false;
+	const method = headers.get('mcp-method');
+	if ((method !== null && method !== body.method) || validateJsonRpcRequest(body)) return false;
+	const meta = body.params?._meta;
+	if (meta === undefined) return true;
+	if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return false;
+	const versionKey = 'io.modelcontextprotocol/protocolVersion';
+	return !(versionKey in meta) || meta[versionKey] === headers.get('mcp-protocol-version');
+}
+
 /** Methods whose params the dispatcher dereferences unconditionally, with the string field each requires. */
 const REQUIRED_STRING_PARAM = new Map<string, string>([
 	['tools/call', 'name'],

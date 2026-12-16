@@ -45,6 +45,14 @@ describe('handlePromptsList', () => {
 });
 
 describe('handlePromptsGet', () => {
+	it('checks access before optional paid brand checks and keeps omitted evidence unmeasured', () => {
+		const { messages } = handlePromptsGet({ name: 'attack-surface-assessment', arguments: { domain: 'example.test' } });
+		const { text } = messages[0].content;
+		expect(text).toMatch(/scan_domain.*assess_spoofability.*example\.test/);
+		expect(text).toMatch(/get_access_context.*paid.*check_lookalikes.*check_shadow_domains/);
+		expect(text).toContain('unmeasured');
+	});
+
 	it('returns messages for full-security-audit', () => {
 		const result = handlePromptsGet({ name: 'full-security-audit', arguments: { domain: 'example.com' } });
 		expect(result).toHaveProperty('description');

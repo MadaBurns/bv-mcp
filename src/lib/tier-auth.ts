@@ -15,7 +15,7 @@ import { OAUTH_JWT_CLOCK_SKEW_SECONDS, OAUTH_JWT_TTL_SECONDS, parseOwnerAllowIps
 import { TierCacheEntrySchema, ValidateKeyResponseSchema } from '../schemas/auth';
 import { resolveTrialKey } from './trial-keys';
 import { parseEnvelopeKey } from './kv-envelope';
-import { verifyJwt, type JwtClaims } from '../oauth/jwt';
+import { ExpiredJwtError, verifyJwt, type JwtClaims } from '../oauth/jwt';
 import { EMA_SUBJECT_PREFIX, isEmaTokenLive } from '../oauth/ema-tenants';
 import { resolveIssuerStrict } from '../oauth/discovery';
 import { getMinimumEntitlementGeneration, isRevoked, getTokenVersion, StrongStateUnavailableError } from '../oauth/storage';
@@ -458,6 +458,9 @@ export async function resolveTier(
 			// JWT verified but payload is not a recognized MCP tier — fall through so static key
 			// path still has a chance for legacy operators with unusual three-segment keys.
 		} catch (error) {
+			// A verified, expired access token needs a fresh sign-in. An opaque-key lookup
+			// could mask that 401 with an unrelated throttle or backend outage.
+			if (error instanceof ExpiredJwtError) return { authenticated: false };
 			// Only reachable for a cryptographically valid token: the storage helpers run after
 			// verifyJwt. An outage means revocation/version state is unknowable, so fail closed
 			// with a distinct result (never fall through to the legacy paths or serve the request).

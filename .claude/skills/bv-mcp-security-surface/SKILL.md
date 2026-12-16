@@ -58,7 +58,7 @@ The distinction is where the hostname came from, not how the URL is spelled.
   tools" and its `x-quota-*` headers describe the total.
 - **Gate order for `tools/call`** (`executeMcpRequest`, SQ-560): a missing (400)
   or unknown (404) session is rejected before any counter moves. One exception:
-  an anonymous call to an auth-required or paid-only tool skips the session
+  an anonymous call to an auth-required, paid-only or zero-allowance tool skips the session
   check, so it gets its 401/403 (and the OAuth challenge) with or without a
   session; it is never executed. Anonymous
   callers then hit the 50/min + 300/hr limiter, which shares one coordinator
@@ -81,12 +81,17 @@ The distinction is where the hostname came from, not how the URL is spelled.
 
 **Paid-only tools**: offensive / recon / multi-domain tools listed in
 `GATED_PAID_ONLY_TOOLS` (`lib/config.ts`) are developer+ only —
-unauthenticated callers get HTTP **401** + a `WWW-Authenticate: Bearer resource_metadata="…/.well-known/oauth-protected-resource", scope="mcp"` challenge (Claude starts OAuth only on a 401; `unauthChallenge` option, supplied by `index.ts` iff `oauthAvailability` is `ready`, else the legacy 403), signed-in free/agent get HTTP **403** `UPGRADE_REQUIRED` (`-32003`, no header; re-authenticating cannot help). The body is identical. OSINT and
-bucket pollers stay free. ⚠️ The four brand pollers (`brand_audit_status`,
-`brand_audit_get_report`, `discover_brand_domains_*`) are NOT in that set but
-are `0` in `FREE_TOOL_DAILY_LIMITS`, so anonymous calls get **429**, not 403. The SSOT is audited by
-`gated-tools-ssot.audit.test.ts`, so adding a tool to the list without updating
-the audit's expectations fails the build.
+unauthenticated callers get HTTP **401** with a `WWW-Authenticate` challenge when
+OAuth is ready and **403** otherwise. Signed-in free/agent callers receive HTTP
+**403** `UPGRADE_REQUIRED` (`-32003`). See `gated-tools-ssot.audit.test.ts`.
+OSINT and bucket pollers stay free.
+
+**Explicit zero allowances** on `brand_audit_status`, `brand_audit_get_report`,
+`discover_brand_domains_status` and `discover_brand_domains_findings` require an
+eligible account. Anonymous calls receive the same 401/403 split. Signed-in
+callers with an explicit zero get 403. Keep each tier's own limits and fallbacks.
+These refusals emit `gated_tool` and spend no per-tool quota. Temporary volume
+limits still return 429.
 
 ⚠️ Free-tier paid-gating and the distinct-domain cap are **public-`/mcp` only**.
 The internal path bypasses both — bv-web enforces paid entitlement before it

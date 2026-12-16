@@ -20,7 +20,6 @@ import { Hono, type Context } from 'hono';
 import {
 	BOUND_DOOR_METHODS,
 	BOUND_DOOR_RATE_PRINCIPAL,
-	BOUND_DOOR_SOURCE,
 	isBoundDoorPath,
 	isBoundDoorRequest,
 	markBoundDoorRequest,
@@ -48,7 +47,7 @@ import {
 import { logEvent, logError, sanitizeHeadersForLog, sanitizeRequestUrlForLog } from './lib/log';
 import { jsonRpcError, JSON_RPC_ERRORS } from './lib/json-rpc';
 import { normalizeToolName } from './handlers/tool-args';
-import { normalizeHeaders, parseJsonRpcRequest, readRequestBody, validateContentType } from './mcp/request';
+import { parseJsonRpcRequest, readRequestBody, validateContentType } from './mcp/request';
 import { createSession, deleteSession, validateSession, checkSessionCreateRateLimit } from './lib/session';
 import { bearerChallenge, unauthorizedResponse } from './lib/auth';
 import { sseEvent, acceptsSSE, createNotificationStream, sseErrorResponse, createStreamingSseResponse } from './lib/sse';
@@ -57,21 +56,16 @@ import {
 	emitMcpHttpError,
 	hashDomain,
 	hashForAnalytics,
-	hashIpForAnalytics,
 	mcpMethodLabel,
 	type McpHttpFailure,
 } from './lib/analytics';
 import { detectMcpClient } from './lib/client-detection';
-import { parseAnalyticsPiiLevel } from './lib/analytics-pii';
 import type { JsonRpcRequest } from './lib/json-rpc';
 import { buildControlPlaneRateLimitResponse, resolveSseSession, validateSessionRequest } from './mcp/route-gates';
 import {
 	FREE_DISTINCT_DOMAIN_DAILY_LIMIT,
 	FREE_TOOL_DAILY_LIMITS,
 	MAX_REQUEST_BODY_BYTES,
-	isContractFlagGateEnabled,
-	m365ProxyBindings,
-	tlsProbeBindings,
 	parseCacheTtl,
 	parseGlobalDailyLimit,
 	parsePerCheckTimeout,
@@ -85,13 +79,19 @@ import { computeScanEvidence } from './lib/scoring';
 import { displayGradeFor } from './lib/ungraded-display';
 import { SERVER_VERSION } from './lib/server-version';
 import { processAsyncBatchMessage } from './tools/batch-scan-async';
-import { resolveToolProfile } from './mcp/tool-profile';
-import { executeMcpRequest, isChallengeableToolCall, type ProcessedRequestResult } from './mcp/execute';
+import { isChallengeableToolCall } from './mcp/execute';
+import {
+	buildHttpExecutionOptions,
+	executeHttpMessage,
+	rejectUnsupportedVersion,
+	sessionControlLabel,
+	startHttpRequest,
+} from './mcp/http-request';
 import { handleAccessContextRequest, isAccessContextToolCall } from './mcp/access-context';
-import { classifyProtocolVersionHeader, labelRejectedProtocolVersion, unsupportedProtocolVersionError } from './mcp/dispatch';
+import { classifyProtocolVersionHeader, unsupportedProtocolVersionError } from './mcp/dispatch';
 import { parseScoringConfigCached } from './lib/scoring-config';
 import { closeLegacyStream, enqueueLegacyMessage, hasActiveLegacyStream, openLegacySseStream } from './lib/legacy-sse';
-import { resolveClientIpFromHeaders, resolveClientIpFromRequestHeaders } from './lib/client-ip';
+import { resolveClientIpFromRequestHeaders } from './lib/client-ip';
 import { internalRoutes } from './internal';
 import { buildAuthorizationServerMetadata, buildProtectedResourceMetadata, resolveIssuer } from './oauth/discovery';
 import { handleRegister } from './oauth/register';
@@ -141,22 +141,6 @@ async function reconcileBrandOwnerForRequest(
 	const legacyOwnerIds =
 		tierAuthResult.legacyOwnerIds ?? (tierAuthResult.legacyOwnerId === undefined ? [] : [tierAuthResult.legacyOwnerId]);
 	await reconcileLegacyBrandAuditOwners(db, legacyOwnerIds, tierAuthResult.keyHash);
-}
-
-let hasLoggedAnalyticsBindingStatus = false;
-
-function logAnalyticsBindingStatus(enabled: boolean): void {
-	if (hasLoggedAnalyticsBindingStatus) return;
-	hasLoggedAnalyticsBindingStatus = true;
-	logEvent({
-		timestamp: new Date().toISOString(),
-		category: 'analytics',
-		result: enabled ? 'enabled' : 'disabled',
-		severity: enabled ? 'info' : 'warn',
-		details: {
-			message: enabled ? 'Analytics Engine binding detected' : 'Analytics Engine binding missing; telemetry emits are no-op',
-		},
-	});
 }
 
 type BvMcpEnv = Env & {
@@ -455,7 +439,8 @@ export type AppEnv = {
 		mcpHttpMethod?: string;
 		mcpHttpFailure?: McpHttpFailure;
 		mcpRejectedProtocolVersion?: string;
-		mcpBodyReadResult?: Awaited<ReturnType<typeof readRequestBody>>;
+		// Set by the shared ingress middleware before either MCP POST route runs.
+		mcpParsedBody: JsonRpcRequest | unknown[];
 	};
 };
 const app = new Hono<AppEnv>();
@@ -467,43 +452,13 @@ const authedPaths = [...mcpPaths, '/reports/*'] as const;
 
 import { buildBrandTierLookups } from './lib/brand-tier-lookups';
 import {
-	resolveCertspotterToken as certspotterToken,
-	resolveTypesafeApiKey as typesafeApiKey,
-	resolveCertstreamAuthToken as certstreamAuthToken,
+	certificateIndexOptions,
+	ctSourceOptions,
 	resolveOAuthAvailability as oauthAvailability,
 	resolveQuotaShardRouting,
 } from './worker/runtime-config';
 
-/**
- * F2 — mint a server-generated correlation id for an inbound request. Prefers
- * Cloudflare's `cf-ray` (the edge request id) when present so the bv-mcp trace
- * stitches against CF's own logs, otherwise falls back to a fresh
- * `crypto.randomUUID()`. This is the single per-request id threaded through
- * `ExecuteMcpRequestOptions.correlationId` into every `logEvent` on the path —
- * distinct from the client-chosen JSON-RPC id.
- */
-export function makeCorrelationId(headers: Headers): string {
-	const cfRay = headers.get('cf-ray');
-	if (cfRay && /^[a-zA-Z0-9-]{1,64}$/.test(cfRay)) return cfRay;
-	return crypto.randomUUID();
-}
-
-export function resolveM365PrincipalIdentity(
-	tierAuthResult: TierAuthResult,
-): import('./tools/m365/proxy').M365PrincipalIdentity | undefined {
-	if (!tierAuthResult.authenticated) return undefined;
-	if (tierAuthResult.oauthTenantId && tierAuthResult.keyHash) {
-		return {
-			kind: 'oauth_tenant',
-			tenantId: tierAuthResult.oauthTenantId,
-			principalId: tierAuthResult.keyHash,
-		};
-	}
-	if (tierAuthResult.credentialHash) {
-		return { kind: 'api_key', credentialHash: tierAuthResult.credentialHash };
-	}
-	return undefined;
-}
+export { makeCorrelationId, resolveM365PrincipalIdentity } from './mcp/http-request';
 
 function oauthDisabledResponse(): Response {
 	return new Response('Not found', { status: 404 });
@@ -554,10 +509,13 @@ function isListedOrigin(origin: string, allowedOrigins?: string): boolean {
 	return allowed.includes(origin.toLowerCase());
 }
 
-// Observe the final HTTP status once, including early auth failures. Only bounded,
-// parsed public requests opt in below. Access-context diagnostics stay read-only.
+// Observe the final HTTP status once, including early auth failures. Public
+// session controls and parsed RPCs opt in below. Diagnostics stay read-only.
 app.use('/mcp', async (c, next) => {
 	await next();
+	const failure = c.get('mcpHttpFailure');
+	// A cached 404 for a closed stream must not be reused for the next session.
+	if (failure === 'session_missing' || failure === 'session_invalid') c.header('Cache-Control', 'no-store');
 	const method = c.get('mcpHttpMethod');
 	if (!method || c.res.status < 400) return;
 	emitMcpHttpError(
@@ -565,7 +523,7 @@ app.use('/mcp', async (c, next) => {
 		method,
 		detectMcpClient(c.req.header('user-agent')),
 		c.res.status,
-		c.get('mcpHttpFailure'),
+		failure,
 		c.get('mcpRejectedProtocolVersion'),
 	);
 });
@@ -585,12 +543,13 @@ for (const path of authedPaths) {
 				'Accept',
 				'Mcp-Session-Id',
 				'MCP-Protocol-Version',
+				...(path === '/mcp' ? ['Mcp-Method'] : []),
 				'Last-Event-ID',
 				'Authorization',
 				'X-API-Key',
 				'X-BV-Legacy-Owner-Token',
 			],
-			exposeHeaders: ['Mcp-Session-Id', 'WWW-Authenticate'],
+			exposeHeaders: ['Mcp-Session-Id', 'WWW-Authenticate', ...(path === '/mcp' ? ['Retry-After'] : [])],
 		}),
 	);
 
@@ -606,38 +565,34 @@ for (const path of authedPaths) {
 
 	app.use(path, async (c, next) => {
 		// Recognize diagnostics before authentication: ordinary auth resolution can
-		// migrate state or consume trial/quota counters. Cache the bounded body for
+		// migrate state or consume trial/quota counters. Keep only the parsed body for
 		// the transport, avoiding a tee whose cancellation can wait on its sibling.
 		let accessContextBody: JsonRpcRequest | undefined;
 		if (c.req.method === 'POST' && (c.req.path === '/mcp' || c.req.path === '/mcp/messages')) {
 			const read = await readRequestBody(c.req.raw, MAX_REQUEST_BODY_BYTES);
-			c.set('mcpBodyReadResult', read);
 			if (!read.ok) {
 				const response = sseErrorResponse(read.payload!, read.status!, c.req.header('accept'));
 				response.headers.set('Cache-Control', 'no-store');
 				return response;
 			}
-			if (read.ok) {
-				const parsed = parseJsonRpcRequest(read.rawBody!);
-				if (!parsed.ok) {
-					const response = sseErrorResponse(parsed.payload!, parsed.status!, c.req.header('accept'));
-					response.headers.set('Cache-Control', 'no-store');
-					return response;
-				}
-				if (parsed.ok && parsed.isBatch && (parsed.body as unknown[]).some(isAccessContextToolCall)) {
-					return Response.json(
-						jsonRpcError(null, JSON_RPC_ERRORS.INVALID_REQUEST, 'Invalid request: access context requires a single request'),
-						{
-							status: 400,
-							headers: { 'Cache-Control': 'no-store' },
-						},
-					);
-				}
-				if (!parsed.isBatch && isAccessContextToolCall(parsed.body)) {
-					accessContextBody = parsed.body as JsonRpcRequest;
-				} else if (c.req.path === '/mcp' && !isBoundDoorRequest(c.req.raw)) {
-					c.set('mcpHttpMethod', mcpMethodLabel(parsed.body));
-				}
+			const parsed = parseJsonRpcRequest(read.rawBody!);
+			if (!parsed.ok) {
+				const response = sseErrorResponse(parsed.payload!, parsed.status!, c.req.header('accept'));
+				response.headers.set('Cache-Control', 'no-store');
+				return response;
+			}
+			const body = parsed.body!;
+			if (Array.isArray(body) && body.some(isAccessContextToolCall)) {
+				return Response.json(
+					jsonRpcError(null, JSON_RPC_ERRORS.INVALID_REQUEST, 'Invalid request: access context requires a single request'),
+					{ status: 400, headers: { 'Cache-Control': 'no-store' } },
+				);
+			}
+			c.set('mcpParsedBody', body);
+			if (!Array.isArray(body) && isAccessContextToolCall(body)) {
+				accessContextBody = body;
+			} else if (c.req.path === '/mcp' && !isBoundDoorRequest(c.req.raw)) {
+				c.set('mcpHttpMethod', mcpMethodLabel(body));
 			}
 		}
 		const authHeader = c.req.header('authorization');
@@ -666,6 +621,10 @@ for (const path of authedPaths) {
 		// sent to the default handler with no IP cannot throttle the door (and the reverse).
 		const boundDoor = isBoundDoorRequest(c.req.raw);
 		const ratePrincipal = boundDoor ? BOUND_DOOR_RATE_PRINCIPAL : undefined;
+		if (!boundDoor && c.req.path === '/mcp' && c.req.method !== 'POST') {
+			const label = sessionControlLabel(c.req.raw);
+			if (label) c.set('mcpHttpMethod', label);
+		}
 		if (accessContextBody) {
 			// This path returns before every other limiter, so meter it here. No bindings
 			// are passed: the per-isolate in-memory window keeps the path free of storage writes.
@@ -1021,6 +980,7 @@ app.get('/badge/:domain', async (c) => {
 
 	try {
 		const result = await scanDomain(domain, c.env.SCAN_CACHE, {
+			...certificateIndexOptions(c.env),
 			profileAccumulator: c.env.PROFILE_ACCUMULATOR,
 			profileAccumulatorShardMode: resolveAccumulatorShardModeFromEnv(c.env.PROFILE_ACCUMULATOR_SHARDING),
 			waitUntil: (promise: Promise<unknown>) => c.executionCtx.waitUntil(promise),
@@ -1050,70 +1010,16 @@ app.get('/badge/:domain', async (c) => {
 });
 
 app.post('/mcp', async (c) => {
-	const startTime = Date.now();
-	// F2 — one server-generated correlation id per inbound request, threaded into
-	// every executeMcpRequest below (and onward into every logEvent on the path)
-	// so multi-line traces can be stitched. cf-ray (Cloudflare's edge request id)
-	// is folded in when present for cross-correlation with CF logs.
-	const correlationId = makeCorrelationId(c.req.raw.headers);
-	const analytics = createAnalyticsClient(c.env.MCP_ANALYTICS);
-	logAnalyticsBindingStatus(analytics.enabled);
-	const headersLc = normalizeHeaders(c.req.raw.headers);
+	const request = startHttpRequest(c);
+	const { body, entries, correlationId, headersLc, isAuthenticated, tierAuthResult } = request;
 	const accept = headersLc['accept'];
-	const ip = resolveClientIpFromHeaders(headersLc);
-	const isAuthenticated = c.get('isAuthenticated');
-	const tierAuthResult = c.get('tierAuthResult');
-
-	// Analytics context enrichment
-	const cfProps = c.req.raw.cf as IncomingRequestCfProperties | undefined;
-	// cfProps.country is non-tamperable (set by Cloudflare on the request object);
-	// cf-ipcountry header is only a fallback for non-CF-fronted paths (rare).
-	const country = (cfProps?.country as string) ?? headersLc['cf-ipcountry'] ?? 'unknown';
-	const toolProfile = resolveToolProfile(c.req.query('tool_profile'));
-	const clientType = detectMcpClient(headersLc['user-agent']);
-	const authTier = tierAuthResult.authenticated ? (tierAuthResult.tier ?? 'free') : 'anon';
-	const keyHash = tierAuthResult.keyHash;
-	const analyticsKeyHash = keyHash?.slice(0, 16);
-	const m365Identity = resolveM365PrincipalIdentity(tierAuthResult);
-	const sessionHash = headersLc['mcp-session-id'] ? hashForAnalytics(headersLc['mcp-session-id']) : 'none';
-	const ipHash = ip !== 'unknown' ? hashIpForAnalytics(ip) : undefined;
-	// Access-log door label. Undefined keeps the recorder's 'public' default; only a request
-	// the named entry point marked is 'binding' (never a header: see lib/bound-door.ts).
-	const source = isBoundDoorRequest(c.req.raw) ? BOUND_DOOR_SOURCE : undefined;
-	// Edge colo (`cf.colo`, e.g. AKL/SYD) — appended as the trailing analytics blob so
-	// per-datacenter p95/error-rate can be isolated (a single-colo regression otherwise
-	// averages out across the global aggregate). Undefined off-CF / in tests → 'unknown'.
-	const colo = (cfProps?.colo as string | undefined) ?? 'unknown';
-	const region = (cfProps?.region as string | undefined) ?? undefined;
-	const city = (cfProps?.city as string | undefined) ?? undefined;
-	const latitude = (cfProps?.latitude as string | undefined) ?? undefined;
-	const longitude = (cfProps?.longitude as string | undefined) ?? undefined;
-	const asn = typeof cfProps?.asn === 'number' ? cfProps.asn : undefined;
-	const asOrg = (cfProps?.asOrganization as string | undefined) ?? undefined;
-
 	const contentTypeError = validateContentType(headersLc['content-type']);
 	if (contentTypeError) {
 		return sseErrorResponse(contentTypeError.payload!, contentTypeError.status!, accept);
 	}
 
-	const bodyReadResult = c.get('mcpBodyReadResult') ?? (await readRequestBody(c.req.raw, MAX_REQUEST_BODY_BYTES));
-	if (!bodyReadResult.ok) {
-		return sseErrorResponse(bodyReadResult.payload!, bodyReadResult.status!, accept);
-	}
-
-	const parsedRequest = parseJsonRpcRequest(bodyReadResult.rawBody!);
-	if (!parsedRequest.ok) {
-		logError('Parse error: invalid JSON', {
-			severity: 'error',
-			ipHash,
-			details: { bodyLength: bodyReadResult.rawBody!.length, bodyPreviewRedacted: true },
-		});
-		return sseErrorResponse(parsedRequest.payload!, parsedRequest.status!, accept);
-	}
-
-	const parsedBodies = parsedRequest.isBatch ? (parsedRequest.body as unknown[]) : [parsedRequest.body as JsonRpcRequest];
 	try {
-		await reconcileBrandOwnerForRequest(parsedBodies, tierAuthResult, c.env.BRAND_AUDIT_DB);
+		await reconcileBrandOwnerForRequest(entries, tierAuthResult, c.env.BRAND_AUDIT_DB);
 	} catch (error) {
 		logError(error instanceof Error ? error : 'Brand owner reconciliation failed', {
 			severity: 'error',
@@ -1127,143 +1033,22 @@ app.post('/mcp', async (c) => {
 		);
 	}
 
-	// MCP Streamable HTTP requires a 400 for an unsupported protocol-version header.
-	// An absent header remains compatible with older clients and initialize is exempt
-	// because protocol negotiation has not happened yet.
-	const singleRequest = parsedRequest.isBatch ? undefined : (parsedBodies[0] as JsonRpcRequest | undefined);
-	const singleMethod = singleRequest?.method;
-	if (singleMethod !== 'initialize' && classifyProtocolVersionHeader(headersLc['mcp-protocol-version']) === 'unsupported') {
-		c.set('mcpHttpFailure', 'protocol_unsupported');
-		const rejectedVersionLabel = labelRejectedProtocolVersion(headersLc['mcp-protocol-version']);
-		c.set('mcpRejectedProtocolVersion', rejectedVersionLabel);
-		logEvent({
-			timestamp: new Date().toISOString(),
-			severity: 'warn',
-			category: 'protocol',
-			result: 'Unsupported MCP-Protocol-Version header rejected',
-			details: { method: mcpMethodLabel(parsedRequest.body), protocolVersion: rejectedVersionLabel },
-			ipHash,
-		});
-		// The id of a single request is echoed so the client can match the error to its call.
-		return sseErrorResponse(unsupportedProtocolVersionError(singleRequest?.id, headersLc['mcp-protocol-version']), 400, accept);
+	const versionError = rejectUnsupportedVersion(c, body);
+	if (versionError) return versionError;
+
+	const maxBatchSize = isAuthenticated ? MAX_JSON_RPC_BATCH_SIZE : MAX_UNAUTHENTICATED_JSON_RPC_BATCH_SIZE;
+	if (entries.length > maxBatchSize) {
+		c.set('mcpHttpFailure', 'batch_too_large');
+		return c.json(jsonRpcError(null, JSON_RPC_ERRORS.INVALID_REQUEST, `Batch size exceeds maximum of ${maxBatchSize} requests`), 400);
 	}
 
-	if (parsedRequest.isBatch) {
-		const batch = parsedBodies;
-		const maxBatchSize = isAuthenticated ? MAX_JSON_RPC_BATCH_SIZE : MAX_UNAUTHENTICATED_JSON_RPC_BATCH_SIZE;
-		if (batch.length > maxBatchSize) {
-			c.set('mcpHttpFailure', 'batch_too_large');
-			return c.json(jsonRpcError(null, JSON_RPC_ERRORS.INVALID_REQUEST, `Batch size exceeds maximum of ${maxBatchSize} requests`), 400);
-		}
-
+	const options = buildHttpExecutionOptions(c, request, { kind: 'streamable' }, buildUnauthChallenge(c));
+	if (Array.isArray(body)) {
 		// OAuth retries replay the whole HTTP request. Run only the first protected call
 		// through the normal quota and policy gates before any sibling can take effect.
-		const unauthChallenge = buildUnauthChallenge(c);
-		const protectedCall = !isAuthenticated && unauthChallenge ? batch.find(isChallengeableToolCall) : undefined;
-		const entries = protectedCall ? [protectedCall] : batch;
-		const results = await Promise.all(
-			entries.map(async (entry): Promise<ProcessedRequestResult> => {
-				if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-					return {
-						kind: 'response' as const,
-						payload: jsonRpcError(null, JSON_RPC_ERRORS.INVALID_REQUEST, 'Invalid JSON-RPC 2.0 request'),
-						headers: {},
-						httpStatus: 400,
-						useErrorEnvelope: true,
-					};
-				}
-
-				return executeMcpRequest({
-					body: entry as JsonRpcRequest,
-					allowStreaming: false,
-					batchMode: true,
-					batchSize: parsedBodies.length,
-					responseTransport: acceptsSSE(accept) ? 'sse' : 'json',
-					accept,
-					startTime,
-					correlationId,
-					source,
-					ip,
-					isAuthenticated,
-					tierAuthResult,
-					userAgent: headersLc['user-agent'],
-					sessionId: headersLc['mcp-session-id'],
-					validateSession: true,
-					sessionErrorMessage: 'Bad Request: missing session. Send an initialize request first to create a session.',
-					createSessionOnInitialize: true,
-					existingSessionId: headersLc['mcp-session-id'],
-					serverVersion: SERVER_VERSION,
-					rateLimitKv: c.env.RATE_LIMIT,
-					quotaCoordinator: c.env.QUOTA_COORDINATOR,
-					quotaShardRouting: resolveQuotaShardRouting(c.env),
-					globalDailyLimit: parseGlobalDailyLimit(c.env.GLOBAL_DAILY_TOOL_LIMIT),
-					contractFlagGateEnabled: isContractFlagGateEnabled(c.env.ENFORCE_CONTRACT_FLAG_GATE),
-					sessionStore: c.env.SESSION_STORE,
-					scanCache: c.env.SCAN_CACHE,
-					providerSignaturesUrl: c.env.PROVIDER_SIGNATURES_URL,
-					providerSignaturesAllowedHosts: c.env.PROVIDER_SIGNATURES_ALLOWED_HOSTS,
-					providerSignaturesSha256: c.env.PROVIDER_SIGNATURES_SHA256,
-					analytics,
-					profileAccumulator: c.env.PROFILE_ACCUMULATOR,
-					profileAccumulatorShardMode: resolveAccumulatorShardModeFromEnv(c.env.PROFILE_ACCUMULATOR_SHARDING),
-					intelligenceDb: c.env.INTELLIGENCE_DB,
-					ipEncryptionKey: c.env.MCP_ACCESS_LOG_IP_ENCRYPTION_KEY,
-					ipEncryptionKeyVersion: c.env.MCP_ACCESS_LOG_IP_KEY_VERSION,
-					waitUntil: (promise: Promise<unknown>) => c.executionCtx.waitUntil(promise),
-					scoringConfig: parseScoringConfigCached(c.env.SCORING_CONFIG),
-					cacheTtlSeconds: parseCacheTtl(c.env.CACHE_TTL_SECONDS),
-					scanTimeoutMs: parseScanTimeout(c.env.SCAN_TIMEOUT_MS),
-					perCheckTimeoutMs: parsePerCheckTimeout(c.env.PER_CHECK_TIMEOUT_MS),
-					webPostureEnabled: parseWebPostureEnabled(c.env.WEB_POSTURE_ENABLED),
-					secondaryDohEndpoint: c.env.BV_DOH_ENDPOINT,
-					secondaryDohToken: c.env.BV_DOH_TOKEN,
-					certstream: c.env.BV_CERTSTREAM,
-					certstreamAuthToken: certstreamAuthToken(c.env),
-					certspotterToken: certspotterToken(c.env),
-					typesafeApiKey: typesafeApiKey(c.env),
-					whoisBinding: c.env.BV_WHOIS,
-					reconBinding: c.env.BV_RECON,
-					reconAuthToken: c.env.BV_RECON_KEY,
-					...tlsProbeBindings(c.env),
-					...m365ProxyBindings(c.env),
-					bvWebBenchmark: c.env.BV_WEB,
-					bvWebBenchmarkAuthToken: c.env.BV_WEB_INTERNAL_KEY,
-					infraProbe: c.env.BV_INFRA_PROBE,
-					brandAuditDb: c.env.BRAND_AUDIT_DB,
-					watchWebhookSigningSecret: resolveWatchWebhookSigningSecret(c.env),
-					brandAuditQueue: c.env.BRAND_AUDIT_QUEUE,
-					asyncBatchQueue: c.env.ASYNC_BATCH_QUEUE,
-					asyncBatchKv: c.env.SCAN_CACHE,
-					brandReportsR2: c.env.BRAND_REPORTS,
-					publicOrigin: new URL(c.req.url).origin,
-					unauthChallenge,
-					browserRenderer: c.env.BV_BROWSER_RENDERER,
-					discoveryModeDefault: c.env.BRAND_AUDIT_DISCOVERY_MODE_DEFAULT,
-					...buildBrandTierLookups(c.env),
-					principalId: keyHash ?? ipHash,
-					country,
-					clientType,
-					toolProfile,
-					protocolVersionHeader: headersLc['mcp-protocol-version'],
-					authTier,
-					keyHash,
-					analyticsKeyHash,
-					m365Identity,
-					sessionHash,
-					ipHash,
-					colo,
-					region,
-					city,
-					latitude,
-					longitude,
-					asn,
-					asOrg,
-					analyticsQueue: c.env.MCP_ANALYTICS_QUEUE,
-					analyticsPiiLevel: parseAnalyticsPiiLevel(c.env.ANALYTICS_PII_LEVEL),
-					rollupInternal: c.env.ANALYTICS_ROLLUP_INTERNAL === 'true',
-				});
-			}),
-		);
+		const protectedCall = !isAuthenticated && options.unauthChallenge ? entries.find(isChallengeableToolCall) : undefined;
+		const batch = protectedCall ? [protectedCall] : entries;
+		const results = await Promise.all(batch.map((entry) => executeHttpMessage(options, entry)));
 
 		const first = results[0];
 		if (protectedCall && first?.kind === 'response') {
@@ -1296,7 +1081,7 @@ app.post('/mcp', async (c) => {
 			if (newSessionId) sessionHeaders['mcp-session-id'] = newSessionId;
 		}
 
-		if (acceptsSSE(accept)) {
+		if (options.responseTransport === 'sse') {
 			const ssePayload = sseEvent(responsePayloads);
 			return new Response(ssePayload, {
 				status: 200,
@@ -1312,95 +1097,7 @@ app.post('/mcp', async (c) => {
 		return c.json(responsePayloads, { status: 200, headers: sessionHeaders });
 	}
 
-	const singleResult = await executeMcpRequest({
-		body: parsedBodies[0] as JsonRpcRequest,
-		allowStreaming: true,
-		batchMode: false,
-		batchSize: 1,
-		responseTransport: acceptsSSE(accept) ? 'sse' : 'json',
-		accept,
-		startTime,
-		correlationId,
-		source,
-		ip,
-		isAuthenticated,
-		tierAuthResult,
-		userAgent: headersLc['user-agent'],
-		sessionId: headersLc['mcp-session-id'],
-		validateSession: true,
-		sessionErrorMessage: 'Bad Request: missing session. Send an initialize request first to create a session.',
-		createSessionOnInitialize: true,
-		existingSessionId: headersLc['mcp-session-id'],
-		serverVersion: SERVER_VERSION,
-		rateLimitKv: c.env.RATE_LIMIT,
-		quotaCoordinator: c.env.QUOTA_COORDINATOR,
-		quotaShardRouting: resolveQuotaShardRouting(c.env),
-		globalDailyLimit: parseGlobalDailyLimit(c.env.GLOBAL_DAILY_TOOL_LIMIT),
-		contractFlagGateEnabled: isContractFlagGateEnabled(c.env.ENFORCE_CONTRACT_FLAG_GATE),
-		sessionStore: c.env.SESSION_STORE,
-		scanCache: c.env.SCAN_CACHE,
-		providerSignaturesUrl: c.env.PROVIDER_SIGNATURES_URL,
-		providerSignaturesAllowedHosts: c.env.PROVIDER_SIGNATURES_ALLOWED_HOSTS,
-		providerSignaturesSha256: c.env.PROVIDER_SIGNATURES_SHA256,
-		analytics,
-		profileAccumulator: c.env.PROFILE_ACCUMULATOR,
-		profileAccumulatorShardMode: resolveAccumulatorShardModeFromEnv(c.env.PROFILE_ACCUMULATOR_SHARDING),
-		intelligenceDb: c.env.INTELLIGENCE_DB,
-		ipEncryptionKey: c.env.MCP_ACCESS_LOG_IP_ENCRYPTION_KEY,
-		ipEncryptionKeyVersion: c.env.MCP_ACCESS_LOG_IP_KEY_VERSION,
-		waitUntil: (promise: Promise<unknown>) => c.executionCtx.waitUntil(promise),
-		scoringConfig: parseScoringConfigCached(c.env.SCORING_CONFIG),
-		cacheTtlSeconds: parseCacheTtl(c.env.CACHE_TTL_SECONDS),
-		scanTimeoutMs: parseScanTimeout(c.env.SCAN_TIMEOUT_MS),
-		perCheckTimeoutMs: parsePerCheckTimeout(c.env.PER_CHECK_TIMEOUT_MS),
-		webPostureEnabled: parseWebPostureEnabled(c.env.WEB_POSTURE_ENABLED),
-		secondaryDohEndpoint: c.env.BV_DOH_ENDPOINT,
-		secondaryDohToken: c.env.BV_DOH_TOKEN,
-		certstream: c.env.BV_CERTSTREAM,
-		certstreamAuthToken: certstreamAuthToken(c.env),
-		certspotterToken: certspotterToken(c.env),
-		typesafeApiKey: typesafeApiKey(c.env),
-		whoisBinding: c.env.BV_WHOIS,
-		reconBinding: c.env.BV_RECON,
-		reconAuthToken: c.env.BV_RECON_KEY,
-		...tlsProbeBindings(c.env),
-		...m365ProxyBindings(c.env),
-		bvWebBenchmark: c.env.BV_WEB,
-		bvWebBenchmarkAuthToken: c.env.BV_WEB_INTERNAL_KEY,
-		infraProbe: c.env.BV_INFRA_PROBE,
-		brandAuditDb: c.env.BRAND_AUDIT_DB,
-		watchWebhookSigningSecret: resolveWatchWebhookSigningSecret(c.env),
-		brandAuditQueue: c.env.BRAND_AUDIT_QUEUE,
-		asyncBatchQueue: c.env.ASYNC_BATCH_QUEUE,
-		asyncBatchKv: c.env.SCAN_CACHE,
-		brandReportsR2: c.env.BRAND_REPORTS,
-		publicOrigin: new URL(c.req.url).origin,
-		unauthChallenge: buildUnauthChallenge(c),
-		browserRenderer: c.env.BV_BROWSER_RENDERER,
-		discoveryModeDefault: c.env.BRAND_AUDIT_DISCOVERY_MODE_DEFAULT,
-		...buildBrandTierLookups(c.env),
-		principalId: keyHash ?? ipHash,
-		country,
-		clientType,
-		toolProfile,
-		protocolVersionHeader: headersLc['mcp-protocol-version'],
-		authTier,
-		keyHash,
-		analyticsKeyHash,
-		m365Identity,
-		sessionHash,
-		ipHash,
-		colo,
-		region,
-		city,
-		latitude,
-		longitude,
-		asn,
-		asOrg,
-		analyticsQueue: c.env.MCP_ANALYTICS_QUEUE,
-		analyticsPiiLevel: parseAnalyticsPiiLevel(c.env.ANALYTICS_PII_LEVEL),
-		rollupInternal: c.env.ANALYTICS_ROLLUP_INTERNAL === 'true',
-	});
+	const singleResult = await executeHttpMessage(options, body);
 
 	if (singleResult.kind === 'notification') {
 		return new Response(null, { status: 202 });
@@ -1410,14 +1107,14 @@ app.post('/mcp', async (c) => {
 
 	// An id that is not a string/number is answered with `id: null` (JSON-RPC 2.0 §5), so it
 	// must not be echoed back as the SSE event id either.
-	const requestId = (parsedBodies[0] as JsonRpcRequest).id;
+	const requestId = body.id;
 	const eventId = typeof requestId === 'string' || typeof requestId === 'number' ? singleResult.eventId : undefined;
 
 	if (singleResult.streamOperation) {
 		return createStreamingSseResponse(singleResult.streamOperation, (payload) => sseEvent(payload, eventId), singleResult.headers);
 	}
 
-	if (acceptsSSE(accept)) {
+	if (options.responseTransport === 'sse') {
 		if (singleResult.useErrorEnvelope) {
 			return sseErrorResponse(singleResult.payload, singleResult.httpStatus, accept, singleResult.headers, eventId);
 		}
@@ -1441,35 +1138,9 @@ app.post('/mcp', async (c) => {
 });
 
 app.post('/mcp/messages', async (c) => {
-	const startTime = Date.now();
-	// F2 — per-request correlation id for the legacy SSE message path.
-	const correlationId = makeCorrelationId(c.req.raw.headers);
-	const analytics = createAnalyticsClient(c.env.MCP_ANALYTICS);
-	logAnalyticsBindingStatus(analytics.enabled);
-	const headersLc = normalizeHeaders(c.req.raw.headers);
-	const ip = resolveClientIpFromHeaders(headersLc);
-	const isAuthenticated = c.get('isAuthenticated');
-	const tierAuthResult = c.get('tierAuthResult');
+	const request = startHttpRequest(c);
+	const { body, entries, correlationId, headersLc, isAuthenticated, tierAuthResult } = request;
 	const sessionId = c.req.query('sessionId');
-
-	// Analytics context enrichment
-	const cfProps = c.req.raw.cf as IncomingRequestCfProperties | undefined;
-	// cfProps.country is non-tamperable (set by Cloudflare on the request object);
-	// cf-ipcountry header is only a fallback for non-CF-fronted paths (rare).
-	const country = (cfProps?.country as string) ?? headersLc['cf-ipcountry'] ?? 'unknown';
-	const clientType = detectMcpClient(headersLc['user-agent']);
-	const authTier = tierAuthResult.authenticated ? (tierAuthResult.tier ?? 'free') : 'anon';
-	const keyHash = tierAuthResult.keyHash;
-	const analyticsKeyHash = keyHash?.slice(0, 16);
-	const m365Identity = resolveM365PrincipalIdentity(tierAuthResult);
-	const sessionHash = sessionId ? hashForAnalytics(sessionId) : 'none';
-	const ipHash = ip !== 'unknown' ? hashIpForAnalytics(ip) : undefined;
-	const region = (cfProps?.region as string | undefined) ?? undefined;
-	const city = (cfProps?.city as string | undefined) ?? undefined;
-	const latitude = (cfProps?.latitude as string | undefined) ?? undefined;
-	const longitude = (cfProps?.longitude as string | undefined) ?? undefined;
-	const asn = typeof cfProps?.asn === 'number' ? cfProps.asn : undefined;
-	const asOrg = (cfProps?.asOrganization as string | undefined) ?? undefined;
 
 	if (!sessionId) {
 		return c.json(jsonRpcError(null, JSON_RPC_ERRORS.INVALID_REQUEST, 'Bad Request: missing session'), 400);
@@ -1495,24 +1166,8 @@ app.post('/mcp/messages', async (c) => {
 		);
 	}
 
-	const bodyReadResult = c.get('mcpBodyReadResult') ?? (await readRequestBody(c.req.raw, MAX_REQUEST_BODY_BYTES));
-	if (!bodyReadResult.ok) {
-		return Response.json(bodyReadResult.payload, { status: bodyReadResult.status });
-	}
-
-	const parsedRequest = parseJsonRpcRequest(bodyReadResult.rawBody!);
-	if (!parsedRequest.ok) {
-		logError('Parse error: invalid JSON', {
-			severity: 'error',
-			ipHash,
-			details: { bodyLength: bodyReadResult.rawBody!.length, bodyPreviewRedacted: true },
-		});
-		return Response.json(parsedRequest.payload, { status: parsedRequest.status });
-	}
-
-	const parsedBodies = parsedRequest.isBatch ? (parsedRequest.body as unknown[]) : [parsedRequest.body as JsonRpcRequest];
 	try {
-		await reconcileBrandOwnerForRequest(parsedBodies, tierAuthResult, c.env.BRAND_AUDIT_DB);
+		await reconcileBrandOwnerForRequest(entries, tierAuthResult, c.env.BRAND_AUDIT_DB);
 	} catch (error) {
 		logError(error instanceof Error ? error : 'Brand owner reconciliation failed', {
 			severity: 'error',
@@ -1524,110 +1179,15 @@ app.post('/mcp/messages', async (c) => {
 		});
 	}
 	const maxLegacyBatchSize = isAuthenticated ? MAX_JSON_RPC_BATCH_SIZE : MAX_UNAUTHENTICATED_JSON_RPC_BATCH_SIZE;
-	if (parsedRequest.isBatch && parsedBodies.length > maxLegacyBatchSize) {
+	if (entries.length > maxLegacyBatchSize) {
 		return c.json(jsonRpcError(null, JSON_RPC_ERRORS.INVALID_REQUEST, `Batch size exceeds maximum of ${maxLegacyBatchSize} requests`), 400);
 	}
-	const results = await Promise.all(
-		parsedBodies.map(async (entry) => {
-			if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-				return {
-					kind: 'response' as const,
-					payload: jsonRpcError(null, JSON_RPC_ERRORS.INVALID_REQUEST, 'Invalid JSON-RPC 2.0 request'),
-					headers: {},
-					httpStatus: 400,
-					useErrorEnvelope: true,
-				};
-			}
-
-			return executeMcpRequest({
-				body: entry as JsonRpcRequest,
-				allowStreaming: false,
-				batchMode: parsedRequest.isBatch === true,
-				batchSize: parsedBodies.length,
-				responseTransport: 'sse',
-				startTime,
-				correlationId,
-				ip,
-				isAuthenticated,
-				tierAuthResult,
-				userAgent: headersLc['user-agent'],
-				sessionId,
-				validateSession: false, // Session already validated at line ~450 (early HTTP 404 check)
-				createSessionOnInitialize: false,
-				existingSessionId: sessionId,
-				serverVersion: SERVER_VERSION,
-				rateLimitKv: c.env.RATE_LIMIT,
-				quotaCoordinator: c.env.QUOTA_COORDINATOR,
-				quotaShardRouting: resolveQuotaShardRouting(c.env),
-				globalDailyLimit: parseGlobalDailyLimit(c.env.GLOBAL_DAILY_TOOL_LIMIT),
-				contractFlagGateEnabled: isContractFlagGateEnabled(c.env.ENFORCE_CONTRACT_FLAG_GATE),
-				sessionStore: c.env.SESSION_STORE,
-				scanCache: c.env.SCAN_CACHE,
-				providerSignaturesUrl: c.env.PROVIDER_SIGNATURES_URL,
-				providerSignaturesAllowedHosts: c.env.PROVIDER_SIGNATURES_ALLOWED_HOSTS,
-				providerSignaturesSha256: c.env.PROVIDER_SIGNATURES_SHA256,
-				analytics,
-				profileAccumulator: c.env.PROFILE_ACCUMULATOR,
-				profileAccumulatorShardMode: resolveAccumulatorShardModeFromEnv(c.env.PROFILE_ACCUMULATOR_SHARDING),
-				intelligenceDb: c.env.INTELLIGENCE_DB,
-				ipEncryptionKey: c.env.MCP_ACCESS_LOG_IP_ENCRYPTION_KEY,
-				ipEncryptionKeyVersion: c.env.MCP_ACCESS_LOG_IP_KEY_VERSION,
-				waitUntil: (promise: Promise<unknown>) => c.executionCtx.waitUntil(promise),
-				scoringConfig: parseScoringConfigCached(c.env.SCORING_CONFIG),
-				cacheTtlSeconds: parseCacheTtl(c.env.CACHE_TTL_SECONDS),
-				scanTimeoutMs: parseScanTimeout(c.env.SCAN_TIMEOUT_MS),
-				perCheckTimeoutMs: parsePerCheckTimeout(c.env.PER_CHECK_TIMEOUT_MS),
-				webPostureEnabled: parseWebPostureEnabled(c.env.WEB_POSTURE_ENABLED),
-				secondaryDohEndpoint: c.env.BV_DOH_ENDPOINT,
-				secondaryDohToken: c.env.BV_DOH_TOKEN,
-				certstream: c.env.BV_CERTSTREAM,
-				certstreamAuthToken: certstreamAuthToken(c.env),
-				certspotterToken: certspotterToken(c.env),
-				typesafeApiKey: typesafeApiKey(c.env),
-				whoisBinding: c.env.BV_WHOIS,
-				reconBinding: c.env.BV_RECON,
-				reconAuthToken: c.env.BV_RECON_KEY,
-				...tlsProbeBindings(c.env),
-				...m365ProxyBindings(c.env),
-				bvWebBenchmark: c.env.BV_WEB,
-				bvWebBenchmarkAuthToken: c.env.BV_WEB_INTERNAL_KEY,
-				infraProbe: c.env.BV_INFRA_PROBE,
-				brandAuditDb: c.env.BRAND_AUDIT_DB,
-				watchWebhookSigningSecret: resolveWatchWebhookSigningSecret(c.env),
-				brandAuditQueue: c.env.BRAND_AUDIT_QUEUE,
-				asyncBatchQueue: c.env.ASYNC_BATCH_QUEUE,
-				asyncBatchKv: c.env.SCAN_CACHE,
-				brandReportsR2: c.env.BRAND_REPORTS,
-				publicOrigin: new URL(c.req.url).origin,
-				unauthChallenge: buildUnauthChallenge(c),
-				browserRenderer: c.env.BV_BROWSER_RENDERER,
-				discoveryModeDefault: c.env.BRAND_AUDIT_DISCOVERY_MODE_DEFAULT,
-				...buildBrandTierLookups(c.env),
-				principalId: keyHash ?? ipHash,
-				country,
-				clientType,
-				authTier,
-				keyHash,
-				analyticsKeyHash,
-				m365Identity,
-				sessionHash,
-				ipHash,
-				region,
-				city,
-				latitude,
-				longitude,
-				asn,
-				asOrg,
-				analyticsQueue: c.env.MCP_ANALYTICS_QUEUE,
-				analyticsPiiLevel: parseAnalyticsPiiLevel(c.env.ANALYTICS_PII_LEVEL),
-				rollupInternal: c.env.ANALYTICS_ROLLUP_INTERNAL === 'true',
-			});
-		}),
-	);
+	const options = buildHttpExecutionOptions(c, request, { kind: 'legacy', sessionId }, buildUnauthChallenge(c));
+	const results = await Promise.all(entries.map((entry) => executeHttpMessage(options, entry)));
 
 	const responsePayloads = results.flatMap((result) => (result.kind === 'response' ? [result.payload] : []));
 	if (responsePayloads.length > 0) {
-		if (!enqueueLegacyMessage(sessionId, parsedRequest.isBatch ? responsePayloads : responsePayloads[0])) {
+		if (!enqueueLegacyMessage(sessionId, Array.isArray(body) ? responsePayloads : responsePayloads[0])) {
 			// Execution may have completed a mutation before the stream closed. Preserve
 			// its responses in the HTTP error instead of reporting acceptance or inviting a retry.
 			return c.json(
@@ -1648,12 +1208,15 @@ app.post('/mcp/messages', async (c) => {
 });
 
 app.get('/mcp', async (c) => {
+	const versionError = rejectUnsupportedVersion(c);
+	if (versionError) return versionError;
+
 	if (!acceptsSSE(c.req.header('accept'))) {
 		// MCP 2025-06-18 Streamable HTTP: a GET to the MCP endpoint yields an SSE stream or 405.
 		// 405 (not 406) is the status clients treat as "no SSE here, use POST" and fall back on.
 		return new Response('Method Not Allowed: GET requires Accept: text/event-stream', {
 			status: 405,
-			headers: { Allow: 'GET, POST' },
+			headers: { Allow: 'GET, POST', 'Cache-Control': 'no-store' },
 		});
 	}
 
@@ -1690,6 +1253,7 @@ app.get('/mcp', async (c) => {
 		sessionStore: c.env.SESSION_STORE,
 	});
 	if (sseSession.response) {
+		c.set('mcpHttpFailure', sessionId ? 'session_invalid' : 'session_missing');
 		return sseSession.response;
 	}
 
@@ -1709,7 +1273,7 @@ app.get('/mcp/sse', async (c) => {
 		// 405 (not 406) is the status clients treat as "no SSE here, use POST" and fall back on.
 		return new Response('Method Not Allowed: GET requires Accept: text/event-stream', {
 			status: 405,
-			headers: { Allow: 'GET, POST' },
+			headers: { Allow: 'GET, POST', 'Cache-Control': 'no-store' },
 		});
 	}
 
@@ -1750,13 +1314,17 @@ app.get('/mcp/sse', async (c) => {
 	const legacySessionId = await createSession(c.env.SESSION_STORE, createAnalyticsClient(c.env.MCP_ANALYTICS));
 	const endpointUrl = new URL(`/mcp/messages?sessionId=${encodeURIComponent(legacySessionId)}`, c.req.url).toString();
 	const legacyStream = openLegacySseStream(legacySessionId, endpointUrl, connectionPrincipal);
-	if (legacyStream.status !== 200) {
-		await deleteSession(legacySessionId, c.env.SESSION_STORE);
+	if (legacyStream.status !== 200 && !(await deleteSession(legacySessionId, c.env.SESSION_STORE))) {
+		// No client received this ID, so also discard it locally during a KV outage.
+		await deleteSession(legacySessionId);
 	}
 	return legacyStream;
 });
 
 app.delete('/mcp', async (c) => {
+	const versionError = rejectUnsupportedVersion(c);
+	if (versionError) return versionError;
+
 	const ip = resolveClientIpFromRequestHeaders(c.req.raw.headers);
 	const isAuthenticated = c.get('isAuthenticated');
 	const controlPlaneLimited = await buildControlPlaneRateLimitResponse(
@@ -1781,10 +1349,18 @@ app.delete('/mcp', async (c) => {
 		'Bad Request: missing Mcp-Session-Id header. Include the session ID from your initialize response.',
 	);
 	if (sessionError) {
+		c.set('mcpHttpFailure', sessionError.status === 400 ? 'session_missing' : 'session_invalid');
 		return c.json(sessionError.payload, sessionError.status);
 	}
 
-	await deleteSession(sessionId!, c.env.SESSION_STORE);
+	const revoked = await deleteSession(sessionId!, c.env.SESSION_STORE);
+	if (!revoked && c.env.SESSION_STORE) {
+		c.set('mcpHttpFailure', 'session_unavailable');
+		return Response.json(jsonRpcError(null, JSON_RPC_ERRORS.INTERNAL_ERROR, 'Session termination unavailable. Retry DELETE shortly.'), {
+			status: 503,
+			headers: { 'Cache-Control': 'no-store', 'retry-after': '5' },
+		});
+	}
 	closeLegacyStream(sessionId!);
 	const analytics = createAnalyticsClient(c.env.MCP_ANALYTICS);
 	const cfProps = c.req.raw.cf as IncomingRequestCfProperties | undefined;
@@ -2094,7 +1670,7 @@ export default {
 			// Phase 2 scheduler (DARK) — persist per-lane adaptive rate to KV.
 			ctx.waitUntil(handleScanRateRecompute(env as ScanDispatchEnv, ctx));
 		} else if (route === 'periodic') {
-			ctx.waitUntil(handleScheduled(env as ScheduledEnv));
+			ctx.waitUntil(handleScheduled(env as ScheduledEnv, event.scheduledTime));
 			ctx.waitUntil(handleFuzzingScan(env as ScheduledEnv));
 			// #896: D1-backed public-door cf-connecting-ip presence audit. Own waitUntil so
 			// an AE-token-less deploy (or an AE outage) cannot silence it, and vice versa.
@@ -2201,6 +1777,7 @@ export default {
 					const verdict = await processAsyncBatchMessage(message.body, {
 						kv: env.SCAN_CACHE,
 						runtimeOptions: {
+							...certificateIndexOptions(env),
 							providerSignaturesUrl: env.PROVIDER_SIGNATURES_URL,
 							providerSignaturesSha256: env.PROVIDER_SIGNATURES_SHA256,
 							scoringConfig: parseScoringConfigCached(env.SCORING_CONFIG),
@@ -2263,8 +1840,7 @@ export default {
 						secondaryDoh: queueEnv.BV_DOH_ENDPOINT ? { endpoint: queueEnv.BV_DOH_ENDPOINT, token: queueEnv.BV_DOH_TOKEN } : undefined,
 						whoisBinding: queueEnv.BV_WHOIS,
 						infraProbe: queueEnv.BV_INFRA_PROBE,
-						certstream: queueEnv.BV_CERTSTREAM,
-						certstreamAuthToken: certstreamAuthToken(queueEnv),
+						...ctSourceOptions(queueEnv),
 						profileAccumulator: queueEnv.PROFILE_ACCUMULATOR,
 						profileAccumulatorShardMode: resolveAccumulatorShardModeFromEnv(queueEnv.PROFILE_ACCUMULATOR_SHARDING),
 						...buildBrandTierLookups(queueEnv),
@@ -2280,9 +1856,7 @@ export default {
 					watchWebhookSigningSecret: resolveWatchWebhookSigningSecret(env),
 					discoveryModeDefault,
 					whoisBinding: env.BV_WHOIS,
-					certstream: env.BV_CERTSTREAM,
-					certstreamAuthToken: certstreamAuthToken(env),
-					certspotterToken: certspotterToken(env),
+					...ctSourceOptions(env),
 					internalCall,
 					...tierLookups,
 				};

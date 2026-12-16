@@ -82,6 +82,25 @@ describe('listCertificatesIssued', () => {
 		expect(text).toContain('No certificate in the index was issued');
 	});
 
+	it.each([0, 1])('warns about unread logs inside a covered window with %i names', async (count) => {
+		const entries = count ? [{ name: 'a.example.test' }] : [];
+		const coverage = { entriesBehind: 500, freshThrough: '2026-12-01T00:00:01Z' };
+		const result = await listCertificatesIssued('example.test', binding({ entries, window: WINDOW_OK, coverage }), undefined, {
+			since: '2026-11-01',
+			until: '2026-11-30',
+		});
+		expect(result.window?.status).toBe('covered');
+		expect(result.coverage).toEqual(coverage);
+		expect(result.returned).toBe(count);
+		for (const format of ['compact', 'full'] as const) {
+			expect(formatCertificatesIssued(result, format)).toContain('unread log entries');
+			expect(formatCertificatesIssued({ ...result, coverage: { entriesBehind: 0 } }, format)).not.toContain('unread log entries');
+			expect(formatCertificatesIssued({ ...result, coverage: { entriesBehind: null } }, format)).toContain('could not measure log lag');
+			expect(formatCertificatesIssued({ ...result, coverage: undefined }, format)).toContain('could not measure log lag');
+			expect(formatCertificatesIssued({ ...result, coverage: { entriesBehind: 0 } }, format)).not.toContain('could not measure log lag');
+		}
+	});
+
 	it('names the cursor to continue with when a page is not the whole answer', () => {
 		const text = formatCertificatesIssued(
 			{

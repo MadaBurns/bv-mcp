@@ -34,6 +34,13 @@ describe('_meta.paidOnly on tools/list', () => {
 		expect(tools.some((tool) => tool.name === 'get_access_context')).toBe(true);
 	});
 
+	it('names exactly the public paid tools for clients that omit tool metadata', () => {
+		const expected = tools.filter((tool) => tool._meta.paidOnly).map((tool) => tool.name);
+		const named = SERVER_INSTRUCTIONS.match(/The paid tools are ([\w, ]+)\./)?.[1].split(', ');
+		expect(named?.sort()).toEqual(expected.sort());
+		for (const hidden of INTERNAL_ONLY_TOOLS) expect(SERVER_INSTRUCTIONS).not.toContain(hidden);
+	});
+
 	it('does not change which tools are listed', () => {
 		const listed = tools.map((tool) => tool.name).sort();
 		const expected = TOOLS.map((tool) => tool.name)

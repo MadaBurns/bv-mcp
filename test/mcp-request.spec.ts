@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+	isHandshakeFallbackProbe,
 	normalizeHeaders,
 	parseAllowedHosts,
 	parseJsonRpcRequest,
@@ -10,6 +11,26 @@ import {
 } from '../src/mcp/request';
 
 describe('mcp-request helpers', () => {
+	it('recognizes discovery without requiring a session, but rejects ambiguous metadata', () => {
+		const version = '2026-07-28';
+		const request = { jsonrpc: '2.0', id: 0, method: 'server/discover' };
+		const headers = new Headers({ 'Mcp-Method': request.method, 'MCP-Protocol-Version': version });
+		expect(isHandshakeFallbackProbe(request, headers)).toBe(true);
+		expect(isHandshakeFallbackProbe(undefined, headers)).toBe(false);
+		const list = { ...request, method: 'tools/list' };
+		expect(isHandshakeFallbackProbe(list, headers)).toBe(false);
+		expect(isHandshakeFallbackProbe(list, new Headers())).toBe(true);
+		expect(isHandshakeFallbackProbe({ ...request, method: 'ping' }, new Headers())).toBe(false);
+		const key = 'io.modelcontextprotocol/protocolVersion';
+		for (const _meta of [null, [], 'invalid', { [key]: 'other' }]) {
+			expect(isHandshakeFallbackProbe({ ...request, params: { _meta } }, headers)).toBe(false);
+		}
+		expect(isHandshakeFallbackProbe({ ...request, params: { _meta: { [key]: version } } }, headers)).toBe(true);
+		headers.set('Mcp-Session-Id', '');
+		expect(isHandshakeFallbackProbe(request, headers)).toBe(false);
+		expect(isHandshakeFallbackProbe(list, new Headers({ 'Mcp-Session-Id': 'stale' }))).toBe(false);
+	});
+
 	it('parseAllowedHosts trims, lowercases, and removes empty values', () => {
 		expect(parseAllowedHosts(' Example.COM, api.example.com , , ')).toEqual(['example.com', 'api.example.com']);
 		expect(parseAllowedHosts('   ')).toBeUndefined();

@@ -84,6 +84,9 @@ describe('handleResourcesRead', () => {
 
 	it('agent-workflows guide no longer claims all checks are passive and lists the new chains', () => {
 		const text = handleResourcesRead({ uri: 'dns-security://guides/agent-workflows' }).contents[0].text;
+		expect(text).toMatch(/get_access_context.*paid/);
+		expect(text).toMatch(/401.*sign-in/);
+		expect(text).toMatch(/Brand impersonation.*paid/);
 		expect(text).not.toContain('All checks are passive');
 		for (const t of ['discover_subdomains', 'rdap_lookup', 'analyze_drift', 'map_compliance']) expect(text).toContain(t);
 	});

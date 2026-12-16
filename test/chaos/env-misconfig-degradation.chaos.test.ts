@@ -24,8 +24,8 @@
 //       `unprovisioned` fail-soft shape via handleToolsCall, and scan_domain
 //       is unaffected. Given BV_RECON is present but its fetch rejects, the
 //       tools degrade without ever producing an MCP-level error or a 500.
-//  H5 — Given a client sends an unsupported MCP-Protocol-Version header, POST
-//       /mcp (strict) and GET /mcp SSE (lenient) apply opposite postures.
+//  H5 — POST and GET /mcp reject an unsupported MCP-Protocol-Version header.
+//       Retrying the stream with a supported version keeps the session usable.
 //
 // By-design note (H4): the fail-soft `unprovisioned` shape is the documented contract of
 // src/lib/recon-binding.ts (:9-11 — no function throws; callers degrade to pre-binding
@@ -391,9 +391,9 @@ describe('H4: BV_RECON absent or failing degrades every recon tool, never a 500'
 });
 
 // ---------------------------------------------------------------------------
-// H5 — MCP-Protocol-Version header: opposite postures on POST vs GET /mcp
+// H5 — MCP-Protocol-Version on POST and GET /mcp
 // ---------------------------------------------------------------------------
-describe('H5: unsupported MCP-Protocol-Version header — opposite postures on POST vs GET /mcp', () => {
+describe('H5: unsupported MCP-Protocol-Version header on POST and GET /mcp', () => {
 	beforeEach(() => {
 		resetAllRateLimits();
 		resetQuotaCoordinatorState();
@@ -417,7 +417,7 @@ describe('H5: unsupported MCP-Protocol-Version header — opposite postures on P
 		return id;
 	}
 
-	it('H5a — POST /mcp (strict channel): an unsupported MCP-Protocol-Version header on a post-init request is rejected with HTTP 400', async () => {
+	it('H5a — rejects an unsupported version on a post-init request with HTTP 400', async () => {
 		const sessionId = await initSession();
 		const ctx = createExecutionContext();
 		const res = await worker.fetch(
@@ -443,16 +443,29 @@ describe('H5: unsupported MCP-Protocol-Version header — opposite postures on P
 		expect(res.status).toBe(200);
 	});
 
-	it('H5b — GET /mcp (lenient SSE channel): the SAME unsupported MCP-Protocol-Version header is accepted — the opposite posture from POST, because app.get(\'/mcp\') never calls classifyProtocolVersionHeader at all', async () => {
+	it('H5b — rejects an unsupported stream version and allows a corrected GET on the same session', async () => {
 		const sessionId = await initSession();
-		const ctx = createExecutionContext();
-		const req = new Request('http://example.com/mcp', {
-			method: 'GET',
-			headers: { Accept: 'text/event-stream', 'Mcp-Session-Id': sessionId, 'MCP-Protocol-Version': '1999-01-01' },
-		});
-		const res = await worker.fetch(req, env, ctx);
-		await waitOnExecutionContext(ctx);
-		expect(res.status).toBe(200);
-		expect(res.headers.get('content-type')).toBe('text/event-stream');
+		async function openStream(version: string): Promise<Response> {
+			const ctx = createExecutionContext();
+			const req = new Request('https://example.test/mcp', {
+				headers: { Accept: 'text/event-stream', 'Mcp-Session-Id': sessionId, 'MCP-Protocol-Version': version },
+			});
+			const res = await worker.fetch(req, env, ctx);
+			await waitOnExecutionContext(ctx);
+			return res;
+		}
+
+		const rejected = await openStream('1999-01-01');
+		expect(rejected.status).toBe(400);
+		expect(await rejected.json()).toMatchObject({ id: null, error: { code: -32600 } });
+
+		const stream = await openStream('2025-06-18');
+		try {
+			expect(stream.status).toBe(200);
+			expect(stream.headers.get('content-type')).toBe('text/event-stream');
+			expect(stream.headers.get('mcp-session-id')).toBe(sessionId);
+		} finally {
+			await stream.body?.cancel();
+		}
 	});
 });

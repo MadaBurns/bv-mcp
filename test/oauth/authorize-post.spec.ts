@@ -246,10 +246,8 @@ describe('POST /oauth/authorize', () => {
 	});
 
 	it('OWNER_ALLOW_IPS set + client IP in allowlist → 302 success with code', async () => {
-		// Phase 6 amendment: the IP allowlist gate must run at the CONSENT step (before
-		// BV_API_KEY is checked), not only at the Bearer-path tier resolver, because Phase 8
-		// trusts the OAuth JWT as owner tier unconditionally. A client IP inside the allowlist
-		// must still flow through and land on the success redirect.
+		// Consent checks the IP before accepting the key. The Bearer path also
+		// checks the caller's IP when the resulting token is used (e2e.spec.ts).
 		const cid = await registerClient();
 		const form = buildForm(TEST_API_KEY, cid);
 		const authEnv = { ...env, BV_API_KEY: TEST_API_KEY, OWNER_ALLOW_IPS: '10.0.0.1,10.0.0.2' } as Env;

@@ -695,7 +695,7 @@ describe('discover_subdomains — owned CT index (bv-ct-index) honest coverage (
 		return { kv: kv as unknown as KVNamespace, store };
 	}
 
-	/** Backdate every cached entry, so it leaves the 1 h fresh window but stays a last-known-good. */
+	/** Backdate entries past the fresh window but within the last-known-good lifetime. */
 	function ageCache(store: Map<string, string>, ms: number) {
 		for (const [key, raw] of store) {
 			const entry = JSON.parse(raw) as { cachedAt?: number };
@@ -912,6 +912,91 @@ describe('discover_subdomains — owned CT index (bv-ct-index) honest coverage (
 		expect(result.totalSubdomains).toBe(0);
 	});
 
+	describe('fresh cache eligibility with a bound index', () => {
+		it('logs only live index reads and skips public queries on a complete owned result', async () => {
+			const { discoverSubdomains } = await import('../src/tools/discover-subdomains');
+			const { kv } = makeKv();
+			const binding = enumerateBinding(['owned.example.com'], ownedCoverage(400));
+			const index = { fetch: binding as unknown as typeof fetch };
+			const asked = directBackends({ crtsh: () => Response.json([]) });
+			const trace = vi.spyOn(console, 'log').mockImplementation(() => {});
+			try {
+				const first = await discoverSubdomains('example.com', index, undefined, { cacheKv: kv });
+				expect(first.subdomains.map((s) => s.subdomain)).toEqual(['owned.example.com']);
+				expect((await discoverSubdomains('example.com', index, undefined, { cacheKv: kv })).cached).toBe(true);
+				const expired = await discoverSubdomains('example.com', index, undefined, {
+					cacheKv: kv,
+					forceRefresh: true,
+					deadlineMs: Date.now() - 1,
+				});
+				expect(expired).toMatchObject({ stale: true, partial: true });
+				expect(binding).toHaveBeenCalledTimes(1);
+				expect(asked).toEqual([]);
+				const events = trace.mock.calls.map(([line]) => String(line)).filter((line) => line.includes('"category":"ct_source"'));
+				expect(events).toHaveLength(1);
+				expect(JSON.parse(events[0]!)).toMatchObject({ result: 'ok', details: { source: 'certstream', attempted: true } });
+			} finally {
+				trace.mockRestore();
+			}
+		});
+
+		it.each(['unbound', 'legacy', 'failed'] as const)('rechecks results from a previously %s index', async (previous) => {
+			const { discoverSubdomains } = await import('../src/tools/discover-subdomains');
+			const { kv } = makeKv();
+			const old = previous === 'legacy' ? enumerateBinding(['old.example.com']) : vi.fn(async () => new Response(null, { status: 503 }));
+			const previousIndex = previous === 'unbound' ? undefined : { fetch: old as unknown as typeof fetch };
+			directBackends({ crtsh: () => Response.json([entry('old.example.com', 1)]) });
+			const first = await discoverSubdomains('example.com', previousIndex, undefined, { cacheKv: kv });
+			expect(first.totalSubdomains).toBe(1);
+
+			const binding = enumerateBinding(['owned.example.com'], ownedCoverage(30));
+			const index = { fetch: binding as unknown as typeof fetch };
+			const asked = directBackends({ crtsh: () => Response.json([entry('other.example.com', 2)]) });
+			const refreshed = await discoverSubdomains('example.com', index, undefined, { cacheKv: kv });
+			expect(refreshed.cached).toBeFalsy();
+			expect(refreshed.subdomains.map((s) => s.subdomain).sort()).toEqual(['other.example.com', 'owned.example.com']);
+			expect(certstreamSource(refreshed)).toMatchObject({ historyWindow: 'forward-from', outcome: 'ok' });
+
+			const hit = await discoverSubdomains('example.com', index, undefined, { cacheKv: kv });
+			expect(hit.cached).toBe(true);
+			expect(hit.subdomains).toEqual(refreshed.subdomains);
+			expect(binding).toHaveBeenCalledTimes(1);
+			expect(asked).toEqual(['crtsh']);
+		});
+
+		it('accepts an empty owned read corroborated by a public source and still honors force refresh', async () => {
+			const { discoverSubdomains } = await import('../src/tools/discover-subdomains');
+			const { kv } = makeKv();
+			const binding = enumerateBinding([], ownedCoverage(30));
+			const index = { fetch: binding as unknown as typeof fetch };
+			const asked = directBackends({ crtsh: () => Response.json([entry('other.example.com', 1)]) });
+			const first = await discoverSubdomains('example.com', index, undefined, { cacheKv: kv });
+			expect(certstreamSource(first)).toMatchObject({ historyWindow: 'forward-from', outcome: 'empty', contributed: false });
+			expect(first.sources).toEqual(['crtsh']);
+			expect((await discoverSubdomains('example.com', index, undefined, { cacheKv: kv })).cached).toBe(true);
+			const forced = await discoverSubdomains('example.com', index, undefined, { cacheKv: kv, forceRefresh: true });
+			expect(forced.cached).toBeFalsy();
+			expect(binding).toHaveBeenCalledTimes(2);
+			expect(asked).toEqual(['crtsh', 'crtsh']);
+		});
+
+		it('preserves a direct-only entry for last-known-good rescue on a total outage', async () => {
+			const { discoverSubdomains } = await import('../src/tools/discover-subdomains');
+			const { kv, store } = makeKv();
+			directBackends({ crtsh: () => Response.json([entry('known.example.com', 1)]) });
+			await discoverSubdomains('example.com', undefined, undefined, { cacheKv: kv });
+			const saved = [...store.entries()];
+			const down = vi.fn(async () => new Response(null, { status: 503 }));
+			directBackends({ crtsh: () => new Response(null, { status: 503 }), certspotter: () => new Response(null, { status: 503 }) });
+			const fallback = await discoverSubdomains('example.com', { fetch: down as unknown as typeof fetch }, undefined, { cacheKv: kv });
+			expect(down).toHaveBeenCalled();
+			expect(fallback.stale).toBe(true);
+			expect(fallback.cached).toBeFalsy();
+			expect(fallback.subdomains.map((s) => s.subdomain)).toEqual(['known.example.com']);
+			expect([...store.entries()]).toEqual(saved);
+		});
+	});
+
 	// ---- SQ-357: repairs from review SQ-356 --------------------------------------------------
 
 	describe('a partial owned index never suppresses the fallbacks through the cache (M1/M2)', () => {
@@ -1126,7 +1211,7 @@ describe('discover_subdomains — owned CT index (bv-ct-index) honest coverage (
 
 		// ---- SQ-359: repairs from review SQ-358 --------------------------------------------------
 
-		/** Seed a 7-day last-known-good with `names` the way production does, then age it out of the 1 h fresh window. */
+		/** Seed the seven-day last-known-good cache and age it out of the fresh window. */
 		async function seedAgedLkg(kv: KVNamespace, store: Map<string, string>, names: string[]) {
 			const { discoverSubdomains } = await import('../src/tools/discover-subdomains');
 			directBackends({

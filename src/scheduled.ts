@@ -25,6 +25,7 @@
 
 import {
 	queryRecentAnomalies,
+	latencyWindow,
 	queryLatencyByWorkloadClass,
 	queryRateLimitSurge,
 	queryTierDigest,
@@ -37,13 +38,13 @@ import {
 import { buildAlertPayload, buildDigestPayload, sendAlert, sendFuzzingAlert } from './lib/alerting';
 import { shouldSendRepeat, armRepeatCooldown, recoverRepeatAlert } from './lib/alert-repeat';
 import type { SendAlertOptions } from './lib/alerting';
-import { queryAnalyticsEngine } from './lib/analytics-engine';
+import { queryAnalyticsEngine, type AnalyticsRow } from './lib/analytics-engine';
 import { runAbuseWatch } from './lib/abuse-watch';
 import { logEvent, logError } from './lib/log';
 import { scoreWindow } from './lib/fuzzing-detector';
 import { readWindow, COUNTER_TTL_SECONDS } from './lib/fuzzing-counter';
 import { buildFuzzingAlertPayload } from './schemas/alerting';
-import { FUZZ_THRESHOLDS } from './lib/config';
+import { FUZZ_THRESHOLDS, LONG_RUNNING_TOOLS } from './lib/config';
 import {
 	CLIENT_IP_AUDIT_MAX_MISSING_RATIO,
 	CLIENT_IP_AUDIT_MIN_SAMPLES,
@@ -67,6 +68,7 @@ import {
 } from './lib/scan-canary';
 import type { ScanCanaryAssessment, ScanCanaryTransition } from './lib/scan-canary';
 import { resolveAlertWebhookUrl } from './lib/operator-webhook-binding';
+import { certstreamHeaders } from './lib/certstream-headers';
 
 interface AnomalyRow {
 	total_calls?: number;
@@ -80,11 +82,38 @@ interface AnomalyRow {
 	p95_ms?: number;
 }
 
-interface LatencyRow {
-	workload_class?: string;
-	total_calls?: number;
-	p95_ms?: number;
-	max_ms?: number;
+// AE serializes integer aggregates as strings. A missing count must never
+// look like a valid low-volume window or silently suppress the alert lane.
+function readLatencyRow(row: AnalyticsRow) {
+	const number = (field: string) => {
+		const value = row[field];
+		if (typeof value === 'number' || (typeof value === 'string' && value.trim())) return Number(value);
+		return NaN;
+	};
+	const samples = number('sample_rows');
+	const calls = number('total_calls');
+	const maxWeight = number('max_sample_interval');
+	const slowRows = number('slow_rows');
+	const slowCalls = number('slow_calls');
+	const p95 = number('p95_ms');
+	const max = number('max_ms');
+	if (
+		![samples, calls, maxWeight].every((n) => Number.isSafeInteger(n) && n > 0) ||
+		![slowRows, slowCalls].every((n) => Number.isSafeInteger(n) && n >= 0) ||
+		calls < samples ||
+		calls > samples * maxWeight ||
+		maxWeight > calls ||
+		slowRows > samples ||
+		slowCalls > calls ||
+		slowRows > slowCalls ||
+		!Number.isFinite(p95) ||
+		!Number.isFinite(max) ||
+		p95 < 0 ||
+		max < p95
+	)
+		throw new Error('Inconsistent latency sample or missing aggregate');
+	const workloadClass = row.workload_class === 'batch' ? 'batch' : 'interactive';
+	return { workloadClass, calls, samples, maxWeight, slowRows, slowCalls, p95, max };
 }
 
 interface RateLimitRow {
@@ -116,6 +145,11 @@ interface ToolOutcomeRow {
 }
 
 export interface ScheduledEnv {
+	/** Service binding to the bv-ct-index sidecar; the daily cost check reads its ops ledger. Absent = the check sends nothing. */
+	BV_CERTSTREAM?: Fetcher;
+	/** Key the cron presents to the sidecar's /ops/ledger route as the bv-mcp caller; despite the slot name it holds the read key, not the admin key (falls back to BV_INTERNAL_DEV_KEY via resolveCertstreamAuthToken). */
+	BV_CERTSTREAM_ADMIN_KEY?: string;
+	BV_INTERNAL_DEV_KEY?: string;
 	CF_ACCOUNT_ID?: string;
 	CF_ANALYTICS_TOKEN?: string;
 	/**
@@ -442,7 +476,7 @@ async function checkAccessRollupProvisioned(env: ScheduledEnv, webhookUrl: strin
 }
 
 /** Main scheduled handler — called by Cron Trigger. */
-export async function handleScheduled(env: ScheduledEnv): Promise<void> {
+export async function handleScheduled(env: ScheduledEnv, scheduledTime = Date.now()): Promise<void> {
 	// Brand-audit reaper — safety-net for `running` rows the consumer can't
 	// self-flip. The consumer's catch handler runs an `UPDATE ... status='failed'`
 	// on budget exhaustion, but Cloudflare can kill the worker mid-flight when
@@ -756,25 +790,31 @@ export async function handleScheduled(env: ScheduledEnv): Promise<void> {
 		// finding into 24 pages, which is the failure this issue is about, with the sign
 		// flipped. The trade-off is that a missed cron tick skips that window entirely;
 		// for a trend alert that is the right way to be wrong.
-		const minutesSinceEpoch = Math.floor(Date.now() / 60_000);
+		const minutesSinceEpoch = Math.floor(scheduledTime / 60_000);
 		const atLatencyWindowBoundary = minutesSinceEpoch % latencyLookbackMinutes < CRON_INTERVAL_MINUTES;
 
 		if (atLatencyWindowBoundary) {
-			const latencyRows = await lane<LatencyRow[]>(
-				'latency',
-				[],
-				async () =>
-					(await queryAnalyticsEngine(
-						env.CF_ACCOUNT_ID!,
-						env.CF_ANALYTICS_TOKEN!,
-						queryLatencyByWorkloadClass(String(latencyLookbackMinutes), dataset),
-					)) as LatencyRow[],
-			);
+			const measurements = await lane('latency', [], async () => {
+				const { startMs, endMs } = latencyWindow(latencyLookbackMinutes, scheduledTime);
+				const batchTools = [...LONG_RUNNING_TOOLS];
+				const sql = queryLatencyByWorkloadClass(String(latencyLookbackMinutes), dataset, batchTools, {
+					endMs,
+					interactiveMs: p95Threshold,
+					batchMs: batchP95Threshold,
+				});
+				const data = await queryAnalyticsEngine(env.CF_ACCOUNT_ID!, env.CF_ANALYTICS_TOKEN!, sql);
+				const context = {
+					window_start_utc: new Date(startMs).toISOString(),
+					window_end_utc_exclusive: new Date(endMs).toISOString(),
+					dataset,
+					batch_tools: batchTools.join(','),
+					aggregation: 'quantileExactWeighted(0.95)(double1, _sample_interval)',
+					min_samples: minLatencySamples,
+				};
+				return data.map((row) => ({ ...readLatencyRow(row), context }));
+			});
 
-			for (const row of latencyRows) {
-				const workloadClass = row.workload_class === 'batch' ? 'batch' : 'interactive';
-				const calls = row.total_calls ?? 0;
-				const p95 = row.p95_ms ?? 0;
+			for (const { workloadClass, calls, samples, p95, max, maxWeight, slowRows, slowCalls, context } of measurements) {
 				const classThreshold = workloadClass === 'batch' ? batchP95Threshold : p95Threshold;
 
 				// ABSTAIN rather than page on a percentile we cannot compute. At n below the
@@ -783,7 +823,7 @@ export async function handleScheduled(env: ScheduledEnv): Promise<void> {
 				// exactly how a tool running inside its own budget paged `critical`.
 				// Logged (never alerted) so a permanently-quiet lane is greppable rather
 				// than indistinguishable from a healthy one.
-				if (calls < minLatencySamples) {
+				if (samples < minLatencySamples) {
 					logEvent({
 						timestamp: new Date().toISOString(),
 						category: 'scheduled',
@@ -793,6 +833,7 @@ export async function handleScheduled(env: ScheduledEnv): Promise<void> {
 							message: 'Latency lane abstained: too few samples for a p95 to be meaningful.',
 							workloadClass,
 							totalCalls: calls,
+							sampleRows: samples,
 							minSamples: minLatencySamples,
 							lookbackMinutes: latencyLookbackMinutes,
 						},
@@ -807,13 +848,19 @@ export async function handleScheduled(env: ScheduledEnv): Promise<void> {
 							// total_calls is in the TITLE, not just the metrics block: "p95 22612ms
 							// over 35 calls" reads very differently from "p95 22612ms", and the
 							// reader sees the title first.
-							title: `P95 latency ${Math.round(p95)}ms over ${calls} ${workloadClass} calls (last ${latencyLookbackMinutes}m)`,
+							title: `P95 latency ${Math.round(p95)}ms over ${calls} ${workloadClass} calls (${samples} samples, ${latencyLookbackMinutes}m)`,
 							severity: p95 > classThreshold * 2 ? 'critical' : 'warning',
 							metrics: {
 								workload_class: workloadClass,
-								p95_ms: Math.round(p95),
-								max_ms: Math.round(row.max_ms ?? 0),
+								p95_ms: p95,
+								max_ms: max,
+								threshold_ms: classThreshold,
 								total_calls: calls,
+								sample_rows: samples,
+								max_sample_interval: maxWeight,
+								slow_rows: slowRows,
+								slow_calls: slowCalls,
+								...context,
 							},
 							threshold: `p95_ms > ${classThreshold}ms (${workloadClass})`,
 						}),
@@ -861,6 +908,7 @@ export async function handleScheduled(env: ScheduledEnv): Promise<void> {
 			'scan_timeout',
 			'batch_budget_exceeded',
 			'upstream_rate_limited',
+			'upstream_unavailable',
 			'client_aborted',
 			'internal_error',
 		]);
@@ -1456,6 +1504,77 @@ async function clientIpAuditDigestLine(env: ScheduledEnv): Promise<string> {
 	return `client_ip_audit: ${assessment.status} (${counts}, last ${windowHours}h)`;
 }
 
+/** R2 Class A writes per UTC day on the CT index ledger above which the daily check alerts. */
+export const CT_INDEX_R2_CLASS_A_DAILY_CEILING = 600_000;
+/** Ledger D1 rows per UTC day above which the daily check alerts (the ledger's own count, lower than what D1 bills). */
+export const CT_INDEX_D1_ROWS_DAILY_CEILING = 2_500_000;
+
+interface CtIndexLedgerDay {
+	day: string;
+	r2ClassA: number;
+	d1Rows: number;
+}
+
+/**
+ * Reads the CT index's ops ledger through BV_CERTSTREAM and alerts when yesterday (UTC) passed a ceiling. Alert
+ * only: it never sets the kill switch and never writes to the ledger. An absent binding or token, a non-200
+ * answer or an unparseable body sends nothing. A ledger with no row for yesterday sends nothing either and is
+ * logged: an older day is never alerted on again, and a ledger that stopped being written does not read as clear.
+ */
+export async function checkCtIndexCost(env: ScheduledEnv, now: Date = new Date()): Promise<void> {
+	if (!env.BV_CERTSTREAM) return;
+	// Loaded on demand: runtime-config pulls in the quota Durable Object, which only resolves inside the Workers runtime.
+	const { resolveCertstreamAuthToken } = await import('./worker/runtime-config');
+	const token = resolveCertstreamAuthToken(env);
+	if (!token) return;
+	const response = await env.BV_CERTSTREAM.fetch('https://certstream/ops/ledger?days=2', { headers: certstreamHeaders(token) });
+	if (response.status !== 200) {
+		logEvent({
+			timestamp: new Date().toISOString(),
+			category: 'scheduled',
+			result: 'ct_index_ledger_unavailable',
+			severity: 'warn',
+			details: { status: response.status },
+		});
+		return;
+	}
+	const body = (await response.json().catch(() => null)) as { days?: unknown } | null;
+	if (!body || !Array.isArray(body.days)) return;
+	const yesterday = new Date(now.getTime() - 86_400_000).toISOString().slice(0, 10);
+	const complete = (body.days as CtIndexLedgerDay[]).find(
+		(d) => d && d.day === yesterday && Number.isFinite(d.r2ClassA) && Number.isFinite(d.d1Rows),
+	);
+	if (!complete) {
+		logEvent({
+			timestamp: new Date().toISOString(),
+			category: 'scheduled',
+			result: 'ct_index_ledger_day_missing',
+			severity: 'warn',
+			details: { day: yesterday },
+		});
+		return;
+	}
+	if (complete.r2ClassA <= CT_INDEX_R2_CLASS_A_DAILY_CEILING && complete.d1Rows <= CT_INDEX_D1_ROWS_DAILY_CEILING) return;
+	const webhookUrl = await resolveAlertWebhookUrl(env);
+	if (!webhookUrl) return;
+	await sendAlert(
+		webhookUrl,
+		buildAlertPayload({
+			title: `CT index writes passed the daily ceiling on ${complete.day}`,
+			severity: 'warning',
+			metrics: {
+				day: complete.day,
+				r2_class_a: complete.r2ClassA,
+				r2_class_a_ceiling: CT_INDEX_R2_CLASS_A_DAILY_CEILING,
+				d1_rows: complete.d1Rows,
+				d1_rows_ceiling: CT_INDEX_D1_ROWS_DAILY_CEILING,
+			},
+			threshold: `ct_index_r2_class_a > ${CT_INDEX_R2_CLASS_A_DAILY_CEILING} or ct_index_d1_rows > ${CT_INDEX_D1_ROWS_DAILY_CEILING}`,
+		}),
+		alertOptions(env),
+	);
+}
+
 /**
  * Daily tier digest — sends a summary of per-tier usage to the alert webhook.
  * Called by a separate daily Cron Trigger (e.g., `0 8 * * *`).
@@ -1465,6 +1584,17 @@ export async function handleDailyDigest(env: ScheduledEnv): Promise<void> {
 	// outbound DoH probes and resolves its own webhook URL via
 	// resolveAlertWebhookUrl (dynamic-first, ALERT_WEBHOOK_URL fallback).
 	await handleSpfCanary(env);
+
+	// Alert-only CT index cost check. Its own try/catch: a failure is logged and never stops the digest.
+	try {
+		await checkCtIndexCost(env);
+	} catch (err) {
+		logError(err instanceof Error ? err : String(err), {
+			severity: 'error',
+			category: 'scheduled',
+			details: { message: 'CT index cost check failed' },
+		});
+	}
 
 	const digestWebhookUrl = await resolveAlertWebhookUrl(env);
 	if (!digestWebhookUrl) return;

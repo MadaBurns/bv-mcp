@@ -392,7 +392,7 @@ describe('executeMcpRequest — per-tool daily limits (free tier)', () => {
 		// affordance (prose unchanged), always self_serve channel per isVolume429.
 		expect(payload.error.data?.upgrade).toMatchObject({
 			channel: 'self_serve',
-			url: 'https://blackveilsecurity.com/contact?service=mcp-enterprise',
+			url: 'https://www.blackveilsecurity.com/contact?service=mcp-developer',
 			tier_required: 'developer',
 		});
 	});
@@ -1955,6 +1955,79 @@ describe('executeMcpRequest — a call rejected before dispatch spends no quota 
 		expect(live.httpStatus).toBe(200);
 		for (const name of reached) expect(spies[name], name).toHaveBeenCalled();
 	});
+
+	it('keeps the anonymous safety checks but omits the zero-limit tool counter and never dispatches', async () => {
+		const spies = spyOnCounters();
+		const { executeMcpRequest } = await import('../src/mcp/execute');
+		const { dispatchMcpMethod } = await import('../src/mcp/dispatch');
+		const body = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'brand_audit_status', arguments: {} } } as const;
+		spies.checkIpScopedQuotaBatch.mockResolvedValueOnce({
+			rate: { allowed: false, minuteRemaining: 0, hourRemaining: 50, retryAfterMs: 15_000 },
+		});
+		const limited = await responseOf(executeMcpRequest(toolCall({ body, unauthChallenge: 'Bearer' })));
+		expect(limited.httpStatus).toBe(429);
+		expect(limited.headers['retry-after']).toBe('15');
+		expect(limited.headers).not.toHaveProperty('www-authenticate');
+		const denied = await responseOf(executeMcpRequest(toolCall({ body })));
+		expect(denied.httpStatus).toBe(403);
+		expect(spies.checkIpScopedQuotaBatch).toHaveBeenCalledWith('203.0.113.1', 'brand_audit_status', undefined, expect.any(Object));
+		expect(spies.checkGlobalDailyLimit).toHaveBeenCalledOnce();
+		expect(spies.checkIpDailyLimit).toHaveBeenCalledOnce();
+		expect(spies.checkDistinctDomainDailyLimit).not.toHaveBeenCalled();
+		expect(spies.checkToolDailyRateLimit).not.toHaveBeenCalled();
+		expect(spies.acquireConcurrencySlot).not.toHaveBeenCalled();
+		expect(dispatchMcpMethod).not.toHaveBeenCalled();
+	});
+
+	it('treats an absent per-tool limit as unmetered for a registered, otherwise allowed tool', async () => {
+		vi.doMock('../src/lib/config', async (original) => ({
+			...(await original<typeof import('../src/lib/config')>()),
+			freeToolDailyLimit: () => undefined,
+		}));
+		const spies = spyOnCounters();
+		const { executeMcpRequest, isChallengeableToolCall } = await import('../src/mcp/execute');
+		const { dispatchMcpMethod } = await import('../src/mcp/dispatch');
+		const call = toolCall({ unauthChallenge: 'Bearer' });
+		expect(isChallengeableToolCall(call.body)).toBe(false);
+		expect((await responseOf(executeMcpRequest(call))).httpStatus).toBe(200);
+		expect(spies.checkIpScopedQuotaBatch).toHaveBeenCalledWith('203.0.113.1', 'check_spf', undefined, expect.any(Object));
+		expect(spies.checkToolDailyRateLimit).not.toHaveBeenCalled();
+		expect(dispatchMcpMethod).toHaveBeenCalledOnce();
+	});
+
+	it.each(['brand_audit_status', 'brand_audit_get_report'])(
+		'refuses an explicit signed-in zero for %s before counters and preserves tier fallbacks',
+		async (name) => {
+			const spies = spyOnCounters();
+			const { executeMcpRequest } = await import('../src/mcp/execute');
+			const { dispatchMcpMethod } = await import('../src/mcp/dispatch');
+			const body = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: {} } } as const;
+			const call = (tier: 'agent' | 'free' | 'owner') =>
+				responseOf(
+					executeMcpRequest(
+						toolCall({
+							body,
+							isAuthenticated: true,
+							authTier: tier,
+							tierAuthResult: { authenticated: true, tier, keyHash: 'synthetic-' + tier },
+							unauthChallenge: 'Bearer',
+						}),
+					),
+				);
+			const denied = await call('agent');
+			expect(denied.httpStatus).toBe(403);
+			expect(denied.headers).not.toHaveProperty('www-authenticate');
+			expect(denied.headers).not.toHaveProperty('retry-after');
+			expectNoCounterTouched(spies);
+			expect(dispatchMcpMethod).not.toHaveBeenCalled();
+			for (const tier of ['free', 'owner'] as const) {
+				const allowed = await call(tier);
+				expect(allowed.httpStatus).toBe(200);
+				expect(allowed.headers['x-quota-tier']).toBe(tier);
+			}
+			expect(dispatchMcpMethod).toHaveBeenCalledTimes(2);
+		},
+	);
 
 	it('an authenticated tools/call notification (no id) returns without touching any counter', async () => {
 		const spies = spyOnCounters();

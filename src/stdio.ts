@@ -48,10 +48,10 @@ function buildInvalidBatchInitializeError(id: string | number | null | undefined
 async function processRequest(
 	request: JsonRpcRequest,
 	state: StdioServerState,
-	batchSize: number,
+	batchSize?: number,
 ): Promise<JsonRpcResponsePayload | undefined> {
 	const { id, method } = request;
-	if (batchSize > 1 && method === 'initialize') {
+	if (batchSize !== undefined && batchSize > 1 && method === 'initialize') {
 		return buildInvalidBatchInitializeError(id);
 	}
 
@@ -60,18 +60,14 @@ async function processRequest(
 		return isNotification ? undefined : buildNotInitializedError(id);
 	}
 
-	if (isNotification) {
-		if (method === 'notifications/initialized') {
-			state.initialized = true;
-		}
-		return undefined;
-	}
+	if (isNotification) return undefined;
 
 	const result = await executeMcpRequest({
 		body: request,
 		allowStreaming: false,
-		batchMode: batchSize > 1,
-		batchSize,
+		// A single object and a one-item array have different access-context rules.
+		batchMode: batchSize !== undefined,
+		batchSize: batchSize ?? 1,
 		responseTransport: 'json',
 		startTime: Date.now(),
 		ip: 'stdio',
@@ -86,17 +82,19 @@ async function processRequest(
 		return undefined;
 	}
 
-	if (method === 'initialize') {
+	// Validation failures are responses too. Only a successful handshake opens the connection.
+	const { payload } = result;
+	if (method === 'initialize' && payload !== null && typeof payload === 'object' && 'result' in payload) {
 		state.initialized = true;
 	}
 
-	return result.payload as JsonRpcResponsePayload;
+	return payload as JsonRpcResponsePayload;
 }
 
 async function processUnknownRequest(
 	entry: unknown,
 	state: StdioServerState,
-	batchSize: number,
+	batchSize?: number,
 ): Promise<JsonRpcResponsePayload | undefined> {
 	if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
 		return jsonRpcError(null, JSON_RPC_ERRORS.INVALID_REQUEST, 'Invalid JSON-RPC 2.0 request');
@@ -128,7 +126,7 @@ export function createStdioServer(): StdioServer {
 				return responses.length > 0 ? [JSON.stringify(responses)] : [];
 			}
 
-			const payload = await processUnknownRequest(parsed.body, state, 1);
+			const payload = await processUnknownRequest(parsed.body, state);
 			return payload ? [JSON.stringify(payload)] : [];
 		},
 	};

@@ -35,6 +35,7 @@ import {
 	cronAndDrain,
 	expectedRows,
 	ingest,
+	legacyCutsFor,
 	objectKeys,
 	obs,
 	sib,
@@ -492,6 +493,68 @@ describe('bounded T3 jobs (SQ-363)', () => {
 			expect(crons).toBeLessThan(20);
 		}
 		expect(recuts).toBeGreaterThan(0);
+	});
+
+	it('runs planned under the old cuts are re-cut or joined without two jobs sharing an input', async () => {
+		const env = testEnv();
+		const base = many(600, 'old');
+		const keys = base.map((row) => row.key).sort();
+		await ingest(env, at(0, 1, 0), base);
+		// Tier 3 in shards of four rows, then the ranges the rule before #1341 made of them.
+		const seed = {
+			id: 'seed-t3',
+			generation: 1,
+			tier: 3 as const,
+			inputs: (await runsOf(0)).map((run) => run.id),
+			cuts: [SIBLING_PREFIX, 's\x01', ...keys.filter((_, i) => i > 0 && i % 4 === 0)].sort(),
+			now: Math.floor(at(0, 1, 0) / 1000),
+		};
+		expect(await runCompactionJob(env, seed)).toBe('applied');
+		const oldCuts = legacyCutsFor(await runsOf(3));
+		const newCuts = cutsFor(await runsOf(3));
+		expect(newCuts).not.toEqual(oldCuts);
+		// Yesterday's T2 (two runs a range) and T1 (one run a range), every key seen again, each closed at the old cuts.
+		const names = [...base];
+		for (const [i, tier] of ([2, 2, 1] as const).entries()) {
+			const batch = base.map((row) => ({ ...row, firstSeen: row.firstSeen - (i + 1) * 3600, notAfter: row.notAfter + (i + 1) * 3600 }));
+			names.push(...batch);
+			await ingest(env, at(0, 2 + i, 0), batch);
+			const job = {
+				id: `old-${i}`,
+				generation: 1,
+				tier,
+				inputs: (await runsOf(0)).map((run) => run.id),
+				cuts: oldCuts,
+				now: seed.now + 3600 * (i + 1),
+			};
+			expect(await runCompactionJob(env, job)).toBe('applied');
+		}
+		const straddlesCut = (run: { key_lo: string; key_hi: string }) => newCuts.some((cut) => cut > run.key_lo && cut <= run.key_hi);
+		const straddling = new Set((await runsOf(2)).filter(straddlesCut).map((run) => run.id));
+		expect(straddling.size).toBeGreaterThan(0);
+		expect((await runsOf(2)).length).toBeGreaterThan(straddling.size);
+
+		let crons = 0;
+		while ((await catalog()).some((run) => run.tier === 1 || run.tier === 2)) {
+			const before = new Map((await catalog()).map((run) => [run.id, run]));
+			const pass = await planAndDrain(env, at(1, 1 + crons, 17), DEFAULT_PLAN_LIMITS);
+			const inputs = pass.jobs.flatMap((job) => job.inputs);
+			expect(new Set(inputs).size, `cron ${crons}`).toBe(inputs.length);
+			if (crons === 0) {
+				// Old-range T2 runs that straddle a new cut are re-cut, never taken by a T3 job.
+				for (const job of pass.jobs) if (job.inputs.some((id) => straddling.has(id))) expect(job.tier).toBe(2);
+				expect(pass.jobs.some((job) => job.tier === 3)).toBe(true);
+				// Old-range T1 runs that now share a range are joined into one T1 -> T2 job.
+				const t1Inputs = pass.jobs.map((job) => job.inputs.filter((id) => before.get(id)!.tier === 1).length);
+				expect(Math.max(...t1Inputs)).toBeGreaterThan(1);
+			}
+			expect(pass.outcomes.every((outcome) => outcome === 'applied')).toBe(true);
+			await assertCatalogInvariants();
+			const now = Math.floor(at(1, 1 + crons, 17) / 1000);
+			expect((await readAll(at(1, 1 + crons, 17))).names).toEqual(expectedRows(names, now));
+			crons++;
+			expect(crons).toBeLessThan(10);
+		}
 	});
 
 	it('t3JobInputs takes every T3 shard and the oldest T2 runs within the budget, and always at least one T2 run', () => {

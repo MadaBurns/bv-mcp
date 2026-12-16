@@ -9,7 +9,7 @@
 
 import type { OutputFormat } from '../handlers/tool-args';
 import type { QueryDnsOptions } from '../lib/dns-types';
-import { queryTxtRecords, queryTxtRecordsWithRcode, queryDnsRecordsWithRcode, querySrvRecords, queryMxRecords } from '../lib/dns';
+import { queryDnsRecordsWithRcode, querySrvRecords, queryMxRecords } from '../lib/dns';
 import {
 	isNullMxRecord,
 	isLoopbackMxRecord,
@@ -23,7 +23,8 @@ import { sanitizeOutputText } from '../lib/output-sanitize';
 import { getIcannRegistrableDomain } from '../lib/public-suffix';
 import { logEvent } from '../lib/log';
 import { detectProviders, matchProviderForNsHost, matchProviderForSpfInclude, matchProviderForMxHost, matchBounceRouteForMxHost } from './provider-guides';
-import { detectCdnFromAsn, detectHostingFromAsn } from '../lib/cdn-asn-detection';
+import { withAsnDnsBudget, type AsnDns } from '../lib/asn-dns-budget';
+import { detectSupplyChainAsn } from '../lib/cdn-asn-detection';
 import { VERIFICATION_PATTERNS, SERVICE_SPF_DOMAINS } from './txt-hygiene-analysis';
 import { SRV_PREFIXES } from './srv-analysis';
 import type { SrvProbeResult } from './srv-analysis';
@@ -79,7 +80,7 @@ export interface SupplyChainMap {
 	 * when at least one source was not measured: an empty `dependencies` list then means "not
 	 * observed", never "no third-party dependencies".
 	 */
-	unmeasured?: Array<{ source: 'txt' | 'ns' | 'caa' | 'mx' | 'a' | 'srv'; reason: 'rejected' | 'inconclusive' }>;
+	unmeasured?: Array<{ source: 'txt' | 'ns' | 'caa' | 'mx' | 'a' | 'srv' | 'asn'; reason: 'rejected' | 'inconclusive' }>;
 }
 
 /** Extract include: and redirect= domains from an SPF record string. */
@@ -246,18 +247,23 @@ export interface MapSupplyChainOptions {
 }
 
 export async function mapSupplyChain(domain: string, options: MapSupplyChainOptions = {}): Promise<SupplyChainMap> {
-	const { dnsOptions, precomputedCdn } = options;
+	// The first round and subsequent attribution share a single deadline. A shared
+	// DNS request can outlive it, without holding this caller or its other evidence.
+	return withAsnDnsBudget(options.dnsOptions, (dns) => mapDependencies(domain, dns, options.precomputedCdn));
+}
+
+async function mapDependencies(domain: string, dns: AsnDns, precomputedCdn?: string): Promise<SupplyChainMap> {
 	// Query all record types in parallel — allSettled so one failure doesn't block others
 	const [txtSettled, nsSettled, caaSettled, mxSettled, aSettled, srvBatchSettled] = await Promise.allSettled([
-		queryTxtRecordsWithRcode(domain, dnsOptions),
-		queryDnsRecordsWithRcode(domain, 'NS', dnsOptions),
-		queryDnsRecordsWithRcode(domain, 'CAA', dnsOptions),
-		queryMxRecords(domain, dnsOptions),
-		queryDnsRecordsWithRcode(domain, 'A', dnsOptions),
+		dns.txt(domain),
+		dns.query((opts) => queryDnsRecordsWithRcode(domain, 'NS', opts)),
+		dns.query((opts) => queryDnsRecordsWithRcode(domain, 'CAA', opts)),
+		dns.query((opts) => queryMxRecords(domain, opts)),
+		dns.addresses(domain),
 		Promise.allSettled(
 			SRV_PREFIXES.map(async (prefix) => {
 				const name = `${prefix}.${domain}`;
-				const records = await querySrvRecords(name, dnsOptions);
+				const records = await dns.query((opts) => querySrvRecords(name, opts));
 				return { prefix, records } as SrvProbeResult;
 			}),
 		),
@@ -542,14 +548,16 @@ export async function mapSupplyChain(domain: string, options: MapSupplyChainOpti
 	// caveat signal (see below).
 	let hostingProvider: string | null = null;
 	if (cdnProvider === null && aRecords.length > 0) {
-		const asnResolver = { queryTxt: (name: string) => queryTxtRecords(name, dnsOptions) };
-		const cdnResult = await detectCdnFromAsn(aRecords, asnResolver);
-		if (cdnResult !== null) {
-			cdnProvider = cdnResult.provider;
-		} else {
-			const hostingResult = await detectHostingFromAsn(aRecords, asnResolver);
-			hostingProvider = hostingResult?.provider ?? null;
-		}
+		const attribution = await detectSupplyChainAsn(aRecords, {
+			signal: dns.signal,
+			queryTxt: async (name) => {
+				const answer = await dns.txt(name);
+				return answer.inconclusive ? [] : answer.records;
+			},
+		});
+		cdnProvider = attribution.cdn;
+		hostingProvider = attribution.hosting;
+		if (attribution.unmeasured) unmeasured.push({ source: 'asn', reason: attribution.unmeasured });
 	}
 	if (cdnProvider !== null) {
 		addDependency(cdnProvider, 'cdn');

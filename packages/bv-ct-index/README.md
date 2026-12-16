@@ -83,6 +83,7 @@ makes every call 401, and bv-mcp then falls through to crt.sh.
 | --------------------- | ------------------------------------------------- | ------------------------------------------------------------------------ |
 | `/enumerate?domain=d` | `discover_subdomains`                             | Up to 500 names per page; `&cursor=` for the next page.                  |
 | `/sans?domain=d`      | `discover_subdomains`, SAN correlation            | Sibling apexes on shared certificates, up to 500.                        |
+| `/ops/ledger?days=N`  | bv-mcp daily cost check                           | Read-only. The last N ledger days (1 to 14, default 2), newest first: `day`, `r2ClassA`, `r2ClassB`, `d1Rows`, `killed`. Answers the admin caller and the `bv-mcp` caller only; any other caller gets the same 401 as an unknown one. |
 | `/cert-meta?domain=d` | `scan_domain` Cloudflare-CDN attribution          | Issuer of the exact name; `issuer: null` (HTTP 200) when never seen. With `CERT_DETAILS` on (runbook 9b), also `notBefore`, `serial`, `keyType`, `keyBits`, `sigAlg` and `sanCount` of the same certificate; each is null on a row written without them. `lastIssued` (also on `/enumerate` entries) is the latest issue date, recorded only with `LAST_ISSUED` on (runbook 9c), else `not-assessed`. |
 
 Full status-code table and the `ct_index_unavailable` / `ct_index_timeout` / `index_not_ready` 503 bodies:
