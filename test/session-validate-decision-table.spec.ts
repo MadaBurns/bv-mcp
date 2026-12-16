@@ -20,15 +20,22 @@
  * 11  ok      -             absent            no kv                            -> false
  * 12  ok      -             absent            no record                        -> false
  * 13  ok      -             absent            malformed record                 -> false
- * 14  ok      -             absent            expired record                   -> false, KV record deleted
+ * 14  ok      -             absent            expired record                   -> false, no destructive cleanup
  * 15  ok      -             absent            fresh record                     -> true, hydrated, no write
  * 16  ok      -             absent            stale record                     -> true, hydrated, KV refreshed
  * 17  ok      -             absent            stale record, put throws         -> true
  * 18  ok      -             absent            read throws                      -> false
- * 19  ok      -             absent            expired record, delete throws    -> false
+ * 19  ok      -             absent            expired replica, fresh backing   -> false, next fresh read succeeds
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ACTIVE_SESSIONS, resetSessions, SESSION_REFRESH_INTERVAL_MS, SESSION_TTL_MS, validateSession } from '../src/lib/session';
+import {
+	ACTIVE_SESSIONS,
+	deleteSession,
+	resetSessions,
+	SESSION_REFRESH_INTERVAL_MS,
+	SESSION_TTL_MS,
+	validateSession,
+} from '../src/lib/session';
 import { deleteSessionInMemory } from '../src/lib/session-memory';
 
 const ID = 'a'.repeat(64);
@@ -174,12 +181,12 @@ describe('validateSession decision table', () => {
 		expect(ACTIVE_SESSIONS.has(ID)).toBe(false);
 	});
 
-	it('14: an expired KV record is denied and deleted', async () => {
+	it('14: an expired KV record is denied and left to its TTL', async () => {
 		const k = makeKv();
 		k.store.set(`session:${ID}`, sessionRecord(NOW - SESSION_TTL_MS - 1));
 		expect(await validateSession(ID, k.kv)).toBe(false);
-		expect(k.del).toHaveBeenCalledWith(`session:${ID}`);
-		expect(k.store.has(`session:${ID}`)).toBe(false);
+		expect(k.del).not.toHaveBeenCalled();
+		expect(k.put).not.toHaveBeenCalled();
 		expect(ACTIVE_SESSIONS.has(ID)).toBe(false);
 	});
 
@@ -219,10 +226,53 @@ describe('validateSession decision table', () => {
 		expect(ACTIVE_SESSIONS.has(ID)).toBe(false);
 	});
 
-	it('19: a failing KV delete of an expired record still denies the session', async () => {
-		const k = makeKv({ failDelete: true });
-		k.store.set(`session:${ID}`, sessionRecord(NOW - SESSION_TTL_MS - 1));
+	it('19: a stale replica cannot delete another isolate’s newer session', async () => {
+		const k = makeKv();
+		k.store.set(`session:${ID}`, sessionRecord(NOW - 1000));
+		k.get.mockResolvedValueOnce(null).mockResolvedValueOnce(JSON.parse(sessionRecord(NOW - SESSION_TTL_MS - 1)));
 		expect(await validateSession(ID, k.kv)).toBe(false);
 		expect(ACTIVE_SESSIONS.has(ID)).toBe(false);
+		expect(await validateSession(ID, k.kv)).toBe(true);
+	});
+
+	it('does not rehydrate or rewrite a stale read that resolves after local deletion', async () => {
+		const k = makeKv();
+		k.get.mockResolvedValueOnce(null).mockImplementationOnce(async () => {
+			await deleteSession(ID, k.kv);
+			return JSON.parse(sessionRecord(NOW - SESSION_REFRESH_INTERVAL_MS));
+		});
+		expect(await validateSession(ID, k.kv)).toBe(false);
+		expect(ACTIVE_SESSIONS.has(ID)).toBe(false);
+		expect(k.store.has(`session:${ID}`)).toBe(false);
+		expect(k.store.has(`session-tombstone:${ID}`)).toBe(true);
+	});
+
+	it('denies a refresh when deletion completes during the write', async () => {
+		const k = makeKv();
+		ACTIVE_SESSIONS.set(ID, { createdAt: NOW - SESSION_TTL_MS, lastAccessedAt: NOW - SESSION_REFRESH_INTERVAL_MS });
+		k.put.mockImplementationOnce(async () => {
+			await deleteSession(ID, k.kv);
+		});
+		expect(await validateSession(ID, k.kv)).toBe(false);
+		expect(ACTIVE_SESSIONS.has(ID)).toBe(false);
+	});
+
+	it('preserves revocation if the marker succeeded but record cleanup failed', async () => {
+		const k = makeKv({ failDelete: true });
+		k.store.set(`session:${ID}`, sessionRecord(NOW));
+		expect(await deleteSession(ID, k.kv)).toBe(true);
+		resetSessions();
+		expect(await validateSession(ID, k.kv)).toBe(false);
+	});
+
+	it('applies the same in-memory session cap to records loaded from KV', async () => {
+		const k = makeKv();
+		for (let i = 0; i < 2_000; i++) {
+			ACTIVE_SESSIONS.set(String(i), { createdAt: NOW - 5000, lastAccessedAt: NOW - 5000 });
+		}
+		k.store.set(`session:${ID}`, sessionRecord(NOW));
+		expect(await validateSession(ID, k.kv)).toBe(true);
+		expect(ACTIVE_SESSIONS.has(ID)).toBe(true);
+		expect(ACTIVE_SESSIONS.size).toBe(2_000);
 	});
 });

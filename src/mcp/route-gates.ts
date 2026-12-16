@@ -59,7 +59,7 @@ export async function validateSessionRequest(
 	sessionId: string | undefined,
 	sessionStore: KVNamespace | undefined,
 	id: string | number | null | undefined,
-	message: string,
+	message = 'Bad Request: missing session. Send initialize first, then include the returned Mcp-Session-Id header on subsequent requests.',
 ): Promise<SessionValidationError | undefined> {
 	if (!sessionId) {
 		return {
@@ -73,7 +73,7 @@ export async function validateSessionRequest(
 			payload: jsonRpcError(
 				id,
 				JSON_RPC_ERRORS.INVALID_REQUEST,
-				'Not Found: session expired or terminated. Send a new initialize request to start a fresh session.',
+				'Not Found: session expired or terminated. Send a new initialize request without Mcp-Session-Id, then use the new session ID.',
 			),
 		};
 	}
@@ -90,31 +90,7 @@ export async function resolveSseSession(options: {
 	rateLimitKv?: KVNamespace;
 	sessionStore?: KVNamespace;
 }): Promise<{ response?: Response; sessionId?: string }> {
-	if (!options.sessionId) {
-		return {
-			response: Response.json(
-				jsonRpcError(
-					null,
-					JSON_RPC_ERRORS.INVALID_REQUEST,
-					'Bad Request: missing session. Send an initialize request first to create a session.',
-				),
-				{ status: 400 },
-			),
-		};
-	}
-
-	if (!(await validateSession(options.sessionId, options.sessionStore))) {
-		return {
-			response: Response.json(
-				jsonRpcError(
-					null,
-					JSON_RPC_ERRORS.INVALID_REQUEST,
-					'Not Found: session expired or terminated. Send a new initialize request to start a fresh session.',
-				),
-				{ status: 404 },
-			),
-		};
-	}
-
+	const failure = await validateSessionRequest(options.sessionId, options.sessionStore, null);
+	if (failure) return { response: Response.json(failure.payload, { status: failure.status }) };
 	return { sessionId: options.sessionId };
 }

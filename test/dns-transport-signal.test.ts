@@ -18,6 +18,53 @@ const { restore } = setupFetchMock();
 
 afterEach(() => {
 	restore();
+	vi.restoreAllMocks();
+});
+
+describe('queryDns resolver telemetry during body reads', () => {
+	it.each([
+		['primary', 'caller'],
+		['primary', 'resolver'],
+		['secondary', 'caller'],
+		['secondary', 'resolver'],
+	] as const)('attributes a %s response interrupted by the %s deadline', async (leg, deadline) => {
+		const logs = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+		const caller = new AbortController();
+		const timer = new AbortController();
+		vi.spyOn(AbortSignal, 'timeout').mockReturnValue(timer.signal);
+		const tally = { attempts: 0, timeout: 0, network: 0, http5xx: 0 };
+		let calls = 0;
+		globalThis.fetch = vi.fn(async () => {
+			if (++calls === 1 && leg === 'secondary') return Response.json({ Status: 0, Answer: [] });
+			return new Response(
+				new ReadableStream<Uint8Array>({
+					pull(controller) {
+						// Both deadlines use TimeoutError. Only the resolver's own timer counts.
+						const error = new DOMException('deadline', 'TimeoutError');
+						(deadline === 'caller' ? caller : timer).abort(error);
+						controller.error(error);
+					},
+				}),
+			);
+		});
+		const result = queryDns('example.test', 'TXT', false, {
+			retries: 0,
+			signal: caller.signal,
+			confirmWithSecondaryOnEmpty: true,
+			primaryFailureTally: tally,
+		});
+		if (deadline === 'caller') await expect(result).rejects.toThrow('aborted by caller');
+		else if (leg === 'primary') await expect(result).rejects.toThrow('timed out');
+		else await expect(result).resolves.toMatchObject({ Status: 0, Answer: [] });
+
+		expect(calls).toBe(leg === 'secondary' ? 2 : 1);
+		expect(tally).toEqual({ attempts: 1, timeout: leg === 'primary' && deadline === 'resolver' ? 1 : 0, network: 0, http5xx: 0 });
+		const lines = logs.mock.calls.map(([line]) => String(line)).filter((line) => line.includes('"dns-transport"'));
+		expect(lines.join('')).not.toContain('example.test');
+		if (deadline === 'caller') expect(lines).toEqual([]);
+		else if (leg === 'primary') expect(lines).toEqual([expect.stringContaining('"errorKind":"timeout"')]);
+		else expect(lines).toEqual([expect.stringContaining('DNS fetch timeout'), expect.stringContaining('All secondary resolvers failed')]);
+	});
 });
 
 describe('queryDns — AbortSignal propagation into the secondary confirmation (PR #903 review)', () => {
@@ -56,6 +103,7 @@ describe('queryDns — AbortSignal propagation into the secondary confirmation (
 	}
 
 	it('a caller signal aborts a hanging secondary confirmation, and the query REJECTS (never a confirmed-empty answer)', async () => {
+		const logs = vi.spyOn(console, 'log').mockImplementation(() => undefined);
 		const secondaryInits = mockEmptyPrimaryHangingSecondary();
 		const controller = new AbortController();
 		const started = Date.now();
@@ -72,9 +120,11 @@ describe('queryDns — AbortSignal propagation into the secondary confirmation (
 		expect(Date.now() - started).toBeLessThan(1000);
 		expect(secondaryInits.length).toBe(1);
 		expect(secondaryInits[0].signal?.aborted).toBe(true);
+		expect(logs.mock.calls.flat().join(' ')).not.toContain('"dns-transport"');
 	});
 
 	it('without a caller signal the secondary confirmation keeps its own timeout (behaviour preserved)', async () => {
+		const logs = vi.spyOn(console, 'log').mockImplementation(() => undefined);
 		const secondaryInits = mockEmptyPrimaryHangingSecondary();
 		const started = Date.now();
 		const result = await queryDns('example.com', 'TXT', false, { retries: 0, timeoutMs: 80, confirmWithSecondaryOnEmpty: true });
@@ -82,6 +132,7 @@ describe('queryDns — AbortSignal propagation into the secondary confirmation (
 		expect(result.Answer ?? []).toEqual([]);
 		expect(Date.now() - started).toBeGreaterThanOrEqual(60);
 		expect(secondaryInits.length).toBe(1);
+		expect(logs.mock.calls.flat().join(' ')).toContain('DNS fetch timeout');
 	});
 });
 

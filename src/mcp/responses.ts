@@ -36,18 +36,19 @@ export function buildAuthRequiredResponse(
 		country: options.country,
 		authTier: options.authTier ?? 'anon',
 	});
+	const payload = jsonRpcError(
+		id,
+		JSON_RPC_ERRORS.UNAUTHORIZED,
+		`Invalid request: ${toolName} requires authentication. Provide a valid API key (Authorization: Bearer …).`,
+	);
 	// 401: thread the HTTP status so the fuzz counter can classify it as `auth_fail`.
-	emitRequestAnalytics(options, method, 'auth_required', { httpStatus: 401 });
+	emitRequestAnalytics(options, method, 'auth_required', { code: payload.error.code, httpStatus: 401 });
 	if (accessLogInput) {
 		recordMcpAccessLog(options, { ...accessLogInput, rateLimited: false, status: 'auth_required' });
 	}
 	return {
 		kind: 'response',
-		payload: jsonRpcError(
-			id,
-			JSON_RPC_ERRORS.UNAUTHORIZED,
-			`Invalid request: ${toolName} requires authentication. Provide a valid API key (Authorization: Bearer …).`,
-		),
+		payload,
 		headers: options.unauthChallenge ? { 'www-authenticate': options.unauthChallenge } : {},
 		httpStatus: 401,
 		useErrorEnvelope: true,
@@ -91,14 +92,27 @@ export function buildTierQuotaExceededResponse(
 		country: options.country,
 		authTier: denial.tier,
 	});
-	emitRequestAnalytics(options, method, 'rate_limited');
+	const payload = jsonRpcError(id, JSON_RPC_ERRORS.RATE_LIMITED, denial.message);
+	return buildToolRateLimitResponse(options, method, payload, responseHeaders, eventId, accessLogInput);
+}
+
+/** All tool quota gates report the same envelope they return to the client. */
+export function buildToolRateLimitResponse(
+	options: ExecuteMcpRequestOptions,
+	method: string,
+	payload: ReturnType<typeof jsonRpcError>,
+	headers: Record<string, string>,
+	eventId: string | undefined,
+	accessLogInput: { toolName: string; domain: string; method: string } | undefined,
+): Extract<ProcessedRequestResult, { kind: 'response' }> {
+	emitRequestAnalytics(options, method, 'rate_limited', { code: payload.error.code });
 	if (accessLogInput) {
 		recordMcpAccessLog(options, { ...accessLogInput, rateLimited: true, status: 'unknown' });
 	}
 	return {
 		kind: 'response',
-		payload: jsonRpcError(id, JSON_RPC_ERRORS.RATE_LIMITED, denial.message),
-		headers: responseHeaders,
+		payload,
+		headers,
 		httpStatus: 429,
 		useErrorEnvelope: true,
 		eventId,
@@ -127,19 +141,20 @@ export function buildGatedToolResponse(
 	// fuzz counter classifies it as `auth_fail`, as buildAuthRequiredResponse does.
 	const httpStatus = challenge ? 401 : 403;
 	const outcome = challenge ? 'auth_required' : 'forbidden';
-	emitRequestAnalytics(options, method, outcome, { httpStatus });
-	if (accessLogInput) {
-		recordMcpAccessLog(options, { ...accessLogInput, rateLimited: false, status: outcome });
-	}
 	// A zero allowance for this caller does not imply a specific paid tier. Other
 	// credentials can carry a nonzero allowance for the same job reader.
 	const accessMessage = challenge
 		? `Sign in through your connector to use ${toolName} with an eligible account. Retry only after sign-in completes.`
 		: `Access denied. ${toolName} requires an eligible account.`;
+	const payload =
+		requirement === 'account' ? jsonRpcError(id, JSON_RPC_ERRORS.UNAUTHORIZED, accessMessage) : paidToolError(id, toolName, challenge);
+	emitRequestAnalytics(options, method, outcome, { code: payload.error.code, httpStatus });
+	if (accessLogInput) {
+		recordMcpAccessLog(options, { ...accessLogInput, rateLimited: false, status: outcome });
+	}
 	return {
 		kind: 'response',
-		payload:
-			requirement === 'account' ? jsonRpcError(id, JSON_RPC_ERRORS.UNAUTHORIZED, accessMessage) : paidToolError(id, toolName, challenge),
+		payload,
 		headers: challenge ? { 'www-authenticate': challenge } : {},
 		httpStatus,
 		useErrorEnvelope: true,

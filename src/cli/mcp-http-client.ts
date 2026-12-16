@@ -417,15 +417,30 @@ export class McpHttpClient {
 			throw new McpClientError(`MCP negotiated unsupported protocol version ${result.data.protocolVersion}`, 'protocol');
 		}
 		this.protocolVersion = result.data.protocolVersion;
-		this.serverInfo = result.data.serverInfo;
 		const sessionId = initialized.headers.get('mcp-session-id');
 		if (sessionId) {
 			if (!/^[\x21-\x7e]+$/.test(sessionId)) throw new McpClientError('MCP initialize returned an invalid session id', 'protocol');
 			this.sessionId = sessionId;
 		}
-		await this.request({ jsonrpc: '2.0', method: 'notifications/initialized' }, true, false);
+		try {
+			await this.request({ jsonrpc: '2.0', method: 'notifications/initialized' }, true, false);
+		} catch (error) {
+			// The first request with the assigned session can reach another isolate.
+			// Restart the handshake once, within the original command deadline.
+			if (!this.claimSessionRecovery(error, this.sessionId !== undefined)) throw error;
+			return this.connect();
+		}
+		this.serverInfo = result.data.serverInfo;
 		this.initialized = true;
 		return this.serverInfo;
+	}
+
+	private claimSessionRecovery(error: unknown, hadSession: boolean): boolean {
+		if (!hadSession || this.sessionRecoveryUsed || !(error instanceof McpClientError) || error.kind !== 'remote' || error.status !== 404) {
+			return false;
+		}
+		this.sessionRecoveryUsed = true;
+		return true;
 	}
 
 	private requireConnected(): void {
@@ -437,8 +452,7 @@ export class McpHttpClient {
 		try {
 			return await factory();
 		} catch (error) {
-			if (!(error instanceof McpClientError) || error.status !== 404 || !hadSession || this.sessionRecoveryUsed) throw error;
-			this.sessionRecoveryUsed = true;
+			if (!this.claimSessionRecovery(error, hadSession)) throw error;
 			await this.connect();
 			return factory();
 		}

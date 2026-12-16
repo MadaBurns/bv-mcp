@@ -84,6 +84,7 @@ export type McpHttpFailure =
 	| 'auth_unavailable'
 	| 'protocol_unsupported'
 	| 'batch_too_large'
+	| 'session_unavailable'
 	| 'session_missing'
 	| 'session_invalid';
 
