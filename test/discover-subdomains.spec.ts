@@ -52,6 +52,13 @@ describe('discoverSubdomains', () => {
 		return discoverSubdomains(domain);
 	}
 
+	it('keeps explicit SANs without expanding a wildcard into other hosts', async () => {
+		mockCrtSh([{ ...mockCtResponse[0], name_value: '*.example.test\nservice.example.test\nexample.test\nexternal.invalid' }]);
+		const result = await run('example.test');
+		expect(result.totalSubdomains).toBe(2);
+		expect(result.subdomains.map(({ subdomain }) => subdomain).sort()).toEqual(['*.example.test', 'service.example.test']);
+	});
+
 	it('uses the certstream service binding with bearer auth when a token is provided', async () => {
 		const { discoverSubdomains } = await import('../src/tools/discover-subdomains');
 		const certstreamFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
