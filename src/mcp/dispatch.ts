@@ -90,8 +90,9 @@ const MAX_ECHOED_VERSION_HEADER_CHARS = 64;
  * @param id - The request id when the body is a single request; echoed only when it is a string or
  *   number (a batch, a notification or a malformed id gets null, per JSON-RPC 2.0 §5).
  * @param header - The raw header value that was classified `unsupported`.
+ * @param discoveryFallback - Tell a pre-handshake discovery client how to negotiate.
  */
-export function unsupportedProtocolVersionError(id: unknown, header: string | undefined | null) {
+export function unsupportedProtocolVersionError(id: unknown, header: string | undefined | null, discoveryFallback = false) {
 	const received = String(header ?? '')
 		.trim()
 		.slice(0, MAX_ECHOED_VERSION_HEADER_CHARS)
@@ -100,7 +101,8 @@ export function unsupportedProtocolVersionError(id: unknown, header: string | un
 	return jsonRpcError(
 		typeof id === 'string' || typeof id === 'number' ? id : null,
 		JSON_RPC_ERRORS.INVALID_REQUEST,
-		`Invalid request. Unsupported MCP-Protocol-Version header: "${received}". Supported versions: ${supported.join(', ')}.`,
+		`Invalid request. Unsupported MCP-Protocol-Version header: "${received}". Supported versions: ${supported.join(', ')}.` +
+			(discoveryFallback ? ' Send initialize to negotiate a supported version.' : ''),
 	);
 }
 
@@ -522,11 +524,16 @@ const METHOD_HANDLERS: ReadonlyMap<string, MethodHandler> = new Map<string, Meth
 ]);
 
 function methodNotFound(options: DispatchMcpMethodOptions): DispatchMcpMethodResult {
+	const discoveryFallback =
+		options.method === 'server/discover' &&
+		options.sessionId === undefined &&
+		options.existingSessionId === undefined &&
+		options.id != null;
 	return {
 		kind: 'success',
 		payload: jsonRpcError(options.id, JSON_RPC_ERRORS.METHOD_NOT_FOUND, 'Method not found'),
-		logCategory: 'error',
-		logResult: 'method_not_found',
+		logCategory: discoveryFallback ? 'protocol' : 'error',
+		logResult: discoveryFallback ? 'discovery_fallback' : 'method_not_found',
 	};
 }
 

@@ -47,7 +47,7 @@ import {
 import { logEvent, logError, sanitizeHeadersForLog, sanitizeRequestUrlForLog } from './lib/log';
 import { jsonRpcError, JSON_RPC_ERRORS } from './lib/json-rpc';
 import { normalizeToolName } from './handlers/tool-args';
-import { parseJsonRpcRequest, readRequestBody, validateContentType } from './mcp/request';
+import { isDiscoveryFallbackProbe, parseJsonRpcRequest, readRequestBody, validateContentType } from './mcp/request';
 import { createSession, deleteSession, validateSession, checkSessionCreateRateLimit } from './lib/session';
 import { bearerChallenge, unauthorizedResponse } from './lib/auth';
 import { sseEvent, acceptsSSE, createNotificationStream, sseErrorResponse, createStreamingSseResponse } from './lib/sse';
@@ -1003,19 +1003,28 @@ function rejectUnsupportedVersion(c: Context<AppEnv>, body?: JsonRpcRequest | un
 	if (single?.method === 'initialize' || classifyProtocolVersionHeader(version) !== 'unsupported') return;
 
 	const protocolVersion = labelRejectedProtocolVersion(version);
+	// A dual-era client probes before initialize. Only this known, sessionless
+	// request is normal negotiation. Keep counting its real HTTP status.
+	const discoveryFallback = protocolVersion === '2026-07-28' && isDiscoveryFallbackProbe(single, c.req.raw.headers);
 	c.set('mcpHttpFailure', 'protocol_unsupported');
 	c.set('mcpRejectedProtocolVersion', protocolVersion);
 	const ip = resolveClientIpFromRequestHeaders(c.req.raw.headers);
 	logEvent({
 		timestamp: new Date().toISOString(),
-		severity: 'warn',
+		severity: discoveryFallback ? 'info' : 'warn',
 		category: 'protocol',
-		result: 'Unsupported MCP-Protocol-Version header rejected',
+		result: discoveryFallback ? 'discovery_fallback' : 'Unsupported MCP-Protocol-Version header rejected',
 		details: { method: body ? mcpMethodLabel(body) : c.req.method, protocolVersion },
 		ipHash: ip !== 'unknown' ? hashIpForAnalytics(ip) : undefined,
 	});
-	const error = unsupportedProtocolVersionError(single?.id, version);
-	return body ? sseErrorResponse(error, 400, c.req.header('accept')) : Response.json(error, { status: 400 });
+	const error = unsupportedProtocolVersionError(single?.id, version, discoveryFallback);
+	const accept = c.req.header('accept');
+	// Clients inspect the 400 body before selecting the handshake. Prefer a
+	// directly parseable error when JSON is explicitly offered alongside SSE.
+	if (discoveryFallback && accept?.split(',').some((type) => type.trim().toLowerCase() === 'application/json')) {
+		return Response.json(error, { status: 400 });
+	}
+	return body ? sseErrorResponse(error, 400, accept) : Response.json(error, { status: 400 });
 }
 
 app.post('/mcp', async (c) => {
