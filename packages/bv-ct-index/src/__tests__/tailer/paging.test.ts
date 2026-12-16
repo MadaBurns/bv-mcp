@@ -5,11 +5,17 @@ import {
 	RFC6962_PAGE,
 	STEPPED_DOWN_PAGE,
 	STEP_UP_AFTER_PAGES,
+	WINDOW,
 	isAligned,
 	pageServed,
 	pageSizeOf,
+	recoverWindow,
+	reduceWindow,
 	resetPaging,
+	restoreRetry,
+	retryPending,
 	stepDown,
+	windowSizeOf,
 } from '../../tailer/paging';
 
 const serve = (logId: string, pages: number) => {
@@ -64,5 +70,39 @@ describe('paging', () => {
 		stepDown('a');
 		expect(pageSizeOf('b')).toBe(RFC6962_PAGE);
 		expect(isAligned('b')).toBe(false);
+	});
+
+	it('respects the latest hold per log and adds only one slot after each clean tick', () => {
+		const now = Date.UTC(2026, 9, 17);
+		expect(reduceWindow('a', now, '120')).toBe(now + 120_000);
+		expect(reduceWindow('a', now, '30')).toBe(now + 120_000);
+		expect(retryPending('a', now + 119_999)).toBe(true);
+		expect(retryPending('a', now + 120_000)).toBe(false);
+		expect(retryPending('b', now)).toBe(false);
+		recoverWindow('a', now + 60_000);
+		expect(windowSizeOf('a')).toBe(1);
+		expect(windowSizeOf('b')).toBe(WINDOW);
+		for (let tick = 1; tick <= WINDOW; tick++) {
+			recoverWindow('a', now + (1 + tick) * 60_000);
+			expect(windowSizeOf('a')).toBe(Math.min(1 + tick, WINDOW));
+		}
+		reduceWindow('a', now + 360_000);
+		expect(windowSizeOf('a')).toBe(1);
+	});
+
+	it.each(['0', '-1', '0.5', 'not a date', '9'.repeat(30)])('does not invent a future deadline for %s', (header) => {
+		const now = Date.UTC(2026, 9, 17);
+		reduceWindow('a', now, header);
+		expect(retryPending('a', now)).toBe(false);
+		expect(windowSizeOf('a')).toBe(1);
+	});
+
+	it('ignores expired holds after a clean minute without clearing a newer one', () => {
+		const now = Date.UTC(2026, 9, 17);
+		restoreRetry('a', now - 60_000, now);
+		expect(windowSizeOf('a')).toBe(WINDOW);
+		restoreRetry('a', now + 120_000, now);
+		restoreRetry('a', now + 30_000, now);
+		expect(retryPending('a', now + 60_000)).toBe(true);
 	});
 });
