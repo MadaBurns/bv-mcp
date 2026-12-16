@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BUSL-1.1
-/** Read the shard's current positions and atomically commit sent ranges, errors and explicit provider holds. */
+/** Read the shard's current positions and atomically commit sent ranges, errors and provider backoff. */
 import type { TailedLog } from './ct';
 import { restoreRetry } from './paging';
 
@@ -26,7 +26,7 @@ export interface CursorState {
 	sentThrough: number | null;
 	treeSize: number | null;
 	error: string | null;
-	/** Latest explicit Retry-After deadline received this tick. */
+	/** Latest refusal time or explicit Retry-After deadline this tick, whichever is later. */
 	retryAt: number;
 }
 
@@ -44,18 +44,19 @@ export async function readCursors(db: D1Database, logs: TailedLog[], now: number
 	return { cursorAt, rows: rowsTouched(cursors.meta) };
 }
 
-/** Ignore waits that expire before the next scheduled tick. Expired rows are harmless and reused on the next hold. */
-export async function commitCursors(db: D1Database, states: CursorState[], now: number, scheduledTime: number) {
+/** Only pressure writes a backoff timestamp. A healthy tick neither refreshes it nor clears a concurrent hold. */
+export async function commitCursors(db: D1Database, states: CursorState[], now: number) {
 	let rows = 0;
 	const at = new Date(now).toISOString();
 	const writable = states.filter((s) => s.treeSize !== null);
 	const statements = [
 		...writable.map((s) => db.prepare(UPSERT_CURSOR).bind(s.log.logId, s.log.kind, s.log.url, s.sentThrough, s.treeSize, at, s.cursorAt)),
 		...states.filter((s) => s.error).map((s) => db.prepare(RECORD_ERROR).bind(s.log.logId, s.log.kind, s.log.url, s.error, at)),
-		...states
-			.filter((s) => s.retryAt > Math.max(now, scheduledTime + 60_000))
-			.map((s) => db.prepare(SAVE_RETRY).bind(RETRY_PREFIX + s.log.logId, String(s.retryAt))),
+		...states.filter((s) => s.retryAt > 0).map((s) => db.prepare(SAVE_RETRY).bind(RETRY_PREFIX + s.log.logId, String(s.retryAt))),
 	];
-	for (const result of statements.length > 0 ? await db.batch(statements) : []) rows += rowsTouched(result.meta);
-	return { rows, written: writable.length };
+	const results = statements.length > 0 ? await db.batch(statements) : [];
+	for (const result of results) rows += rowsTouched(result.meta);
+	// Only the first group of statements updates positions. A lost compare-and-set changes zero rows.
+	const written = results.slice(0, writable.length).reduce((count, result) => count + result.meta.changes, 0);
+	return { rows, written };
 }

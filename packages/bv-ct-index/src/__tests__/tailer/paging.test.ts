@@ -97,10 +97,16 @@ describe('paging', () => {
 		expect(windowSizeOf('a')).toBe(1);
 	});
 
-	it('ignores expired holds after a clean minute without clearing a newer one', () => {
+	it('uses recent pressure to start serially on a cold shard without delaying its first request', () => {
 		const now = Date.UTC(2026, 9, 17);
-		restoreRetry('a', now - 60_000, now);
+		restoreRetry('a', now - 9 * 60_000, now);
 		expect(windowSizeOf('a')).toBe(WINDOW);
+		restoreRetry('a', now - 60_000, now);
+		expect(windowSizeOf('a')).toBe(1);
+		expect(retryPending('a', now)).toBe(false);
+		recoverWindow('a', now);
+		restoreRetry('a', now - 60_000, now);
+		expect(windowSizeOf('a')).toBe(2);
 		restoreRetry('a', now + 120_000, now);
 		restoreRetry('a', now + 30_000, now);
 		expect(retryPending('a', now + 60_000)).toBe(true);

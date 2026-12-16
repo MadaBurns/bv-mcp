@@ -184,6 +184,7 @@ describe('runTailer', () => {
 		expect(net.calls.filter((url) => url.includes('get-entries') || url.includes('/tile/'))).toEqual([]);
 		expect(queue.sent).toEqual([]);
 		expect(summary).toMatchObject({ killed: false, logs: 2, cursorsWritten: 2, entries: 0 });
+		expect(await db.prepare('SELECT COUNT(*) AS n FROM meta').first('n')).toBe(0);
 	});
 
 	it('pages RFC 6962 entries and reads full static tiles, sends precert observations, then advances the cursors', async () => {
@@ -785,7 +786,12 @@ describe('runTailer', () => {
 				[256, 511],
 			]);
 			expect(await cursor(RFC.log_id)).toMatchObject({ next_index: 32 });
-			expect(await db.prepare('SELECT COUNT(*) AS n FROM meta').first('n')).toBe(0);
+			expect(
+				await db
+					.prepare('SELECT v FROM meta WHERE k = ?')
+					.bind('tailer_retry:' + RFC.log_id)
+					.first('v'),
+			).toBe(String(NOW));
 
 			const next = fakeNetwork({ rfcSize: 512, pageCap: RFC6962_PAGE });
 			await run(next, fakeQueue(), NOW + 60_000);
@@ -866,7 +872,11 @@ describe('runTailer', () => {
 			expect(await step(7, 6656)).toEqual({ peak: WINDOW, next: 6656, deferred: false });
 		});
 
-		it('retains a working page size when only a parallel recovery probe times out', async () => {
+		it.each([
+			['warm', 'timeout'],
+			['cold', 'timeout'],
+			['cold', '429'],
+		])('keeps a working page size on %s isolates after a parallel %s without Retry-After', async (isolate, failure) => {
 			await seed(RFC.log_id, 'rfc6962', RFC.url, 0);
 			const net = fakeNetwork({ pageCap: RFC6962_PAGE });
 			const original = net.fetch;
@@ -878,6 +888,7 @@ describe('runTailer', () => {
 				requests++;
 				if (reading) {
 					refusals++;
+					if (failure === '429') return new Response(null, { status: 429 });
 					throw timeoutError();
 				}
 				reading = true;
@@ -888,13 +899,16 @@ describe('runTailer', () => {
 				}
 			}) as typeof fetch;
 			for (let minute = 0; minute < 6; minute++) {
+				if (isolate === 'cold') resetLogListMemo();
 				net.rfcSize = (minute + 1) * 1024;
 				const now = NOW + minute * 60_000;
 				await runTailer({ CURSORS: db, ENTRIES: fakeQueue().queue }, { scheduledTime: now, now, fetch: net.fetch });
-				expect((await cursor(RFC.log_id))?.next_index).toBe(net.rfcSize);
+				const firstRefusal = failure === '429' && minute === 0;
+				expect((await cursor(RFC.log_id))?.next_index).toBe(firstRefusal ? RFC6962_PAGE : net.rfcSize);
 			}
-			// One initial failure window, then a single parallel probe after one and two clean ticks.
-			expect(refusals).toBe(5);
+			// Only a warm isolate has observed enough clean ticks to probe with more than one slot.
+			expect(refusals).toBe(isolate === 'cold' ? WINDOW - 1 : 5);
+			expect(await db.prepare('SELECT COUNT(*) AS n FROM meta').first('n')).toBe(1);
 			expect(pageSizeOf(RFC.log_id)).toBe(RFC6962_PAGE);
 			expect(requests).toBeLessThan(60);
 		});
@@ -1016,7 +1030,8 @@ describe('runTailer', () => {
 			// An overlapping tick advanced the cursor while this one was sending.
 			await db.prepare('UPDATE log_cursors SET next_index = 995 WHERE log_id = ?').bind(RFC.log_id).run();
 		});
-		await run(fakeNetwork(), queue);
+		const summary = await run(fakeNetwork(), queue);
 		expect(await cursor(RFC.log_id)).toMatchObject({ next_index: 995 });
+		expect(summary.cursorsWritten).toBe(1); // only the static log, not the rejected compare-and-set
 	});
 });

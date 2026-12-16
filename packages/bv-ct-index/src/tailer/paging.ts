@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 /**
- * Page size and concurrency for each RFC 6962 log. These are learned within an isolate. Explicit Retry-After
- * deadlines that span ticks are also kept in the existing D1 meta table so another shard can respect them.
+ * Page size and concurrency for each RFC 6962 log. The D1 meta table stores one timestamp per pressured log:
+ * when the refusal happened or, if later, when Retry-After permits a request. Other tuning stays in the isolate.
  */
 
 /** get-entries asks for this many entries; logs return fewer (measured 3 to 246 per page, and 32 on Google's logs). */
@@ -67,9 +67,10 @@ export function retryPending(logId: string, now: number): boolean {
 	return (paging.get(logId)?.retryAt ?? 0) > now;
 }
 
-/** Restore a hold from another shard. Start with one request on the first tick after expiry. */
+/** A cold shard starts serially after recent pressure. An expired timestamp never delays the next request.
+ * Do not reset a warm shard's recovery on every read of the same timestamp. */
 export function restoreRetry(logId: string, retryAt: number, now: number): void {
-	if (retryAt <= 0 || retryAt <= now - 60_000 || retryAt <= (paging.get(logId)?.retryAt ?? 0)) return;
+	if (!Number.isSafeInteger(retryAt) || retryAt < now - MAX_SERIAL_TICKS * 60_000 || retryAt <= (paging.get(logId)?.retryAt ?? 0)) return;
 	const entry = pagingOf(logId);
 	entry.retryAt = retryAt;
 	entry.parallelism = 1;
@@ -83,6 +84,7 @@ export function reduceWindow(logId: string, now: number, retryAfter: string | nu
 	entry.parallelism = 1;
 	entry.cleanTicks = 0;
 	entry.good = 0;
+	entry.retryAt = Math.max(now, entry.retryAt);
 	if (!retryAfter) return entry.retryAt;
 	const raw = retryAfter.trim();
 	// Do not let Date.parse interpret malformed seconds as a calendar year.

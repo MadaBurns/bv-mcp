@@ -411,7 +411,7 @@ async function readEntries(tick: Tick, state: LogState, visitEnd: number): Promi
 			// On a parallel recovery probe the first page already succeeded at this size.
 			// Retry the gap alone before shrinking every subsequent request again.
 			if (i === 0 || windowSizeOf(logId) === WINDOW) stepDown(logId);
-			reduceWindow(logId, tick.now());
+			state.retryAt = reduceWindow(logId, tick.now());
 			return;
 		}
 		pageServed(logId);
@@ -747,7 +747,7 @@ export async function runTailer(
 	await fetchPhase(tick, tick.states);
 	await sendPhase(tick, tick.states);
 
-	const committed = await commitCursors(db, tick.states, now, options.scheduledTime);
+	const committed = await commitCursors(db, tick.states, now);
 	tick.d1Rows += committed.rows;
 	const summary = summarize(tick, false, committed.written);
 	await addToLedger(db, now, summary.subrequests, summary.d1Rows);
