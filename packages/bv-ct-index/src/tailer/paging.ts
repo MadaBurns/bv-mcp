@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 /**
- * How many entries each get-entries request of an RFC 6962 log asks for. Kept per isolate in a map, so a fresh
- * isolate starts every log at RFC6962_PAGE and relearns in a visit or two.
+ * Page size and concurrency for each RFC 6962 log. The D1 meta table stores one timestamp per pressured log:
+ * when the refusal happened or, if later, when Retry-After permits a request. Other tuning stays in the isolate.
  */
 
 /** get-entries asks for this many entries; logs return fewer (measured 3 to 246 per page, and 32 on Google's logs). */
@@ -12,6 +12,9 @@ export const STEPPED_DOWN_PAGE = 32;
 export const STEP_UP_AFTER_PAGES = 24;
 /** Each step-down that follows a step-up doubles the pages required, up to this. */
 export const MAX_STEP_UP_AFTER_PAGES = 384;
+/** Maximum number of pages fetched in parallel for one log. */
+export const WINDOW = 4;
+const MAX_SERIAL_TICKS = 8;
 
 interface Paging {
 	/** Entries per page the log has been seen to serve when fewer than RFC6962_PAGE (a short page, then a page with entries). */
@@ -24,6 +27,11 @@ interface Paging {
 	required: number;
 	/** The log stepped back up and has not stepped down since. */
 	steppedUp: boolean;
+	parallelism: number;
+	/** Clean single-request ticks before another parallel probe. Repeated refusals back off independently of page size. */
+	recoveryTicks: number;
+	cleanTicks: number;
+	retryAt: number;
 }
 
 const paging = new Map<string, Paging>();
@@ -34,8 +42,64 @@ export function resetPaging(): void {
 
 function pagingOf(logId: string): Paging {
 	let entry = paging.get(logId);
-	if (!entry) paging.set(logId, (entry = { cap: null, limit: RFC6962_PAGE, good: 0, required: STEP_UP_AFTER_PAGES, steppedUp: false }));
+	if (!entry) {
+		entry = {
+			cap: null,
+			limit: RFC6962_PAGE,
+			good: 0,
+			required: STEP_UP_AFTER_PAGES,
+			steppedUp: false,
+			parallelism: WINDOW,
+			recoveryTicks: 1,
+			cleanTicks: 0,
+			retryAt: 0,
+		};
+		paging.set(logId, entry);
+	}
 	return entry;
+}
+
+export function windowSizeOf(logId: string): number {
+	return paging.get(logId)?.parallelism ?? WINDOW;
+}
+
+export function retryPending(logId: string, now: number): boolean {
+	return (paging.get(logId)?.retryAt ?? 0) > now;
+}
+
+/** A cold shard starts serially after recent pressure. An expired timestamp never delays the next request.
+ * Do not reset a warm shard's recovery on every read of the same timestamp. */
+export function restoreRetry(logId: string, retryAt: number, now: number): void {
+	if (!Number.isSafeInteger(retryAt) || retryAt < now - MAX_SERIAL_TICKS * 60_000 || retryAt <= (paging.get(logId)?.retryAt ?? 0)) return;
+	const entry = pagingOf(logId);
+	entry.retryAt = retryAt;
+	entry.parallelism = 1;
+	entry.cleanTicks = 0;
+}
+
+/** Re-read the gap alone after a timeout. On 429, the caller also stops this tick, even for Retry-After: 0. */
+export function reduceWindow(logId: string, now: number, retryAfter: string | null = null): number {
+	const entry = pagingOf(logId);
+	if (entry.parallelism > 1 && entry.parallelism < WINDOW) entry.recoveryTicks = Math.min(MAX_SERIAL_TICKS, entry.recoveryTicks * 2);
+	entry.parallelism = 1;
+	entry.cleanTicks = 0;
+	entry.good = 0;
+	entry.retryAt = Math.max(now, entry.retryAt);
+	if (!retryAfter) return entry.retryAt;
+	const raw = retryAfter.trim();
+	// Do not let Date.parse interpret malformed seconds as a calendar year.
+	const retryAt = /^\d+$/.test(raw) ? now + Number(raw) * 1000 : /^[a-z]{3}, /i.test(raw) ? Date.parse(raw) : NaN;
+	if (Number.isSafeInteger(retryAt)) entry.retryAt = Math.max(entry.retryAt, retryAt);
+	return entry.retryAt;
+}
+
+/** Add one slot after a clean tick, not after each page of a long visit. */
+export function recoverWindow(logId: string, now: number): void {
+	const entry = paging.get(logId);
+	if (!entry || entry.retryAt > now || entry.parallelism >= WINDOW) return;
+	if (entry.parallelism === 1 && ++entry.cleanTicks < entry.recoveryTicks) return;
+	entry.parallelism++;
+	if (entry.parallelism === WINDOW) entry.recoveryTicks = 1;
 }
 
 /** Entries a get-entries page asks for. */

@@ -113,6 +113,7 @@ export function buildGatedToolResponse(
 	eventId: string | undefined,
 	accessLogInput: { toolName: string; domain: string; method: string } | undefined,
 	challenge?: string,
+	requirement: 'paid_only' | 'account' = 'paid_only',
 ): Extract<ProcessedRequestResult, { kind: 'response' }> {
 	options.analytics?.emitRateLimitEvent({
 		limitType: 'gated_tool',
@@ -130,6 +131,23 @@ export function buildGatedToolResponse(
 	if (accessLogInput) {
 		recordMcpAccessLog(options, { ...accessLogInput, rateLimited: false, status: outcome });
 	}
+	// A zero allowance for this caller does not imply a specific paid tier. Other
+	// credentials can carry a nonzero allowance for the same job reader.
+	const accessMessage = challenge
+		? `Sign in through your connector to use ${toolName} with an eligible account. Retry only after sign-in completes.`
+		: `Access denied. ${toolName} requires an eligible account.`;
+	return {
+		kind: 'response',
+		payload:
+			requirement === 'account' ? jsonRpcError(id, JSON_RPC_ERRORS.UNAUTHORIZED, accessMessage) : paidToolError(id, toolName, challenge),
+		headers: challenge ? { 'www-authenticate': challenge } : {},
+		httpStatus,
+		useErrorEnvelope: true,
+		eventId,
+	};
+}
+
+function paidToolError(id: JsonRpcRequest['id'], toolName: string, challenge?: string) {
 	// Price-free human message + a structured `data.upgrade` affordance carrying the
 	// channel (self_serve vs vetted sales) and its URL. Enumerating recon/OSINT tools
 	// route to SALES so a paid plan alone never silently unlocks the enumeration
@@ -149,14 +167,7 @@ export function buildGatedToolResponse(
 				? `Upgrade required: ${toolName} requires a paid plan.`
 				: `Upgrade required: ${toolName} is available on a vetted plan — contact us to enable it.`;
 	}
-	return {
-		kind: 'response',
-		payload: jsonRpcError(id, JSON_RPC_ERRORS.UPGRADE_REQUIRED, message, upgradeData),
-		headers: challenge ? { 'www-authenticate': challenge } : {},
-		httpStatus,
-		useErrorEnvelope: true,
-		eventId,
-	};
+	return jsonRpcError(id, JSON_RPC_ERRORS.UPGRADE_REQUIRED, message, upgradeData);
 }
 
 /**

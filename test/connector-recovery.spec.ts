@@ -429,6 +429,49 @@ describe('MCP connector measurements', () => {
 		expect(send).not.toHaveBeenCalled();
 	});
 
+	it.each(['brand_audit_status', 'brand_audit_get_report', 'discover_brand_domains_status', 'discover_brand_domains_findings'])(
+		'prompts for an eligible account on %s without spending a daily tool allowance or promising a reset',
+		async (name) => {
+			const { bindings, rows } = capture();
+			const call = { ...gated, params: { name, arguments: {} } };
+			const session = await startSession(bindings);
+			const variants: Record<string, string>[] = [{}, { 'Mcp-Session-Id': session }];
+			for (const headers of variants) {
+				const response = await post(call, headers, bindings);
+				expect(response.status).toBe(401);
+				expect(response.headers.get('www-authenticate')).toBe(challenge);
+				expect(response.headers.has('retry-after')).toBe(false);
+				expect(response.headers.has('x-quota-reset')).toBe(false);
+				const denied = await response.json<{ error: { code: number; message: string } }>();
+				expect(denied.error).toMatchObject({ code: -32001, message: expect.stringMatching(/^Sign in.*eligible account.*only after sign-in/i) });
+				expect(denied.error).not.toHaveProperty('data.upgrade');
+			}
+			const disabled = await post(call, {}, { ...bindings, ENABLE_OAUTH: 'false' } as unknown as Env);
+			expect(disabled.status).toBe(403);
+			expect(disabled.headers.has('www-authenticate')).toBe(false);
+			expect(disabled.headers.has('retry-after')).toBe(false);
+			expect(await disabled.json()).toMatchObject({ error: { code: -32001, message: expect.stringMatching(/^Access denied/) } });
+			expect(
+				rows('mcp_request')
+					.filter(({ blobs }) => blobs[0] === 'tools/call')
+					.map(({ blobs }) => blobs[12]),
+			).toEqual(['auth_required', 'auth_required', 'forbidden']);
+			expect(rows('rate_limit').map(({ blobs }) => blobs.slice(0, 2))).toEqual(Array(3).fill(['gated_tool', name]));
+			expect(rows('mcp_http_error').map(({ blobs }) => blobs[2])).toEqual(['auth_required', 'auth_required', 'forbidden']);
+			expect(rows('tool_call')).toHaveLength(0);
+		},
+	);
+
+	it('preflights an anonymous zero-limit reader before running any sibling of a retried batch', async () => {
+		const { bindings, rows } = capture();
+		const reader = { ...gated, params: { name: ' Brand_Audit_Status ', arguments: {} } };
+		const denied = await post([ping, reader], {}, bindings);
+		expect(denied.status).toBe(401);
+		expect(denied.headers.get('www-authenticate')).toBe(challenge);
+		expect(rows('mcp_request').map(({ blobs }) => blobs[0])).toEqual(['tools/call']);
+		expect(rows('tool_call')).toHaveLength(0);
+	});
+
 	it('keeps paid-tool denials out of quota counts while retaining the policy signal', async () => {
 		const { bindings, rows, send } = capture();
 		expect((await post(gated, {}, bindings)).status).toBe(401);

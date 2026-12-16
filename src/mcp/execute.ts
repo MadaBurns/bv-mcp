@@ -298,12 +298,19 @@ function isUnknownToolName(rawName: unknown, normalizedName: string): boolean {
 	return typeof rawName === 'string' && !isRegisteredToolName(normalizedName);
 }
 
+/** Session and batch preflights must see the same challenge as dispatch. An absent quota is not a denial. */
+function anonymousToolGate(toolName: string, dailyLimit: number | undefined) {
+	const policy = evaluateToolPolicy({ surface: 'public', tool: toolName, authenticated: false, tier: null });
+	if (!policy.allowed) return policy.block === 'auth_required' || policy.block === 'paid_only' ? policy.block : undefined;
+	return dailyLimit === 0 ? 'account' : undefined;
+}
+
 /** True when `params.name` is a tool the public surface refuses to an unauthenticated caller (401/403, never executed). */
 function isUnauthGatedTool(params: unknown): boolean {
 	const rawName = typeof params === 'object' && params !== null && 'name' in params ? (params as Record<string, unknown>).name : undefined;
 	if (typeof rawName !== 'string') return false;
-	const policy = evaluateToolPolicy({ surface: 'public', tool: normalizeToolName(rawName), authenticated: false, tier: null });
-	return !policy.allowed && (policy.block === 'auth_required' || policy.block === 'paid_only');
+	const toolName = normalizeToolName(rawName);
+	return anonymousToolGate(toolName, freeToolDailyLimit(toolName)) !== undefined;
 }
 
 /** Preflight only real, public requests that would reach the unauthenticated tool gate. */
@@ -585,9 +592,8 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 		// tool-daily check). Preserve that EXACTLY by excluding tool-daily from the
 		// batch for those tools — scoped-rate still runs for everyone (slot consumed),
 		// matching the prior checkRateLimit-first ordering.
-		const unauthPolicy = evaluateToolPolicy({ surface: 'public', tool: toolName, authenticated: false, tier: null });
-		const toolGated = !unauthPolicy.allowed && (unauthPolicy.block === 'auth_required' || unauthPolicy.block === 'paid_only');
-		const batchToolDailyLimit = !toolGated && !isNotification ? toolDailyLimit : undefined;
+		const gate = anonymousToolGate(toolName, toolDailyLimit);
+		const batchToolDailyLimit = !gate && !isNotification ? toolDailyLimit : undefined;
 
 		const quotaBatch = await checkIpScopedQuotaBatch(options.ip, toolName, batchToolDailyLimit, {
 			kv: options.rateLimitKv,
@@ -744,11 +750,11 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 		// unauthenticated caller: dispatch would forward to bv-web's internal M365 proxy
 		// carrying the trusted internal bearer with keyHash:undefined. Reject before
 		// dispatch with HTTP 401 + an allowlisted ("Invalid") message prefix.
-		if (!unauthPolicy.allowed && unauthPolicy.block === 'auth_required') {
+		if (gate === 'auth_required') {
 			return buildAuthRequiredResponse(id, toolName, method, options, eventId, accessLogInput);
 		}
-		if (!unauthPolicy.allowed && unauthPolicy.block === 'paid_only') {
-			return buildGatedToolResponse(id, toolName, method, options, eventId, accessLogInput, options.unauthChallenge);
+		if (gate) {
+			return buildGatedToolResponse(id, toolName, method, options, eventId, accessLogInput, options.unauthChallenge, gate);
 		}
 		if (toolDailyLimit !== undefined) {
 			// Verdict came from the batched evaluate above (same round trip as scoped-rate).
@@ -929,6 +935,12 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 		// everyone else. Default OFF → contractFlagBlocks() returns false → no-op.
 		if (!authedPolicy.allowed && authedPolicy.block === 'contract_flag') {
 			return buildGatedToolResponse(id, toolName, method, options, eventId, accessLogInput);
+		}
+
+		// A zero tier override can also cover a reader outside the paid-only catalog.
+		// Waiting for the next reset cannot unlock it. Leave notifications unacknowledged on the wire.
+		if (dailyLimit === 0 && !isNotification) {
+			return buildGatedToolResponse(id, toolName, method, options, eventId, accessLogInput, undefined, 'account');
 		}
 
 		// SQ-494/SQ-520/SQ-560: both daily counters (per tool, then the per-key total) are only recorded

@@ -32,7 +32,7 @@ import { normalizeDriftBaselineInput, savedScanDomain } from '../lib/drift-basel
 import { computeDrift, formatDriftReport, isUsableDriftBaseline } from '../tools/analyze-drift';
 import { resolveSpfChain, formatSpfChain } from '../tools/resolve-spf-chain';
 import { discoverSubdomains, formatSubdomainDiscovery, DISCOVER_SUBDOMAINS_SYNC_BUDGET_MS } from '../tools/discover-subdomains';
-import { listCertificatesIssued, formatCertificatesIssued } from '../tools/list-certificates-issued';
+import { listCertificatesIssued, formatCertificatesIssued, type CertificateLookupFailure } from '../tools/list-certificates-issued';
 import {
 	correlateCertificates,
 	formatCertificateCorrelation,
@@ -61,7 +61,8 @@ import {
 	extractScanProfile,
 	type OutputFormat,
 } from './tool-args';
-import { buildLogContext, logToolFailure, logToolSuccess } from './tool-execution';
+import type { CtSourceOutcome } from '../lib/ct-coverage';
+import { buildLogContext, logToolFailure, logToolResult, logToolSuccess } from './tool-execution';
 import { mcpError, buildToolResult } from './tool-formatters';
 import { QUERY_UAL_LIFECYCLE, TOOL_STATUS_META_KEY, type ToolName } from '../schemas/tool-definitions';
 import type { McpToolResult, ToolRuntimeOptions } from './tool-types';
@@ -594,7 +595,15 @@ const DIRECT_HANDLERS = Object.freeze(
 		},
 		async discover_subdomains({ validatedArgs, validDomain, effectiveFormat, scanCacheKV, runtimeOptions, ctx }) {
 			const forceRefresh = extractForceRefresh(validatedArgs);
+			// Coverage travels with the names. Count only live sources reached on this call,
+			// once per source across retries. A cooldown can still explain a stale answer.
+			const live = new Map<string, CtSourceOutcome>();
+			let rateLimited = false;
 			const result = await discoverSubdomains(validDomain, runtimeOptions?.certstream, runtimeOptions?.certstreamAuthToken, {
+				onSourceOutcome(source, outcome, attempted) {
+					if (attempted) live.set(source, outcome);
+					if (outcome === 'rate_limited') rateLimited = true;
+				},
 				signal: AbortSignal.timeout(DISCOVER_SUBDOMAINS_SYNC_BUDGET_MS),
 				deadlineMs: Date.now() + DISCOVER_SUBDOMAINS_SYNC_BUDGET_MS,
 				...(forceRefresh && { forceRefresh }),
@@ -607,8 +616,21 @@ const DIRECT_HANDLERS = Object.freeze(
 				...(scanCacheKV && { cacheKv: scanCacheKV }),
 				...(runtimeOptions?.waitUntil && { waitUntil: runtimeOptions.waitUntil }),
 			});
+			const outcomes = [...live.values()];
+			const units = {
+				unitsAttempted: live.size,
+				unitsCompleted: outcomes.filter((outcome) => outcome === 'ok' || outcome === 'empty').length,
+			};
+			const failureReason = rateLimited
+				? 'upstream_rate_limited'
+				: outcomes.includes('timeout') || result.partial || !live.size
+					? 'upstream_timeout'
+					: 'upstream_unavailable';
+			const cacheStatus = result.stale ? 'stale' : result.cached ? 'hit' : scanCacheKV ? 'miss' : 'n/a';
 			const logResult = `${result.countBasis === 'floor' ? '>=' : ''}${result.totalSubdomains} subdomains`;
 			const logDetails = {
+				...units,
+				...(result.stale || result.sourceUnavailable ? { liveFailure: failureReason } : {}),
 				totalSubdomains: result.totalSubdomains,
 				// #866: a floor must read as a floor in tail too — a rising floor
 				// rate is the alarm for a CT source that has started failing.
@@ -636,66 +658,48 @@ const DIRECT_HANDLERS = Object.freeze(
 				...(result.sources ? { sources: result.sources.join(',') } : {}),
 				...(result.stale || result.cached ? { cacheAgeMinutes: result.cacheAgeMinutes ?? 0 } : {}),
 			};
-			// A CT-source outage (sourceUnavailable) is NOT a clean "0 subdomains found" — for a
-			// security tool the two are dangerously indistinguishable. Surface it as a failed/
-			// inconclusive tool call (isError) so a machine consumer cannot read "source down" as
-			// "genuinely no subdomains". The formatted text already explains the outage + suggests
-			// a retry; the structured payload carries sourceUnavailable:true for programmatic checks.
+			// A stale result carries usable data. Only a failed call without a fallback
+			// is an MCP error, even when both observed the same upstream outage.
+			const response = buildToolResult(formatSubdomainDiscovery(result, effectiveFormat), result, effectiveFormat);
+			const context = { ...ctx(), ...units, logDetails, cacheStatus } as const;
 			if (result.sourceUnavailable) {
-				const sourceOutcomes = result.coverage?.perSource.map((source) => source.outcome) ?? [];
-				logToolSuccess({
-					...ctx(),
-					status: 'fail',
-					logResult: 'CT source unavailable',
-					logDetails,
-					severity: 'warn',
-					outcomeReason: sourceOutcomes.includes('rate_limited')
-						? 'upstream_rate_limited'
-						: sourceOutcomes.includes('timeout')
-							? 'upstream_timeout'
-							: 'internal_error',
-					unitsAttempted: result.coverage?.perSource.length,
-					unitsCompleted: result.coverage?.contributing.length,
-				});
-				return { ...buildToolResult(formatSubdomainDiscovery(result, effectiveFormat), result, effectiveFormat), isError: true };
+				logToolResult({ ...context, status: 'error', logResult: 'CT source unavailable', outcomeReason: failureReason });
+				return { ...response, isError: true };
 			}
-			// A stale (last-known-good) result carries real data, so it is NOT an error —
-			// but log it warn-level so a live-source outage is still visible in tail.
-			if (result.stale) {
-				logToolSuccess({
-					...ctx(),
-					status: 'pass',
-					logResult: `${logResult} (stale)`,
-					logDetails,
-					severity: 'warn',
-					outcomeReason: result.coverage?.perSource.some((source) => source.outcome === 'rate_limited')
-						? 'upstream_rate_limited'
-						: result.coverage?.perSource.some((source) => source.outcome === 'timeout')
-							? 'upstream_timeout'
-							: 'completed',
-					unitsAttempted: result.coverage?.perSource.length,
-					unitsCompleted: result.coverage?.contributing.length,
-				});
-				return buildToolResult(formatSubdomainDiscovery(result, effectiveFormat), result, effectiveFormat);
-			}
-			logToolSuccess({ ...ctx(), status: 'pass', logResult, logDetails, severity: 'info' });
-			return buildToolResult(formatSubdomainDiscovery(result, effectiveFormat), result, effectiveFormat);
+			logToolSuccess({
+				...context,
+				status: 'pass',
+				logResult: result.stale ? `${logResult} (stale)` : logResult,
+				severity: result.stale ? 'warn' : 'info',
+				outcomeReason: result.stale ? failureReason : 'completed',
+			});
+			return response;
 		},
 		async list_certificates_issued({ validatedArgs, validDomain, effectiveFormat, runtimeOptions, ctx }) {
 			const since = typeof validatedArgs.since === 'string' ? validatedArgs.since : undefined;
 			const until = typeof validatedArgs.until === 'string' ? validatedArgs.until : undefined;
-			if (!since && !until) return buildToolErrorResult('Missing required parameter: give since, until or both');
+			if (!since && !until) {
+				logToolResult({ ...ctx(), status: 'error', logResult: 'missing certificate window', logDetails: {}, outcomeReason: 'input_error' });
+				return buildToolErrorResult('Missing required parameter: give since, until or both');
+			}
+			let outcomeReason: CertificateLookupFailure = 'internal_error';
 			const result = await listCertificatesIssued(validDomain, runtimeOptions?.certstream, runtimeOptions?.certstreamAuthToken, {
 				since,
 				until,
+				onFailure: (reason) => { outcomeReason = reason; },
 				...(typeof validatedArgs.cursor === 'string' && { cursor: validatedArgs.cursor }),
 				signal: AbortSignal.timeout(DISCOVER_SUBDOMAINS_SYNC_BUDGET_MS),
 			});
 			const logResult = result.status === 'ok' ? `${result.returned} names (${result.window?.status})` : 'index unavailable';
-			const logDetails = { status: result.status, returned: result.returned, truncated: result.truncated, window: result.window?.status ?? null };
+			const logDetails = {
+				status: result.status,
+				returned: result.returned,
+				truncated: result.truncated,
+				window: result.window?.status ?? null,
+			};
 			// A failed lookup is not an empty window: mark it an error so a machine consumer cannot read it as "none issued".
 			if (result.status === 'unavailable') {
-				logToolSuccess({ ...ctx(), status: 'fail', logResult, logDetails, severity: 'warn', outcomeReason: 'internal_error' });
+				logToolResult({ ...ctx(), status: 'error', logResult, logDetails, outcomeReason });
 				return { ...buildToolResult(formatCertificatesIssued(result, effectiveFormat), result, effectiveFormat), isError: true };
 			}
 			logToolSuccess({ ...ctx(), status: 'pass', logResult, logDetails, severity: 'info' });

@@ -276,12 +276,9 @@ export async function handleAuthorizePost(c: Context<AppEnv>): Promise<Response>
 		return redirectWithError(parsed.redirect_uri, 'temporarily_unavailable', parsed.state, issuer);
 	}
 
-	// OWNER_ALLOW_IPS gate — enforced at the OAuth consent step before BV_API_KEY verification.
-	// Mirrors the Bearer-path owner-tier allowlist in lib/tier-auth.ts but applied here because
-	// Phase 8 trusts the minted OAuth JWT as owner tier unconditionally (no IP re-check on every
-	// MCP request). If the env var is set, only allowlisted IPs may proceed; anything else
-	// redirects back with `access_denied` before any code is written. When unset we retain the
-	// self-hosted / dev default of no IP gating.
+	// Check the owner's IP before accepting the key or issuing a code. The Bearer
+	// path in lib/tier-auth.ts checks the IP again on each request carrying an
+	// owner JWT. An unset allowlist preserves the self-hosted default.
 	const allowed = parseOwnerAllowIps(c.env.OWNER_ALLOW_IPS);
 	if (allowed.length > 0 && !allowed.includes(ip)) {
 		return redirectWithError(parsed.redirect_uri, 'access_denied', parsed.state, issuer);

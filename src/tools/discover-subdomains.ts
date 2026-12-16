@@ -610,6 +610,8 @@ interface ExtraName {
  * stage's inner timeout so that an outer cancellation aborts in-flight fetches.
  */
 export interface DiscoverSubdomainsOptions {
+	/** Current invocation only. A cooldown can explain a failure without spending a request. Never persisted with cached coverage. */
+	onSourceOutcome?: (source: string, outcome: CtSourceOutcome, attempted: boolean) => void;
 	signal?: AbortSignal;
 	deadlineMs?: number;
 	/**
@@ -734,7 +736,10 @@ export async function discoverSubdomains(
 	let ownedSupplement: OwnedIndexSupplement | undefined;
 	if (certstream) {
 		const fastPath = await queryCertstream(domain, certstream, certstreamAuthToken, options);
-		if (fastPath.attempt) certstreamAttempts.push(fastPath.attempt);
+		if (fastPath.attempt) {
+			certstreamAttempts.push(fastPath.attempt);
+			options?.onSourceOutcome?.(fastPath.attempt.source, fastPath.attempt.outcome, true);
+		}
 		if (fastPath.result && !fastPath.supplement) {
 			await cacheSuccess(domain, fastPath.result, options);
 			return fastPath.result;
@@ -1714,6 +1719,7 @@ async function queryDirectSources(
 			if (await sourceCooldownActive(source.name, options)) {
 				logCtSource(domain, source.name, 'rate_limited');
 				recordAttempt(source.name, 'rate_limited', false);
+				options?.onSourceOutcome?.(source.name, 'rate_limited', false);
 				continue;
 			}
 			const composed = composeAbortSignal(source.timeoutMs, options?.signal);
@@ -1724,6 +1730,7 @@ async function queryDirectSources(
 				composed.cleanup();
 			}
 			logCtSource(domain, source.name, res.outcome);
+			options?.onSourceOutcome?.(source.name, res.outcome, true);
 			if (res.outcome === 'rate_limited') await rememberSourceCooldown(source.name, res.retryAfterSeconds, options);
 			// Every attempt is recorded — including the failures. The pre-fix payload
 			// reported only the winner (`sources: ["certspotter"]`), so a caller could
@@ -1960,8 +1967,8 @@ function sansStage(domain: string, sans: CertstreamEndpointOutcome<CertstreamSan
  *
  * Pipeline: `/enumerate` (fast path) → `/sans` (fallback). Between stages we
  * check the optional deadline; if tripped, we either return the enumerate
- * result tagged `partial:true` (when it had data) or signal the orchestrator
- * to skip remaining stages by returning a partial empty result.
+ * result tagged `partial:true` (when it had data) or let the orchestrator
+ * consult the last-known-good cache before returning a partial empty result.
  *
  * `timedOut` handling (mirrors `attemptCertstreamSans` in
  * `src/tenants/discovery/san-correlator.ts`): the worker itself hit ITS
@@ -1982,7 +1989,7 @@ async function queryCertstream(
 	if (deadlineExceeded(options)) {
 		// Budget gone before a single request was issued, so the source genuinely was
 		// NOT consulted. No attempt is recorded and `notConsulted` stays truthful.
-		return { result: emptyResult(domain, true, true) };
+		return { result: null };
 	}
 
 	const enumerate = await queryCertstreamEndpoint<CertstreamEnumerateResponse>(
@@ -1999,7 +2006,7 @@ async function queryCertstream(
 	// and let the orchestrator decide whether to fall through to crt.sh. One
 	// request HAS been issued by now, so the attempt is recorded either way.
 	if (deadlineExceeded(options)) {
-		return { result: emptyResult(domain, true, true), attempt: certstreamAttempt(stage.outcome, false) };
+		return { result: null, attempt: certstreamAttempt(stage.outcome, false) };
 	}
 
 	const sans = await queryCertstreamEndpoint<CertstreamSansResponse>('sans', domain, certstream, certstreamAuthToken, options);

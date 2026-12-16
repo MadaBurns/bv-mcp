@@ -98,11 +98,116 @@ afterEach(() => {
 	vi.resetModules();
 });
 
+describe('p95 latency lane — replayable measurements', () => {
+	it('anchors a delayed invocation to its scheduled tick and retains the AE sample and weighted volume', async () => {
+		vi.setSystemTime(AT_WINDOW_BOUNDARY + 19 * 60_000);
+		const calls = mockAnalytics([
+			{
+				workload_class: 'interactive',
+				total_calls: '431',
+				sample_rows: '285',
+				max_sample_interval: '8',
+				p95_ms: '22000.5',
+				max_ms: '26000',
+				slow_rows: '19',
+				slow_calls: '30',
+			},
+		]);
+		const { handleScheduled } = await import('../src/scheduled');
+		await handleScheduled(ENV, AT_WINDOW_BOUNDARY);
+		expect(latencyQueries(calls)).toHaveLength(1);
+		const sql = latencyQueries(calls)[0].body;
+		expect(sql).toContain("timestamp >= toDateTime('2026-08-21 00:00:00')");
+		expect(sql).toContain("timestamp < toDateTime('2026-08-21 06:00:00')");
+		expect(sql).not.toContain('NOW()');
+		expect(sql).toContain('COUNT() AS sample_rows');
+		expect(sql).toContain('MAX(_sample_interval) AS max_sample_interval');
+		expect(sql).toContain('AS slow_calls');
+		expect(sql).toContain('AS slow_rows');
+		const alert = (JSON.parse(alertsSent(calls)) as { text: string }).text;
+		for (const metric of [
+			'window_start_utc: 2026-08-21T00:00:00.000Z',
+			'window_end_utc_exclusive: 2026-08-21T06:00:00.000Z',
+			'sample_rows: 285',
+			'total_calls: 431',
+			'max_sample_interval: 8',
+			'p95_ms: 22000.5',
+			'max_ms: 26000',
+			'slow_rows: 19',
+			'slow_calls: 30',
+			'threshold_ms: 15000',
+			'min_samples: 20',
+			'dataset: bv_dns_security_mcp',
+			'quantileExactWeighted(0.95)',
+			...LONG_RUNNING_TOOLS,
+		])
+			expect(alert).toContain(metric);
+		expect(alert.length).toBeLessThan(2000);
+	});
+
+	it('uses actual sample rows for the floor, even if a handful of weighted rows represents hundreds of calls', async () => {
+		const calls = await runAt(AT_WINDOW_BOUNDARY, [
+			{
+				workload_class: 'interactive',
+				total_calls: 400,
+				sample_rows: 5,
+				max_sample_interval: 100,
+				slow_rows: 5,
+				slow_calls: 400,
+				p95_ms: 99999,
+				max_ms: 99999,
+			},
+		]);
+		expect(latencyQueries(calls)).toHaveLength(1);
+		expect(alertsSent(calls)).not.toContain('P95 latency');
+	});
+
+	it('does not invent a sample for a missing, malformed or inconsistent count', async () => {
+		for (const sample_rows of [null, undefined, 'invalid', -1, 101]) {
+			const calls = await runAt(AT_WINDOW_BOUNDARY, [
+				{
+					workload_class: 'interactive',
+					total_calls: 100,
+					sample_rows,
+					max_sample_interval: 5,
+					slow_rows: 1,
+					slow_calls: 5,
+					p95_ms: 99999,
+					max_ms: 99999,
+				},
+			]);
+			expect(alertsSent(calls)).not.toContain('P95 latency');
+		}
+	});
+
+	it('pins contiguous windows with no drift even when the invocation starts late', async () => {
+		const a = await runAt(AT_WINDOW_BOUNDARY + 58_000, []);
+		const b = await runAt(AT_WINDOW_BOUNDARY + 360 * 60_000 + 75_000, []);
+		expect(latencyQueries(a)[0].body).toContain("timestamp < toDateTime('2026-08-21 06:00:00')");
+		expect(latencyQueries(b)[0].body).toContain("timestamp >= toDateTime('2026-08-21 06:00:00')");
+	});
+});
+
+// Original lane controls use one independent observation per call.
+function unsampled(workload: string, calls: number, p95: number, maximum: number) {
+	const slow = p95 > (workload === 'batch' ? 30_000 : 15_000) ? calls : 0;
+	return {
+		workload_class: workload,
+		total_calls: calls,
+		sample_rows: calls,
+		max_sample_interval: 1,
+		slow_rows: slow,
+		slow_calls: slow,
+		p95_ms: p95,
+		max_ms: maximum,
+	};
+}
+
 describe('p95 latency lane — volume floor', () => {
 	it('abstains instead of paging when the window holds too few calls to support a percentile', async () => {
 		// The reported incident's shape, taken to its root: a tiny sample where the
 		// "p95" is really just the slowest single call.
-		const calls = await runAt(AT_WINDOW_BOUNDARY, [{ workload_class: 'interactive', total_calls: 3, p95_ms: 99_000, max_ms: 99_000 }]);
+		const calls = await runAt(AT_WINDOW_BOUNDARY, [unsampled('interactive', 3, 99_000, 99_000)]);
 
 		expect(alertsSent(calls)).not.toContain('P95 latency');
 	});
@@ -111,7 +216,7 @@ describe('p95 latency lane — volume floor', () => {
 		// NON-VACUOUSNESS: identical p95, only the call count differs. If this did not
 		// alert, the test above would prove nothing — it could be passing because the
 		// lane is dead rather than because it abstained.
-		const calls = await runAt(AT_WINDOW_BOUNDARY, [{ workload_class: 'interactive', total_calls: 400, p95_ms: 99_000, max_ms: 99_000 }]);
+		const calls = await runAt(AT_WINDOW_BOUNDARY, [unsampled('interactive', 400, 99_000, 99_000)]);
 
 		expect(alertsSent(calls)).toContain('P95 latency');
 	});
@@ -119,7 +224,7 @@ describe('p95 latency lane — volume floor', () => {
 	it('puts the sample size in the alert TITLE, not only the metrics block', async () => {
 		// "p95 22612ms over 35 calls" and "p95 22612ms" are read very differently, and
 		// the reader sees the title first. The original alert omitted it from the title.
-		const calls = await runAt(AT_WINDOW_BOUNDARY, [{ workload_class: 'interactive', total_calls: 400, p95_ms: 99_000, max_ms: 120_000 }]);
+		const calls = await runAt(AT_WINDOW_BOUNDARY, [unsampled('interactive', 400, 99_000, 120_000)]);
 
 		// The payload is prose: the title is the first line, after the severity label.
 		const title = (JSON.parse(alertsSent(calls)).text as string).split('\n')[0];
@@ -136,7 +241,7 @@ describe('p95 latency lane — workload class', () => {
 		// discover_brand_domains measured p95 25,715ms over 7 days. Under one shared
 		// 10s ceiling that is 2.5x the threshold — it could not run without paging
 		// critical, forever, for behaving exactly as designed.
-		const calls = await runAt(AT_WINDOW_BOUNDARY, [{ workload_class: 'batch', total_calls: 55, p95_ms: 25_715, max_ms: 25_715 }]);
+		const calls = await runAt(AT_WINDOW_BOUNDARY, [unsampled('batch', 55, 25_715, 25_715)]);
 
 		expect(alertsSent(calls)).not.toContain('P95 latency');
 	});
@@ -144,7 +249,7 @@ describe('p95 latency lane — workload class', () => {
 	it('applies a STRICTER ceiling to interactive traffic at the same latency', async () => {
 		// Same number, opposite verdict: the class is what decides, so the two ceilings
 		// are demonstrably distinct rather than one value with a cosmetic label.
-		const calls = await runAt(AT_WINDOW_BOUNDARY, [{ workload_class: 'interactive', total_calls: 55, p95_ms: 25_715, max_ms: 25_715 }]);
+		const calls = await runAt(AT_WINDOW_BOUNDARY, [unsampled('interactive', 55, 25_715, 25_715)]);
 
 		const sent = alertsSent(calls);
 		expect(sent).toContain('P95 latency');
@@ -153,7 +258,7 @@ describe('p95 latency lane — workload class', () => {
 
 	it('still pages for a batch class that blows past even the batch ceiling', async () => {
 		// Widening the ceiling must not amount to switching the alert off for that class.
-		const calls = await runAt(AT_WINDOW_BOUNDARY, [{ workload_class: 'batch', total_calls: 55, p95_ms: 300_000, max_ms: 300_000 }]);
+		const calls = await runAt(AT_WINDOW_BOUNDARY, [unsampled('batch', 55, 300_000, 300_000)]);
 
 		expect(alertsSent(calls)).toContain('P95 latency');
 	});
@@ -161,7 +266,7 @@ describe('p95 latency lane — workload class', () => {
 	it('classifies an unrecognised class as interactive (fail-strict, not fail-open)', async () => {
 		// A new or malformed class must inherit the TIGHTER ceiling. Defaulting to
 		// `batch` would let an unmapped workload quietly buy itself a 30s allowance.
-		const calls = await runAt(AT_WINDOW_BOUNDARY, [{ workload_class: 'something_new', total_calls: 55, p95_ms: 25_715, max_ms: 25_715 }]);
+		const calls = await runAt(AT_WINDOW_BOUNDARY, [unsampled('something_new', 55, 25_715, 25_715)]);
 
 		expect(alertsSent(calls)).toContain('P95 latency');
 	});
@@ -186,14 +291,14 @@ describe('p95 latency lane — one evaluation per window', () => {
 		// A 6h lookback read every 15m would re-report the same slow window up to 24
 		// times, turning one true finding into 24 pages — the same failure this issue
 		// is about with the sign flipped.
-		const calls = await runAt(MID_WINDOW, [{ workload_class: 'interactive', total_calls: 400, p95_ms: 99_000, max_ms: 99_000 }]);
+		const calls = await runAt(MID_WINDOW, [unsampled('interactive', 400, 99_000, 99_000)]);
 
 		expect(latencyQueries(calls)).toHaveLength(0);
 		expect(alertsSent(calls)).not.toContain('P95 latency');
 	});
 
 	it('issues it exactly once on the window boundary', async () => {
-		const calls = await runAt(AT_WINDOW_BOUNDARY, [{ workload_class: 'interactive', total_calls: 400, p95_ms: 99_000, max_ms: 99_000 }]);
+		const calls = await runAt(AT_WINDOW_BOUNDARY, [unsampled('interactive', 400, 99_000, 99_000)]);
 
 		expect(latencyQueries(calls)).toHaveLength(1);
 	});
@@ -219,7 +324,7 @@ describe('p95 latency lane — non-divisor-of-cron lookback values (SQ-247)', ()
 				calls.push({ url, body });
 				if (!url.includes('analytics_engine/sql')) return new Response('ok');
 				if (body.includes('workload_class')) {
-					return Response.json({ data: [{ workload_class: 'interactive', total_calls: 400, p95_ms: 1_000, max_ms: 1_000 }] });
+					return Response.json({ data: [unsampled('interactive', 400, 1_000, 1_000)] });
 				}
 				return Response.json({ data: [] });
 			}) as typeof fetch;
@@ -243,10 +348,10 @@ describe('p95 latency lane — non-divisor-of-cron lookback values (SQ-247)', ()
 	it('leaves the default lookback (360m) behaviour byte-identical', async () => {
 		// Regression guard: the boundary check for the default value must still
 		// fire on the documented boundary/mid-window pair used by the tests above.
-		const boundaryCalls = await runAt(AT_WINDOW_BOUNDARY, [{ workload_class: 'interactive', total_calls: 400, p95_ms: 99_000, max_ms: 99_000 }]);
+		const boundaryCalls = await runAt(AT_WINDOW_BOUNDARY, [unsampled('interactive', 400, 99_000, 99_000)]);
 		expect(latencyQueries(boundaryCalls)).toHaveLength(1);
 
-		const midWindowCalls = await runAt(MID_WINDOW, [{ workload_class: 'interactive', total_calls: 400, p95_ms: 99_000, max_ms: 99_000 }]);
+		const midWindowCalls = await runAt(MID_WINDOW, [unsampled('interactive', 400, 99_000, 99_000)]);
 		expect(latencyQueries(midWindowCalls)).toHaveLength(0);
 	});
 });

@@ -50,7 +50,7 @@ interface FakeOptions {
 	/** Domains whose scan reports truncated. */
 	truncate?: string[];
 	siblings?: SiblingObservation[];
-	meta?: Partial<typeof META>;
+	meta?: Partial<Awaited<ReturnType<IndexReader['meta']>>>;
 }
 
 function fakeReader(options: FakeOptions = {}): IndexReader {
@@ -87,7 +87,7 @@ interface CorrelateBody {
 	candidates?: CandidateBody[];
 	truncated?: boolean;
 	error?: string;
-	coverage?: { historyWindow?: string; truncated?: boolean };
+	coverage?: { historyWindow?: string; truncated?: boolean; entriesBehind?: number | null };
 }
 
 async function get(query: string, reader: IndexReader): Promise<{ status: number; body: CorrelateBody }> {
@@ -458,10 +458,11 @@ describe('/correlate requests', () => {
 		expect(posted.status).toBe(405);
 	});
 
-	it("carries the index's forward-from coverage, so a caller knows a miss may predate the index", async () => {
-		const reader = fakeReader({ rows: { 'a.example': [row('a.example')], 'b.example': [row('b.example')] } });
+	it.each([null, 0, 500])('preserves forward-from coverage and backlog %s even with recent writes', async (entriesBehind) => {
+		const reader = fakeReader({ rows: { 'a.example': [row('a.example')], 'b.example': [row('b.example')] }, meta: { entriesBehind } });
 		const { body } = await get('domain=a.example&against=b.example', reader);
 		expect(body.coverage?.historyWindow).toBe('forward-from');
+		expect(body.coverage?.entriesBehind).toBe(entriesBehind);
 	});
 });
 

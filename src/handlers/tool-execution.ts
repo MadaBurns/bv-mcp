@@ -29,7 +29,7 @@ interface ToolExecutionBase {
 	clientType?: McpClientType;
 	authTier?: string;
 	score?: number;
-	cacheStatus?: 'hit' | 'miss' | 'n/a';
+	cacheStatus?: 'hit' | 'miss' | 'stale' | 'n/a';
 	keyHash?: string;
 	/** Cloudflare edge colo for per-datacenter tool_call analytics grouping. */
 	colo?: string;
@@ -106,20 +106,26 @@ export function buildLogContext(
 	};
 }
 
-export function logToolSuccess(
-	options: ToolExecutionBase & {
-		status: ToolSuccessStatus;
-		logResult: string;
-		logDetails: unknown;
-		severity?: 'info' | 'warn';
-	},
+interface ToolResultLog extends ToolExecutionBase {
+	logResult: string;
+	logDetails: unknown;
+	severity?: 'info' | 'warn';
+}
+
+export function logToolSuccess(options: ToolResultLog & { status: ToolSuccessStatus }): void {
+	logToolResult(options);
+}
+
+/** A returned MCP error can carry structured evidence. A negative check verdict is still a successful execution. */
+export function logToolResult(
+	options: ToolResultLog & ({ status: ToolSuccessStatus } | { status: 'error'; outcomeReason: Exclude<ToolOutcomeReason, 'completed'> }),
 ): void {
 	options.analytics?.emitToolEvent({
 		toolName: options.toolName,
 		status: options.status,
 		durationMs: options.durationMs,
 		domain: options.domain,
-		isError: false,
+		isError: options.status === 'error',
 		score: options.score,
 		cacheStatus: options.cacheStatus,
 		country: options.country,

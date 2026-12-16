@@ -186,8 +186,14 @@ ORDER BY calls DESC
 LIMIT 1000`;
 }
 
-/** Keep policy refusals available to abuse watch while excluding them from throttle counts. */
-const THROTTLES_ONLY = "blob1 != 'gated_tool'";
+// Older Workers logged these explicit zero allowances as daily_tool. Match the
+// historical tool and caller combinations too: an absent AE double also reads
+// as zero. Positive caps, other limiters and unrecognized rows remain visible.
+const THROTTLES_ONLY = `blob1 != 'gated_tool'
+  AND NOT (blob1 = 'daily_tool' AND double1 = 0 AND (
+    (blob4 IN ('anon', 'agent') AND blob2 IN ('brand_audit_status', 'brand_audit_get_report'))
+    OR (blob4 = 'anon' AND blob2 IN ('discover_brand_domains_status', 'discover_brand_domains_findings'))
+  ))`;
 
 /** Rate limit hit counts by type. */
 export function queryRateLimitHits(days: string, dataset?: string): string {
@@ -272,6 +278,27 @@ function safeToolList(tools: readonly string[]): string {
 		.join(', ');
 }
 
+/** The completed UTC interval is pinned to the cron tick, independent of dispatch or query latency. */
+export function latencyWindow(lookbackMinutes: number, tickMs: number): { startMs: number; endMs: number } {
+	const width = lookbackMinutes * 60_000;
+	const endMs = Math.floor(tickMs / width) * width;
+	if (!Number.isSafeInteger(width) || width <= 0 || !Number.isSafeInteger(endMs) || endMs < width) {
+		throw new RangeError('Invalid latency window');
+	}
+	return { startMs: endMs - width, endMs };
+}
+
+interface LatencySnapshot {
+	endMs: number;
+	interactiveMs: number;
+	batchMs: number;
+}
+
+/** Only numeric timestamps reach the AE date literal, including on a manual replay. */
+function aeUtc(ms: number): string {
+	return `toDateTime('${new Date(ms).toISOString().slice(0, 19).replace('T', ' ')}')`;
+}
+
 /**
  * Latency detection for alerting, PARTITIONED BY WORKLOAD CLASS (#729).
  *
@@ -301,18 +328,34 @@ export function queryLatencyByWorkloadClass(
 	minutes: string,
 	dataset?: string,
 	longRunningTools: readonly string[] = [...LONG_RUNNING_TOOLS],
+	snapshot?: LatencySnapshot,
 ): string {
 	minutes = safeInterval(minutes);
 	const inList = safeToolList(longRunningTools);
 	const classExpr = inList ? `if(blob1 IN (${inList}), 'batch', 'interactive')` : `'interactive'`;
+	let timeFilter = `timestamp > NOW() - INTERVAL '${minutes}' MINUTE`;
+	let tail = '';
+	if (snapshot) {
+		const { startMs, endMs } = latencyWindow(Number(minutes), snapshot.endMs);
+		timeFilter = `timestamp >= ${aeUtc(startMs)} AND timestamp < ${aeUtc(endMs)}`;
+		const { batchMs, interactiveMs } = snapshot;
+		if (!Number.isFinite(batchMs) || !Number.isFinite(interactiveMs)) throw new RangeError('Invalid latency threshold');
+		// Compare as predicates, so fractional and integer thresholds do not mix IF branch types in AE.
+		const slow = inList ? `if(blob1 IN (${inList}), double1 > ${batchMs}, double1 > ${interactiveMs})` : `double1 > ${interactiveMs}`;
+		tail = `
+  SUM(if(${slow}, 1, 0)) AS slow_rows,
+  SUM(if(${slow}, _sample_interval, 0)) AS slow_calls,`;
+	}
 	return `SELECT
   ${classExpr} AS workload_class,
   SUM(_sample_interval) AS total_calls,
+  COUNT() AS sample_rows,
+  MAX(_sample_interval) AS max_sample_interval,${tail}
   quantileExactWeighted(0.95)(double1, _sample_interval) AS p95_ms,
   MAX(double1) AS max_ms
 FROM ${resolveAnalyticsDataset(dataset)}
 WHERE index1 = 'tool_call'
-  AND timestamp > NOW() - INTERVAL '${minutes}' MINUTE
+  AND ${timeFilter}
 GROUP BY workload_class
 HAVING total_calls > 0
 ORDER BY p95_ms DESC`;
@@ -760,7 +803,8 @@ export function queryTierDigest(hours: string, dataset?: string): string {
   quantileExactWeighted(0.50)(double1, _sample_interval) AS p50_ms,
   quantileExactWeighted(0.95)(double1, _sample_interval) AS p95_ms,
   SUM(if(blob8 = 'hit', _sample_interval, 0)) AS cache_hits,
-  SUM(if(blob8 = 'miss', _sample_interval, 0)) AS cache_misses
+  SUM(if(blob8 = 'miss', _sample_interval, 0)) AS cache_misses,
+  SUM(if(blob8 = 'stale', _sample_interval, 0)) AS cache_stale
 FROM ${resolveAnalyticsDataset(dataset)}
 WHERE index1 = 'tool_call'
   AND timestamp > NOW() - INTERVAL '${hours}' HOUR
