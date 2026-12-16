@@ -8,17 +8,17 @@ import type { McpRequestOutcome } from '../lib/analytics';
 import type { DispatchMcpMethodResult } from './dispatch';
 import type { ExecuteMcpRequestOptions } from './execute';
 
-export function emitRequestAnalytics(
-	options: ExecuteMcpRequestOptions,
-	method: string,
-	outcome: McpRequestOutcome,
-	error: { code?: number; message?: string; httpStatus?: number } = {},
-): void {
+// Successful envelopes and notifications reserve double2 = 0. Every error
+// envelope must supply its wire code, including rejections before dispatch.
+type NoRpcError = 'rpc_ok' | 'notification' | 'tool_ok' | 'tool_error';
+type RequestOutcomeArgs =
+	[outcome: NoRpcError] | [outcome: Exclude<McpRequestOutcome, NoRpcError>, error: { code: number; message?: string; httpStatus?: number }];
+
+export function emitRequestAnalytics(options: ExecuteMcpRequestOptions, method: string, ...[outcome, error]: RequestOutcomeArgs): void {
 	// The existing status and JSON-RPC columns describe the envelope. A tool can
 	// return isError inside a successful envelope, and notifications never ran a tool.
-	const hasJsonRpcError = outcome !== 'rpc_ok' && outcome !== 'notification' && outcome !== 'tool_ok' && outcome !== 'tool_error';
+	const hasJsonRpcError = error !== undefined;
 	const status = hasJsonRpcError ? 'error' : 'ok';
-	const { code: jsonRpcErrorCode, message: jsonRpcErrorDescription, httpStatus } = error;
 	options.analytics?.emitRequestEvent({
 		outcome,
 		method,
@@ -26,7 +26,7 @@ export function emitRequestAnalytics(
 		durationMs: Date.now() - options.startTime,
 		isAuthenticated: options.isAuthenticated,
 		hasJsonRpcError,
-		jsonRpcErrorCode,
+		jsonRpcErrorCode: error?.code,
 		transport: options.responseTransport,
 		country: options.country,
 		clientType: options.clientType as import('../lib/client-detection').McpClientType,
@@ -39,8 +39,10 @@ export function emitRequestAnalytics(
 
 	// Fuzzing-detection: record an event if the error matches a known fuzz pattern.
 	// Best-effort and non-blocking — see docs/plans/2026-05-07-fuzzing-detection-tdd-plan.md.
-	if (status === 'error' && options.rateLimitKv && (jsonRpcErrorCode !== undefined || httpStatus !== undefined)) {
-		void recordFuzzEvent(options, method, jsonRpcErrorCode, jsonRpcErrorDescription, httpStatus);
+	// Code-only gate rejections are for analytics. Keep the same dispatch and
+	// HTTP auth inputs to the fuzz counter as before.
+	if (options.rateLimitKv && error && (error.message !== undefined || error.httpStatus !== undefined)) {
+		void recordFuzzEvent(options, method, error.code, error.message, error.httpStatus);
 	}
 }
 
