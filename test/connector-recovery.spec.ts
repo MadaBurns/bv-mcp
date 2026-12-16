@@ -2,7 +2,7 @@
 
 import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import worker from '../src';
+import worker, { handleBoundPublicDoorRequest } from '../src';
 import { resetQuotaCoordinatorState } from '../src/lib/quota-coordinator';
 import { resetAllRateLimits, resetAllRateLimitsKv } from '../src/lib/rate-limiter';
 import { resetSessions, SESSION_TTL_MS } from '../src/lib/session';
@@ -225,6 +225,44 @@ function capture() {
 }
 
 describe('MCP connector measurements', () => {
+	it.each(['GET', 'DELETE'])('accounts for public %s session failures without logging the session', async (method) => {
+		const { bindings, rows } = capture();
+		async function send(extra: Record<string, string> = {}, bound = false, verb = method) {
+			const ctx = createExecutionContext();
+			const request = new Request(issuer + '/mcp', {
+				method: verb,
+				headers: { ...auth, Accept: 'text/event-stream', 'User-Agent': 'Claude-User', ...extra },
+			});
+			const res = await (bound ? handleBoundPublicDoorRequest(request, bindings, ctx) : worker.fetch(request, bindings, ctx));
+			await waitOnExecutionContext(ctx);
+			return res;
+		}
+
+		expect((await send({}, true)).status).toBe(400);
+		expect((await send({ Origin: 'invalid-origin' })).status).toBe(403);
+		if (method === 'GET') {
+			expect((await send({ Accept: 'text/html' })).status).toBe(405);
+			expect((await send({ Accept: 'text/html, */*', 'Sec-Fetch-Mode': 'navigate' })).status).toBe(400);
+			expect((await send({}, false, 'HEAD')).status).toBe(400);
+		}
+		expect(rows('mcp_http_error')).toEqual([]);
+
+		const missing = await send();
+		expect(missing.status).toBe(400);
+		expect(await missing.json()).toMatchObject({ error: { message: expect.stringContaining('initialize') } });
+		expect((await send({ 'Mcp-Session-Id': 'private-marker' })).status).toBe(404);
+		expect((await send({ 'MCP-Protocol-Version': 'unexpected' })).status).toBe(400);
+		expect(rows('mcp_request')).toEqual([]);
+		const ok = await send({ 'Mcp-Session-Id': await startSession(bindings) });
+		expect(ok.status).toBe(method === 'GET' ? 200 : 204);
+		await ok.body?.cancel();
+		expect(rows('mcp_http_error')).toEqual([
+			{ indexes: ['mcp_http_error'], blobs: [method, 'claude_connector', 'session_missing'], doubles: [400] },
+			{ indexes: ['mcp_http_error'], blobs: [method, 'claude_connector', 'session_invalid'], doubles: [404] },
+			{ indexes: ['mcp_http_error'], blobs: [method, 'claude_connector', 'protocol_unsupported', 'other'], doubles: [400] },
+		]);
+	});
+
 	it.each([
 		{ jsonrpc: '2.0', method: 'notifications/initialized' },
 		{ jsonrpc: '2.0', method: 'tools/list', id: 2 },
