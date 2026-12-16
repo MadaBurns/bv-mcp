@@ -181,16 +181,20 @@ describe('runCatchup', () => {
 		expect(again.calls).toEqual([]);
 	});
 
-	it('sends every batch in the compressed v: 2 form', async () => {
-		await seed(RO, 'rfc6962', 100, 140);
+	it.each([undefined, 'off', 'ON', 'on'])('sends compressed batches only with QUEUE_COMPRESSION=on (got %s)', async (mode) => {
+		await seed(STATIC, 'static', 0, TILE_WIDTH);
 		const queue = fakeQueue();
-		await run(fakeNetwork(), queue);
+		await runCatchup(
+			{ CURSORS: db, ENTRIES: queue.queue, QUEUE_COMPRESSION: mode, CERT_DETAILS: 'on' },
+			{ now: NOW, fetch: fakeNetwork().fetch },
+		);
 		expect(queue.bodies.length).toBeGreaterThan(0);
 		for (const body of queue.bodies) {
-			expect(Object.keys(body as object).sort()).toEqual(['v', 'z']);
-			expect(body).toMatchObject({ v: 2, z: expect.any(String) });
+			if (mode === 'on') expect(body).toEqual({ v: 2, z: expect.any(String) });
+			else expect(body).toMatchObject({ names: expect.any(Array), siblings: expect.any(Array) });
 		}
-		expect(queue.sent.flatMap((batch) => batch.names).map((row) => row.name)).toContain('4f6k.com');
+		expect(queue.sent.flatMap((batch) => batch.names).length).toBeGreaterThan(1);
+		expect(queue.sent.flatMap((batch) => batch.siblings)).toHaveLength(2);
 	});
 
 	it('sends lastIssued only when LAST_ISSUED is on', async () => {

@@ -94,7 +94,7 @@ export interface ObservationBatch {
 	siblings: QueuedSibling[];
 }
 
-/** A batch as sent on the entries queue since the compressed form: see queue-envelope.ts. */
+/** Optional compressed form of an entries batch. Both formats can be in flight together. */
 export interface QueueEnvelope {
 	v: 2;
 	/** The batch's JSON, deflate-raw compressed, base64-encoded. */

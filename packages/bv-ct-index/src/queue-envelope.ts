@@ -7,16 +7,18 @@
  * compression). A message without `v` is a plain batch from before this form and is read as it always was, so
  * messages already queued during a deploy are still accepted.
  *
- * The tailer cuts batches on the plain JSON size (tailer/observations.ts MAX_MESSAGE_BYTES), so the compressed body is
- * always far below the message limit and needs no second size pass.
+ * Both producers default to plain writes during the reader rollout. When enabled, send an envelope only if the
+ * entire serialized message (including base64 overhead) is smaller than the plain batch.
  */
 
+import { MAX_MESSAGE_BYTES } from './tailer/observations';
 import type { ObservationBatch, QueueEnvelope } from './types';
 
-/** Most bytes an envelope may inflate to: a bad or hostile message cannot cost the consumer more memory than this. */
-export const MAX_INFLATED_BYTES = 8 * 1024 * 1024;
+/** No legitimate sender compresses more than one cut batch per queue message. */
+export const MAX_INFLATED_BYTES = MAX_MESSAGE_BYTES;
 /** The `v` of the compressed form. */
 export const ENVELOPE_VERSION = 2;
+const ENVELOPE_OVERHEAD = JSON.stringify({ v: ENVELOPE_VERSION, z: '' }).length;
 
 /** Bytes to base64 in slices, so no argument list passed to String.fromCharCode grows with the batch. */
 const SLICE = 0x8000;
@@ -35,10 +37,15 @@ function fromBase64(text: string): Uint8Array {
 	return bytes;
 }
 
-/** The message body for a cut batch: its JSON, deflated and base64-encoded. */
-export async function toEnvelope(batch: ObservationBatch): Promise<QueueEnvelope> {
-	const stream = new Blob([JSON.stringify(batch)]).stream().pipeThrough(new CompressionStream('deflate-raw'));
-	return { v: ENVELOPE_VERSION, z: toBase64(new Uint8Array(await new Response(stream).arrayBuffer())) };
+/** Serialize inside the producer's concurrency limit, before committing its cursor. */
+export async function encodeMessageBody(batch: ObservationBatch, compress: boolean): Promise<ObservationBatch | QueueEnvelope> {
+	if (!compress) return batch;
+	const plain = new Blob([JSON.stringify(batch)]);
+	if (plain.size > MAX_MESSAGE_BYTES) throw new RangeError('entries batch exceeds the queue byte budget');
+	const stream = plain.stream().pipeThrough(new CompressionStream('deflate-raw'));
+	const z = toBase64(new Uint8Array(await new Response(stream).arrayBuffer()));
+	// The envelope contains only ASCII, so its string and UTF-8 byte lengths agree.
+	return ENVELOPE_OVERHEAD + z.length < plain.size ? { v: ENVELOPE_VERSION, z } : batch;
 }
 
 /** Whether a message body is the compressed form (v 2 with a string z). Anything without `v` is a plain batch. */
@@ -76,7 +83,7 @@ async function inflate(bytes: Uint8Array, limit: number): Promise<string> {
  * The plain batch body a message carries: an envelope is decoded and inflated (throws on invalid base64, a corrupt
  * stream, a body past the cap or invalid JSON); any other body is returned unchanged for the caller's shape check.
  */
-export async function readMessageBody(body: unknown, limit = MAX_INFLATED_BYTES): Promise<unknown> {
+export async function readMessageBody(body: unknown): Promise<unknown> {
 	if (!isEnvelope(body)) return body;
-	return JSON.parse(await inflate(fromBase64(body.z), limit));
+	return JSON.parse(await inflate(fromBase64(body.z), MAX_INFLATED_BYTES));
 }

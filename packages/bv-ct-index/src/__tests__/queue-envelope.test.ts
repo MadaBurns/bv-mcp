@@ -4,9 +4,9 @@
  * `{ v: 2, z }` envelope and the plain batch from before it.
  */
 
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { indexEntries } from '../indexer/write';
-import { MAX_INFLATED_BYTES, readMessageBody, toEnvelope } from '../queue-envelope';
+import { MAX_INFLATED_BYTES, encodeMessageBody, readMessageBody } from '../queue-envelope';
 import { MAX_MESSAGE_BYTES, toBatches } from '../tailer/observations';
 import type { NameObservation, ObservationBatch } from '../types';
 import { T, applyCatalog, batchBody, catalog, fakeBatch, obs, sib, testEnv } from './indexer-harness';
@@ -62,8 +62,8 @@ function fullSizeBatch(): ObservationBatch {
 
 describe('queue envelope', () => {
 	it('a compressed batch round-trips to the same observations', async () => {
-		const batch = batchBody([obs('www.example.com'), obs('*.example.com', { issuer: 'E5' })], [sib('example.com', 'other.org')]);
-		const body = delivered(await toEnvelope(batch));
+		const batch = batchBody([obs('www.example.com'), obs('*.example.com', { issuer: 'E5' })], [sib('example.com', 'example.org')]);
+		const body = delivered(await encodeMessageBody(batch, true));
 		expect(body).toEqual({ v: 2, z: expect.any(String) });
 		expect(await readMessageBody(body)).toEqual(JSON.parse(JSON.stringify(batch)));
 
@@ -76,11 +76,32 @@ describe('queue envelope', () => {
 
 	it('a plain batch from before the change is still accepted', async () => {
 		const env = testEnv();
-		const queue = fakeBatch('bv-ct-index-entries', [batchBody([obs('www.example.com')], [sib('example.com', 'other.org')])]);
+		const queue = fakeBatch('bv-ct-index-entries', [batchBody([obs('www.example.com')], [sib('example.com', 'example.org')])]);
 		expect(await indexEntries(queue, env, T)).toEqual({ killed: false, names: 1, siblings: 1, rejected: 0 });
 		expect(queue.ackedAll).toBe(true);
 		expect(queue.acked).toEqual([]);
 		expect((await catalog()).map((run) => run.rows)).toEqual([1, 1]);
+	});
+
+	it('indexes both formats together and drops only the corrupt body without logging its contents', async () => {
+		const compressed = await encodeMessageBody(batchBody([obs('v2.example.com'), obs('another.example.com')]), true);
+		expect(compressed).toMatchObject({ v: 2 });
+		const malformed = { v: 2, z: await deflateToBase64('synthetic-private-marker') };
+		const queue = fakeBatch('bv-ct-index-entries', [batchBody([obs('plain.example.com')]), malformed, compressed]);
+		const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			expect(await indexEntries(queue, testEnv(), T)).toEqual({ killed: false, names: 3, siblings: 0, rejected: 1 });
+			expect(queue.acked).toEqual(['m1']);
+			expect(queue.ackedAll).toBe(true);
+			expect(log).toHaveBeenCalledWith('bv-ct-index indexer: dropping malformed message m1');
+			expect(JSON.stringify(log.mock.calls)).not.toContain('synthetic-private');
+		} finally {
+			log.mockRestore();
+		}
+	});
+
+	it('does not inflate a single message beyond the producer byte budget', () => {
+		expect(MAX_INFLATED_BYTES).toBe(MAX_MESSAGE_BYTES);
 	});
 
 	it('an envelope that inflates past the cap is rejected and not retried', async () => {
@@ -128,6 +149,18 @@ describe('queue envelope', () => {
 		expect(queue.retriedAll).toBeNull();
 	});
 
+	it('stays plain for an expanding envelope or a disabled writer', async () => {
+		const small = batchBody([]);
+		expect(await encodeMessageBody(small, true)).toBe(small);
+		const batch = fullSizeBatch();
+		expect(await encodeMessageBody(batch, false)).toBe(batch);
+	});
+
+	it('refuses to queue an envelope larger than its consumer can decode', async () => {
+		const batch = { ...batchBody([]), logId: 'x'.repeat(MAX_MESSAGE_BYTES) };
+		await expect(encodeMessageBody(batch, true)).rejects.toThrow('byte budget');
+	});
+
 	it('a full-size batch compresses to under the message limit', async () => {
 		const batch = fullSizeBatch();
 		const plainBytes = encoder.encode(JSON.stringify(batch)).byteLength;
@@ -135,9 +168,10 @@ describe('queue envelope', () => {
 		expect(plainBytes).toBeGreaterThan(MAX_MESSAGE_BYTES - 2_000);
 		expect(plainBytes).toBeLessThanOrEqual(MAX_MESSAGE_BYTES);
 
-		const body = await toEnvelope(batch);
+		const body = await encodeMessageBody(batch, true);
 		const sentBytes = encoder.encode(JSON.stringify(body)).byteLength;
-		expect(sentBytes).toBeLessThan(MAX_MESSAGE_BYTES);
+		expect(body).toMatchObject({ v: 2 });
+		expect(sentBytes).toBeLessThan(64_000);
 		expect(await readMessageBody(delivered(body))).toEqual(JSON.parse(JSON.stringify(batch)));
 	});
 });

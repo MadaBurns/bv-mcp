@@ -282,13 +282,9 @@ export async function indexEntries(batch: MessageBatch<unknown>, env: Env, nowMs
 		let body: unknown;
 		try {
 			body = await readMessageBody(message.body);
-		} catch (error) {
-			// An envelope that does not inflate, passes the cap or is not JSON never will on a retry either.
-			const reason = error instanceof Error ? error.message : String(error);
-			console.error(`bv-ct-index indexer: dropping malformed message ${message.id}: ${reason}`);
-			message.ack();
-			rejected++;
-			continue;
+		} catch {
+			// A decoder error may quote the payload. Reuse the existing malformed-message path without logging it.
+			body = null;
 		}
 		if (!isFields(body) || !Array.isArray(body.names) || !Array.isArray(body.siblings)) {
 			// Never valid on a retry either: drop it now rather than hold the other 99 messages hostage.

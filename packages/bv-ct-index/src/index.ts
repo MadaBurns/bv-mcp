@@ -62,6 +62,11 @@ export interface Env {
 	 */
 	LAST_ISSUED?: string;
 	/**
+	 * Enable compressed writes only after every entries consumer can read both formats (runbook §9d).
+	 * Unset or any value other than 'on' keeps both producers on the plain format.
+	 */
+	QUEUE_COMPRESSION?: string;
+	/**
 	 * Var: CT-log fetches per run of the bounded catch-up reader (src/tailer/catchup.ts); unset or invalid means its
 	 * default. Not declared in the wrangler configs, so a deploy never resets a value the operator set.
 	 */
@@ -82,6 +87,9 @@ export interface Env {
 	CT_INDEX_KEY_BV2_RECON?: string;
 	CT_INDEX_KEY_BV2_CERTSTREAM?: string;
 }
+
+/** Options shared by the live tailer and catch-up producer. */
+export type EntryProducerEnv = Pick<Env, 'ENTRIES' | 'CERT_DETAILS' | 'LAST_ISSUED' | 'QUEUE_COMPRESSION'>;
 
 /** One shard per message; never retried (max_retries 0): the next tick re-plans the same logs from their cursors. */
 async function tailShards(batch: MessageBatch<unknown>, env: Env): Promise<void> {
