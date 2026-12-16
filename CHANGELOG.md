@@ -8,6 +8,13 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.129.5] - 2026-12-16
+
+### Fixed
+
+- Clients probing `server/discover` with protocol `2026-07-28` before starting a session now get a hint to send `initialize`. The HTTP 400 response uses JSON when the client explicitly offers both JSON and SSE. SSE-only clients keep their existing format (#1565).
+- HTTP error metrics now cover failed stream connections and session termination requests. They distinguish missing sessions from invalid or expired sessions without recording session IDs. Discovery attempts still count toward HTTP and RPC errors where applicable (#1565).
+
 ## [3.129.4] - 2026-12-16
 
 ### Fixed
