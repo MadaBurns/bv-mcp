@@ -374,9 +374,11 @@ describe('deploy:prod pipeline integrity', () => {
 		expect(deployCall, 'deploying the overlay directly bypasses every injector gate').not.toContain('privateConfigPath');
 		expect(deployCall, 'cf takes no --config; passing one would not select the overlay').not.toContain("'--config'");
 		expect(deployCall, 'cf must run with the config package as its cwd').toContain('cwd: cfProjectDir');
-		expect(deployPrivateSource, 'the cf binary must be the config package\'s pinned install').toContain(
-			"packages/bv-dns-security-mcp/node_modules/.bin/cf",
-		);
+		for (const source of [deployPrivateSource, promoteSource]) {
+			expect(source).toContain("from './lib/mcp-cf.mjs'");
+			expect(source).toContain('cfCliPath = resolveMcpCfCli()');
+			expect(source).toContain('cwd: cfProjectDir');
+		}
 		expect(deployPrivateSource, 'the wrangler deploy spawn is gone').not.toContain('wranglerCliPath');
 	});
 
