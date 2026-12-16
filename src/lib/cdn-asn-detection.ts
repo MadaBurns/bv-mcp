@@ -138,6 +138,17 @@ export function mapAsnToHosting(asn: number): string | null {
 
 type UnresolvedAsn = 'inconclusive' | 'rejected';
 
+/** Count distinct addresses, stopping as soon as a fourth would exceed the lookup budget. */
+function sampleAddresses(aRecords: string[]) {
+	const addresses = new Set<string>();
+	for (const ip of aRecords) {
+		if (addresses.has(ip)) continue;
+		if (addresses.size === MAX_ASN_LOOKUPS) return { addresses, truncated: true };
+		addresses.add(ip);
+	}
+	return { addresses, truncated: false };
+}
+
 async function resolveOriginAsn(ip: string, doh: AsnDohResolver): Promise<number | UnresolvedAsn> {
 	if (!isValidIPv4(ip)) return 'inconclusive';
 	try {
@@ -159,7 +170,8 @@ export async function detectSupplyChainAsn(
 ): Promise<{ cdn: string | null; hosting: string | null; unmeasured?: UnresolvedAsn }> {
 	let hosting: string | null = null;
 	let unmeasured: UnresolvedAsn | undefined;
-	for (const ip of new Set(aRecords.slice(0, MAX_ASN_LOOKUPS))) {
+	const { addresses, truncated } = sampleAddresses(aRecords);
+	for (const ip of addresses) {
 		if (doh.signal?.aborted) {
 			unmeasured = 'rejected';
 			break;
@@ -173,6 +185,8 @@ export async function detectSupplyChainAsn(
 		if (cdn) return { cdn, hosting: null };
 		hosting ??= mapAsnToHosting(asn);
 	}
+	// An unexamined edge could be a CDN even if every sampled address belongs to a hosting provider.
+	if (truncated) unmeasured ??= 'inconclusive';
 	return unmeasured ? { cdn: null, hosting: null, unmeasured } : { cdn: null, hosting };
 }
 
@@ -182,12 +196,8 @@ export async function detectSupplyChainAsn(
  * or unparseable answer falls through to the next IP; returns null when no IP
  * maps to an entry in `asnMap`.
  */
-async function detectFromAsn(
-	aRecords: string[],
-	doh: AsnDohResolver,
-	asnMap: ReadonlyMap<number, string>,
-): Promise<AsnCdnResult | null> {
-	for (const ip of aRecords.slice(0, MAX_ASN_LOOKUPS)) {
+async function detectFromAsn(aRecords: string[], doh: AsnDohResolver, asnMap: ReadonlyMap<number, string>): Promise<AsnCdnResult | null> {
+	for (const ip of sampleAddresses(aRecords).addresses) {
 		if (doh.signal?.aborted) break;
 		const asn = await resolveOriginAsn(ip, doh);
 		if (typeof asn !== 'number') continue;

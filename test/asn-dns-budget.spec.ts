@@ -8,6 +8,7 @@ const domain = 'example.test';
 const addresses = ['192.0.2.10', '192.0.2.20', '192.0.2.30'];
 const first = '10.2.0.192.origin.asn.cymru.com';
 const second = '20.2.0.192.origin.asn.cymru.com';
+const third = '30.2.0.192.origin.asn.cymru.com';
 const org = 'AS16509.asn.cymru.com';
 const dns = { skipSecondaryConfirmation: true, retries: 0 };
 
@@ -181,6 +182,43 @@ describe('Cymru DNS budget', () => {
 });
 
 describe('Supply chain attribution', () => {
+	it('counts distinct addresses against the lookup cap so a duplicate cannot hide a later CDN', async () => {
+		const { mapSupplyChain } = await import('../src/tools/map-supply-chain');
+		const queries = mockDns((name) => origin(name, name === third ? 13335 : 16509), [addresses[0]!, ...addresses]);
+		const result = await mapSupplyChain(domain, { dnsOptions: dns });
+		expect(queries).toEqual([first, second, third]);
+		expect(result.dependencies.some((dep) => dep.sources.includes('cdn'))).toBe(true);
+		expect(result.dependencies.some((dep) => dep.sources.includes('hosting'))).toBe(false);
+		expect(result.unmeasured).toBeUndefined();
+	});
+
+	it('withholds hosting when another distinct address remains beyond the lookup cap', async () => {
+		const { mapSupplyChain } = await import('../src/tools/map-supply-chain');
+		const queries = mockDns((name) => origin(name), [...addresses, addresses[1]!, '192.0.2.40']);
+		const result = await mapSupplyChain(domain, { dnsOptions: dns });
+		expect(queries).toEqual([first, second, third]);
+		expect(result.unmeasured).toContainEqual({ source: 'asn', reason: 'inconclusive' });
+		expect(result.dependencies.some((dep) => dep.sources.includes('hosting'))).toBe(false);
+		expect(result.signals.some((signal) => signal.type === 'shared_hosting')).toBe(false);
+	});
+
+	it('allows a hosting inference when the only remaining records are duplicates', async () => {
+		const { mapSupplyChain } = await import('../src/tools/map-supply-chain');
+		const queries = mockDns((name) => origin(name), [...addresses, ...addresses]);
+		const result = await mapSupplyChain(domain, { dnsOptions: dns });
+		expect(queries).toEqual([first, second, third]);
+		expect(result.unmeasured).toBeUndefined();
+		expect(result.dependencies.some((dep) => dep.sources.includes('hosting'))).toBe(true);
+	});
+
+	it('uses the same distinct-address budget for the scan CDN fallback', async () => {
+		const { detectCdnFromAsn } = await import('../src/lib/cdn-asn-detection');
+		const queryTxt = vi.fn(async (name: string) => [name === third ? '13335 | example' : '16509 | example']);
+		const result = await detectCdnFromAsn([addresses[0]!, ...addresses], { queryTxt });
+		expect(queryTxt.mock.calls.map(([name]) => name)).toEqual([first, second, third]);
+		expect(result?.asn).toBe(13335);
+	});
+
 	it('does not re-query an address to fall back to hosting, and a later CDN still takes precedence', async () => {
 		const { mapSupplyChain } = await import('../src/tools/map-supply-chain');
 		const hosts = mockDns((name) => origin(name), addresses.slice(0, 2));
