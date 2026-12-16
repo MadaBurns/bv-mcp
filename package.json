@@ -111,7 +111,7 @@
 		"zod": "4.6.7"
 	},
 	"devDependencies": {
-		"@cloudflare/vitest-plugin": "^1.10.3",
+		"@cloudflare/vitest-plugin": "^1.11.1",
 		"@types/node": "26.6.12",
 		"@types/punycode": "^2.1.4",
 		"drizzle-kit": "^0.31.11",
@@ -124,7 +124,7 @@
 		"typescript-eslint": "8.75.0",
 		"typescript-native": "npm:typescript@7.0.2",
 		"vitest": "5.1.2",
-		"wrangler": "4.171.0"
+		"wrangler": "4.172.1"
 	},
 	"pnpm": {
 		"overrides": {
