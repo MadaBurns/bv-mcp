@@ -116,7 +116,7 @@
 		"@types/punycode": "^2.1.4",
 		"drizzle-kit": "^0.31.11",
 		"eslint": "10.16.0",
-		"hono": "4.13.23",
+		"hono": "4.13.26",
 		"miniflare": "5.20261201.0-beta",
 		"playwright": "^1.65.2",
 		"tsup": "9.0.0",
