@@ -124,11 +124,10 @@ describe('executeMcpRequest — paid-gated tool enforcement', () => {
 		// batch_scan is a bounded multi-domain tool → self-serve upgrade channel.
 		expect(payload.error.data?.upgrade).toMatchObject({
 			channel: 'self_serve',
+			url: 'https://www.blackveilsecurity.com/contact?service=mcp-developer',
 			tool: 'batch_scan',
 			tier_required: 'developer',
 		});
-		// The upgrade pointer is a real URL (reused operator-owned const), not empty.
-		expect(payload.error.data?.upgrade?.url).toMatch(/^https:\/\//);
 		// Existing subscribers should sign in before considering a plan change.
 		const cta = payload.error.data?.upgrade?.cta;
 		expect(cta).toMatch(/^Sign in/i);
@@ -209,7 +208,12 @@ describe('executeMcpRequest — paid-gated tool enforcement', () => {
 			error: {
 				code: -32003,
 				message: expect.stringMatching(/^Upgrade required/i),
-				data: { upgrade: { cta: expect.stringMatching(/^Upgrade/i) } },
+				data: {
+					upgrade: {
+						cta: expect.stringMatching(/^Upgrade/i),
+						url: 'https://www.blackveilsecurity.com/contact?service=mcp-developer',
+					},
+				},
 			},
 		});
 	});

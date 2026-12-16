@@ -456,8 +456,10 @@ Authorization: Bearer bv_Kx8eZ2rdtUPfdzR8e_...
 | Tier | Authentication | Plan/Payment | TTL | Use |
 |---|---|---|---|---|
 | **agent** | Static `BV_API_KEY` | Internal/team | Indefinite | Automation, CI/CD |
-| **developer** (OAuth) | Stripe subscription | Developer ($39/mo, provisioned by BlackVeil; not self-serve checkout) | 1 hour (JWT) | Individual developers |
-| **enterprise** (OAuth) | Sales-led subscription | Enterprise (contact us) | 1 hour (JWT) | Organizations |
+| **developer** (OAuth) | Stripe subscription | [Request Developer access](https://www.blackveilsecurity.com/contact?service=mcp-developer) ($39/mo, provisioned by BlackVeil) | 1 hour (JWT) | Individual developers |
+| **enterprise** (OAuth) | Sales-led subscription | [Discuss Enterprise](https://www.blackveilsecurity.com/contact?service=mcp-enterprise) | 1 hour (JWT) | Organizations |
+
+If your connector asks you to sign in, use the account linked to your MCP workspace. Creating an account does not grant access to protected tools. If you already have access, open the correct workspace in the [BlackVeil dashboard](https://www.blackveilsecurity.com/dashboard), then return to your connector and try again.
 
 | Client | Recommended Auth Method | Notes |
 |--------|-------------------------|-------|

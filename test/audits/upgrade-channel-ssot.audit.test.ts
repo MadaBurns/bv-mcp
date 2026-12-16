@@ -12,7 +12,7 @@ import {
 /**
  * The upgrade-channel partition is the "money alone never opens the enumeration
  * surface" invariant expressed at the paywall boundary: a free caller hitting a
- * gated tool is routed either to self-serve checkout (a small curated set) or to
+ * gated tool is routed either to a Developer request (a small curated set) or to
  * vetted sales (everything that enumerates). This audit pins the partition and a
  * name-pattern tripwire so an enumerating recon/OSINT/brand-discovery tool can
  * never silently drift into the self-serve set.
@@ -53,14 +53,18 @@ describe('upgrade-channel SSOT', () => {
 	});
 
 	it('resolveUpgradeChannel routes SELF_SERVE tools to self_serve', () => {
+		expect(UPGRADE_SELF_SERVE_URL).toBe('https://www.blackveilsecurity.com/contact?service=mcp-developer');
 		for (const tool of SELF_SERVE_UPGRADE_TOOLS) {
 			expect(resolveUpgradeChannel(tool)).toBe('self_serve');
+			expect(buildUpgradeData(tool).upgrade.url).toBe(UPGRADE_SELF_SERVE_URL);
 		}
 	});
 
 	it('resolveUpgradeChannel routes ENUMERABLE_RECON tools to sales', () => {
+		expect(UPGRADE_SALES_URL).not.toBe(UPGRADE_SELF_SERVE_URL);
 		for (const tool of ENUMERABLE_RECON_UPGRADE_TOOLS) {
 			expect(resolveUpgradeChannel(tool)).toBe('sales');
+			expect(buildUpgradeData(tool).upgrade.url).toBe(UPGRADE_SALES_URL);
 		}
 	});
 
