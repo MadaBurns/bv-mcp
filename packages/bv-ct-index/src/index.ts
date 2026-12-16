@@ -16,7 +16,7 @@ import { indexEntries } from './indexer/write';
 import { runTailer } from './tailer';
 import { CATCHUP_CRON, dispatchCatchup, isCatchupRequest, runCatchup, runCatchupMessage, type CatchupRequest } from './tailer/catchup';
 import { runFanout, runShard, type ShardRequest } from './tailer/fanout';
-import type { ObservationBatch } from './types';
+import type { ObservationBatch, QueueEnvelope } from './types';
 
 export const ENTRIES_QUEUE = 'bv-ct-index-entries';
 export const COMPACT_QUEUE = 'bv-ct-index-compact';
@@ -32,7 +32,7 @@ export interface Env {
 	 */
 	CURSORS: D1Database;
 	/** Queue `bv-ct-index-entries`: produced by the tailer, consumed by the indexer. */
-	ENTRIES: Queue<ObservationBatch>;
+	ENTRIES: Queue<ObservationBatch | QueueEnvelope>;
 	/** Queue `bv-ct-index-compact`: compaction jobs (src/indexer/compact.ts), produced by the hourly planner. */
 	COMPACT: Queue<CompactionJob>;
 	/**
@@ -62,6 +62,11 @@ export interface Env {
 	 */
 	LAST_ISSUED?: string;
 	/**
+	 * Enable compressed writes only after every entries consumer can read both formats (runbook §9d).
+	 * Unset or any value other than 'on' keeps both producers on the plain format.
+	 */
+	QUEUE_COMPRESSION?: string;
+	/**
 	 * Var: CT-log fetches per run of the bounded catch-up reader (src/tailer/catchup.ts); unset or invalid means its
 	 * default. Not declared in the wrangler configs, so a deploy never resets a value the operator set.
 	 */
@@ -82,6 +87,9 @@ export interface Env {
 	CT_INDEX_KEY_BV2_RECON?: string;
 	CT_INDEX_KEY_BV2_CERTSTREAM?: string;
 }
+
+/** Options shared by the live tailer and catch-up producer. */
+export type EntryProducerEnv = Pick<Env, 'ENTRIES' | 'CERT_DETAILS' | 'LAST_ISSUED' | 'QUEUE_COMPRESSION'>;
 
 /** One shard per message; never retried (max_retries 0): the next tick re-plans the same logs from their cursors. */
 async function tailShards(batch: MessageBatch<unknown>, env: Env): Promise<void> {

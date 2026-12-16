@@ -94,6 +94,13 @@ export interface ObservationBatch {
 	siblings: QueuedSibling[];
 }
 
+/** Optional compressed form of an entries batch. Both formats can be in flight together. */
+export interface QueueEnvelope {
+	v: 2;
+	/** The batch's JSON, deflate-raw compressed, base64-encoded. */
+	z: string;
+}
+
 export interface ScanPage {
 	names: NameObservation[];
 	truncated: boolean;

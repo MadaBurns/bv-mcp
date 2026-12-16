@@ -11,7 +11,7 @@
  * its own top-level invocation.
  */
 
-import type { Env } from '../index';
+import type { EntryProducerEnv, Env } from '../index';
 import { describeError, loadPlanInputs, runTailer, type TickSummary } from './index';
 
 /** Shards a tick fans out to. */
@@ -72,7 +72,7 @@ function byId(a: string, b: string): number {
 }
 
 /** The kill switch, then the tailed logs split into shards by how far each is behind. */
-export async function planShards(env: Pick<Env, 'CURSORS' | 'ENTRIES' | 'CERT_DETAILS' | 'LAST_ISSUED'>, options: FanoutOptions = {}): Promise<ShardPlan> {
+export async function planShards(env: EntryProducerEnv & Pick<Env, 'CURSORS'>, options: FanoutOptions = {}): Promise<ShardPlan> {
 	const inputs = await loadPlanInputs(env, options);
 	if (inputs.killed) return { killed: true, shards: [], logs: 0, backlog: 0 };
 	return {
@@ -85,7 +85,7 @@ export async function planShards(env: Pick<Env, 'CURSORS' | 'ENTRIES' | 'CERT_DE
 
 /** One tick fanned out: plan the shards and send them, one message each, to the tail queue. */
 export async function runFanout(
-	env: Pick<Env, 'CURSORS' | 'ENTRIES' | 'CERT_DETAILS' | 'LAST_ISSUED'>,
+	env: EntryProducerEnv & Pick<Env, 'CURSORS'>,
 	scheduledTime: number,
 	tail: Pick<Queue<ShardRequest>, 'sendBatch'>,
 	options: FanoutOptions = {},
@@ -123,7 +123,7 @@ function isShardRequest(body: unknown): body is ShardRequest {
  * plans the same logs again from their cursors.
  */
 export async function runShard(
-	env: Pick<Env, 'CURSORS' | 'ENTRIES' | 'CERT_DETAILS' | 'LAST_ISSUED'>,
+	env: EntryProducerEnv & Pick<Env, 'CURSORS'>,
 	body: unknown,
 	options: { now?: number; fetch?: typeof fetch } = {},
 ): Promise<ShardOutcome> {

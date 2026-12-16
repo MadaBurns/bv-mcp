@@ -79,7 +79,7 @@
  *   (L = 1.1 s reads ~17,500 entries in 545 fetches), so they bind only on a log faster than any measured.
  */
 
-import type { Env } from '../index';
+import type { EntryProducerEnv, Env } from '../index';
 import { limiter } from '../indexer/blocks';
 import type { CtLeaf, ObservationBatch, RunRow } from '../types';
 import { TILE_WIDTH, parseDataTile, precertTbsFromLeafInput, tilePath } from './ct';
@@ -118,6 +118,7 @@ import {
 	probeStart,
 	type ShortStreak,
 } from './catchup-paging';
+import { encodeMessageBody } from '../queue-envelope';
 import { newObservationSet, newRows, observeCert, toBatches, type ObservationSet, type SkipCounts } from './observations';
 import { parseTbsCertificate } from './x509';
 import type { BackfillRow, CatchupOptions, CatchupRequest, CatchupSummary, RowStats } from './catchup-types';
@@ -178,7 +179,8 @@ interface Run {
 	/** Date.now() when the run began; the clock for measuring a back-off from the failure. */
 	startedMs: number;
 	fetch: typeof fetch;
-	queue: Pick<Queue<ObservationBatch>, 'send'>;
+	queue: Pick<Env['ENTRIES'], 'send'>;
+	compressEntries: boolean;
 	slot: <T>(task: () => Promise<T>) => Promise<T>;
 	until: number;
 	timeoutMs: number;
@@ -517,10 +519,13 @@ async function readTiles(run: Run, work: Work): Promise<void> {
 async function sendAll(run: Run, batches: readonly ObservationBatch[]): Promise<void> {
 	try {
 		await Promise.all(
-			batches.map((batch) => {
-				run.sends++;
-				return run.slot(() => run.queue.send(batch, { contentType: 'json' }));
-			}),
+			batches.map((batch) =>
+				run.slot(async () => {
+					const body = await encodeMessageBody(batch, run.compressEntries);
+					run.sends++;
+					return run.queue.send(body, { contentType: 'json' });
+				}),
+			),
 		);
 	} catch (error) {
 		run.sendFailed = true;
@@ -619,7 +624,7 @@ async function catchUpRow(run: Run, db: D1Database, work: Work): Promise<void> {
 }
 
 function newRun(
-	env: Pick<Env, 'ENTRIES' | 'CERT_DETAILS' | 'LAST_ISSUED' | 'CATCHUP_PAGES_IN_FLIGHT'>,
+	env: EntryProducerEnv & Pick<Env, 'CATCHUP_PAGES_IN_FLIGHT'>,
 	db: D1Database,
 	options: CatchupOptions,
 	now: number,
@@ -631,6 +636,7 @@ function newRun(
 		startedMs: Date.now(),
 		fetch: options.fetch ?? globalThis.fetch.bind(globalThis),
 		queue: env.ENTRIES,
+		compressEntries: env.QUEUE_COMPRESSION === 'on',
 		slot: limiter(HEADER_SLOTS),
 		until: Date.now() + (options.phaseMs ?? CATCHUP_PHASE_MS),
 		timeoutMs,
@@ -728,7 +734,7 @@ async function isKilled(run: Run, db: D1Database): Promise<boolean> {
  * holds, or one backing off, is not read: `rows` is 0 and `held` counts it.
  */
 export async function runCatchup(
-	env: Pick<Env, 'CURSORS' | 'ENTRIES' | 'CERT_DETAILS' | 'LAST_ISSUED' | 'CATCHUP_MAX_FETCHES' | 'CATCHUP_MAX_ENTRIES' | 'CATCHUP_PAGES_IN_FLIGHT'>,
+	env: EntryProducerEnv & Pick<Env, 'CURSORS' | 'CATCHUP_MAX_FETCHES' | 'CATCHUP_MAX_ENTRIES' | 'CATCHUP_PAGES_IN_FLIGHT'>,
 	options: CatchupOptions = {},
 ): Promise<CatchupSummary> {
 	const now = options.now ?? Date.now();

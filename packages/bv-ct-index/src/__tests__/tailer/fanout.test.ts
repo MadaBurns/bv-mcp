@@ -15,6 +15,7 @@ import type { Env } from '../../index';
 import { LOG_LIST_URL, TILE_WIDTH, tilePath } from '../../tailer/ct';
 import { STALE_SHARD_MS, partitionLogs, runFanout, runShard, type ShardRequest } from '../../tailer/fanout';
 import { resetLogListMemo, runTailer } from '../../tailer';
+import { readMessageBody } from '../../queue-envelope';
 import type { ObservationBatch } from '../../types';
 import { STATIC_PRECERT_TILE_LEAF } from './fixtures';
 
@@ -202,8 +203,8 @@ describe('runTailer across logs', () => {
 		let second!: () => void;
 		const secondArrived = new Promise<void>((resolve) => (second = resolve));
 		const queue = {
-			async send(batch: ObservationBatch) {
-				sends.push(batch);
+			async send(body: unknown) {
+				sends.push((await readMessageBody(body)) as ObservationBatch);
 				if (sends.length === 1) {
 					await Promise.race([secondArrived, new Promise((resolve) => setTimeout(resolve, 200))]);
 					throw new Error('queue unavailable');

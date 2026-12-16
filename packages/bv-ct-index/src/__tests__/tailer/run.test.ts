@@ -28,6 +28,7 @@ import {
 	runTailer,
 	type TailerOptions,
 } from '../../tailer';
+import { readMessageBody } from '../../queue-envelope';
 import type { ObservationBatch } from '../../types';
 import {
 	MULTI_APEX_TILE_LEAF,
@@ -119,23 +120,28 @@ const intercept = (net: ReturnType<typeof fakeNetwork>, answer: (url: string) =>
 interface FakeQueue {
 	queue: Queue<ObservationBatch>;
 	sent: ObservationBatch[];
+	/** The message bodies as the queue received them. */
+	bodies: unknown[];
 	options: unknown[];
 }
 
 function fakeQueue(onSend: (batch: ObservationBatch) => Promise<void> = async () => {}): FakeQueue {
 	const sent: ObservationBatch[] = [];
+	const bodies: unknown[] = [];
 	const options: unknown[] = [];
 	const queue = {
-		async send(batch: ObservationBatch, sendOptions?: unknown) {
+		async send(body: unknown, sendOptions?: unknown) {
 			options.push(sendOptions);
+			bodies.push(body);
+			const batch = (await readMessageBody(body)) as ObservationBatch;
 			await onSend(batch);
-			sent.push(JSON.parse(JSON.stringify(batch)));
+			sent.push(batch);
 		},
 		async sendBatch() {
 			throw new Error('not used');
 		},
 	} as unknown as Queue<ObservationBatch>;
-	return { queue, sent, options };
+	return { queue, sent, bodies, options };
 }
 
 async function cursor(logId: string) {
@@ -236,6 +242,22 @@ describe('runTailer', () => {
 			'totallyrenewableyack.org.au>bluemoonstudio.au',
 		]);
 		expect(queue.options.every((options) => (options as { contentType?: string }).contentType === 'json')).toBe(true);
+	});
+
+	it.each([undefined, 'off', 'ON', 'on'])('sends compressed batches only with QUEUE_COMPRESSION=on (got %s)', async (mode) => {
+		await seed(STATIC.log_id, 'static', STATIC.monitoring_url, 3 * TILE_WIDTH + 2);
+		const queue = fakeQueue();
+		await runTailer(
+			{ CURSORS: db, ENTRIES: queue.queue, QUEUE_COMPRESSION: mode, CERT_DETAILS: 'on' },
+			{ scheduledTime: NOW, now: NOW, fetch: fakeNetwork().fetch },
+		);
+		expect(queue.bodies.length).toBeGreaterThan(0);
+		for (const body of queue.bodies) {
+			if (mode === 'on') expect(body).toEqual({ v: 2, z: expect.any(String) });
+			else expect(body).toMatchObject({ names: expect.any(Array), siblings: expect.any(Array) });
+		}
+		expect(queue.sent.flatMap((batch) => batch.names).length).toBeGreaterThan(1);
+		expect(queue.sent.flatMap((batch) => batch.siblings)).toHaveLength(2);
 	});
 
 	it('sends certificate details only when CERT_DETAILS is on', async () => {

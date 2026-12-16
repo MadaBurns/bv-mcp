@@ -34,7 +34,7 @@
  * once. Windows, more lanes, the longer phase and the fan-out are the fix.
  */
 
-import type { Env } from '../index';
+import type { EntryProducerEnv, Env } from '../index';
 import { limiter } from '../indexer/blocks';
 import type { CtLeaf, ObservationBatch, RunRow } from '../types';
 import { commitCursors, readCursors, rowsTouched, type CursorState } from './cursors';
@@ -48,6 +48,7 @@ import {
 	tilePath,
 	type TailedLog,
 } from './ct';
+import { encodeMessageBody } from '../queue-envelope';
 import { newObservationSet, newRows, observeCert, toBatches, type ObservationSet, type SkipCounts } from './observations';
 import {
 	RFC6962_PAGE,
@@ -192,7 +193,8 @@ export interface LagReport {
 interface Tick {
 	fetch: typeof fetch;
 	now: () => number;
-	queue: Pick<Queue<unknown>, 'send'>;
+	queue: Pick<Env['ENTRIES'], 'send'>;
+	compressEntries: boolean;
 	slot: <T>(task: () => Promise<T>) => Promise<T>;
 	fetchUntil: number;
 	fetchTimeoutMs: number;
@@ -515,10 +517,13 @@ class StagedRows extends Map<string, RunRow> {
 async function sendAll(tick: Tick, state: LogState, batches: readonly ObservationBatch[]): Promise<void> {
 	try {
 		await Promise.all(
-			batches.map((batch) => {
-				tick.sends++;
-				return tick.slot(() => tick.queue.send(batch, { contentType: 'json' }));
-			}),
+			batches.map((batch) =>
+				tick.slot(async () => {
+					const body = await encodeMessageBody(batch, tick.compressEntries);
+					tick.sends++;
+					return tick.queue.send(body, { contentType: 'json' });
+				}),
+			),
 		);
 	} catch (error) {
 		state.error = `queue send: ${describe(error)}`;
@@ -673,13 +678,14 @@ function summarize(tick: Tick, killed: boolean, cursorsWritten: number): TickSum
 }
 
 function newTick(
-	env: Pick<Env, 'ENTRIES' | 'CERT_DETAILS' | 'LAST_ISSUED'>,
+	env: EntryProducerEnv,
 	options: Omit<TailerOptions, 'scheduledTime' | 'logIds'>,
 ): Tick {
 	return {
 		fetch: options.fetch ?? globalThis.fetch.bind(globalThis),
 		now: () => options.now ?? Date.now(),
 		queue: env.ENTRIES,
+		compressEntries: env.QUEUE_COMPRESSION === 'on',
 		slot: limiter(HEADER_SLOTS),
 		fetchUntil: Date.now() + (options.fetchPhaseMs ?? FETCH_PHASE_MS),
 		fetchTimeoutMs: options.fetchTimeoutMs ?? FETCH_TIMEOUT_MS,
@@ -713,7 +719,7 @@ async function addToLedger(db: D1Database, now: number, subrequests: number, d1R
 }
 
 export async function runTailer(
-	env: Pick<Env, 'CURSORS' | 'ENTRIES' | 'CERT_DETAILS' | 'LAST_ISSUED'>,
+	env: EntryProducerEnv & Pick<Env, 'CURSORS'>,
 	options: TailerOptions,
 ): Promise<TickSummary> {
 	const now = options.now ?? Date.now();
@@ -767,7 +773,7 @@ export interface PlanInputs {
  * log-list fetch and D1 reads go to the ops ledger like a tick's.
  */
 export async function loadPlanInputs(
-	env: Pick<Env, 'CURSORS' | 'ENTRIES' | 'CERT_DETAILS' | 'LAST_ISSUED'>,
+	env: EntryProducerEnv & Pick<Env, 'CURSORS'>,
 	options: { now?: number; fetch?: typeof fetch } = {},
 ): Promise<PlanInputs> {
 	const now = options.now ?? Date.now();
