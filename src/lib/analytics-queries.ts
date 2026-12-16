@@ -186,8 +186,14 @@ ORDER BY calls DESC
 LIMIT 1000`;
 }
 
-/** Keep policy refusals available to abuse watch while excluding them from throttle counts. */
-const THROTTLES_ONLY = "blob1 != 'gated_tool'";
+// Older Workers logged these explicit zero allowances as daily_tool. Match the
+// historical tool and caller combinations too: an absent AE double also reads
+// as zero. Positive caps, other limiters and unrecognized rows remain visible.
+const THROTTLES_ONLY = `blob1 != 'gated_tool'
+  AND NOT (blob1 = 'daily_tool' AND double1 = 0 AND (
+    (blob4 IN ('anon', 'agent') AND blob2 IN ('brand_audit_status', 'brand_audit_get_report'))
+    OR (blob4 = 'anon' AND blob2 IN ('discover_brand_domains_status', 'discover_brand_domains_findings'))
+  ))`;
 
 /** Rate limit hit counts by type. */
 export function queryRateLimitHits(days: string, dataset?: string): string {
