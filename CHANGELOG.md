@@ -8,6 +8,14 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.129.8] - 2026-12-16
+
+### Changed
+
+- The certificate index can read both plain and compressed queue messages. Writers continue to send plain batches until every consumer supports both formats. Once enabled, compression is used only when it reduces the message size (#1547).
+- Updated `tldts` for domain parsing, `marked` for Markdown rendering and `hono` for the WHOIS service (#1559, #1560, #1562).
+- Updated the Worker build and test tools, Node.js types, lint dependencies and CodeQL actions. Each Worker keeps its own Wrangler installation (#1557, #1558, #1561, #1563, #1564).
+
 ## [3.129.7] - 2026-12-16
 
 ### Fixed
