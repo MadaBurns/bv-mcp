@@ -8,6 +8,15 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.129.3] - 2026-12-16
+
+### Fixed
+
+- The certificate index remembers provider backoff across restarts and advances its cursor only over contiguous entries sent to the queue (#1553).
+- ASN lookups share a time budget and count distinct addresses. Supply chain results flag incomplete evidence and withhold hosting attribution when an unchecked address could belong to a CDN (#1553).
+- Calls without a tool allowance now return a sign-in challenge or access denial. Exhausting an available quota still returns HTTP 429 (#1553).
+- Discovery metrics distinguish live lookups from cached results and record failures seen by callers. Latency alerts use the scheduled UTC window and retain the sample counts behind each percentile (#1553).
+
 ## [3.129.2] - 2026-12-15
 
 ### Fixed
