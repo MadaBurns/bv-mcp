@@ -2,10 +2,10 @@
 
 import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import worker from '../src';
+import worker, { handleBoundPublicDoorRequest } from '../src';
 import { resetQuotaCoordinatorState } from '../src/lib/quota-coordinator';
 import { resetAllRateLimits, resetAllRateLimitsKv } from '../src/lib/rate-limiter';
-import { resetSessions } from '../src/lib/session';
+import { resetSessions, SESSION_TTL_MS } from '../src/lib/session';
 import { newJti, signJwt } from '../src/oauth/jwt';
 
 // Exercise the real HTTP, OAuth, session and quota paths without performing a scan.
@@ -225,6 +225,162 @@ function capture() {
 }
 
 describe('MCP connector measurements', () => {
+	it.each(['GET', 'DELETE'])('accounts for public %s session failures without logging the session', async (method) => {
+		const { bindings, rows } = capture();
+		async function send(extra: Record<string, string> = {}, bound = false, verb = method) {
+			const ctx = createExecutionContext();
+			const request = new Request(issuer + '/mcp', {
+				method: verb,
+				headers: { ...auth, Accept: 'text/event-stream', 'User-Agent': 'Claude-User', ...extra },
+			});
+			const res = await (bound ? handleBoundPublicDoorRequest(request, bindings, ctx) : worker.fetch(request, bindings, ctx));
+			await waitOnExecutionContext(ctx);
+			return res;
+		}
+
+		expect((await send({}, true)).status).toBe(400);
+		expect((await send({ Origin: 'invalid-origin' })).status).toBe(403);
+		if (method === 'GET') {
+			expect((await send({ Accept: 'text/html' })).status).toBe(405);
+			expect((await send({ Accept: 'text/html, */*', 'Sec-Fetch-Mode': 'navigate' })).status).toBe(400);
+			expect((await send({}, false, 'HEAD')).status).toBe(400);
+		}
+		expect(rows('mcp_http_error')).toEqual([]);
+
+		const missing = await send();
+		expect(missing.status).toBe(400);
+		expect(await missing.json()).toMatchObject({ error: { message: expect.stringContaining('initialize') } });
+		expect((await send({ 'Mcp-Session-Id': 'private-marker' })).status).toBe(404);
+		expect((await send({ 'MCP-Protocol-Version': 'unexpected' })).status).toBe(400);
+		expect(rows('mcp_request')).toEqual([]);
+		const ok = await send({ 'Mcp-Session-Id': await startSession(bindings) });
+		expect(ok.status).toBe(method === 'GET' ? 200 : 204);
+		await ok.body?.cancel();
+		expect(rows('mcp_http_error')).toEqual([
+			{ indexes: ['mcp_http_error'], blobs: [method, 'claude_connector', 'session_missing'], doubles: [400] },
+			{ indexes: ['mcp_http_error'], blobs: [method, 'claude_connector', 'session_invalid'], doubles: [404] },
+			{ indexes: ['mcp_http_error'], blobs: [method, 'claude_connector', 'protocol_unsupported', 'other'], doubles: [400] },
+		]);
+	});
+
+	it.each([
+		{ jsonrpc: '2.0', method: 'notifications/initialized' },
+		{ jsonrpc: '2.0', method: 'tools/list', id: 2 },
+	])('requires a fresh handshake after an idle session on $method', async (message) => {
+		const { bindings, rows } = capture();
+		const session = await startSession(bindings);
+		const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + SESSION_TTL_MS + 1);
+		try {
+			const stale = await post(message, { 'Mcp-Session-Id': session }, bindings);
+			expect(stale.status).toBe(404);
+			expect(stale.headers.has('mcp-session-id')).toBe(false);
+			expect(await stale.json()).toMatchObject({ error: { code: -32600, message: expect.stringContaining('initialize') } });
+			expect(rows('mcp_request').map(({ blobs }) => blobs[12])).toEqual(['rpc_ok', 'session_invalid']);
+			const fresh = await startSession(bindings);
+			expect(fresh).not.toBe(session);
+			const list = await post({ ...ping, method: 'tools/list' }, { 'Mcp-Session-Id': fresh }, bindings);
+			expect(list.status).toBe(200);
+			expect((await list.json<{ result: { tools: unknown[] } }>()).result.tools.length).toBeGreaterThan(0);
+		} finally {
+			clock.mockRestore();
+		}
+	});
+
+	it('returns a readable fallback to a dual-format client, then reinitializes and lists tools', async () => {
+		const { bindings, rows } = capture();
+		const logs = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+		try {
+			const version = '2026-07-28';
+			const request = {
+				jsonrpc: '2.0',
+				id: 'probe',
+				method: 'server/discover',
+				params: { _meta: { 'io.modelcontextprotocol/protocolVersion': version } },
+			};
+			const headers = { Accept: 'application/json, text/event-stream', 'MCP-Protocol-Version': version, 'Mcp-Method': 'server/discover' };
+			const response = await post(request, headers, bindings);
+			expect(response.status).toBe(400);
+			expect(response.headers.get('content-type')).toMatch(/^application\/json/);
+			expect(response.headers.has('mcp-session-id')).toBe(false);
+			const body = await response.json<{ id: string; error: { code: number; message: string } }>();
+			expect(body.id).toBe('probe');
+			expect(body.error.code).toBe(-32600);
+			expect(body.error.message).toContain('initialize');
+			expect(body.error).not.toHaveProperty('data');
+			expect(rows('mcp_http_error')).toMatchObject([
+				{ blobs: ['server/discover', 'unknown', 'protocol_unsupported', version], doubles: [400] },
+			]);
+			const handshake = await post({ ...initialize, params: { protocolVersion: version } }, {}, bindings);
+			const { result } = await handshake.json<{ result: { protocolVersion: string } }>();
+			expect(result.protocolVersion).toBe('2025-11-25');
+			const session = handshake.headers.get('mcp-session-id');
+			if (!session) throw new Error('Missing session after fallback');
+			const list = await post(
+				{ ...ping, method: 'tools/list' },
+				{ 'Mcp-Session-Id': session, 'MCP-Protocol-Version': result.protocolVersion },
+				bindings,
+			);
+			expect((await list.json<{ result: { tools: unknown[] } }>()).result.tools.length).toBeGreaterThan(0);
+			expect(logs.mock.calls.map(([line]) => String(line)).filter((line) => line.includes('discovery_fallback'))).toHaveLength(1);
+		} finally {
+			logs.mockRestore();
+		}
+	});
+
+	it('keeps SSE-only discovery replies and real protocol errors distinct from negotiation', async () => {
+		const logs = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+		try {
+			const discover = { ...ping, method: 'server/discover' };
+			const version = { 'MCP-Protocol-Version': '2026-07-28' };
+			for (const accept of ['text/event-stream', 'text/event-stream, application/json;q=0']) {
+				const sse = await post(discover, { ...version, Accept: accept });
+				expect(sse.status).toBe(400);
+				expect(sse.headers.get('content-type')).toContain('text/event-stream');
+				expect(await sse.text()).toContain('"code":-32600');
+			}
+			const plain = await post(discover);
+			expect(await plain.json()).toMatchObject({ error: { code: -32601 } });
+			const session = await startSession();
+			expect((await post(discover, { ...version, 'Mcp-Session-Id': session })).status).toBe(400);
+			const inSession = await post(discover, { 'Mcp-Session-Id': session });
+			expect(await inSession.json()).toMatchObject({ error: { code: -32601 } });
+			expect((await post(discover, { 'MCP-Protocol-Version': 'other-version' })).status).toBe(400);
+			expect((await post(ping, version)).status).toBe(400);
+			const unknown = await post({ ...ping, method: 'server/unknown' }, { 'Mcp-Session-Id': session });
+			expect(await unknown.json()).toMatchObject({ error: { code: -32601 } });
+			const events = logs.mock.calls
+				.map(([line]) => String(line))
+				.filter((line) => line.startsWith('{'))
+				.map((line) => JSON.parse(line));
+			expect(events.filter((e) => e.result === 'discovery_fallback').map((e) => e.severity)).toEqual(['info', 'info', 'info']);
+			expect(events.filter((e) => e.category === 'protocol' && e.severity === 'warn')).toHaveLength(3);
+			expect(events.filter((e) => e.result === 'method_not_found' && e.severity === 'error')).toHaveLength(2);
+		} finally {
+			logs.mockRestore();
+		}
+	});
+
+	it.each([
+		['invalid JSON-RPC', { jsonrpc: '1.0' }, 'server/discover'],
+		['invalid id', { id: {} }, 'server/discover'],
+		['notification', { id: undefined }, 'server/discover'],
+		['mismatched method', {}, 'tools/list'],
+		['mismatched version', { params: { _meta: { 'io.modelcontextprotocol/protocolVersion': 'other' } } }, 'server/discover'],
+	] as const)('keeps a warning for malformed discovery (%s)', async (_, overrides, method) => {
+		const logs = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+		try {
+			const response = await post(
+				{ ...ping, method: 'server/discover', ...overrides },
+				{ 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': method },
+			);
+			expect(response.status).toBe(400);
+			const lines = logs.mock.calls.map(([line]) => String(line)).filter((line) => line.includes('"category":"protocol"'));
+			expect(lines).toEqual([expect.stringContaining('"severity":"warn"')]);
+		} finally {
+			logs.mockRestore();
+		}
+	});
+
 	it('distinguishes modern discovery probes from a failed initialize and permits fallback', async () => {
 		const { bindings, rows } = capture();
 		const client = { 'User-Agent': 'Claude-User' };

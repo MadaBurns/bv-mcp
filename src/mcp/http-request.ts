@@ -2,12 +2,12 @@
 
 import type { Context } from 'hono';
 import type { AppEnv } from '../index';
-import { createAnalyticsClient, hashForAnalytics, hashIpForAnalytics } from '../lib/analytics';
+import { createAnalyticsClient, hashForAnalytics, hashIpForAnalytics, mcpMethodLabel } from '../lib/analytics';
 import { parseAnalyticsPiiLevel } from '../lib/analytics-pii';
 import { BOUND_DOOR_SOURCE, isBoundDoorRequest } from '../lib/bound-door';
 import { buildBrandTierLookups } from '../lib/brand-tier-lookups';
 import { detectMcpClient } from '../lib/client-detection';
-import { resolveClientIpFromHeaders } from '../lib/client-ip';
+import { resolveClientIpFromHeaders, resolveClientIpFromRequestHeaders } from '../lib/client-ip';
 import {
 	isContractFlagGateEnabled,
 	m365ProxyBindings,
@@ -22,7 +22,7 @@ import { logEvent } from '../lib/log';
 import { resolveAccumulatorShardModeFromEnv } from '../lib/profile-accumulator';
 import { parseScoringConfigCached } from '../lib/scoring-config';
 import { SERVER_VERSION } from '../lib/server-version';
-import { acceptsSSE } from '../lib/sse';
+import { acceptsSSE, sseErrorResponse } from '../lib/sse';
 import type { TierAuthResult } from '../lib/tier-auth';
 import { resolveWatchWebhookSigningSecret } from '../lib/watch-webhook-signing';
 import { parseWebPostureEnabled } from '../tools/scan/web-posture';
@@ -32,9 +32,50 @@ import {
 	resolveQuotaShardRouting,
 	resolveTypesafeApiKey as typesafeApiKey,
 } from '../worker/runtime-config';
+import { classifyProtocolVersionHeader, labelRejectedProtocolVersion, unsupportedProtocolVersionError } from './dispatch';
 import { executeMcpRequest, type ExecuteMcpRequestOptions, type ProcessedRequestResult } from './execute';
-import { normalizeHeaders } from './request';
+import { isDiscoveryFallbackProbe, normalizeHeaders } from './request';
 import { resolveToolProfile } from './tool-profile';
+
+/** Stream setup and session termination have no JSON-RPC method. Browser
+ * navigations often accept wildcards too. This label is for counting only. */
+export function sessionControlLabel(request: Request): 'GET' | 'DELETE' | undefined {
+	if (request.method === 'DELETE') return 'DELETE';
+	if (request.method !== 'GET' || request.headers.get('sec-fetch-mode') === 'navigate') return;
+	return acceptsSSE(request.headers.get('accept') ?? undefined) ? 'GET' : undefined;
+}
+
+// Initialize negotiates the version itself. Every other Streamable HTTP request
+// must reject an unsupported header before opening a stream or terminating a session.
+export function rejectUnsupportedVersion(c: Context<AppEnv>, body?: JsonRpcRequest | unknown[]): Response | undefined {
+	const single = Array.isArray(body) ? undefined : body;
+	const version = c.req.header('mcp-protocol-version');
+	if (single?.method === 'initialize' || classifyProtocolVersionHeader(version) !== 'unsupported') return;
+
+	const protocolVersion = labelRejectedProtocolVersion(version);
+	// A dual-era client probes before initialize. Only this known, sessionless
+	// request is normal negotiation. Keep counting its real HTTP status.
+	const discoveryFallback = protocolVersion === '2026-07-28' && isDiscoveryFallbackProbe(single, c.req.raw.headers);
+	c.set('mcpHttpFailure', 'protocol_unsupported');
+	c.set('mcpRejectedProtocolVersion', protocolVersion);
+	const ip = resolveClientIpFromRequestHeaders(c.req.raw.headers);
+	logEvent({
+		timestamp: new Date().toISOString(),
+		severity: discoveryFallback ? 'info' : 'warn',
+		category: 'protocol',
+		result: discoveryFallback ? 'discovery_fallback' : 'Unsupported MCP-Protocol-Version header rejected',
+		details: { method: body ? mcpMethodLabel(body) : c.req.method, protocolVersion },
+		ipHash: ip !== 'unknown' ? hashIpForAnalytics(ip) : undefined,
+	});
+	const error = unsupportedProtocolVersionError(single?.id, version, discoveryFallback);
+	const accept = c.req.header('accept');
+	// Clients inspect the 400 body before selecting the handshake. Prefer a
+	// directly parseable error when JSON is explicitly offered alongside SSE.
+	if (discoveryFallback && accept?.split(',').some((type) => type.trim().toLowerCase() === 'application/json')) {
+		return Response.json(error, { status: 400 });
+	}
+	return body ? sseErrorResponse(error, 400, accept) : Response.json(error, { status: 400 });
+}
 
 let hasLoggedAnalyticsBindingStatus = false;
 

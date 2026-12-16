@@ -56,7 +56,6 @@ import {
 	emitMcpHttpError,
 	hashDomain,
 	hashForAnalytics,
-	hashIpForAnalytics,
 	mcpMethodLabel,
 	type McpHttpFailure,
 } from './lib/analytics';
@@ -81,9 +80,15 @@ import { displayGradeFor } from './lib/ungraded-display';
 import { SERVER_VERSION } from './lib/server-version';
 import { processAsyncBatchMessage } from './tools/batch-scan-async';
 import { isChallengeableToolCall } from './mcp/execute';
-import { buildHttpExecutionOptions, executeHttpMessage, startHttpRequest } from './mcp/http-request';
+import {
+	buildHttpExecutionOptions,
+	executeHttpMessage,
+	rejectUnsupportedVersion,
+	sessionControlLabel,
+	startHttpRequest,
+} from './mcp/http-request';
 import { handleAccessContextRequest, isAccessContextToolCall } from './mcp/access-context';
-import { classifyProtocolVersionHeader, labelRejectedProtocolVersion, unsupportedProtocolVersionError } from './mcp/dispatch';
+import { classifyProtocolVersionHeader, unsupportedProtocolVersionError } from './mcp/dispatch';
 import { parseScoringConfigCached } from './lib/scoring-config';
 import { closeLegacyStream, enqueueLegacyMessage, hasActiveLegacyStream, openLegacySseStream } from './lib/legacy-sse';
 import { resolveClientIpFromRequestHeaders } from './lib/client-ip';
@@ -504,8 +509,8 @@ function isListedOrigin(origin: string, allowedOrigins?: string): boolean {
 	return allowed.includes(origin.toLowerCase());
 }
 
-// Observe the final HTTP status once, including early auth failures. Only bounded,
-// parsed public requests opt in below. Access-context diagnostics stay read-only.
+// Observe the final HTTP status once, including early auth failures. Public
+// session controls and parsed RPCs opt in below. Diagnostics stay read-only.
 app.use('/mcp', async (c, next) => {
 	await next();
 	const method = c.get('mcpHttpMethod');
@@ -612,6 +617,10 @@ for (const path of authedPaths) {
 		// sent to the default handler with no IP cannot throttle the door (and the reverse).
 		const boundDoor = isBoundDoorRequest(c.req.raw);
 		const ratePrincipal = boundDoor ? BOUND_DOOR_RATE_PRINCIPAL : undefined;
+		if (!boundDoor && c.req.path === '/mcp' && c.req.method !== 'POST') {
+			const label = sessionControlLabel(c.req.raw);
+			if (label) c.set('mcpHttpMethod', label);
+		}
 		if (accessContextBody) {
 			// This path returns before every other limiter, so meter it here. No bindings
 			// are passed: the per-isolate in-memory window keeps the path free of storage writes.
@@ -995,29 +1004,6 @@ app.get('/badge/:domain', async (c) => {
 	}
 });
 
-// Initialize negotiates the version itself. Every other Streamable HTTP request
-// must reject an unsupported header before opening a stream or terminating a session.
-function rejectUnsupportedVersion(c: Context<AppEnv>, body?: JsonRpcRequest | unknown[]): Response | undefined {
-	const single = Array.isArray(body) ? undefined : body;
-	const version = c.req.header('mcp-protocol-version');
-	if (single?.method === 'initialize' || classifyProtocolVersionHeader(version) !== 'unsupported') return;
-
-	const protocolVersion = labelRejectedProtocolVersion(version);
-	c.set('mcpHttpFailure', 'protocol_unsupported');
-	c.set('mcpRejectedProtocolVersion', protocolVersion);
-	const ip = resolveClientIpFromRequestHeaders(c.req.raw.headers);
-	logEvent({
-		timestamp: new Date().toISOString(),
-		severity: 'warn',
-		category: 'protocol',
-		result: 'Unsupported MCP-Protocol-Version header rejected',
-		details: { method: body ? mcpMethodLabel(body) : c.req.method, protocolVersion },
-		ipHash: ip !== 'unknown' ? hashIpForAnalytics(ip) : undefined,
-	});
-	const error = unsupportedProtocolVersionError(single?.id, version);
-	return body ? sseErrorResponse(error, 400, c.req.header('accept')) : Response.json(error, { status: 400 });
-}
-
 app.post('/mcp', async (c) => {
 	const request = startHttpRequest(c);
 	const { body, entries, correlationId, headersLc, isAuthenticated, tierAuthResult } = request;
@@ -1262,6 +1248,7 @@ app.get('/mcp', async (c) => {
 		sessionStore: c.env.SESSION_STORE,
 	});
 	if (sseSession.response) {
+		c.set('mcpHttpFailure', sessionId ? 'session_invalid' : 'session_missing');
 		return sseSession.response;
 	}
 
@@ -1356,6 +1343,7 @@ app.delete('/mcp', async (c) => {
 		'Bad Request: missing Mcp-Session-Id header. Include the session ID from your initialize response.',
 	);
 	if (sessionError) {
+		c.set('mcpHttpFailure', sessionError.status === 400 ? 'session_missing' : 'session_invalid');
 		return c.json(sessionError.payload, sessionError.status);
 	}
 
