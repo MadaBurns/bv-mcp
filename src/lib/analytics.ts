@@ -58,6 +58,7 @@ export type ToolOutcomeReason =
 	| 'scan_timeout'
 	| 'batch_budget_exceeded'
 	| 'upstream_rate_limited'
+	| 'upstream_unavailable'
 	| 'client_aborted'
 	| 'internal_error';
 
@@ -160,7 +161,7 @@ export interface AnalyticsClient {
 			domain?: string;
 			isError: boolean;
 			score?: number;
-			cacheStatus?: 'hit' | 'miss' | 'n/a';
+			cacheStatus?: 'hit' | 'miss' | 'stale' | 'n/a';
 			/**
 			 * blob12 — canonical name of the tool called immediately before this one
 			 * in the same MCP session. 'none' = first call; 'unknown' = continuity

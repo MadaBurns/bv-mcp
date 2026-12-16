@@ -766,7 +766,8 @@ export function queryTierDigest(hours: string, dataset?: string): string {
   quantileExactWeighted(0.50)(double1, _sample_interval) AS p50_ms,
   quantileExactWeighted(0.95)(double1, _sample_interval) AS p95_ms,
   SUM(if(blob8 = 'hit', _sample_interval, 0)) AS cache_hits,
-  SUM(if(blob8 = 'miss', _sample_interval, 0)) AS cache_misses
+  SUM(if(blob8 = 'miss', _sample_interval, 0)) AS cache_misses,
+  SUM(if(blob8 = 'stale', _sample_interval, 0)) AS cache_stale
 FROM ${resolveAnalyticsDataset(dataset)}
 WHERE index1 = 'tool_call'
   AND timestamp > NOW() - INTERVAL '${hours}' HOUR

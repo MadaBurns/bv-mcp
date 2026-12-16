@@ -62,7 +62,12 @@ export interface CertificatesIssuedResult {
 	reason?: string;
 }
 
+export type CertificateLookupFailure =
+	'input_error' | 'upstream_rate_limited' | 'upstream_timeout' | 'upstream_unavailable' | 'internal_error';
+
 export interface CertificatesIssuedOptions {
+	/** Fixed classifications travel separately from the index's free-form explanation. */
+	onFailure?: (reason: CertificateLookupFailure) => void;
 	since?: string;
 	until?: string;
 	cursor?: string;
@@ -78,8 +83,11 @@ interface IndexEnumerateBody {
 	error?: string;
 }
 
-function unavailable(domain: string, reason: string): CertificatesIssuedResult {
-	return { status: 'unavailable', domain, names: [], returned: 0, truncated: false, nextCursor: null, reason };
+function indexFailure(status: number): CertificateLookupFailure {
+	if (status === 400) return 'input_error';
+	if (status === 429) return 'upstream_rate_limited';
+	if (status === 408 || status === 504) return 'upstream_timeout';
+	return 'upstream_unavailable';
 }
 
 const str = (value: unknown): string | null => (typeof value === 'string' && value.length > 0 ? value : null);
@@ -106,8 +114,12 @@ export async function listCertificatesIssued(
 	certstreamAuthToken: string | undefined,
 	options: CertificatesIssuedOptions = {},
 ): Promise<CertificatesIssuedResult> {
-	if (!certstream) return unavailable(domain, 'The certificate index is not bound to this deployment.');
-	if (!options.since && !options.until) return unavailable(domain, 'A window needs since, until or both.');
+	const unavailable = (failure: CertificateLookupFailure, reason: string): CertificatesIssuedResult => {
+		options.onFailure?.(failure);
+		return { status: 'unavailable', domain, names: [], returned: 0, truncated: false, nextCursor: null, reason };
+	};
+	if (!certstream) return unavailable('internal_error', 'The certificate index is not bound to this deployment.');
+	if (!options.since && !options.until) return unavailable('input_error', 'A window needs since, until or both.');
 	const params = new URLSearchParams({ domain });
 	if (options.since) params.set('since', options.since);
 	if (options.until) params.set('until', options.until);
@@ -133,14 +145,14 @@ export async function listCertificatesIssued(
 					: undefined;
 			if (response.status !== 400) await disposeUnreadResponseBody(response);
 			return unavailable(
-				domain,
+				indexFailure(response.status),
 				detail ? `The certificate index refused the request: ${detail}` : `The certificate index answered HTTP ${response.status}.`,
 			);
 		}
 		const body = await readJsonResponseCapped<IndexEnumerateBody>(response, MAX_BODY_BYTES);
 		const window = body?.window;
 		if (!body || !Array.isArray(body.entries) || !window || !COVERAGE_STATUSES.includes(window.status ?? '')) {
-			return unavailable(domain, 'The certificate index answered without a window; its response was not trusted.');
+			return unavailable('upstream_unavailable', 'The certificate index answered without a window; its response was not trusted.');
 		}
 		const names = body.entries.map(entryOf).filter((e): e is IssuedNameEntry => e !== null);
 		const nextCursor = typeof body.cursor === 'string' ? body.cursor : null;
@@ -162,7 +174,7 @@ export async function listCertificatesIssued(
 		};
 	} catch {
 		return unavailable(
-			domain,
+			controller.signal.aborted ? 'upstream_timeout' : 'upstream_unavailable',
 			controller.signal.aborted ? 'The certificate index did not answer in time.' : 'The certificate index could not be reached.',
 		);
 	} finally {
@@ -199,6 +211,13 @@ export function formatCertificatesIssued(result: CertificatesIssuedResult, forma
 	const more = result.truncated && result.nextCursor ? ` More follow: call again with cursor "${result.nextCursor}".` : '';
 	const header = `${result.returned} name${result.returned === 1 ? '' : 's'} on certificates issued ${range} [window ${window.status}]`;
 	const caveat = window.reissueCaveat ?? '';
+	const behind = result.coverage?.entriesBehind;
+	const lagNote =
+		typeof behind === 'number' && behind > 0
+			? 'The certificate index has unread log entries. Some names may be missing from this window.'
+			: behind === 0
+				? ''
+				: 'The certificate index could not measure log lag. Some names may be missing from this window.';
 	const lines = result.names.map(
 		(n) =>
 			`${n.name}${n.wildcard ? ' (wildcard)' : ''} | ${n.matchedOn.map(matchLabel).join('+') || 'window'} | notBefore ${n.notBefore ?? n.firstSeen ?? 'unknown'} | ${n.issuer || 'unknown issuer'}`,
@@ -208,6 +227,7 @@ export function formatCertificatesIssued(result: CertificatesIssuedResult, forma
 			`Certificates issued: ${result.domain} - ${header}.${more}`,
 			...(result.returned === 0 ? [emptyMeaning(window.status)] : lines),
 			window.status === 'covered' ? '' : window.note,
+			lagNote,
 			caveat,
 		]
 			.filter(Boolean)
@@ -221,6 +241,7 @@ export function formatCertificatesIssued(result: CertificatesIssuedResult, forma
 		...(result.returned === 0 ? [emptyMeaning(window.status)] : ['name | matched on | notBefore | issuer', ...lines]),
 		'',
 		window.note,
+		...(lagNote ? [lagNote] : []),
 		...(caveat ? [caveat] : []),
 		'Names are distinct names, not certificates: the index keeps one row per name.',
 	].join('\n');

@@ -373,6 +373,7 @@ describe('per-tier analytics query builders', () => {
 
 	it('queryTierDigest returns per-tier summary', () => {
 		const sql = queryTierDigest('24');
+		expect(sql).toContain("SUM(if(blob8 = 'stale', _sample_interval, 0)) AS cache_stale");
 		expect(sql).toContain('blob7 AS tier');
 		expect(sql).toContain('total_calls');
 		expect(sql).toContain('error_pct');

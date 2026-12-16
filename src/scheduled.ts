@@ -867,6 +867,7 @@ export async function handleScheduled(env: ScheduledEnv): Promise<void> {
 			'scan_timeout',
 			'batch_budget_exceeded',
 			'upstream_rate_limited',
+			'upstream_unavailable',
 			'client_aborted',
 			'internal_error',
 		]);
