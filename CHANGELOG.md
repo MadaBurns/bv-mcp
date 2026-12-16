@@ -8,6 +8,15 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.129.6] - 2026-12-16
+
+### Fixed
+
+- The CLI can restart an interrupted session once during startup or a read, within the original deadline. It never retries a write (#1567).
+- A stale session read can no longer erase a newer record. If the server cannot save a shared revocation, `DELETE /mcp` now returns HTTP 503 with `Retry-After` so clients can retry safely (#1567).
+- Connector responses respect client preferences for JSON and server-sent events. Clients that request `tools/list` before a session with an unsupported protocol version get guidance to send `initialize` (#1567).
+- Error metrics retain JSON-RPC codes for early rejections. DNS diagnostics distinguish cancellations from timeouts, and certificate searches distinguish local cooldowns from provider refusals (#1567).
+
 ## [3.129.5] - 2026-12-16
 
 ### Fixed
