@@ -8,9 +8,11 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.129.4] - 2026-12-16
+
 ### Fixed
 
-- Developer upgrade links for `batch_scan`, `compare_domains` and volume limits now open the Developer access request form. Tools that require separate approval still use the sales contact form.
+- Developer upgrade links for `batch_scan`, `compare_domains` and volume limits now open the Developer access request form. Tools that require separate approval still use the sales contact form (#1555).
 
 ## [3.129.3] - 2026-12-16
 
