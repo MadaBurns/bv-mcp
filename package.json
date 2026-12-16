@@ -117,7 +117,7 @@
 		"drizzle-kit": "^0.31.11",
 		"eslint": "10.16.0",
 		"hono": "4.13.26",
-		"miniflare": "5.20261201.0-beta",
+		"miniflare": "5.20261207.1",
 		"playwright": "^1.65.2",
 		"tsup": "9.0.0",
 		"typescript": "npm:@typescript/typescript6@6.0.2",
