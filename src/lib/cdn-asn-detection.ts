@@ -32,9 +32,10 @@
  *
  * Best-effort and fail-soft: bounded to MAX_ASN_LOOKUPS outbound queries,
  * short-circuits on the first CDN match, and any DoH error falls through to the
- * next IP (never throws). The DoH resolver already enforces its own per-query
- * timeout (see dns-transport.ts), so no extra timeout wrapper is needed here.
+ * next IP (never throws). The caller owns the deadline shared by its queries.
  */
+
+import { isValidIPv4, reverseIPv4 } from './ip-utils';
 
 /**
  * CDN-exclusive origin ASNs -> canonical provider name.
@@ -99,6 +100,7 @@ const CYMRU_ORIGIN_ZONE = 'origin.asn.cymru.com';
  */
 export interface AsnDohResolver {
 	queryTxt: (name: string) => Promise<string[]>;
+	signal?: AbortSignal;
 }
 
 /** Result of a successful ASN-based CDN attribution. */
@@ -134,6 +136,46 @@ export function mapAsnToHosting(asn: number): string | null {
 	return ASN_TO_HOSTING.get(asn) ?? null;
 }
 
+type UnresolvedAsn = 'inconclusive' | 'rejected';
+
+async function resolveOriginAsn(ip: string, doh: AsnDohResolver): Promise<number | UnresolvedAsn> {
+	if (!isValidIPv4(ip)) return 'inconclusive';
+	try {
+		const answers = await doh.queryTxt(`${reverseIPv4(ip)}.${CYMRU_ORIGIN_ZONE}`);
+		return parseAsnFromCymru(answers[0] ?? '') ?? 'inconclusive';
+	} catch {
+		return 'rejected';
+	}
+}
+
+/**
+ * Check the CDN and hosting maps with the same answers. A later CDN wins
+ * over an earlier hosting match. If a lookup fails, the edge may still be a
+ * CDN, so a hosting-only inference is unsafe.
+ */
+export async function detectSupplyChainAsn(
+	aRecords: string[],
+	doh: AsnDohResolver,
+): Promise<{ cdn: string | null; hosting: string | null; unmeasured?: UnresolvedAsn }> {
+	let hosting: string | null = null;
+	let unmeasured: UnresolvedAsn | undefined;
+	for (const ip of new Set(aRecords.slice(0, MAX_ASN_LOOKUPS))) {
+		if (doh.signal?.aborted) {
+			unmeasured = 'rejected';
+			break;
+		}
+		const asn = await resolveOriginAsn(ip, doh);
+		if (typeof asn !== 'number') {
+			unmeasured = asn;
+			continue;
+		}
+		const cdn = mapAsnToCdn(asn);
+		if (cdn) return { cdn, hosting: null };
+		hosting ??= mapAsnToHosting(asn);
+	}
+	return unmeasured ? { cdn: null, hosting: null, unmeasured } : { cdn: null, hosting };
+}
+
 /**
  * Resolve up to MAX_ASN_LOOKUPS A-record IPs to their origin ASN and map each
  * against `asnMap`. Short-circuits on the first match. Fail-soft: any DoH error
@@ -146,17 +188,11 @@ async function detectFromAsn(
 	asnMap: ReadonlyMap<number, string>,
 ): Promise<AsnCdnResult | null> {
 	for (const ip of aRecords.slice(0, MAX_ASN_LOOKUPS)) {
-		const reversed = ip.split('.').reverse().join('.');
-		try {
-			const answers = await doh.queryTxt(`${reversed}.${CYMRU_ORIGIN_ZONE}`);
-			const asn = answers.length > 0 ? parseAsnFromCymru(answers[0]) : null;
-			if (asn !== null) {
-				const provider = asnMap.get(asn) ?? null;
-				if (provider) return { provider, confidence: 'heuristic', asn };
-			}
-		} catch {
-			// Fail-soft — try the next IP.
-		}
+		if (doh.signal?.aborted) break;
+		const asn = await resolveOriginAsn(ip, doh);
+		if (typeof asn !== 'number') continue;
+		const provider = asnMap.get(asn);
+		if (provider) return { provider, confidence: 'heuristic', asn };
 	}
 	return null;
 }

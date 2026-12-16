@@ -6,7 +6,7 @@
  * Team Cymru's DNS-based ASN service (origin.asn.cymru.com / asn.cymru.com).
  */
 
-import { queryDnsRecordsWithRcode, queryTxtRecords } from '../lib/dns';
+import { withAsnDnsBudget, type AsnDns } from '../lib/asn-dns-budget';
 import { buildDnsErrorResult } from '../lib/dns-error-result';
 import type { QueryDnsOptions } from '../lib/dns-types';
 import { isValidIPv4, reverseIPv4 } from '../lib/ip-utils';
@@ -63,6 +63,19 @@ function parseOrgTxt(txt: string): string | null {
 	return parts[4] || null;
 }
 
+type ReconOptions = { reconBinding?: ReconBinding; reconAuthToken?: string; onBindingDegradation?: BindingDegradationSink };
+
+/** An empty answer is a measurement. An interrupted or refused query is not. */
+async function lookupTxt(name: string, dns: AsnDns): Promise<string[] | undefined> {
+	if (dns.signal.aborted) return undefined;
+	try {
+		const outcome = await dns.txt(name);
+		return outcome.inconclusive ? undefined : outcome.records;
+	} catch {
+		return undefined;
+	}
+}
+
 /**
  * Look up ASN information for a domain's A-record IPs via Team Cymru DNS.
  *
@@ -79,14 +92,18 @@ function parseOrgTxt(txt: string): string | null {
 export async function checkCymruAsn(
 	domain: string,
 	dnsOptions?: QueryDnsOptions,
-	reconOptions: { reconBinding?: ReconBinding; reconAuthToken?: string; onBindingDegradation?: BindingDegradationSink } = {},
+	reconOptions: ReconOptions = {},
 ): Promise<CheckResult> {
+	return withAsnDnsBudget(dnsOptions, (bounded) => lookupAsns(domain, bounded, reconOptions));
+}
+
+async function lookupAsns(domain: string, dns: AsnDns, reconOptions: ReconOptions): Promise<CheckResult> {
 	const findings: ReturnType<typeof createFinding>[] = [];
 
 	// Step 1: Resolve domain A records
 	let ips: string[] = [];
 	try {
-		const outcome = await queryDnsRecordsWithRcode(domain, 'A', dnsOptions);
+		const outcome = await dns.addresses(domain);
 		// SERVFAIL/REFUSED: the resolver never concluded, so an empty set is not "no A records".
 		if (outcome.inconclusive) throw new Error(`DNS query for A records of ${domain} did not conclude (rcode ${outcome.rcode})`);
 		ips = outcome.records;
@@ -143,32 +160,22 @@ export async function checkCymruAsn(
 	// trips per address), so an unbounded A set (~100 records) outruns the tool
 	// timeout — cap it and say so (SQ-282).
 	const totalIps = ips.length;
-	if (totalIps > MAX_ADDRESSES_EXAMINED) {
-		ips = ips.slice(0, MAX_ADDRESSES_EXAMINED);
-		findings.push(
-			createFinding(
-				CATEGORY,
-				'ASN lookup limited to a subset of addresses',
-				'info',
-				`${domain} resolves to ${totalIps} IPv4 addresses; only the first ${MAX_ADDRESSES_EXAMINED} were looked up in Team Cymru. ASN coverage is partial.`,
-				{ domain, truncated: true, examined: MAX_ADDRESSES_EXAMINED, total: totalIps },
-			),
-		);
-	}
+	ips = ips.slice(0, MAX_ADDRESSES_EXAMINED);
 	const seenAsns = new Set<number>();
+	let attempted = 0;
+	let measured = 0;
+	let unresolvedOrgs = 0;
 
 	for (const ip of ips) {
+		if (dns.signal.aborted) break;
 		const reversed = reverseIPv4(ip);
 		const originName = `${reversed}.origin.asn.cymru.com`;
-
-		let originTxts: string[] = [];
-		try {
-			originTxts = await queryTxtRecords(originName, dnsOptions);
-		} catch {
-			// Origin lookup failed for this IP
-		}
+		attempted++;
+		const originTxts = await lookupTxt(originName, dns);
+		if (!originTxts) continue;
 
 		if (originTxts.length === 0) {
+			measured++;
 			findings.push(
 				createFinding(CATEGORY, `No ASN data for ${ip}`, 'info', `No ASN data returned from Team Cymru for ${ip}.`, {
 					ip,
@@ -189,16 +196,12 @@ export async function checkCymruAsn(
 		}
 
 		// Step 3: Query org name (deduplicate by ASN to avoid redundant lookups)
+		measured++;
 		let orgName: string | null = null;
 		if (!seenAsns.has(origin.asn)) {
-			try {
-				const orgTxts = await queryTxtRecords(`AS${origin.asn}.asn.cymru.com`, dnsOptions);
-				if (orgTxts.length > 0) {
-					orgName = parseOrgTxt(orgTxts[0]);
-				}
-			} catch {
-				// Org lookup failed — continue with ASN number only
-			}
+			const orgTxts = await lookupTxt(`AS${origin.asn}.asn.cymru.com`, dns);
+			if (orgTxts?.length) orgName = parseOrgTxt(orgTxts[0]);
+			if (!orgTxts || (orgTxts.length > 0 && !orgName)) unresolvedOrgs++;
 		}
 		seenAsns.add(origin.asn);
 
@@ -229,14 +232,29 @@ export async function checkCymruAsn(
 		);
 	}
 
+	if (!measured) {
+		return buildDnsErrorResult(CATEGORY, 'ASN lookup', new Error('DNS query failed: no origin lookup returned a usable response.'));
+	}
+	if (totalIps > MAX_ADDRESSES_EXAMINED) {
+		findings.push(
+			createFinding(
+				CATEGORY,
+				'ASN lookup limited to a subset of addresses',
+				'info',
+				`${domain} resolves to ${totalIps} IPv4 addresses. Only the first ${attempted} were queried. ASN coverage is partial.`,
+				{ domain, truncated: true, examined: attempted, total: totalIps },
+			),
+		);
+	}
+
 	// Recon enrichment: additive-only, fail-soft
-	if (reconOptions.reconBinding) {
+	if (reconOptions.reconBinding && !dns.signal.aborted) {
 		const reconResult = await callReconScan(
 			reconOptions.reconBinding,
 			reconOptions.reconAuthToken,
 			'MALICIOUS_ASN',
 			{ domain },
-			undefined,
+			dns.signal,
 			reconOptions.onBindingDegradation,
 		);
 		const hit = reconResult && isReconHit(reconResult.status);
@@ -253,5 +271,20 @@ export async function checkCymruAsn(
 		}
 	}
 
-	return buildCheckResult(CATEGORY, findings) as CheckResult;
+	const incomplete = measured < ips.length || unresolvedOrgs > 0 || dns.signal.aborted;
+	if (incomplete) {
+		const detail = [`Origin lookups concluded for ${measured} of ${totalIps} addresses.`];
+		if (unresolvedOrgs > 0) detail.push(`Organization names could not be checked for ${unresolvedOrgs} ASN(s).`);
+		if (dns.signal.aborted) detail.push('The lookup stopped before all checks could finish.');
+		findings.push(
+			createFinding(CATEGORY, 'ASN lookup incomplete', 'info', detail.join(' '), {
+				inconclusive: true,
+				measured,
+				total: totalIps,
+				unresolvedOrgs,
+			}),
+		);
+	}
+	const result = buildCheckResult(CATEGORY, findings);
+	return incomplete || totalIps > ips.length ? { ...result, partial: true } : result;
 }
