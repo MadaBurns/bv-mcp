@@ -25,6 +25,7 @@
 
 import {
 	queryRecentAnomalies,
+	latencyWindow,
 	queryLatencyByWorkloadClass,
 	queryRateLimitSurge,
 	queryTierDigest,
@@ -37,13 +38,13 @@ import {
 import { buildAlertPayload, buildDigestPayload, sendAlert, sendFuzzingAlert } from './lib/alerting';
 import { shouldSendRepeat, armRepeatCooldown, recoverRepeatAlert } from './lib/alert-repeat';
 import type { SendAlertOptions } from './lib/alerting';
-import { queryAnalyticsEngine } from './lib/analytics-engine';
+import { queryAnalyticsEngine, type AnalyticsRow } from './lib/analytics-engine';
 import { runAbuseWatch } from './lib/abuse-watch';
 import { logEvent, logError } from './lib/log';
 import { scoreWindow } from './lib/fuzzing-detector';
 import { readWindow, COUNTER_TTL_SECONDS } from './lib/fuzzing-counter';
 import { buildFuzzingAlertPayload } from './schemas/alerting';
-import { FUZZ_THRESHOLDS } from './lib/config';
+import { FUZZ_THRESHOLDS, LONG_RUNNING_TOOLS } from './lib/config';
 import {
 	CLIENT_IP_AUDIT_MAX_MISSING_RATIO,
 	CLIENT_IP_AUDIT_MIN_SAMPLES,
@@ -81,11 +82,38 @@ interface AnomalyRow {
 	p95_ms?: number;
 }
 
-interface LatencyRow {
-	workload_class?: string;
-	total_calls?: number;
-	p95_ms?: number;
-	max_ms?: number;
+// AE serializes integer aggregates as strings. A missing count must never
+// look like a valid low-volume window or silently suppress the alert lane.
+function readLatencyRow(row: AnalyticsRow) {
+	const number = (field: string) => {
+		const value = row[field];
+		if (typeof value === 'number' || (typeof value === 'string' && value.trim())) return Number(value);
+		return NaN;
+	};
+	const samples = number('sample_rows');
+	const calls = number('total_calls');
+	const maxWeight = number('max_sample_interval');
+	const slowRows = number('slow_rows');
+	const slowCalls = number('slow_calls');
+	const p95 = number('p95_ms');
+	const max = number('max_ms');
+	if (
+		![samples, calls, maxWeight].every((n) => Number.isSafeInteger(n) && n > 0) ||
+		![slowRows, slowCalls].every((n) => Number.isSafeInteger(n) && n >= 0) ||
+		calls < samples ||
+		calls > samples * maxWeight ||
+		maxWeight > calls ||
+		slowRows > samples ||
+		slowCalls > calls ||
+		slowRows > slowCalls ||
+		!Number.isFinite(p95) ||
+		!Number.isFinite(max) ||
+		p95 < 0 ||
+		max < p95
+	)
+		throw new Error('Inconsistent latency sample or missing aggregate');
+	const workloadClass = row.workload_class === 'batch' ? 'batch' : 'interactive';
+	return { workloadClass, calls, samples, maxWeight, slowRows, slowCalls, p95, max };
 }
 
 interface RateLimitRow {
@@ -448,7 +476,7 @@ async function checkAccessRollupProvisioned(env: ScheduledEnv, webhookUrl: strin
 }
 
 /** Main scheduled handler — called by Cron Trigger. */
-export async function handleScheduled(env: ScheduledEnv): Promise<void> {
+export async function handleScheduled(env: ScheduledEnv, scheduledTime = Date.now()): Promise<void> {
 	// Brand-audit reaper — safety-net for `running` rows the consumer can't
 	// self-flip. The consumer's catch handler runs an `UPDATE ... status='failed'`
 	// on budget exhaustion, but Cloudflare can kill the worker mid-flight when
@@ -762,25 +790,31 @@ export async function handleScheduled(env: ScheduledEnv): Promise<void> {
 		// finding into 24 pages, which is the failure this issue is about, with the sign
 		// flipped. The trade-off is that a missed cron tick skips that window entirely;
 		// for a trend alert that is the right way to be wrong.
-		const minutesSinceEpoch = Math.floor(Date.now() / 60_000);
+		const minutesSinceEpoch = Math.floor(scheduledTime / 60_000);
 		const atLatencyWindowBoundary = minutesSinceEpoch % latencyLookbackMinutes < CRON_INTERVAL_MINUTES;
 
 		if (atLatencyWindowBoundary) {
-			const latencyRows = await lane<LatencyRow[]>(
-				'latency',
-				[],
-				async () =>
-					(await queryAnalyticsEngine(
-						env.CF_ACCOUNT_ID!,
-						env.CF_ANALYTICS_TOKEN!,
-						queryLatencyByWorkloadClass(String(latencyLookbackMinutes), dataset),
-					)) as LatencyRow[],
-			);
+			const measurements = await lane('latency', [], async () => {
+				const { startMs, endMs } = latencyWindow(latencyLookbackMinutes, scheduledTime);
+				const batchTools = [...LONG_RUNNING_TOOLS];
+				const sql = queryLatencyByWorkloadClass(String(latencyLookbackMinutes), dataset, batchTools, {
+					endMs,
+					interactiveMs: p95Threshold,
+					batchMs: batchP95Threshold,
+				});
+				const data = await queryAnalyticsEngine(env.CF_ACCOUNT_ID!, env.CF_ANALYTICS_TOKEN!, sql);
+				const context = {
+					window_start_utc: new Date(startMs).toISOString(),
+					window_end_utc_exclusive: new Date(endMs).toISOString(),
+					dataset,
+					batch_tools: batchTools.join(','),
+					aggregation: 'quantileExactWeighted(0.95)(double1, _sample_interval)',
+					min_samples: minLatencySamples,
+				};
+				return data.map((row) => ({ ...readLatencyRow(row), context }));
+			});
 
-			for (const row of latencyRows) {
-				const workloadClass = row.workload_class === 'batch' ? 'batch' : 'interactive';
-				const calls = row.total_calls ?? 0;
-				const p95 = row.p95_ms ?? 0;
+			for (const { workloadClass, calls, samples, p95, max, maxWeight, slowRows, slowCalls, context } of measurements) {
 				const classThreshold = workloadClass === 'batch' ? batchP95Threshold : p95Threshold;
 
 				// ABSTAIN rather than page on a percentile we cannot compute. At n below the
@@ -789,7 +823,7 @@ export async function handleScheduled(env: ScheduledEnv): Promise<void> {
 				// exactly how a tool running inside its own budget paged `critical`.
 				// Logged (never alerted) so a permanently-quiet lane is greppable rather
 				// than indistinguishable from a healthy one.
-				if (calls < minLatencySamples) {
+				if (samples < minLatencySamples) {
 					logEvent({
 						timestamp: new Date().toISOString(),
 						category: 'scheduled',
@@ -799,6 +833,7 @@ export async function handleScheduled(env: ScheduledEnv): Promise<void> {
 							message: 'Latency lane abstained: too few samples for a p95 to be meaningful.',
 							workloadClass,
 							totalCalls: calls,
+							sampleRows: samples,
 							minSamples: minLatencySamples,
 							lookbackMinutes: latencyLookbackMinutes,
 						},
@@ -813,13 +848,19 @@ export async function handleScheduled(env: ScheduledEnv): Promise<void> {
 							// total_calls is in the TITLE, not just the metrics block: "p95 22612ms
 							// over 35 calls" reads very differently from "p95 22612ms", and the
 							// reader sees the title first.
-							title: `P95 latency ${Math.round(p95)}ms over ${calls} ${workloadClass} calls (last ${latencyLookbackMinutes}m)`,
+							title: `P95 latency ${Math.round(p95)}ms over ${calls} ${workloadClass} calls (${samples} samples, ${latencyLookbackMinutes}m)`,
 							severity: p95 > classThreshold * 2 ? 'critical' : 'warning',
 							metrics: {
 								workload_class: workloadClass,
-								p95_ms: Math.round(p95),
-								max_ms: Math.round(row.max_ms ?? 0),
+								p95_ms: p95,
+								max_ms: max,
+								threshold_ms: classThreshold,
 								total_calls: calls,
+								sample_rows: samples,
+								max_sample_interval: maxWeight,
+								slow_rows: slowRows,
+								slow_calls: slowCalls,
+								...context,
 							},
 							threshold: `p95_ms > ${classThreshold}ms (${workloadClass})`,
 						}),

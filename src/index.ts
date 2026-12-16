@@ -1669,7 +1669,7 @@ export default {
 			// Phase 2 scheduler (DARK) — persist per-lane adaptive rate to KV.
 			ctx.waitUntil(handleScanRateRecompute(env as ScanDispatchEnv, ctx));
 		} else if (route === 'periodic') {
-			ctx.waitUntil(handleScheduled(env as ScheduledEnv));
+			ctx.waitUntil(handleScheduled(env as ScheduledEnv, event.scheduledTime));
 			ctx.waitUntil(handleFuzzingScan(env as ScheduledEnv));
 			// #896: D1-backed public-door cf-connecting-ip presence audit. Own waitUntil so
 			// an AE-token-less deploy (or an AE outage) cannot silence it, and vice versa.
