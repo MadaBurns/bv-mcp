@@ -10,10 +10,17 @@ type OAuthEnv = {
 	OAUTH_SIGNING_SECRET?: string;
 };
 
-type RuntimeConfigEnv = OAuthEnv & {
+export type CertificateIndexEnv = {
+	BV_CERTSTREAM?: Fetcher;
 	BV_CERTSTREAM_ADMIN_KEY?: string;
 	BV_INTERNAL_DEV_KEY?: string;
+};
+
+export type CtSourceEnv = CertificateIndexEnv & {
 	CERTSPOTTER_TOKEN?: string;
+};
+
+type RuntimeConfigEnv = OAuthEnv & CtSourceEnv & {
 	TYPESAFE_AI_API_KEY?: string;
 	QUOTA_SHARDING_ENABLED?: string;
 	QUOTA_SHARD_SALT?: string;
@@ -50,6 +57,18 @@ export function resolveCertstreamAuthToken(env: RuntimeConfigEnv): string | unde
  */
 export function resolveCertspotterToken(env: RuntimeConfigEnv): string | undefined {
 	return env.CERTSPOTTER_TOKEN || undefined;
+}
+
+/** Resolve on the consuming Worker invocation. Queue messages never carry bindings or credentials. */
+export function certificateIndexOptions(env: CertificateIndexEnv) {
+	if (!env.BV_CERTSTREAM) return {};
+	return { certstream: env.BV_CERTSTREAM, certstreamAuthToken: resolveCertstreamAuthToken(env) };
+}
+
+/** Only discovery paths also need the optional public-provider credential. */
+export function ctSourceOptions(env: CtSourceEnv) {
+	const certspotterToken = resolveCertspotterToken(env);
+	return { ...certificateIndexOptions(env), ...(certspotterToken ? { certspotterToken } : {}) };
 }
 
 /**

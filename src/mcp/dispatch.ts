@@ -9,7 +9,7 @@ import { auditSessionCreated } from '../lib/audit';
 import { jsonRpcError, jsonRpcSuccess, JSON_RPC_ERRORS } from '../lib/json-rpc';
 import { CORE_INSTRUCTIONS, CORE_TOOLS } from './tool-profile';
 import { SERVER_INSTRUCTIONS } from './server-instructions';
-import { hashForAnalytics, type AnalyticsClient } from '../lib/analytics';
+import { hashForAnalytics, mcpMethodLabel, type AnalyticsClient } from '../lib/analytics';
 import type { QuotaCoordinator, ShardRouting } from '../lib/quota-coordinator';
 
 type JsonRpcPayload = ReturnType<typeof jsonRpcSuccess> | ReturnType<typeof jsonRpcError>;
@@ -90,8 +90,9 @@ const MAX_ECHOED_VERSION_HEADER_CHARS = 64;
  * @param id - The request id when the body is a single request; echoed only when it is a string or
  *   number (a batch, a notification or a malformed id gets null, per JSON-RPC 2.0 §5).
  * @param header - The raw header value that was classified `unsupported`.
+ * @param handshakeFallback - Tell a pre-handshake client how to negotiate.
  */
-export function unsupportedProtocolVersionError(id: unknown, header: string | undefined | null) {
+export function unsupportedProtocolVersionError(id: unknown, header: string | undefined | null, handshakeFallback = false) {
 	const received = String(header ?? '')
 		.trim()
 		.slice(0, MAX_ECHOED_VERSION_HEADER_CHARS)
@@ -100,7 +101,8 @@ export function unsupportedProtocolVersionError(id: unknown, header: string | un
 	return jsonRpcError(
 		typeof id === 'string' || typeof id === 'number' ? id : null,
 		JSON_RPC_ERRORS.INVALID_REQUEST,
-		`Invalid request. Unsupported MCP-Protocol-Version header: "${received}". Supported versions: ${supported.join(', ')}.`,
+		`Invalid request. Unsupported MCP-Protocol-Version header: "${received}". Supported versions: ${supported.join(', ')}.` +
+			(handshakeFallback ? ' Send initialize to negotiate a supported version.' : ''),
 	);
 }
 
@@ -241,6 +243,7 @@ export interface DispatchMcpMethodOptions {
 	sessionId?: string;
 	certstream?: { fetch: typeof fetch };
 	certstreamAuthToken?: string;
+	certspotterToken?: string;
 	whoisBinding?: { fetch: typeof fetch };
 	/** Operator-only bv-recon service binding. Fail-soft; absent on BSL self-hosts. */
 	reconBinding?: { fetch: typeof fetch };
@@ -415,6 +418,7 @@ function buildToolsCallRuntimeOptions(options: DispatchMcpMethodOptions): NonNul
 		sessionId: options.sessionId,
 		certstream: options.certstream,
 		certstreamAuthToken: options.certstreamAuthToken,
+		certspotterToken: options.certspotterToken,
 		whoisBinding: options.whoisBinding,
 		reconBinding: options.reconBinding,
 		reconAuthToken: options.reconAuthToken,
@@ -522,11 +526,16 @@ const METHOD_HANDLERS: ReadonlyMap<string, MethodHandler> = new Map<string, Meth
 ]);
 
 function methodNotFound(options: DispatchMcpMethodOptions): DispatchMcpMethodResult {
+	const hasSession = options.sessionId !== undefined || options.existingSessionId !== undefined;
+	const discoveryFallback = options.method === 'server/discover' && !hasSession && options.id != null;
 	return {
 		kind: 'success',
 		payload: jsonRpcError(options.id, JSON_RPC_ERRORS.METHOD_NOT_FOUND, 'Method not found'),
-		logCategory: 'error',
-		logResult: 'method_not_found',
+		logCategory: discoveryFallback ? 'protocol' : 'error',
+		logResult: discoveryFallback ? 'discovery_fallback' : 'method_not_found',
+		// Distinguish discovery in an existing session from an unrelated method.
+		// Never log the supplied session ID or an arbitrary method name.
+		logDetails: { method: mcpMethodLabel(options), hasSession },
 	};
 }
 

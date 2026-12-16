@@ -167,6 +167,7 @@ describe('discoverSubdomains — multi-source resilience', () => {
 		const ctLogs = logged.filter((l) => l.includes('ct_source'));
 		expect(ctLogs.some((l) => l.includes('crtsh') && l.includes('http_error'))).toBe(true);
 		expect(ctLogs.some((l) => l.includes('certspotter') && l.includes('ok'))).toBe(true);
+		expect(ctLogs.map((line) => JSON.parse(line).details)).toContainEqual({ source: 'crtsh', attempted: true, httpStatus: 500 });
 	});
 
 	it('caches a successful enumeration and serves it stale when every source later fails', async () => {
@@ -242,6 +243,7 @@ describe('discoverSubdomains — multi-source resilience', () => {
 
 	it('shares a Certspotter Retry-After cooldown across domains instead of extending the lockout', async () => {
 		const { discoverSubdomains } = await import('../src/tools/discover-subdomains');
+		const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
 		const kv = makeKv();
 		let certspotterCalls = 0;
 		globalThis.fetch = vi.fn(async (url: string | URL | Request) => {
@@ -261,6 +263,57 @@ describe('discoverSubdomains — multi-source resilience', () => {
 		const second = await discoverSubdomains('second.example.com', undefined, undefined, { cacheKv: asKv(kv) });
 		expect(second.coverage?.perSource.some((s) => s.source === 'certspotter' && s.outcome === 'rate_limited')).toBe(true);
 		expect(certspotterCalls).toBe(1);
+		const diagnostics = logSpy.mock.calls
+			.map(([line]) => String(line))
+			.filter((line) => line.includes('"category":"ct_source"') && line.includes('"source":"certspotter"'))
+			.map((line) => JSON.parse(line).details);
+		expect(diagnostics.filter((d) => d.attempted)).toEqual([{ source: 'certspotter', attempted: true, httpStatus: 429 }]);
+		expect(diagnostics).toContainEqual({ source: 'certspotter', attempted: false, skipReason: 'cooldown' });
+	});
+
+	it('keeps the configured provider quota separate from old uncredentialed cooldowns', async () => {
+		const { discoverSubdomains } = await import('../src/tools/discover-subdomains');
+		const kv = makeKv();
+		const attempts: (string | null)[] = [];
+		const token = 'synthetic-provider-key';
+		globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = new URL(input instanceof Request ? input.url : input);
+			if (url.hostname === 'crt.sh') return Response.json([]);
+			attempts.push(new Headers(init?.headers).get('authorization'));
+			return new Response(null, { status: 429, headers: { 'Retry-After': '600' } });
+		});
+		const options = { cacheKv: asKv(kv) };
+		await discoverSubdomains('first.example.com', undefined, undefined, options);
+		await discoverSubdomains('second.example.com', undefined, undefined, { ...options, certspotterToken: token });
+		await discoverSubdomains('third.example.com', undefined, undefined, { ...options, certspotterToken: token, forceRefresh: true });
+		await discoverSubdomains('fourth.example.com', undefined, undefined, options);
+		expect(attempts).toEqual([null, 'Bearer ' + token]);
+		expect(JSON.stringify([...kv.store])).not.toContain(token);
+	});
+
+	it('preserves earlier results and honors Retry-After when a subsequent page is throttled', async () => {
+		const { discoverSubdomains } = await import('../src/tools/discover-subdomains');
+		const kv = makeKv();
+		const options = { cacheKv: asKv(kv), certspotterToken: 'synthetic-provider-key' };
+		let pages = 0;
+		globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+			const url = new URL(input instanceof Request ? input.url : input);
+			if (url.hostname === 'crt.sh') return Response.json([]);
+			pages++;
+			if (pages === 1) {
+				return Response.json([{ id: '1', dns_names: ['api.example.com'] }], {
+					headers: { Link: '<https://example.test/next>; rel="next"' },
+				});
+			}
+			return new Response(null, { status: 429, headers: { 'Retry-After': '600' } });
+		});
+		const partial = await discoverSubdomains('example.com', undefined, undefined, options);
+		expect(partial.subdomains.map((s) => s.subdomain)).toEqual(['api.example.com']);
+		expect(partial.sourceIndexExhausted).toBe(false);
+		expect(partial.countBasis).toBe('floor');
+		expect(pages).toBe(2);
+		await discoverSubdomains('other.example.com', undefined, undefined, options);
+		expect(pages).toBe(2);
 	});
 
 	it('still records a non-429 upstream failure as http_error (#735 control)', async () => {

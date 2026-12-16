@@ -134,9 +134,10 @@ function evictOldestSessionCreateIps(count: number): void {
 	}
 }
 
-export function createSessionInMemory(id: string): void {
+/** Apply the same cleanup and capacity limits to new sessions and KV cache fills. */
+export function createSessionInMemory(id: string, createdAt?: number): void {
 	const now = Date.now();
-	const record: SessionRecord = { createdAt: now, lastAccessedAt: now };
+	const record: SessionRecord = { createdAt: createdAt ?? now, lastAccessedAt: now };
 	ACTIVE_SESSIONS.set(id, record);
 	maybeCleanupSessions(now);
 	if (ACTIVE_SESSIONS.size > MAX_IN_MEMORY_SESSIONS) {

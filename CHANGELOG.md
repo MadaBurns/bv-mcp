@@ -8,6 +8,30 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.129.7] - 2026-12-16
+
+### Fixed
+
+- Certificate lookups now use the BlackVeil index across MCP, internal calls, batches and background scans. Discovery can still supplement incomplete coverage with public sources (#1569).
+- A cached public result can no longer hide a missing index lookup. Tenant scans honor `force_refresh`, and internal scans respect the web posture setting (#1569).
+- Discovery uses the configured Cert Spotter credential and honors rate limits even when a later page is throttled. Source logs now record live index attempts (#1569).
+
+## [3.129.6] - 2026-12-16
+
+### Fixed
+
+- The CLI can restart an interrupted session once during startup or a read, within the original deadline. It never retries a write (#1567).
+- A stale session read can no longer erase a newer record. If the server cannot save a shared revocation, `DELETE /mcp` now returns HTTP 503 with `Retry-After` so clients can retry safely (#1567).
+- Connector responses respect client preferences for JSON and server-sent events. Clients that request `tools/list` before a session with an unsupported protocol version get guidance to send `initialize` (#1567).
+- Error metrics retain JSON-RPC codes for early rejections. DNS diagnostics distinguish cancellations from timeouts, and certificate searches distinguish local cooldowns from provider refusals (#1567).
+
+## [3.129.5] - 2026-12-16
+
+### Fixed
+
+- Clients probing `server/discover` with protocol `2026-07-28` before starting a session now get a hint to send `initialize`. The HTTP 400 response uses JSON when the client explicitly offers both JSON and SSE. SSE-only clients keep their existing format (#1565).
+- HTTP error metrics now cover failed stream connections and session termination requests. They distinguish missing sessions from invalid or expired sessions without recording session IDs. Discovery attempts still count toward HTTP and RPC errors where applicable (#1565).
+
 ## [3.129.4] - 2026-12-16
 
 ### Fixed

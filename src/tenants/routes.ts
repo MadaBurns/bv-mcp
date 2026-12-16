@@ -38,6 +38,8 @@ import {
 	type ScanQueueMessage,
 } from '../schemas/tenant-internal';
 import { discoverBrandDomains } from '../tools/discover-brand-domains';
+import { certificateIndexOptions, ctSourceOptions, type CtSourceEnv } from '../worker/runtime-config';
+import { parseWebPostureEnabled } from '../tools/scan/web-posture';
 import { computeFingerprint, fingerprintsDiffer } from './dns-fingerprint';
 import { resolveTenant, type ResolverEnv, type TenantDbHandle } from './tenant-resolver';
 import { recordAuditEvent } from './audit';
@@ -59,7 +61,7 @@ type ScanQueueProducer = {
 	send(message: ScanQueueMessage, options?: { contentType?: 'json' }): Promise<unknown>;
 };
 
-type TenantEnv = ResolverEnv & {
+type TenantEnv = ResolverEnv & CtSourceEnv & {
 	SCAN_CACHE?: KVNamespace;
 	/** Per-tenant rate limiter state — same KV as the public per-IP limiter. */
 	RATE_LIMIT?: KVNamespace;
@@ -78,6 +80,7 @@ type TenantEnv = ResolverEnv & {
 	CACHE_TTL_SECONDS?: string;
 	SCAN_TIMEOUT_MS?: string;
 	PER_CHECK_TIMEOUT_MS?: string;
+	WEB_POSTURE_ENABLED?: string;
 	BV_DOH_ENDPOINT?: string;
 	BV_DOH_TOKEN?: string;
 	BV_SCANNER_QUEUE?: ScanQueueProducer;
@@ -809,6 +812,9 @@ tenantRoutes.post('/scan', async (c) => {
 			scanTimeoutMs: parseScanTimeout(c.env.SCAN_TIMEOUT_MS),
 			perCheckTimeoutMs: parsePerCheckTimeout(c.env.PER_CHECK_TIMEOUT_MS),
 			secondaryDoh: c.env.BV_DOH_ENDPOINT ? { endpoint: c.env.BV_DOH_ENDPOINT, token: c.env.BV_DOH_TOKEN } : undefined,
+			...certificateIndexOptions(c.env),
+			webPostureEnabled: parseWebPostureEnabled(c.env.WEB_POSTURE_ENABLED),
+			forceRefresh: body.force_refresh,
 		};
 
 		let completed = 0;
@@ -1104,6 +1110,7 @@ tenantRoutes.post('/discover', async (c) => {
 		for (const domain of seeds) {
 			try {
 				const result = await discoverBrandDomains(domain, {
+					...ctSourceOptions(c.env),
 					signals,
 					min_confidence: minConfidence,
 				});

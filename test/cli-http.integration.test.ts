@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { MCP_RESPONSE_BODY_MAX_BYTES, MCP_SSE_EVENT_MAX_BYTES, McpHttpClient, parseMcpResponseBody } from '../src/cli/mcp-http-client';
 
 function rpc(result: unknown, headers: HeadersInit = {}, id = 1): Response {
@@ -326,6 +326,75 @@ describe('hosted MCP HTTP client', () => {
 		expect(remaining).toEqual([45_000, 40_000, 35_000]);
 		now = 46_000;
 		await expect(client.listTools()).rejects.toThrow('command deadline exceeded');
+	});
+
+	it('restarts a rejected initialized notification once and shares the recovery budget with reads', async () => {
+		const requests: RequestInit[] = [];
+		const responses = [
+			rpc(initialized(), { 'mcp-session-id': 'old' }),
+			new Response(null, { status: 404 }),
+			rpc(initialized('2025-03-26'), { 'mcp-session-id': 'new' }, 2),
+			new Response(null, { status: 202 }),
+			rpc({ tools: [] }, {}, 3),
+			new Response(null, { status: 404 }),
+		];
+		const client = new McpHttpClient({
+			endpoint: 'https://example.test/mcp',
+			fetchFn: (async (_url, init) => {
+				requests.push(init ?? {});
+				return responses.shift()!;
+			}) as typeof fetch,
+		});
+		await client.connect();
+		expect(await client.listTools()).toEqual([]);
+		await expect(client.listTools()).rejects.toMatchObject({ status: 404 });
+		expect(requests.map((r) => new Headers(r.headers).get('mcp-session-id'))).toEqual([null, 'old', null, 'new', 'new', 'new']);
+		expect(new Headers(requests[2]?.headers).has('mcp-protocol-version')).toBe(false);
+		expect(new Headers(requests[3]?.headers).get('mcp-protocol-version')).toBe('2025-03-26');
+	});
+
+	it('does not reset the command deadline on a rejected initialized notification', async () => {
+		let now = 0;
+		const responses = [rpc(initialized(), { 'mcp-session-id': 'session' }), new Response(null, { status: 404 })];
+		const fetchFn = vi.fn(async () => {
+			now += 500;
+			return responses.shift()!;
+		});
+		const client = new McpHttpClient({ endpoint: 'https://example.test/mcp', now: () => now, deadlineAt: 1_000, fetchFn });
+		await expect(client.connect()).rejects.toThrow('command deadline exceeded');
+		expect(fetchFn).toHaveBeenCalledTimes(2);
+	});
+
+	it('preserves the response limit when a rejected notification has an oversized body', async () => {
+		const responses = [
+			rpc(initialized(), { 'mcp-session-id': 'session' }),
+			new Response('oversized', { status: 404, headers: { 'Content-Length': String(MCP_RESPONSE_BODY_MAX_BYTES + 1) } }),
+		];
+		const fetchFn = vi.fn(async () => responses.shift()!);
+		const client = new McpHttpClient({ endpoint: 'https://example.test/mcp', fetchFn });
+		await expect(client.connect()).rejects.toMatchObject({ kind: 'protocol', status: 404 });
+		expect(fetchFn).toHaveBeenCalledTimes(2);
+	});
+
+	it.each([
+		['initialize', 404, 1],
+		['sessionless notification', 404, 2],
+		['authorization failure', 401, 2],
+		['second notification', 404, 4],
+	] as const)('stops on a rejected %s', async (which, status, expectedRequests) => {
+		let requests = 0;
+		const client = new McpHttpClient({
+			endpoint: 'https://example.test/mcp',
+			fetchFn: (async () => {
+				requests++;
+				if (requests > expectedRequests) throw new Error('Unexpected extra request');
+				if (which === 'initialize' || requests % 2 === 0) return new Response(null, { status });
+				return rpc(initialized(), which === 'sessionless notification' ? {} : { 'mcp-session-id': 'session' }, (requests + 1) / 2);
+			}) as typeof fetch,
+		});
+		await expect(client.connect()).rejects.toMatchObject({ status });
+		expect(requests).toBe(expectedRequests);
+		await expect(client.listTools()).rejects.toThrow('not initialized');
 	});
 
 	it('reinitializes once and retries a read-only call after a session 404', async () => {

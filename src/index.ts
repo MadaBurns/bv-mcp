@@ -56,7 +56,6 @@ import {
 	emitMcpHttpError,
 	hashDomain,
 	hashForAnalytics,
-	hashIpForAnalytics,
 	mcpMethodLabel,
 	type McpHttpFailure,
 } from './lib/analytics';
@@ -81,9 +80,15 @@ import { displayGradeFor } from './lib/ungraded-display';
 import { SERVER_VERSION } from './lib/server-version';
 import { processAsyncBatchMessage } from './tools/batch-scan-async';
 import { isChallengeableToolCall } from './mcp/execute';
-import { buildHttpExecutionOptions, executeHttpMessage, startHttpRequest } from './mcp/http-request';
+import {
+	buildHttpExecutionOptions,
+	executeHttpMessage,
+	rejectUnsupportedVersion,
+	sessionControlLabel,
+	startHttpRequest,
+} from './mcp/http-request';
 import { handleAccessContextRequest, isAccessContextToolCall } from './mcp/access-context';
-import { classifyProtocolVersionHeader, labelRejectedProtocolVersion, unsupportedProtocolVersionError } from './mcp/dispatch';
+import { classifyProtocolVersionHeader, unsupportedProtocolVersionError } from './mcp/dispatch';
 import { parseScoringConfigCached } from './lib/scoring-config';
 import { closeLegacyStream, enqueueLegacyMessage, hasActiveLegacyStream, openLegacySseStream } from './lib/legacy-sse';
 import { resolveClientIpFromRequestHeaders } from './lib/client-ip';
@@ -447,8 +452,8 @@ const authedPaths = [...mcpPaths, '/reports/*'] as const;
 
 import { buildBrandTierLookups } from './lib/brand-tier-lookups';
 import {
-	resolveCertspotterToken as certspotterToken,
-	resolveCertstreamAuthToken as certstreamAuthToken,
+	certificateIndexOptions,
+	ctSourceOptions,
 	resolveOAuthAvailability as oauthAvailability,
 	resolveQuotaShardRouting,
 } from './worker/runtime-config';
@@ -504,10 +509,13 @@ function isListedOrigin(origin: string, allowedOrigins?: string): boolean {
 	return allowed.includes(origin.toLowerCase());
 }
 
-// Observe the final HTTP status once, including early auth failures. Only bounded,
-// parsed public requests opt in below. Access-context diagnostics stay read-only.
+// Observe the final HTTP status once, including early auth failures. Public
+// session controls and parsed RPCs opt in below. Diagnostics stay read-only.
 app.use('/mcp', async (c, next) => {
 	await next();
+	const failure = c.get('mcpHttpFailure');
+	// A cached 404 for a closed stream must not be reused for the next session.
+	if (failure === 'session_missing' || failure === 'session_invalid') c.header('Cache-Control', 'no-store');
 	const method = c.get('mcpHttpMethod');
 	if (!method || c.res.status < 400) return;
 	emitMcpHttpError(
@@ -515,7 +523,7 @@ app.use('/mcp', async (c, next) => {
 		method,
 		detectMcpClient(c.req.header('user-agent')),
 		c.res.status,
-		c.get('mcpHttpFailure'),
+		failure,
 		c.get('mcpRejectedProtocolVersion'),
 	);
 });
@@ -535,12 +543,13 @@ for (const path of authedPaths) {
 				'Accept',
 				'Mcp-Session-Id',
 				'MCP-Protocol-Version',
+				...(path === '/mcp' ? ['Mcp-Method'] : []),
 				'Last-Event-ID',
 				'Authorization',
 				'X-API-Key',
 				'X-BV-Legacy-Owner-Token',
 			],
-			exposeHeaders: ['Mcp-Session-Id', 'WWW-Authenticate'],
+			exposeHeaders: ['Mcp-Session-Id', 'WWW-Authenticate', ...(path === '/mcp' ? ['Retry-After'] : [])],
 		}),
 	);
 
@@ -612,6 +621,10 @@ for (const path of authedPaths) {
 		// sent to the default handler with no IP cannot throttle the door (and the reverse).
 		const boundDoor = isBoundDoorRequest(c.req.raw);
 		const ratePrincipal = boundDoor ? BOUND_DOOR_RATE_PRINCIPAL : undefined;
+		if (!boundDoor && c.req.path === '/mcp' && c.req.method !== 'POST') {
+			const label = sessionControlLabel(c.req.raw);
+			if (label) c.set('mcpHttpMethod', label);
+		}
 		if (accessContextBody) {
 			// This path returns before every other limiter, so meter it here. No bindings
 			// are passed: the per-isolate in-memory window keeps the path free of storage writes.
@@ -967,6 +980,7 @@ app.get('/badge/:domain', async (c) => {
 
 	try {
 		const result = await scanDomain(domain, c.env.SCAN_CACHE, {
+			...certificateIndexOptions(c.env),
 			profileAccumulator: c.env.PROFILE_ACCUMULATOR,
 			profileAccumulatorShardMode: resolveAccumulatorShardModeFromEnv(c.env.PROFILE_ACCUMULATOR_SHARDING),
 			waitUntil: (promise: Promise<unknown>) => c.executionCtx.waitUntil(promise),
@@ -994,29 +1008,6 @@ app.get('/badge/:domain', async (c) => {
 		return new Response(errorBadge(), { status: 500, headers: errorHeaders });
 	}
 });
-
-// Initialize negotiates the version itself. Every other Streamable HTTP request
-// must reject an unsupported header before opening a stream or terminating a session.
-function rejectUnsupportedVersion(c: Context<AppEnv>, body?: JsonRpcRequest | unknown[]): Response | undefined {
-	const single = Array.isArray(body) ? undefined : body;
-	const version = c.req.header('mcp-protocol-version');
-	if (single?.method === 'initialize' || classifyProtocolVersionHeader(version) !== 'unsupported') return;
-
-	const protocolVersion = labelRejectedProtocolVersion(version);
-	c.set('mcpHttpFailure', 'protocol_unsupported');
-	c.set('mcpRejectedProtocolVersion', protocolVersion);
-	const ip = resolveClientIpFromRequestHeaders(c.req.raw.headers);
-	logEvent({
-		timestamp: new Date().toISOString(),
-		severity: 'warn',
-		category: 'protocol',
-		result: 'Unsupported MCP-Protocol-Version header rejected',
-		details: { method: body ? mcpMethodLabel(body) : c.req.method, protocolVersion },
-		ipHash: ip !== 'unknown' ? hashIpForAnalytics(ip) : undefined,
-	});
-	const error = unsupportedProtocolVersionError(single?.id, version);
-	return body ? sseErrorResponse(error, 400, c.req.header('accept')) : Response.json(error, { status: 400 });
-}
 
 app.post('/mcp', async (c) => {
 	const request = startHttpRequest(c);
@@ -1090,7 +1081,7 @@ app.post('/mcp', async (c) => {
 			if (newSessionId) sessionHeaders['mcp-session-id'] = newSessionId;
 		}
 
-		if (acceptsSSE(accept)) {
+		if (options.responseTransport === 'sse') {
 			const ssePayload = sseEvent(responsePayloads);
 			return new Response(ssePayload, {
 				status: 200,
@@ -1123,7 +1114,7 @@ app.post('/mcp', async (c) => {
 		return createStreamingSseResponse(singleResult.streamOperation, (payload) => sseEvent(payload, eventId), singleResult.headers);
 	}
 
-	if (acceptsSSE(accept)) {
+	if (options.responseTransport === 'sse') {
 		if (singleResult.useErrorEnvelope) {
 			return sseErrorResponse(singleResult.payload, singleResult.httpStatus, accept, singleResult.headers, eventId);
 		}
@@ -1225,7 +1216,7 @@ app.get('/mcp', async (c) => {
 		// 405 (not 406) is the status clients treat as "no SSE here, use POST" and fall back on.
 		return new Response('Method Not Allowed: GET requires Accept: text/event-stream', {
 			status: 405,
-			headers: { Allow: 'GET, POST' },
+			headers: { Allow: 'GET, POST', 'Cache-Control': 'no-store' },
 		});
 	}
 
@@ -1262,6 +1253,7 @@ app.get('/mcp', async (c) => {
 		sessionStore: c.env.SESSION_STORE,
 	});
 	if (sseSession.response) {
+		c.set('mcpHttpFailure', sessionId ? 'session_invalid' : 'session_missing');
 		return sseSession.response;
 	}
 
@@ -1281,7 +1273,7 @@ app.get('/mcp/sse', async (c) => {
 		// 405 (not 406) is the status clients treat as "no SSE here, use POST" and fall back on.
 		return new Response('Method Not Allowed: GET requires Accept: text/event-stream', {
 			status: 405,
-			headers: { Allow: 'GET, POST' },
+			headers: { Allow: 'GET, POST', 'Cache-Control': 'no-store' },
 		});
 	}
 
@@ -1322,8 +1314,9 @@ app.get('/mcp/sse', async (c) => {
 	const legacySessionId = await createSession(c.env.SESSION_STORE, createAnalyticsClient(c.env.MCP_ANALYTICS));
 	const endpointUrl = new URL(`/mcp/messages?sessionId=${encodeURIComponent(legacySessionId)}`, c.req.url).toString();
 	const legacyStream = openLegacySseStream(legacySessionId, endpointUrl, connectionPrincipal);
-	if (legacyStream.status !== 200) {
-		await deleteSession(legacySessionId, c.env.SESSION_STORE);
+	if (legacyStream.status !== 200 && !(await deleteSession(legacySessionId, c.env.SESSION_STORE))) {
+		// No client received this ID, so also discard it locally during a KV outage.
+		await deleteSession(legacySessionId);
 	}
 	return legacyStream;
 });
@@ -1356,10 +1349,18 @@ app.delete('/mcp', async (c) => {
 		'Bad Request: missing Mcp-Session-Id header. Include the session ID from your initialize response.',
 	);
 	if (sessionError) {
+		c.set('mcpHttpFailure', sessionError.status === 400 ? 'session_missing' : 'session_invalid');
 		return c.json(sessionError.payload, sessionError.status);
 	}
 
-	await deleteSession(sessionId!, c.env.SESSION_STORE);
+	const revoked = await deleteSession(sessionId!, c.env.SESSION_STORE);
+	if (!revoked && c.env.SESSION_STORE) {
+		c.set('mcpHttpFailure', 'session_unavailable');
+		return Response.json(jsonRpcError(null, JSON_RPC_ERRORS.INTERNAL_ERROR, 'Session termination unavailable. Retry DELETE shortly.'), {
+			status: 503,
+			headers: { 'Cache-Control': 'no-store', 'retry-after': '5' },
+		});
+	}
 	closeLegacyStream(sessionId!);
 	const analytics = createAnalyticsClient(c.env.MCP_ANALYTICS);
 	const cfProps = c.req.raw.cf as IncomingRequestCfProperties | undefined;
@@ -1776,6 +1777,7 @@ export default {
 					const verdict = await processAsyncBatchMessage(message.body, {
 						kv: env.SCAN_CACHE,
 						runtimeOptions: {
+							...certificateIndexOptions(env),
 							providerSignaturesUrl: env.PROVIDER_SIGNATURES_URL,
 							providerSignaturesSha256: env.PROVIDER_SIGNATURES_SHA256,
 							scoringConfig: parseScoringConfigCached(env.SCORING_CONFIG),
@@ -1838,8 +1840,7 @@ export default {
 						secondaryDoh: queueEnv.BV_DOH_ENDPOINT ? { endpoint: queueEnv.BV_DOH_ENDPOINT, token: queueEnv.BV_DOH_TOKEN } : undefined,
 						whoisBinding: queueEnv.BV_WHOIS,
 						infraProbe: queueEnv.BV_INFRA_PROBE,
-						certstream: queueEnv.BV_CERTSTREAM,
-						certstreamAuthToken: certstreamAuthToken(queueEnv),
+						...ctSourceOptions(queueEnv),
 						profileAccumulator: queueEnv.PROFILE_ACCUMULATOR,
 						profileAccumulatorShardMode: resolveAccumulatorShardModeFromEnv(queueEnv.PROFILE_ACCUMULATOR_SHARDING),
 						...buildBrandTierLookups(queueEnv),
@@ -1855,9 +1856,7 @@ export default {
 					watchWebhookSigningSecret: resolveWatchWebhookSigningSecret(env),
 					discoveryModeDefault,
 					whoisBinding: env.BV_WHOIS,
-					certstream: env.BV_CERTSTREAM,
-					certstreamAuthToken: certstreamAuthToken(env),
-					certspotterToken: certspotterToken(env),
+					...ctSourceOptions(env),
 					internalCall,
 					...tierLookups,
 				};
