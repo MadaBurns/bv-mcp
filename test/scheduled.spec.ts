@@ -1,6 +1,24 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { ScheduledEnv } from '../src/scheduled';
 
+// The latency and error-rate queries both read tool_call events, but only one groups by workload.
+function healthyLatency(): Response {
+	return Response.json({
+		data: [
+			{
+				workload_class: 'interactive',
+				total_calls: 100,
+				sample_rows: 100,
+				max_sample_interval: 1,
+				slow_rows: 0,
+				slow_calls: 0,
+				p95_ms: 500,
+				max_ms: 800,
+			},
+		],
+	});
+}
+
 describe('handleScheduled', () => {
 	let originalFetch: typeof globalThis.fetch;
 
@@ -55,6 +73,7 @@ describe('handleScheduled', () => {
 			// Mock Analytics Engine SQL API response
 			if (url.includes('analytics_engine/sql')) {
 				const query = init?.body as string;
+				if (query.includes('workload_class')) return healthyLatency();
 				if (query.includes('tool_call')) {
 					return new Response(
 						JSON.stringify({
@@ -99,6 +118,7 @@ describe('handleScheduled', () => {
 				if (query.includes("index1 = 'degradation'")) {
 					return new Response(JSON.stringify({ data: [{ component: 'recon', degradation_type: 'binding_5xx', event_count: 4 }] }));
 				}
+				if (query.includes('workload_class')) return healthyLatency();
 				if (query.includes('tool_call')) {
 					return new Response(JSON.stringify({ data: [{ total_calls: 100, error_count: 1, error_pct: 1.0, p95_ms: 500 }] }));
 				}
@@ -132,6 +152,7 @@ describe('handleScheduled', () => {
 				if (body.includes('blob16 AS outcome_reason')) {
 					return new Response(JSON.stringify({ data: [{ outcome_reason: 'upstream_timeout', total_calls: 3 }] }));
 				}
+				if (body.includes('workload_class')) return healthyLatency();
 				if (body.includes("index1 = 'tool_call'")) {
 					return new Response(JSON.stringify({ data: [{ total_calls: 100, error_count: 0, error_pct: 0, p95_ms: 500 }] }));
 				}
@@ -170,6 +191,7 @@ describe('handleScheduled', () => {
 						}),
 					);
 				}
+				if (body.includes('workload_class')) return healthyLatency();
 				if (body.includes("index1 = 'tool_call'")) {
 					return new Response(JSON.stringify({ data: [{ total_calls: 100, error_count: 0, error_pct: 0, p95_ms: 500 }] }));
 				}
@@ -209,6 +231,7 @@ describe('handleScheduled', () => {
 				}
 				// Healthy tool_call / rate_limit / degradation so only the queue branch fires.
 				if (query.includes("index1 = 'degradation'")) return new Response(JSON.stringify({ data: [] }));
+				if (query.includes('workload_class')) return healthyLatency();
 				if (query.includes('tool_call')) {
 					return new Response(JSON.stringify({ data: [{ total_calls: 100, error_count: 1, error_pct: 1.0, p95_ms: 500 }] }));
 				}
@@ -246,6 +269,7 @@ describe('handleScheduled', () => {
 						JSON.stringify({ data: [{ component: 'global_cost_ceiling', degradation_type: 'cost_ceiling_degraded', event_count: 8 }] }),
 					);
 				}
+				if (query.includes('workload_class')) return healthyLatency();
 				if (query.includes('tool_call')) {
 					return new Response(JSON.stringify({ data: [{ total_calls: 100, error_count: 1, error_pct: 1.0, p95_ms: 500 }] }));
 				}
@@ -282,6 +306,7 @@ describe('handleScheduled', () => {
 				// The query's HAVING clause filters clean batches, so the engine returns no rows.
 				if (query.includes("index1 = 'queue_batch'")) return new Response(JSON.stringify({ data: [] }));
 				if (query.includes("index1 = 'degradation'")) return new Response(JSON.stringify({ data: [] }));
+				if (query.includes('workload_class')) return healthyLatency();
 				if (query.includes('tool_call'))
 					return new Response(JSON.stringify({ data: [{ total_calls: 100, error_count: 1, error_pct: 1.0, p95_ms: 500 }] }));
 				if (query.includes('rate_limit')) return new Response(JSON.stringify({ data: [{ total_hits: 2 }] }));
@@ -309,6 +334,7 @@ describe('handleScheduled', () => {
 				const query = init?.body as string;
 				// The SQL itself filters kv_fallback, so the engine returns no rows here.
 				if (query.includes("index1 = 'degradation'")) return new Response(JSON.stringify({ data: [] }));
+				if (query.includes('workload_class')) return healthyLatency();
 				if (query.includes('tool_call'))
 					return new Response(JSON.stringify({ data: [{ total_calls: 100, error_count: 1, error_pct: 1.0, p95_ms: 500 }] }));
 				if (query.includes('rate_limit')) return new Response(JSON.stringify({ data: [{ total_hits: 2 }] }));
@@ -335,6 +361,7 @@ describe('handleScheduled', () => {
 
 			if (url.includes('analytics_engine/sql')) {
 				const query = init?.body as string;
+				if (query.includes('workload_class')) return healthyLatency();
 				if (query.includes('tool_call')) {
 					return new Response(
 						JSON.stringify({
@@ -351,12 +378,15 @@ describe('handleScheduled', () => {
 		}) as typeof fetch;
 
 		const { handleScheduled } = await import('../src/scheduled');
-		await handleScheduled({
-			CF_ACCOUNT_ID: 'test-account',
-			CF_ANALYTICS_TOKEN: 'test-token',
-			SCAN_CANARY_ENABLED: 'false',
-			ALERT_WEBHOOK_URL: 'https://hooks.slack.com/test',
-		});
+		await handleScheduled(
+			{
+				CF_ACCOUNT_ID: 'test-account',
+				CF_ANALYTICS_TOKEN: 'test-token',
+				SCAN_CANARY_ENABLED: 'false',
+				ALERT_WEBHOOK_URL: 'https://hooks.slack.com/test',
+			},
+			Date.UTC(2026, 0, 1, 6), // Exercise the six-hour latency check alongside the regular alert queries.
+		);
 
 		// Should NOT have called the webhook
 		const webhookCalls = fetchCalls.filter((u) => u.includes('hooks.slack.com'));
