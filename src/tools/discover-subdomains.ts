@@ -1335,8 +1335,19 @@ function classifyFetchError(err: unknown): 'timeout' | 'error' {
  * Emit a per-source CT health line so upstream outages are observable/alertable
  * rather than silently degrading the tool. Fail-open — logging never throws.
  */
-function logCtSource(domain: string, source: string, outcome: CtSourceOutcome): void {
+function logCtSource(
+	domain: string,
+	source: string,
+	outcome: CtSourceOutcome,
+	attempt: Pick<SourceResult, 'httpStatus' | 'failurePhase'> | 'public_suffix' | 'cooldown',
+): void {
 	try {
+		// A cached cooldown is not another upstream 429. Only allow bounded
+		// diagnostics here, never the entries or the provider response body.
+		const details =
+			typeof attempt === 'string'
+				? { source, attempted: false, skipReason: attempt }
+				: { source, attempted: true, httpStatus: attempt.httpStatus, failurePhase: attempt.failurePhase };
 		logEvent({
 			timestamp: new Date().toISOString(),
 			tool: 'discover_subdomains',
@@ -1344,7 +1355,7 @@ function logCtSource(domain: string, source: string, outcome: CtSourceOutcome): 
 			category: 'ct_source',
 			severity: outcome === 'ok' || outcome === 'empty' ? 'info' : 'warn',
 			result: outcome,
-			details: { source },
+			details,
 		});
 	} catch {
 		/* logging must never break discovery */
@@ -1697,7 +1708,7 @@ async function queryDirectSources(
 	// observing the identical refusal, and the source does not fall out as a
 	// bare "not consulted" with no explanation.
 	if (pslApex) {
-		logCtSource(domain, 'certspotter', 'provider_restricted');
+		logCtSource(domain, 'certspotter', 'provider_restricted', 'public_suffix');
 		recordAttempt('certspotter', 'provider_restricted', false);
 	}
 
@@ -1717,7 +1728,7 @@ async function queryDirectSources(
 				return sawEmpty ? { available: true, entries: [], attempts: attempts() } : { available: false, entries: [], attempts: attempts() };
 			}
 			if (await sourceCooldownActive(source.name, options)) {
-				logCtSource(domain, source.name, 'rate_limited');
+				logCtSource(domain, source.name, 'rate_limited', 'cooldown');
 				recordAttempt(source.name, 'rate_limited', false);
 				options?.onSourceOutcome?.(source.name, 'rate_limited', false);
 				continue;
@@ -1729,7 +1740,7 @@ async function queryDirectSources(
 			} finally {
 				composed.cleanup();
 			}
-			logCtSource(domain, source.name, res.outcome);
+			logCtSource(domain, source.name, res.outcome, res);
 			options?.onSourceOutcome?.(source.name, res.outcome, true);
 			if (res.outcome === 'rate_limited') await rememberSourceCooldown(source.name, res.retryAfterSeconds, options);
 			// Every attempt is recorded — including the failures. The pre-fix payload

@@ -104,6 +104,19 @@ function retryDelay(attempt: number): Promise<void> {
 	return new Promise((r) => setTimeout(r, DNS_RETRY_BASE_DELAY_MS * (attempt + 1) + Math.random() * 50));
 }
 
+function logSecondaryFailure(url: string, reason: 'network' | 'timeout' | 'parse', caller?: AbortSignal, fetchSignal?: AbortSignal): void {
+	if (caller?.aborted) return;
+	// The capped reader returns null for an interrupted body. The fetch signal
+	// distinguishes a timed-out read from malformed JSON without changing the outcome.
+	const errorType = fetchSignal?.aborted ? 'timeout' : reason;
+	const messages = { timeout: 'DNS fetch timeout', network: 'DNS fetch failed', parse: 'DNS parse failure' };
+	logError(messages[errorType], {
+		severity: 'warn',
+		category: 'dns-transport',
+		details: { resolver: resolverLabel(url), ...(errorType === 'parse' ? {} : { errorType }) },
+	});
+}
+
 /**
  * Fetch a DoH response and classify the outcome. The discriminated return
  * type lets callers distinguish transport-level failures (timeout, network,
@@ -120,17 +133,21 @@ export async function fetchDohOutcome(
 	timeoutMs: number,
 	opts?: { token?: string; useEdgeCache?: boolean; semaphore?: Semaphore; signal?: AbortSignal },
 ): Promise<DohOutcome> {
+	let fetchSignal: AbortSignal | undefined;
 	try {
 		const headers: Record<string, string> = { Accept: 'application/dns-json' };
 		if (opts?.token) headers['X-BV-Token'] = opts.token;
-		const doFetch = () =>
-			fetch(url, {
+		const doFetch = () => {
+			const timeoutSignal = AbortSignal.timeout(timeoutMs);
+			fetchSignal = opts?.signal ? AbortSignal.any([timeoutSignal, opts.signal]) : timeoutSignal;
+			return fetch(url, {
 				method: 'GET',
 				headers,
-				signal: opts?.signal ? AbortSignal.any([AbortSignal.timeout(timeoutMs), opts.signal]) : AbortSignal.timeout(timeoutMs),
+				signal: fetchSignal,
 				redirect: 'manual',
 				...(opts?.useEdgeCache ? { cf: { cacheTtl: DOH_EDGE_CACHE_TTL, cacheEverything: true } } : {}),
 			});
+		};
 		const response = opts?.semaphore ? await opts.semaphore.run(doFetch, opts.signal) : await doFetch();
 		if (!response.ok) {
 			const status = response.status;
@@ -145,22 +162,15 @@ export async function fetchDohOutcome(
 		const data = await readJsonResponseCapped<unknown>(response, DOH_RESPONSE_MAX_BODY_BYTES);
 		const parsed = DohResponseSchema.safeParse(data);
 		if (!parsed.success) {
-			logError('DNS parse failure', {
-				severity: 'warn',
-				category: 'dns-transport',
-				details: { resolver: resolverLabel(url) },
-			});
+			logSecondaryFailure(url, 'parse', opts?.signal, fetchSignal);
 			return { kind: 'error', reason: 'parse' };
 		}
 		return { kind: 'ok', response: parsed.data as DohResponse };
 	} catch (err) {
 		const isTimeout = err instanceof DOMException && err.name === 'TimeoutError';
-		logError(isTimeout ? 'DNS fetch timeout' : 'DNS fetch failed', {
-			severity: 'warn',
-			category: 'dns-transport',
-			details: { resolver: resolverLabel(url), errorType: isTimeout ? 'timeout' : 'network' },
-		});
-		return { kind: 'error', reason: isTimeout ? 'timeout' : 'network' };
+		const reason = isTimeout ? 'timeout' : 'network';
+		logSecondaryFailure(url, reason, opts?.signal, fetchSignal);
+		return { kind: 'error', reason };
 	}
 }
 
@@ -282,6 +292,7 @@ async function queryDnsUncached(domain: string, type: RecordTypeName, dnssecChec
 			throw new DnsQueryError(`DNS query aborted by caller`, domain, type);
 		}
 		if (fetchSignal?.aborted) {
+			recordPrimaryFailure(opts?.primaryFailureTally, 'timeout', attempt, url, type);
 			throw new DnsQueryError(`DNS query timed out after ${timeoutMs}ms`, domain, type);
 		}
 		const validated = DohResponseSchema.safeParse(raw);
@@ -375,10 +386,12 @@ export async function confirmWithSecondaryResolvers(
 	for (const r of results) {
 		if (r.status === 'fulfilled' && r.value.kind === 'ok') return r.value.response;
 	}
-	logError('All secondary resolvers failed', {
-		severity: 'warn',
-		category: 'dns-transport',
-		details: { type },
-	});
+	if (!signal?.aborted) {
+		logError('All secondary resolvers failed', {
+			severity: 'warn',
+			category: 'dns-transport',
+			details: { type },
+		});
+	}
 	return { kind: 'unconfirmed' };
 }
