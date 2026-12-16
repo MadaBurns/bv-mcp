@@ -42,11 +42,11 @@ const SESSION_TTL_SECONDS = Math.ceil(SESSION_TTL_MS / 1000);
 
 const SESSION_KEY_PREFIX = 'session:';
 const SESSION_TOMBSTONE_KEY_PREFIX = 'session-tombstone:';
-/** KV tombstone TTL matches the in-memory TOMBSTONE_TTL_MS (10 min) */
-const SESSION_TOMBSTONE_TTL_SECONDS = 600;
+// Another isolate can retain a live copy without ever seeing the delete. Keep
+// the shared marker past that copy's idle lifetime, including a refresh in flight.
+const SESSION_TOMBSTONE_TTL_SECONDS = SESSION_TTL_SECONDS + Math.ceil(SESSION_REFRESH_INTERVAL_MS / 1000);
 const SESSION_CREATE_RATE_KEY_PREFIX = 'rl:session-create';
 
-/** Cleanup cadence for lazy background pruning (5 minutes) */
 function sessionKey(id: string): string {
 	return `${SESSION_KEY_PREFIX}${id}`;
 }
@@ -185,7 +185,7 @@ export async function validateSession(id: string, kv?: KVNamespace): Promise<boo
 	// Explicit tombstone (session was deleted) — prevents revival after DELETE
 	if (await isSessionRevoked(id, kv)) return false;
 	// In-memory first (same-isolate fast path, avoids KV replication lag)
-	if (await validateFromMemory(id, kv)) return true;
+	if (await validateFromMemory(id, kv)) return !isSessionTombstoned(id);
 	// Not (usably) in local memory — check KV (cross-isolate path)
 	return kv ? validateFromKv(id, kv) : false;
 }
@@ -195,7 +195,7 @@ async function isSessionRevoked(id: string, kv?: KVNamespace): Promise<boolean> 
 	if (isSessionTombstoned(id)) return true;
 	if (!kv || !(await isSessionTombstonedInKV(id, kv))) return false;
 	// Deleted on another isolate: evict any local copy (and tombstone locally) so the session
-	// cannot revive from this isolate's memory once the 10-minute KV tombstone expires.
+	// cannot revive from this isolate's memory if the shared marker disappears.
 	deleteSessionInMemory(id);
 	return true;
 }
@@ -234,21 +234,20 @@ async function refreshKvFromMemory(id: string, kv: KVNamespace): Promise<void> {
 /** Cross-isolate path. Any KV fault denies the session (fail closed). */
 async function validateFromKv(id: string, kv: KVNamespace): Promise<boolean> {
 	try {
-		const now = Date.now();
 		const record = await readSessionKVRecord(id, kv);
-		if (!record) return false;
-
-		if (now - record.lastAccessedAt > SESSION_TTL_MS) {
-			await kv.delete(sessionKey(id));
-			return false;
-		}
+		// A concurrent DELETE can complete while the KV read is pending.
+		if (!record || isSessionTombstoned(id)) return false;
+		const now = Date.now();
+		// An expired replica may already have been refreshed elsewhere. All
+		// session writes set expirationTtl, so let KV expire the old record.
+		if (now - record.lastAccessedAt > SESSION_TTL_MS) return false;
 
 		// Hydrate into local in-memory cache for subsequent same-isolate requests,
 		// preserving the original createdAt from KV (not resetting to now).
 		// Use fresh lastAccessedAt since this IS a valid access (avoid stale KV value).
-		ACTIVE_SESSIONS.set(id, { createdAt: record.createdAt, lastAccessedAt: now });
+		createSessionInMemory(id, record.createdAt);
 		await refreshStaleKvRecord(id, kv, record, now);
-		return true;
+		return !isSessionTombstoned(id);
 	} catch {
 		logError('[session] KV validate failed', { category: 'session' });
 		return false;
@@ -267,26 +266,26 @@ async function refreshStaleKvRecord(id: string, kv: KVNamespace, record: Session
 	}
 }
 
-/** Remove a session from the store. Returns true if the session existed. */
+/** Revoke a validated session. With KV, success requires a shared deletion marker. */
 export async function deleteSession(id: string, kv?: KVNamespace): Promise<boolean> {
 	// Reject malformed session IDs before any storage lookup
 	if (!isValidSessionIdFormat(id)) return false;
 
-	// Always remove from in-memory (dual-write consistency with createSession)
-	const inMemoryExisted = deleteSessionInMemory(id);
-
-	if (kv) {
-		try {
-			// Write a short-lived KV tombstone first to prevent cross-isolate
-			// revival after an explicit DELETE /mcp, then delete the session.
-			await kv.put(tombstoneKey(id), '1', { expirationTtl: SESSION_TOMBSTONE_TTL_SECONDS });
-			await kv.delete(sessionKey(id));
-			return true;
-		} catch {
-			logError('[session] KV delete failed', { category: 'session' });
-			return inMemoryExisted;
-		}
+	if (!kv) return deleteSessionInMemory(id);
+	try {
+		// Keep local validation available for a retry if the marker cannot be written.
+		await kv.put(tombstoneKey(id), '1', { expirationTtl: SESSION_TOMBSTONE_TTL_SECONDS });
+	} catch {
+		logError('[session] KV deletion marker write failed', { category: 'session' });
+		return false;
 	}
 
-	return inMemoryExisted;
+	deleteSessionInMemory(id);
+	try {
+		await kv.delete(sessionKey(id));
+	} catch {
+		// The marker outlives the record, even if this cleanup fails.
+		logError('[session] KV revoked record cleanup failed', { category: 'session' });
+	}
+	return true;
 }
