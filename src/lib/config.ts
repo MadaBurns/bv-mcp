@@ -599,17 +599,12 @@ export function isAgentAllowedTool(toolName: string): boolean {
 }
 
 /**
- * Self-serve upgrade URL — the destination for tools a free caller can plausibly
- * convert on directly (bounded-scope, non-enumerating). Points at the MCP
- * enterprise contact form, NOT /pricing: no self-serve plan grants a bv-mcp tier
- * today (bv-web-prod `oauth-tier-map.ts` maps only the non-self-serve
- * mcp_developer / mcp_enterprise / registrar_partner plans), so a /pricing
- * destination sent buyers to a Pro plan that does not unlock the refused tool.
- * Switch back to /pricing only once the Developer tier is sold self-serve with
- * the contract-flag gate ON (twin ruling SQ-329, 2026-10-09).
+ * The established `self_serve` wire value directs callers to the same Developer
+ * request form as the website. BlackVeil provisions access after the request.
+ * Creating an account or starting a monitoring trial does not enable MCP.
  * PUBLIC-SURFACE: operator-owned copy.
  */
-export const UPGRADE_SELF_SERVE_URL = 'https://blackveilsecurity.com/contact?service=mcp-enterprise';
+export const UPGRADE_SELF_SERVE_URL = 'https://www.blackveilsecurity.com/contact?service=mcp-developer';
 
 /**
  * Sales/contact URL — the upgrade destination for enumerating recon/OSINT tools
@@ -621,8 +616,8 @@ export const UPGRADE_SALES_URL = 'https://blackveilsecurity.com/contact';
 /**
  * Exit-door channel partition of {@link GATED_PAID_ONLY_TOOLS}.
  *
- * `SELF_SERVE_UPGRADE_TOOLS` — the (small, curated) subset a free caller may be
- * routed to a self-serve checkout for. Everything else in the gated set is an
+ * `SELF_SERVE_UPGRADE_TOOLS` — the subset that can use the Developer
+ * request form. Everything else in the gated set is an
  * enumerating recon/OSINT/brand-discovery tool whose upgrade path must go through
  * sales (vetting), NOT a one-click self-serve unlock. This is the "enumerable
  * access is never gated by plan tier alone" invariant expressed at the upgrade
@@ -640,7 +635,7 @@ export const ENUMERABLE_RECON_UPGRADE_TOOLS: ReadonlySet<string> = new Set<strin
 	[...GATED_PAID_ONLY_TOOLS].filter((tool) => !SELF_SERVE_UPGRADE_TOOLS.has(tool)),
 );
 
-/** Upgrade channel for a paywalled response: self-serve checkout vs vetted sales. */
+/** Upgrade channels retain their wire names for Developer requests and vetted sales. */
 export type UpgradeChannel = 'self_serve' | 'sales';
 
 /**
