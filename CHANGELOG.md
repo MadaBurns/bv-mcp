@@ -8,6 +8,14 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.129.7] - 2026-12-16
+
+### Fixed
+
+- Certificate lookups now use the BlackVeil index across MCP, internal calls, batches and background scans. Discovery can still supplement incomplete coverage with public sources (#1569).
+- A cached public result can no longer hide a missing index lookup. Tenant scans honor `force_refresh`, and internal scans respect the web posture setting (#1569).
+- Discovery uses the configured Cert Spotter credential and honors rate limits even when a later page is throttled. Source logs now record live index attempts (#1569).
+
 ## [3.129.6] - 2026-12-16
 
 ### Fixed
