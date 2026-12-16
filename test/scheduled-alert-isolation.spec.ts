@@ -43,6 +43,23 @@ function mockAnalytics(failOn: RegExp): Call[] {
 		}
 		// Every non-failing query returns data that TRIPS its threshold, so a missing
 		// alert means the query never ran — not that it ran and found nothing.
+		// Both queries read tool_call events. The latency query groups by workload and needs its own aggregate.
+		if (body.includes('workload_class')) {
+			return Response.json({
+				data: [
+					{
+						workload_class: 'interactive',
+						total_calls: 100,
+						sample_rows: 100,
+						max_sample_interval: 1,
+						slow_rows: 100,
+						slow_calls: 100,
+						p95_ms: 99_000,
+						max_ms: 100_000,
+					},
+				],
+			});
+		}
 		if (body.includes("index1 = 'tool_call'")) {
 			return Response.json({ data: [{ total_calls: 100, error_count: 90, error_pct: 90, p95_ms: 99_000 }] });
 		}
@@ -64,6 +81,9 @@ function alertTitles(calls: Call[]): string[] {
 }
 
 const ENV = { CF_ACCOUNT_ID: 'a', CF_ANALYTICS_TOKEN: 't', SCAN_CANARY_ENABLED: 'false', ALERT_WEBHOOK_URL: WEBHOOK };
+// The six-hour latency query only runs on a window boundary. Make both schedules independent of the test runner's clock.
+const MID_WINDOW = Date.UTC(2026, 0, 1, 5, 30);
+const WINDOW_BOUNDARY = Date.UTC(2026, 0, 1, 6, 0);
 
 afterEach(() => {
 	vi.restoreAllMocks();
@@ -76,7 +96,7 @@ describe('alert query isolation', () => {
 		// outage. Under the single-try design this killed all five later alerts.
 		const calls = mockAnalytics(/index1 = 'tool_call'/);
 		const { handleScheduled } = await import('../src/scheduled');
-		await handleScheduled(ENV);
+		await handleScheduled(ENV, MID_WINDOW);
 
 		const sent = alertTitles(calls).join('\n');
 		expect(sent).toContain('Rate limit surge');
@@ -88,7 +108,7 @@ describe('alert query isolation', () => {
 	it('reports the failed query as a partial failure, not a total pipeline failure', async () => {
 		const calls = mockAnalytics(/index1 = 'tool_call'/);
 		const { handleScheduled } = await import('../src/scheduled');
-		await handleScheduled(ENV);
+		await handleScheduled(ENV, MID_WINDOW);
 
 		const sent = alertTitles(calls).join('\n');
 		// The operator must still learn a query broke — silently degrading to "some
@@ -118,18 +138,18 @@ describe('alert query isolation', () => {
 		const { handleScheduled } = await import('../src/scheduled');
 
 		const firstTick = mockAnalytics(/index1 = 'tool_call'/);
-		await handleScheduled(envWithKv);
+		await handleScheduled(envWithKv, MID_WINDOW);
 		expect(alertTitles(firstTick).join('\n')).toContain('Alerting check degraded');
 
 		const secondTick = mockAnalytics(/index1 = 'tool_call'/);
-		await handleScheduled(envWithKv);
+		await handleScheduled(envWithKv, MID_WINDOW + 15 * 60_000);
 		expect(alertTitles(secondTick).join('\n')).not.toContain('Alerting check degraded');
 	});
 
 	it('a failing MIDDLE query does not suppress the queries after it', async () => {
 		const calls = mockAnalytics(/index1 = 'degradation'/);
 		const { handleScheduled } = await import('../src/scheduled');
-		await handleScheduled(ENV);
+		await handleScheduled(ENV, MID_WINDOW);
 
 		const sent = alertTitles(calls).join('\n');
 		expect(sent).toContain('Error rate');
@@ -144,17 +164,20 @@ describe('alert query isolation', () => {
 		// page rather than fragmenting into six separate degraded notices.
 		const calls = mockAnalytics(/index1/);
 		const { handleScheduled } = await import('../src/scheduled');
-		await handleScheduled(ENV);
+		await handleScheduled(ENV, MID_WINDOW);
 
 		const sent = alertTitles(calls).join('\n');
 		expect(sent).toContain('Alerting pipeline failure');
 		expect(sent).toContain('analytics check could not run');
 	});
 
-	it('sends no degraded notice when every query succeeds', async () => {
+	it.each([
+		{ schedule: 'mid-window', tick: MID_WINDOW, latency: false },
+		{ schedule: 'on the six-hour boundary', tick: WINDOW_BOUNDARY, latency: true },
+	])('sends no degraded notice when every query succeeds $schedule', async ({ tick, latency }) => {
 		const calls = mockAnalytics(/__never_matches__/);
 		const { handleScheduled } = await import('../src/scheduled');
-		await handleScheduled(ENV);
+		await handleScheduled(ENV, tick);
 
 		const sent = alertTitles(calls).join('\n');
 		expect(sent).not.toContain('Alerting check degraded');
@@ -162,5 +185,6 @@ describe('alert query isolation', () => {
 		// Sanity: the mock really was tripping thresholds, so the absence above is
 		// meaningful rather than a silent no-op.
 		expect(sent).toContain('Fatal Worker exceptions');
+		expect(sent.includes('P95 latency')).toBe(latency);
 	});
 });
