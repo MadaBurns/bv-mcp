@@ -201,8 +201,8 @@ const CT_SOURCE_MAX_COOLDOWN_SECONDS = 60 * 60;
  * live CT query at all.
  *
  * The same KV entry backs two different jobs. Beyond this window it is only an
- * outage net (served `stale`, above). Inside it, it is the answer — because
- * re-querying is a pure quota spend for information that has not changed.
+ * outage net (served `stale`, above). Inside it, a result covering the
+ * configured index saves a repeat query against the same providers.
  *
  * Why this matters more than it looks: CertSpotter's free "Small" tier meters
  * full-domain queries (`include_subdomains=true`) at **10 per HOUR per account**,
@@ -725,12 +725,12 @@ export async function discoverSubdomains(
 	// spends scarce CertSpotter full-domain quota (10/hr/account, shared with
 	// bv2-certstream) for data we already hold. `force_refresh` opts out.
 	if (!options?.forceRefresh) {
-		const cached = await readFreshCache(domain, options);
+		const cached = await readFreshCache(domain, Boolean(certstream), options);
 		if (cached) return cached;
 	}
 
-	// Fast path: certstream service binding (bv-certstream-worker; itself
-	// multi-source + short-cached). On a clean result, prime the LKG cache.
+	// Fast path: the BV_CERTSTREAM service binding reads the owned CT index.
+	// On a clean result, prime the LKG cache.
 	// A young or truncated owned-index answer (US-12) is held here instead of returned:
 	// it contributes, but it is not exhaustive, so crt.sh / CertSpotter are still consulted.
 	let ownedSupplement: OwnedIndexSupplement | undefined;
@@ -738,6 +738,7 @@ export async function discoverSubdomains(
 		const fastPath = await queryCertstream(domain, certstream, certstreamAuthToken, options);
 		if (fastPath.attempt) {
 			certstreamAttempts.push(fastPath.attempt);
+			logCtSource(domain, fastPath.attempt.source, fastPath.attempt.outcome, fastPath.attempt);
 			options?.onSourceOutcome?.(fastPath.attempt.source, fastPath.attempt.outcome, true);
 		}
 		if (fastPath.result && !fastPath.supplement) {
@@ -1269,8 +1270,11 @@ interface CtSourceCooldown {
 	until: number;
 }
 
-function ctSourceCooldownKey(source: string): string {
-	return `${CT_SOURCE_COOLDOWN_KEY_PREFIX}${source}`;
+function ctSourceCooldownKey(source: string, options: DiscoverSubdomainsOptions): string {
+	// A previous unauthenticated request used a different quota. Keep its old key
+	// and separate the configured account without persisting any token material.
+	const scope = source === 'certspotter' && options.certspotterToken ? ':authenticated' : '';
+	return `${CT_SOURCE_COOLDOWN_KEY_PREFIX}${source}${scope}`;
 }
 
 function parseRetryAfterSeconds(value: string | null): number | undefined {
@@ -1285,7 +1289,7 @@ function parseRetryAfterSeconds(value: string | null): number | undefined {
 async function sourceCooldownActive(source: string, options?: DiscoverSubdomainsOptions): Promise<boolean> {
 	if (!options?.cacheKv || source !== 'certspotter') return false;
 	try {
-		const marker = await cacheGet<CtSourceCooldown>(ctSourceCooldownKey(source), options.cacheKv);
+		const marker = await cacheGet<CtSourceCooldown>(ctSourceCooldownKey(source, options), options.cacheKv);
 		return typeof marker?.until === 'number' && marker.until > Date.now();
 	} catch {
 		return false;
@@ -1299,7 +1303,7 @@ async function rememberSourceCooldown(
 ): Promise<void> {
 	if (!options?.cacheKv || source !== 'certspotter') return;
 	const ttl = Math.max(1, Math.min(retryAfterSeconds ?? CT_SOURCE_DEFAULT_COOLDOWN_SECONDS, CT_SOURCE_MAX_COOLDOWN_SECONDS));
-	const write = cacheSet(ctSourceCooldownKey(source), { until: Date.now() + ttl * 1000 }, options.cacheKv, ttl).catch(() => {
+	const write = cacheSet(ctSourceCooldownKey(source, options), { until: Date.now() + ttl * 1000 }, options.cacheKv, ttl).catch(() => {
 		/* best-effort resilience state; a failed write must not break discovery */
 	});
 	if (options.waitUntil) options.waitUntil(write);
@@ -1486,7 +1490,7 @@ export async function fetchCertspotterEntries(
 	let after: string | undefined;
 	let pagesRead = 0;
 	let enumerationComplete = true;
-	let diagnostics: Pick<SourceResult, 'httpStatus' | 'apiErrorCode' | 'failurePhase'> = {};
+	let diagnostics: Pick<SourceResult, 'httpStatus' | 'apiErrorCode' | 'failurePhase' | 'retryAfterSeconds'> = {};
 
 	/** A mid-pagination stop: keep what we have, flag the gap. */
 	const stopIncomplete = (): boolean => {
@@ -1512,7 +1516,7 @@ export async function fetchCertspotterEntries(
 				const retryAfterSeconds = response.status === 429 ? parseRetryAfterSeconds(response.headers.get('retry-after')) : undefined;
 				const failure = await classifyHttpFailure(response);
 				if (pagesRead === 0) return { ...failure, entries: [], retryAfterSeconds };
-				diagnostics = { httpStatus: failure.httpStatus, apiErrorCode: failure.apiErrorCode };
+				diagnostics = { httpStatus: failure.httpStatus, apiErrorCode: failure.apiErrorCode, retryAfterSeconds };
 				stopIncomplete();
 				break;
 			}
@@ -1742,7 +1746,10 @@ async function queryDirectSources(
 			}
 			logCtSource(domain, source.name, res.outcome, res);
 			options?.onSourceOutcome?.(source.name, res.outcome, true);
-			if (res.outcome === 'rate_limited') await rememberSourceCooldown(source.name, res.retryAfterSeconds, options);
+			// Later pages can be throttled after an earlier page yielded usable entries.
+			if (res.outcome === 'rate_limited' || res.httpStatus === 429) {
+				await rememberSourceCooldown(source.name, res.retryAfterSeconds, options);
+			}
 			// Every attempt is recorded — including the failures. The pre-fix payload
 			// reported only the winner (`sources: ["certspotter"]`), so a caller could
 			// not tell that crt.sh had been asked and had failed, i.e. that recall on
@@ -1856,10 +1863,25 @@ async function loadCacheEntry(
  *
  * Marked `cached`, never `stale`: this is current data, not a degraded fallback.
  */
-async function readFreshCache(domain: string, options?: DiscoverSubdomainsOptions): Promise<SubdomainDiscoveryResult | null> {
+async function readFreshCache(
+	domain: string,
+	requireOwnedIndex: boolean,
+	options?: DiscoverSubdomainsOptions,
+): Promise<SubdomainDiscoveryResult | null> {
 	const loaded = await loadCacheEntry(domain, options);
 	if (!loaded) return null;
 	if (loaded.ageMs > SUBDOMAIN_FRESH_TTL_SECONDS * 1000) return null;
+	// Internal and public callers share this key. Only the owned index reports
+	// forward-from coverage. An empty successful read counts even though it adds
+	// no names to sources. Keep older or failed reads available for stale rescue.
+	if (requireOwnedIndex) {
+		const attempts = loaded.result.coverage?.perSource;
+		if (!Array.isArray(attempts)) return null;
+		const indexRead = attempts.some(
+			(a) => a?.source === 'certstream' && a.historyWindow === 'forward-from' && (a.outcome === 'ok' || a.outcome === 'empty'),
+		);
+		if (!indexRead) return null;
+	}
 	// `withCountContract` also backfills entries written before the contract
 	// existed (the LKG TTL is 7 days), so a fresh hit is never shape-less.
 	return withCountContract({

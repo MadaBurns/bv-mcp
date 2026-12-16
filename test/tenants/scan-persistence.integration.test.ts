@@ -19,12 +19,14 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { env, createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
 import { resetTenantResolverCache } from '../../src/tenants/tenant-resolver';
+import { IN_MEMORY_CACHE } from '../../src/lib/cache';
 import { setupFetchMock, createDohResponse, txtResponse, nsResponse, caaResponse, dnssecResponse, httpResponse } from '../helpers/dns-mock';
 
 const { restore } = setupFetchMock();
 
 afterEach(() => {
 	restore();
+	IN_MEMORY_CACHE.clear();
 	resetTenantResolverCache();
 });
 
@@ -126,17 +128,29 @@ function makeMockD1(rowsBySql: Record<string, unknown[]> = {}) {
 
 function buildEnv(rowsBySql: Record<string, unknown[]> = {}) {
 	const registry = makeMockD1({
+		'SELECT active FROM sub_tenants WHERE id = ? LIMIT 1': [{ active: 1 }],
 		[REGISTRY_LOOKUP_SQL]: [{ id: TEST_TENANT_ID, super_tenant_id: 'super-tenant-1', d1_db_id: 'fake-d1-uuid', active: 1 }],
 	});
 	const tenant = makeMockD1(rowsBySql);
+	const indexFetch = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => Response.json({ issuer: 'Example CA' }));
 	const customEnv = {
 		...env,
+		BV_CERTSTREAM: { fetch: indexFetch },
+		BV_CERTSTREAM_ADMIN_KEY: 'synthetic-index-reader',
 		BV_MCP_TENANT_KEY: TEST_INTERNAL_KEY,
 		REQUIRE_INTERNAL_AUTH: 'true',
 		TENANT_REGISTRY_DB: registry.db,
 		[TEST_TENANT_BINDING]: tenant.db,
 	} as typeof env & Record<string, unknown>;
-	return { customEnv, tenantCalls: tenant.calls };
+	return { customEnv, tenantCalls: tenant.calls, indexFetch };
+}
+
+function expectIndexRead(indexFetch: ReturnType<typeof buildEnv>['indexFetch']) {
+	const request = indexFetch.mock.calls.find(([input]) => new URL(input instanceof Request ? input.url : input).pathname === '/cert-meta');
+	expect(request).toBeDefined();
+	const headers = new Headers(request?.[1]?.headers);
+	expect(headers.get('X-BV-Caller')).toBe('bv-mcp');
+	expect(headers.get('Authorization')).toBe('Bearer synthetic-index-reader');
 }
 
 /**
@@ -160,13 +174,49 @@ function expectRealScoreRow(binds: unknown[]) {
 	expect(parsed.score).toBe(binds[SCORE_BIND]);
 	expect(parsed.grade).toBe(binds[GRADE_BIND]);
 	expect(binds[DOMAIN_BIND]).toBe(TEST_DOMAIN);
+	expect(binds[RESULT_JSON_BIND]).not.toContain('synthetic-index-reader');
 }
 
 describe('tenant scan persistence (real handleToolsCall)', () => {
+	it.each(['sync', 'queue'])('threads force_refresh past the %s fingerprint check into certificate reads', async (route) => {
+		mockScannableDomain();
+		const { customEnv, indexFetch } = buildEnv();
+		const { processScanMessage } = await import('../../src/tenants/queue-consumer');
+		const worker = (await import('../../src')).default;
+		for (const [i, forceRefresh] of [false, false, true].entries()) {
+			const ctx = createExecutionContext();
+			if (route === 'queue') {
+				const outcome = await processScanMessage(
+					{ cycle_id: 'cycle_refresh_' + i, sub_tenant_id: TEST_TENANT_ID, domain: TEST_DOMAIN, force_refresh: forceRefresh },
+					1,
+					customEnv,
+					{ waitUntil: (p: Promise<unknown>) => ctx.waitUntil(p) },
+				);
+				expect(outcome).toBe('ack');
+			} else {
+				const req = new Request<unknown, IncomingRequestCfProperties>('https://example.test/internal/tenants/scan', {
+					method: 'POST',
+					headers: {
+						'Content-Type': 'application/json',
+						Authorization: 'Bearer ' + TEST_INTERNAL_KEY,
+						'X-Tenant': TEST_TENANT_ID,
+						'X-Tenant-Scope': TEST_TENANT_ID,
+					},
+					body: JSON.stringify({ domains: [TEST_DOMAIN], force_refresh: forceRefresh }),
+				});
+				expect((await worker.fetch(req, customEnv, ctx)).status).toBe(200);
+			}
+			await waitOnExecutionContext(ctx);
+			if (i === 1) expect(indexFetch).not.toHaveBeenCalled();
+			else expectIndexRead(indexFetch);
+			indexFetch.mockClear();
+		}
+	});
+
 	it('persists a real score and grade via the queue consumer', async () => {
 		mockScannableDomain();
 		const { processScanMessage } = await import('../../src/tenants/queue-consumer');
-		const { customEnv, tenantCalls } = buildEnv();
+		const { customEnv, tenantCalls, indexFetch } = buildEnv();
 		const ctx = createExecutionContext();
 
 		const outcome = await processScanMessage(
@@ -177,6 +227,7 @@ describe('tenant scan persistence (real handleToolsCall)', () => {
 		);
 		await waitOnExecutionContext(ctx);
 		expect(outcome).toBe('ack');
+		expectIndexRead(indexFetch);
 
 		const scanInserts = tenantCalls.filter((c) => c.sql === SCANS_INSERT_SQL);
 		expect(scanInserts.length).toBe(1);
@@ -186,7 +237,7 @@ describe('tenant scan persistence (real handleToolsCall)', () => {
 	it('persists a real score and grade via the sync POST /internal/tenants/scan route', async () => {
 		mockScannableDomain();
 		const worker = (await import('../../src')).default;
-		const { customEnv, tenantCalls } = buildEnv();
+		const { customEnv, tenantCalls, indexFetch } = buildEnv();
 
 		const req = new Request<unknown, IncomingRequestCfProperties>('http://example.com/internal/tenants/scan', {
 			method: 'POST',
@@ -202,6 +253,7 @@ describe('tenant scan persistence (real handleToolsCall)', () => {
 		const res = await worker.fetch(req, customEnv, ctx);
 		await waitOnExecutionContext(ctx);
 		expect(res.status).toBe(200);
+		expectIndexRead(indexFetch);
 
 		const scanInserts = tenantCalls.filter((c) => c.sql === SCANS_INSERT_SQL);
 		expect(scanInserts.length).toBe(1);

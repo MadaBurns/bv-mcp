@@ -271,6 +271,51 @@ describe('discoverSubdomains — multi-source resilience', () => {
 		expect(diagnostics).toContainEqual({ source: 'certspotter', attempted: false, skipReason: 'cooldown' });
 	});
 
+	it('keeps the configured provider quota separate from old uncredentialed cooldowns', async () => {
+		const { discoverSubdomains } = await import('../src/tools/discover-subdomains');
+		const kv = makeKv();
+		const attempts: (string | null)[] = [];
+		const token = 'synthetic-provider-key';
+		globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = new URL(input instanceof Request ? input.url : input);
+			if (url.hostname === 'crt.sh') return Response.json([]);
+			attempts.push(new Headers(init?.headers).get('authorization'));
+			return new Response(null, { status: 429, headers: { 'Retry-After': '600' } });
+		});
+		const options = { cacheKv: asKv(kv) };
+		await discoverSubdomains('first.example.com', undefined, undefined, options);
+		await discoverSubdomains('second.example.com', undefined, undefined, { ...options, certspotterToken: token });
+		await discoverSubdomains('third.example.com', undefined, undefined, { ...options, certspotterToken: token, forceRefresh: true });
+		await discoverSubdomains('fourth.example.com', undefined, undefined, options);
+		expect(attempts).toEqual([null, 'Bearer ' + token]);
+		expect(JSON.stringify([...kv.store])).not.toContain(token);
+	});
+
+	it('preserves earlier results and honors Retry-After when a subsequent page is throttled', async () => {
+		const { discoverSubdomains } = await import('../src/tools/discover-subdomains');
+		const kv = makeKv();
+		const options = { cacheKv: asKv(kv), certspotterToken: 'synthetic-provider-key' };
+		let pages = 0;
+		globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+			const url = new URL(input instanceof Request ? input.url : input);
+			if (url.hostname === 'crt.sh') return Response.json([]);
+			pages++;
+			if (pages === 1) {
+				return Response.json([{ id: '1', dns_names: ['api.example.com'] }], {
+					headers: { Link: '<https://example.test/next>; rel="next"' },
+				});
+			}
+			return new Response(null, { status: 429, headers: { 'Retry-After': '600' } });
+		});
+		const partial = await discoverSubdomains('example.com', undefined, undefined, options);
+		expect(partial.subdomains.map((s) => s.subdomain)).toEqual(['api.example.com']);
+		expect(partial.sourceIndexExhausted).toBe(false);
+		expect(partial.countBasis).toBe('floor');
+		expect(pages).toBe(2);
+		await discoverSubdomains('other.example.com', undefined, undefined, options);
+		expect(pages).toBe(2);
+	});
+
 	it('still records a non-429 upstream failure as http_error (#735 control)', async () => {
 		// Discriminating half: 503 must NOT be swept into the new bucket, or the
 		// retry guidance disappears for the one case where retrying is correct.

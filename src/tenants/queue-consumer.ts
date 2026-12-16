@@ -33,6 +33,8 @@ import { ScanQueueMessageSchema, TENANT_ID_REGEX, type ScanQueueMessage } from '
 import { streamScanResult } from '../lib/hooks/analytics-stream';
 import { synchronizeCycleProgress } from './cycle-progress';
 import { resolveTenant, type ResolverEnv, type TenantDbHandle } from './tenant-resolver';
+import { certificateIndexOptions, type CertificateIndexEnv } from '../worker/runtime-config';
+import { parseWebPostureEnabled } from '../tools/scan/web-posture';
 import { resolveAccumulatorShardModeFromEnv } from '../lib/profile-accumulator';
 import { parseTenantScanSnapshot, toTenantScanSnapshot, type TenantScanSnapshot } from './scan-snapshot';
 import { logError, sanitizeString } from '../lib/log';
@@ -157,7 +159,7 @@ async function persistFindings(tenantDb: TenantDbHandle, scanId: string, domain:
 	}
 }
 
-export type ScanQueueConsumerEnv = ResolverEnv & {
+export type ScanQueueConsumerEnv = ResolverEnv & CertificateIndexEnv & {
 	SCAN_CACHE?: KVNamespace;
 	BV_WEB?: Fetcher;
 	BV_WEB_INTERNAL_KEY?: string;
@@ -174,6 +176,7 @@ export type ScanQueueConsumerEnv = ResolverEnv & {
 	CACHE_TTL_SECONDS?: string;
 	SCAN_TIMEOUT_MS?: string;
 	PER_CHECK_TIMEOUT_MS?: string;
+	WEB_POSTURE_ENABLED?: string;
 	BV_DOH_ENDPOINT?: string;
 	BV_DOH_TOKEN?: string;
 };
@@ -483,6 +486,9 @@ export async function processScanMessage(
 		scanTimeoutMs: parseScanTimeout(env.SCAN_TIMEOUT_MS),
 		perCheckTimeoutMs: parsePerCheckTimeout(env.PER_CHECK_TIMEOUT_MS),
 		secondaryDoh: env.BV_DOH_ENDPOINT ? { endpoint: env.BV_DOH_ENDPOINT, token: env.BV_DOH_TOKEN } : undefined,
+		...certificateIndexOptions(env),
+		webPostureEnabled: parseWebPostureEnabled(env.WEB_POSTURE_ENABLED),
+		forceRefresh: parsed.force_refresh,
 	};
 
 	let captured: TenantScanSnapshot | null = null;
