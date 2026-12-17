@@ -212,6 +212,80 @@ describe('CT storage integrity and recovery', () => {
 		expect(restored).toEqual({ names, truncated: false, cursor: null });
 	});
 
+	it.each(['name', 'name apex', 'sibling', 'sibling apex'] as const)(
+		'rejects a mismatched %s before serving or compacting',
+		async (field) => {
+			const env = testEnv();
+			const name = obs('*.a.example.com');
+			const link = sib(domain, 'a.test');
+			const links = field.startsWith('sibling');
+			const route = links ? '/sans' : '/enumerate';
+			const read = () =>
+				handleApiRequest(
+					new Request(`https://example.test${route}?domain=${domain}`, { headers: { authorization: `Bearer ${sensitive}` } }),
+					keys,
+					{
+						reader: createReader(env, () => T),
+					},
+				);
+			await ingest(env, T, links ? [] : [name], links ? [link] : []);
+			const original = (await catalog())[0]!;
+			const good = await encodeRun(links ? [link] : [name]);
+			const bad = await encodeRun(
+				links
+					? [{ ...link, [field === 'sibling' ? 'sibling' : 'apex']: 'other.test' }]
+					: [{ ...name, [field === 'name' ? 'name' : 'apex']: 'other.test' }],
+			);
+			// Keep the exact original keys, ordering and count. Let the catalog describe the actual compressed lengths.
+			expect([bad.keyLo, bad.keyHi, bad.rows]).toEqual([original.key_lo, original.key_hi, original.rows]);
+			const replace = async (run: typeof good) => {
+				await env.INDEX.put(original.r2_key, run.bytes);
+				await env.CURSORS.prepare('UPDATE runs SET block_index = ?1, bytes = ?2 WHERE id = ?3')
+					.bind(serializeBlockIndex(run.blockIndex), run.bytes.length, original.id)
+					.run();
+			};
+			const now = T + HOUR_MS + 12 * 60_000;
+			const [job] = (await runCompactionCron(env, now)).jobs;
+			expect(job?.inputs).toEqual([original.id]);
+			const readLog = faultLog(route);
+			await replace(bad);
+			const response = await read();
+			expect(response.status).toBe(503);
+			expect(await response.json()).toEqual({ error: 'ct_index_unavailable' });
+			expect(readLog('ct_index_unavailable').storage.catalogRetries).toBe(0);
+			await expect(runCompactionJob(env, job!, undefined, now)).rejects.toThrow(/identity/);
+			expect(await catalog()).toEqual([original]);
+			expect(await env.INDEX.head(original.r2_key)).not.toBeNull();
+			await replace(good);
+			expect(await runCompactionJob(env, job!, undefined, now)).toBe('applied');
+			const restored = await read();
+			expect(restored.status).toBe(200);
+			expect(await restored.json()).toMatchObject(links ? { names: [link.sibling] } : { subdomains: [name.name, `*.${name.name}`] });
+		},
+	);
+
+	it.each([-1, 1])('refuses a compaction input whose recorded count is off by %i before filtering expired rows', async (difference) => {
+		const env = testEnv();
+		const rows = Array.from({ length: 400 }, (_, i) => obs(`n${i}.example.com`, { issuer: 'T'.repeat(180) }));
+		rows[0]!.notAfter = T_S - 1;
+		await ingest(env, T, rows);
+		const original = (await catalog())[0]!;
+		expect(original.rows).toBe(rows.length);
+		const index = await env.CURSORS.prepare('SELECT block_index FROM runs').first<number[]>('block_index');
+		expect(parseBlockIndex(Uint8Array.from(index!)).length).toBeGreaterThan(1);
+		const now = T + HOUR_MS + 12 * 60_000;
+		const [job] = (await runCompactionCron(env, now)).jobs;
+		expect(job?.inputs).toEqual([original.id]);
+		const setCount = (n: number) => env.CURSORS.prepare('UPDATE runs SET rows = ?1 WHERE id = ?2').bind(n, original.id).run();
+		await setCount(rows.length + difference);
+		await expect(runCompactionJob(env, job!, undefined, now)).rejects.toThrow(/row count/);
+		expect(await catalog()).toEqual([{ ...original, rows: rows.length + difference }]);
+		expect(await env.INDEX.head(original.r2_key)).not.toBeNull();
+		await setCount(rows.length);
+		expect(await runCompactionJob(env, job!, undefined, now)).toBe('applied');
+		expect((await catalog()).reduce((sum, run) => sum + run.rows, 0)).toBe(rows.length - 1);
+	});
+
 	it('rejects a sibling block that ends before the catalogued high key', async () => {
 		const env = testEnv();
 		const links = [sib(domain, 'a.test'), sib(domain, 'b.test')];

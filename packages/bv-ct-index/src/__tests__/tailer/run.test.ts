@@ -511,6 +511,48 @@ describe('runTailer', () => {
 			expect(await cursor(STATIC.log_id)).toMatchObject({ next_index: 5 * TILE_WIDTH, last_error: null });
 		});
 
+		it.each(['checkpoint', 'tile', 'tile after a gap'] as const)('honors a static %s hold across cold ticks', async (where) => {
+			await seed(STATIC.log_id, 'static', STATIC.monitoring_url, 0);
+			const head = STATIC.monitoring_url + 'checkpoint';
+			const tile = (i: number) => STATIC.monitoring_url + 'tile/data/' + tilePath(i);
+			const blocked = where === 'checkpoint' ? head : tile(where === 'tile' ? 1 : 2);
+			const first = fakeNetwork({ staticSize: WINDOW * TILE_WIDTH });
+			const original = first.fetch;
+			first.fetch = (async (input, init) => {
+				const url = String(input);
+				if (where === 'tile after a gap' && url === tile(1)) return new Response(null, { status: 404 });
+				if (url !== blocked) return original(input, init);
+				first.calls.push(url);
+				if (where === 'tile after a gap') await new Promise((resolve) => setTimeout(resolve, 25));
+				return new Response(null, { status: 429, headers: { 'Retry-After': '180' } });
+			}) as typeof fetch;
+			const tick = (now: number, net: typeof first) => {
+				resetLogListMemo();
+				return runTailer(
+					{ CURSORS: db, ENTRIES: fakeQueue().queue },
+					{ now, scheduledTime: now, logIds: new Set([STATIC.log_id]), fetch: net.fetch },
+				);
+			};
+			const prefix = where === 'checkpoint' ? 0 : TILE_WIDTH;
+			const refused = await tick(NOW, first);
+			expect(first.calls).toContain(blocked);
+			expect(refused.entries).toBe(prefix);
+			expect(refused.errors).toEqual({});
+			expect(refused.deferred[STATIC.log_id]).toContain('429');
+			expect(await cursor(STATIC.log_id)).toMatchObject({ next_index: prefix });
+
+			const retry = fakeNetwork({ staticSize: first.staticSize });
+			const held = await tick(NOW + 60_000, retry);
+			expect(retry.calls.filter((url) => url.startsWith(STATIC.monitoring_url))).toEqual([]);
+			expect(held.deferred[STATIC.log_id]).toContain('Retry-After');
+			expect(await cursor(STATIC.log_id)).toMatchObject({ next_index: prefix });
+			const resumed = await tick(NOW + 180_000, retry);
+			expect(retry.calls).toContain(head);
+			expect(retry.calls.find((url) => url.includes('tile/data/'))).toBe(tile(prefix / TILE_WIDTH));
+			expect(resumed.entries).toBe(first.staticSize - prefix);
+			expect(await cursor(STATIC.log_id)).toMatchObject({ next_index: first.staticSize });
+		});
+
 		it('still records an error for a 404 on the checkpoint itself', async () => {
 			await seed(STATIC.log_id, 'static', STATIC.monitoring_url, 3 * TILE_WIDTH);
 			await run(fakeNetwork({ failures: new Map([[`${STATIC.monitoring_url}checkpoint`, 404]]) }), fakeQueue());
@@ -903,6 +945,21 @@ describe('runTailer', () => {
 			expect(pagesAsked(net)[WINDOW]).toEqual([1, 256]);
 			expect(result.entries).toBe(net.rfcSize);
 			expect(result.precerts).toBe(512);
+			expect(pageSizeOf(RFC.log_id)).toBe(RFC6962_PAGE);
+			expect(await cursor(RFC.log_id)).toMatchObject({ next_index: net.rfcSize });
+		});
+
+		it('rejects a tiny cap contradicted by an earlier full page in the same window', async () => {
+			await seed(RFC.log_id, 'rfc6962', RFC.url, 0);
+			const net = intercept(fakeNetwork({ rfcSize: 4_096, pageCap: RFC6962_PAGE }), (url) => {
+				if (!/get-entries\?start=(256|512|768)&/.test(url)) return;
+				return Response.json({ entries: Array.from({ length: 8 }, () => ({ leaf_input: RFC6962_X509_LEAF_INPUT })) });
+			});
+			const result = await run(net, fakeQueue());
+			const pages = pagesAsked(net);
+			expect(pages[WINDOW]).toEqual([264, 519]);
+			expect(pages).toHaveLength(19);
+			expect(result.entries).toBe(net.rfcSize);
 			expect(pageSizeOf(RFC.log_id)).toBe(RFC6962_PAGE);
 			expect(await cursor(RFC.log_id)).toMatchObject({ next_index: net.rfcSize });
 		});

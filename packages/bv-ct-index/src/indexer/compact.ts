@@ -296,6 +296,7 @@ export async function runCompactionJob(
 			const blockIndex = parseRunBlockIndex(run.block_index, run);
 			yield* streamRun(
 				blockIndex,
+				run.rows,
 				windowedBlockReader(env.INDEX, run.r2_key, blockIndex, windowBytes, () => gets++),
 			);
 		}

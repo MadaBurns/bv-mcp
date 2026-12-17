@@ -55,6 +55,8 @@ describe('paging', () => {
 		expect(corroboratesCap(32, [reply(32)], [[256, 287]])).toBe(false);
 		expect(corroboratesCap(32, [reply(32)], later)).toBe(true);
 		expect(corroboratesCap(32, [reply(32), reply(128)], later)).toBe(false);
+		expect(corroboratesCap(32, [reply(32)], later, 256)).toBe(false);
+		expect(corroboratesCap(32, [reply(32)], later, 16)).toBe(true);
 		expect(corroboratesCap(1, [reply(1), reply(1)], later)).toBe(false);
 		expect(corroboratesCap(1, [reply(1), reply(1), reply(1)], later)).toBe(true);
 	});

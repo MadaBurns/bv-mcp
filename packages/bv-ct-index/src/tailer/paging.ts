@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 /**
- * Page size and concurrency for each RFC 6962 log. The D1 meta table stores one timestamp per pressured log:
+ * Page size for RFC 6962 and concurrency for both log formats. The D1 meta table stores one timestamp per pressured log:
  * when the refusal happened or, if later, when Retry-After permits a request. Other tuning stays in the isolate.
  */
 
@@ -25,7 +25,13 @@ export function capEvidenceNeeded(length: number): number {
 }
 
 /** A larger reply disproves the proposed cap. A clipped final request cannot corroborate it. */
-export function corroboratesCap(length: number, later: PromiseSettledResult<unknown[]>[], ranges: Array<[number, number]>): boolean {
+export function corroboratesCap(
+	length: number,
+	later: PromiseSettledResult<unknown[]>[],
+	ranges: Array<[number, number]>,
+	largestServed = 0,
+): boolean {
+	if (largestServed > length) return false;
 	let matches = 1;
 	for (const [i, page] of later.entries()) {
 		if (page.status === 'rejected') continue;

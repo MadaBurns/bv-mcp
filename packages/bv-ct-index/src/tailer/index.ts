@@ -294,7 +294,7 @@ async function get<T>(tick: Tick, url: string, read: (response: Response) => Pro
 			if (Date.now() >= tick.fetchUntil) throw new Deferral('fetch phase ended before this request had a slot');
 			if (tick.sendFailed || tick.fetches >= MAX_LOG_FETCHES) throw new Deferral('fetch budget exhausted');
 			if (state?.deferred) throw new Deferral(state.deferred);
-			if (state?.log.kind === 'rfc6962' && retryPending(state.log.logId, tick.now())) {
+			if (state && retryPending(state.log.logId, tick.now())) {
 				throw new Deferral('rate limited: HTTP 429 Retry-After is still in effect');
 			}
 			tick.fetches++;
@@ -302,7 +302,7 @@ async function get<T>(tick: Tick, url: string, read: (response: Response) => Pro
 			const reply = await tick.fetch(url, { headers: { 'user-agent': USER_AGENT }, signal: AbortSignal.timeout(tick.fetchTimeoutMs) });
 			// A later page can be throttled before an earlier short page ends its window. Block even requests still
 			// waiting for a slot, before this slot is handed on. Pages already fetched are consumed in order.
-			if (reply.status === 429 && state?.log.kind === 'rfc6962') {
+			if (reply.status === 429 && state) {
 				state.deferred = `rate limited: HTTP 429 from ${url}`;
 				state.retryAt = reduceWindow(state.log.logId, tick.now(), reply.headers.get('Retry-After'));
 			}
@@ -337,7 +337,7 @@ async function loadLogs(tick: Tick, now: number): Promise<TailedLog[]> {
 
 async function readHead(tick: Tick, state: LogState): Promise<number> {
 	const { log } = state;
-	if (log.kind === 'static') return checkpointTreeSize(await get(tick, `${log.url}checkpoint`, (response) => response.text()));
+	if (log.kind === 'static') return checkpointTreeSize(await get(tick, `${log.url}checkpoint`, (response) => response.text(), state, true));
 	const { tree_size: size } = await get(
 		tick,
 		`${log.url}ct/v1/get-sth`,
@@ -400,6 +400,7 @@ async function readEntries(tick: Tick, state: LogState, visitEnd: number): Promi
 					getEntries(tick, state, start, end),
 		),
 	);
+	let largestServed = 0;
 	for (const [i, [start, end]] of ranges.entries()) {
 		let entries: unknown[];
 		try {
@@ -427,9 +428,10 @@ async function readEntries(tick: Tick, state: LogState, visitEnd: number): Promi
 			const later = await Promise.allSettled(pages.slice(i + 1));
 			recordDiscardedTimeout(tick, state, later);
 			if (entries.length < STEPPED_DOWN_PAGE && (start + entries.length) % STEPPED_DOWN_PAGE === 0) stepDown(logId);
-			else if (corroboratesCap(entries.length, later, ranges.slice(i + 1))) learnCap(logId, entries.length);
+			else if (corroboratesCap(entries.length, later, ranges.slice(i + 1), largestServed)) learnCap(logId, entries.length);
 			return;
 		}
+		largestServed = Math.max(largestServed, entries.length);
 	}
 }
 
@@ -480,11 +482,18 @@ async function getTile(tick: Tick, state: LogState, tile: number): Promise<Array
  */
 async function readTiles(tick: Tick, state: LogState, end: number): Promise<void> {
 	const first = Math.floor(state.next! / TILE_WIDTH);
-	const count = Math.min(WINDOW, end / TILE_WIDTH - first, fetchesLeft(tick));
+	const count = Math.min(windowSizeOf(state.log.logId), end / TILE_WIDTH - first, fetchesLeft(tick));
 	const tiles = Array.from({ length: count }, (_, i) => first + i);
 	const bodies = together(tiles.map((tile) => () => getTile(tick, state, tile)));
 	for (const [i, tile] of tiles.entries()) {
-		const entries = await bodies[i]!;
+		let entries: Array<CtLeaf | null>;
+		try {
+			entries = await bodies[i]!;
+		} catch (error) {
+			// A later tile may still carry Retry-After. Settle before committing the cursor at the gap.
+			await Promise.allSettled(bodies.slice(i + 1));
+			throw error;
+		}
 		for (let k = state.next! - tile * TILE_WIDTH; k < TILE_WIDTH; k++) observeEntry(tick, state, () => entries[k] ?? null);
 		state.next = (tile + 1) * TILE_WIDTH;
 	}
@@ -590,7 +599,7 @@ async function visit(tick: Tick, state: LogState): Promise<boolean> {
 
 /** Why a visit ended early. Progress up to the last complete page or tile stands; the cursor still advances to it. */
 function recordVisitFailure(state: LogState, error: unknown): void {
-	if (error instanceof Deferral) state.deferred = error.message;
+	if (error instanceof Deferral) state.deferred ??= error.message;
 	else if (!(error instanceof SendFailed)) state.error = describe(error); // a failed send is already on the log
 }
 
@@ -609,7 +618,7 @@ async function fetchPhase(tick: Tick, order: LogState[]): Promise<void> {
 	};
 	await Promise.all(Array.from({ length: LANES }, lane));
 	for (const state of order) {
-		if (state.log.kind === 'rfc6962' && !state.error && !state.deferred && state.stats.latencies.length >= WINDOW) {
+		if (!state.error && !state.deferred && state.stats.latencies.length >= WINDOW) {
 			recoverWindow(state.log.logId, tick.now());
 		}
 	}
