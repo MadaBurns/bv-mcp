@@ -810,6 +810,76 @@ describe('runCatchup', () => {
 			expect(later.calls).toHaveLength(1);
 		});
 
+		it.each([
+			['600', 600_000],
+			[new Date(NOW + 600_000).toUTCString(), 600_000],
+			['5', CATCHUP_BACKOFF_MS],
+			['1.25', CATCHUP_BACKOFF_MS],
+			['8800000000000', CATCHUP_BACKOFF_MS],
+		] as const)('a 429 with Retry-After %s keeps the longer hold across dispatches', async (retryAfter, delay) => {
+			await seed(RO, 'rfc6962', 0, 1_000);
+			const limited = (async () => new Response(null, { status: 429, headers: { 'Retry-After': retryAfter } })) as typeof fetch;
+			const summary = await run({ fetch: limited }, fakeQueue(), { maxFetches: 1, pageSize: 8 });
+			expect(summary.deferred[RO.log_id]).toContain('HTTP 429');
+			const hold = await holdAfterNow(RO.log_id);
+			expect(hold).toBeGreaterThanOrEqual(delay);
+			expect(hold).toBeLessThan(delay + 5_000);
+
+			const net = fakeNetwork();
+			await run(net, fakeQueue(), { maxFetches: 1, pageSize: 8 }, NOW + hold - 1);
+			expect(net.calls).toEqual([]);
+			await run(net, fakeQueue(), { maxFetches: 1, pageSize: 8 }, NOW + hold);
+			expect(net.calls).toHaveLength(1);
+			expect(await row(RO.log_id)).toMatchObject({ next_index: 8, hold_until: null, last_error: null });
+		});
+
+		it('blocks new requests queued for a slot while another row can still progress', async () => {
+			await seed(RO, 'rfc6962', 0, 1_000);
+			let started = 0;
+			const limited = (async () => {
+				started++;
+				return new Response(null, { status: 429, headers: { 'Retry-After': '600' } });
+			}) as typeof fetch;
+			await run({ fetch: limited }, fakeQueue(), { pageSize: 8, pagesInFlight: HEADER_SLOTS + 2 });
+			expect(started).toBe(HEADER_SLOTS);
+			expect(await holdAfterNow(RO.log_id)).toBeGreaterThanOrEqual(600_000);
+			await seed(STATIC, 'static', 0, TILE_WIDTH);
+			const net = fakeNetwork();
+			await run(net, fakeQueue(), {}, NOW + 240_000);
+			expect(net.calls).toHaveLength(1);
+			expect(net.calls[0]).toContain(STATIC.url);
+			expect(await row(STATIC.log_id)).toMatchObject({ next_index: TILE_WIDTH, state: 'done' });
+			expect(await row(RO.log_id)).toMatchObject({ next_index: 0, last_error: null });
+		});
+
+		it('keeps a longer late 429 behind a missing static tile without advancing past the gap', async () => {
+			await seed(STATIC, 'static', 0, 3 * TILE_WIDTH);
+			const fetch = (async (input: RequestInfo | URL) => {
+				const url = String(input);
+				if (url.endsWith('/000')) return new Response(null, { status: 404 });
+				if (url.endsWith('/001')) await new Promise((resolve) => setTimeout(resolve, 20));
+				return new Response(null, { status: 429, headers: { 'Retry-After': url.endsWith('/001') ? '600' : '300' } });
+			}) as typeof globalThis.fetch;
+			const summary = await run({ fetch }, fakeQueue(), { pagesInFlight: 3 });
+			expect(summary.deferred[STATIC.log_id]).toContain('HTTP 404');
+			expect(summary.perRow[0]).toMatchObject({ fetches: 3, rateLimited: 2 });
+			expect(await row(STATIC.log_id)).toMatchObject({ next_index: 0, last_error: null });
+			expect(await holdAfterNow(STATIC.log_id)).toBeGreaterThanOrEqual(600_000);
+		});
+
+		it('respects an explicit 429 from a discarded pipeline without consuming entries past a short page', async () => {
+			await seed(RO, 'rfc6962', 0, 1_000);
+			const net = fakeNetwork(8);
+			const limited = (async (input: RequestInfo | URL) => {
+				if (String(input).includes('start=32&')) return new Response(null, { status: 429, headers: { 'Retry-After': '600' } });
+				return net.fetch(input);
+			}) as typeof fetch;
+			const summary = await run({ fetch: limited }, fakeQueue(), { pageSize: 32, pagesInFlight: 2, maxFetches: 8 });
+			expect(summary.deferred[RO.log_id]).toContain('HTTP 429');
+			expect(await row(RO.log_id)).toMatchObject({ next_index: 8, last_error: null });
+			expect(await holdAfterNow(RO.log_id)).toBeGreaterThanOrEqual(600_000);
+		});
+
 		it('a 5xx stops further requests and backs the row off the same way', async () => {
 			await seed(RO, 'rfc6962', 0, 100_000);
 			const calls: string[] = [];

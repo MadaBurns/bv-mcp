@@ -410,9 +410,11 @@ function failure(status: number, error: string): Response {
 	return Response.json({ error }, { status });
 }
 
-function progressOf(state: Enumeration, reader: IndexReader) {
+function progressOf(reader: IndexReader, started: number, state?: Enumeration) {
+	const timing = { elapsedMs: Date.now() - started, storage: reader.stats };
+	if (!state) return timing;
 	const { windowed, pages, metaMs, scanMs } = state;
-	return { windowed, pages, metaMs, scanMs, elapsedMs: Date.now() - state.started, storage: reader.stats };
+	return { windowed, pages, metaMs, scanMs, ...timing };
 }
 
 function faultResponse(route: string, error: unknown, progress?: ReturnType<typeof progressOf>): Response {
@@ -489,10 +491,11 @@ export async function handleApiRequest(request: Request, env: ApiKeys, deps: Api
 
 	const { reader, budgetMs = API_BUDGET_MS } = deps;
 	const controller = new AbortController();
+	const started = Date.now();
 	const state: Enumeration | undefined =
 		route === '/enumerate'
 			? {
-					started: Date.now(),
+					started,
 					windowed: url.searchParams.has('since') || url.searchParams.has('until'),
 					pages: 0,
 					metaMs: null,
@@ -510,10 +513,10 @@ export async function handleApiRequest(request: Request, env: ApiKeys, deps: Api
 					? correlate(reader, domain, url.searchParams, controller.signal)
 					: certMeta(reader, domain, controller.signal);
 		const result = await withBudget(work, budgetMs);
-		if (state?.stoppedEarly) console.log(JSON.stringify({ event: 'ct_index_page_budget', route, ...progressOf(state, reader) }));
+		if (state?.stoppedEarly) console.log(JSON.stringify({ event: 'ct_index_page_budget', route, ...progressOf(reader, started, state) }));
 		return Response.json(result);
 	} catch (error) {
-		return faultResponse(route, error, state && progressOf(state, reader));
+		return faultResponse(route, error, progressOf(reader, started, state));
 	} finally {
 		controller.abort();
 	}

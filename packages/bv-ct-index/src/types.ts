@@ -116,6 +116,8 @@ export interface ReadTiming {
 export interface ReadStats {
 	catalog: ReadTiming;
 	blocks: ReadTiming;
+	/** Reads that have their full page and are checking whether another live row exists. */
+	lookahead: ReadTiming;
 	catalogRetries: number;
 }
 
@@ -136,6 +138,10 @@ export interface BlockIndexEntry {
 	firstKey: string;
 	offset: number;
 	length: number;
+	/** Derived from the full catalog index before range pruning. Neither bound is serialized. */
+	nextFirstKey?: string;
+	/** The inclusive catalog high key on the final block only. */
+	lastKey?: string;
 }
 
 /**

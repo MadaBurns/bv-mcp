@@ -582,27 +582,82 @@ export async function encodeRun(rows: NameObservation[] | SiblingObservation[], 
 	return writer.finish();
 }
 
-/** Decode one block. For indexed reads, bind the data to the advertised first
- * key too, since a different valid block can have the same compressed length. */
-export async function decodeBlock(bytes: Uint8Array, expectedFirstKey?: string): Promise<RunRow[]> {
+/** Check the already folded name without allocating label arrays for every row of a compaction. */
+function matchesNameKey(name: string, key: string): boolean {
+	if (name.length !== key.length || name.startsWith('*.')) return false;
+	let at = 0;
+	for (let end = name.length; end > 0;) {
+		const start = name.lastIndexOf('.', end - 1) + 1;
+		if (start === end) return false;
+		for (let i = start; i < end; i++) {
+			const code = name.charCodeAt(i);
+			// Stored labels are printable ASCII, already lowercased by normalizeHost.
+			if (code !== key.charCodeAt(at++) || code < 33 || code > 126 || (code >= 65 && code <= 90)) return false;
+		}
+		if (start === 0) return true;
+		if (key[at++] !== LABEL_SEPARATOR) return false;
+		end = start - 1;
+	}
+	return false;
+}
+
+function matchesIdentity(row: RunRow): boolean {
+	if (isSiblingRow(row)) {
+		const { apex, sibling, key } = row;
+		try {
+			return (
+				apex !== sibling &&
+				normalizeHost(sibling) === sibling &&
+				key.endsWith('\x00' + sibling) &&
+				matchesNameKey(apex, key.slice(SIBLING_PREFIX.length, -sibling.length - 1))
+			);
+		} catch {
+			return false;
+		}
+	}
+	if (!matchesNameKey(row.name, row.key)) return false;
+	// A historical public suffix list can yield a different suffix. Parse only unusual host forms.
+	return row.name === row.apex || row.name.endsWith('.' + row.apex) || apexOf(row.name) === row.apex;
+}
+
+/** Check the complete decoded block before range pruning. A different valid block
+ * can have both the expected compressed length and the expected first key. */
+export async function decodeBlock(bytes: Uint8Array, expected?: BlockIndexEntry): Promise<RunRow[]> {
 	const text = await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
 	if (!text.endsWith('\n')) throw new RangeError('run block is empty or truncated');
 	const rows = text.slice(0, -1).split('\n').map(parseRow);
-	if (expectedFirstKey !== undefined && rows[0]?.key !== expectedFirstKey) {
+	if (!expected) return rows;
+	const last = rows.at(-1)!.key;
+	if (
+		rows[0]!.key !== expected.firstKey ||
+		(expected.lastKey !== undefined && last !== expected.lastKey) ||
+		(expected.nextFirstKey !== undefined && last >= expected.nextFirstKey) ||
+		rows.some((row, i) => i > 0 && row.key <= rows[i - 1]!.key)
+	) {
 		throw new RangeError('run is not key-sorted against its block index');
 	}
+	if (!rows.every(matchesIdentity)) throw new RangeError('run row identity disagrees with its key');
 	return rows;
 }
 
 /**
  * Streams a run's rows block by block. `readBlock` fetches one block's bytes (an R2 range GET in the
- * Worker). Only one decoded block is held at a time.
+ * Worker). Check each input's raw count before the merge folds ties and filters expiry.
+ * Only one decoded block is held at a time.
  */
 export async function* streamRun(
 	blockIndex: readonly BlockIndexEntry[],
+	expectedRows: number,
 	readBlock: (entry: BlockIndexEntry) => Promise<Uint8Array>,
 ): AsyncGenerator<RunRow> {
-	for (const entry of blockIndex) yield* await decodeBlock(await readBlock(entry), entry.firstKey);
+	let remaining = expectedRows;
+	for (const [i, entry] of blockIndex.entries()) {
+		const rows = await decodeBlock(await readBlock(entry), entry);
+		remaining -= rows.length;
+		const blocksLeft = blockIndex.length - i - 1;
+		if (remaining < blocksLeft || (blocksLeft === 0 && remaining !== 0)) throw new RangeError('run row count disagrees with catalog');
+		yield* rows;
+	}
 }
 
 interface MergeHead<T> {

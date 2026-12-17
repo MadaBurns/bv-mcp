@@ -166,7 +166,7 @@ describe('runShard', () => {
 		const net = fakeNetwork();
 		const outcome = await runShard(tailers, { scheduledTime: NOW, shard: 1, logIds: [LOGS[1]!.log_id] }, { now: NOW, fetch: net.fetch });
 
-		expect(outcome).toMatchObject({ shard: 1, summary: { logs: 1, entries: 2 * TILE_WIDTH } });
+		expect(outcome).toMatchObject({ shard: 1, scheduledAgeMs: 0, summary: { logs: 1, entries: 2 * TILE_WIDTH } });
 		expect(net.calls.some((call) => call.url.startsWith(LOGS[0]!.monitoring_url))).toBe(false);
 		expect([await nextIndex(0), await nextIndex(1)]).toEqual([0, SIZE]);
 	});
@@ -180,7 +180,7 @@ describe('runShard', () => {
 			{ now: NOW, fetch: net.fetch },
 		);
 
-		expect(outcome).toEqual({ shard: 0, summary: null, skipped: 'stale' });
+		expect(outcome).toEqual({ shard: 0, summary: null, skipped: 'stale', scheduledAgeMs: STALE_SHARD_MS + 1 });
 		expect(net.calls).toEqual([]);
 		expect(await nextIndex(0)).toBe(0);
 	});

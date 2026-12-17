@@ -195,9 +195,20 @@ class LazyMerge {
 		return this.ready.length === 0 ? null : this.popMerged();
 	}
 
-	/** After popMerged all ready keys are later. Folding ties takes max(notAfter), so a live head stays live. */
-	hasLiveHead(): boolean {
-		return this.ready.some((source) => rowOf(source).notAfter >= this.query.now);
+	/** Terminal lookahead after a full page. All remaining keys are strictly later and ties take
+	 * max(notAfter), so one live in-range row proves truncation regardless of the next page's order. */
+	async hasMore(): Promise<boolean> {
+		for (;;) {
+			while (this.ready.length > 0) {
+				const source = this.ready.pop()!;
+				for (; source.at < source.rows.length; source.at++) {
+					if (rowOf(source).notAfter >= this.query.now) return true;
+				}
+				this.place(source);
+			}
+			if (this.pending.length === 0) return false;
+			await this.readFront(true);
+		}
 	}
 
 	/** True when the front pending run could hold a key at or below the smallest row read so far. */
@@ -220,7 +231,7 @@ class LazyMerge {
 	}
 
 	/** Prepares at most six blocks and consumes whichever required preparation finishes first. */
-	private async readFront(): Promise<void> {
+	private async readFront(lookahead = false): Promise<void> {
 		this.query.signal?.throwIfAborted();
 		await this.loadIndexes();
 		this.query.signal?.throwIfAborted();
@@ -228,16 +239,19 @@ class LazyMerge {
 		if (front === undefined || front.blocks === null) return;
 		if (front.failure !== null) throw front.failure.error;
 		this.startRead(front);
-		for (const source of this.pending) {
-			if (this.reading >= READ_CONCURRENCY) break;
-			this.startRead(source);
+		// After the limit, use any in-flight success but don't refill speculative slots behind a stall.
+		if (!lookahead) {
+			for (const source of this.pending) {
+				if (this.reading >= READ_CONCURRENCY) break;
+				this.startRead(source);
+			}
 		}
 		// Prepare successes out of order; failures wait until their source is the ordered pending front.
 		// Equal lower bounds are all required before emitting; finishing them out of order keeps the slots busy
 		// when the first run is slow, without weakening the merge's <= emission barrier.
 		const bound = this.ready[0] === undefined ? front.bound : rowOf(this.ready[0]).key;
 		const required = this.pending.filter((source) =>
-			source.read !== null && source.bound <= bound && (source.failure === null || source === front),
+			source.read !== null && (lookahead || source.bound <= bound) && (source.failure === null || source === front),
 		);
 		const completed = await Promise.race(required.map((source) => source.read!.then(
 			(rows) => ({ ok: true as const, source, rows }),
@@ -294,7 +308,7 @@ class LazyMerge {
 		source.read = this.prepare(() => {
 			this.query.signal?.throwIfAborted();
 			return measure(this.query.stats.blocks, () => readRange(this.bucket, source.r2Key, entry.offset, entry.length)).then((bytes) =>
-				decodeBlock(bytes, entry.firstKey),
+				decodeBlock(bytes, entry),
 			);
 		}).catch((error: unknown) => {
 			source.failure = { error };
@@ -445,14 +459,12 @@ function sourceOf(run: CatalogRun, query: ScanQuery, input: number): Source | nu
 }
 
 /** Up to `limit` live rows, and whether another live row follows them. */
-async function readPage(merge: LazyMerge, query: ScanQuery): Promise<{ rows: RunRow[]; truncated: boolean }> {
+async function readPage(merge: LazyMerge, query: ReadRequest): Promise<{ rows: RunRow[]; truncated: boolean }> {
 	const rows: RunRow[] = [];
 	for (let row = await merge.nextRow(); row !== null; row = await merge.nextRow()) {
 		if (row.notAfter < query.now) continue;
-		if (rows.length === query.limit) return { rows, truncated: true };
 		rows.push(row);
-		// If another live row is certain, ordering it against unopened runs is work for the next page.
-		if (rows.length === query.limit && merge.hasLiveHead()) return { rows, truncated: true };
+		if (rows.length === query.limit) return { rows, truncated: await measure(query.stats.lookahead, () => merge.hasMore()) };
 	}
 	return { rows, truncated: false };
 }
@@ -478,7 +490,8 @@ export function createReader(env: Env, clock: () => number = Date.now): IndexRea
 	// One reader per request. Speculative reads retain their slots until they settle,
 	// even when a later page, another domain or a catalog retry begins.
 	const prepare = limiter(READ_CONCURRENCY);
-	const stats = { catalog: { started: 0, pending: 0, maxMs: 0 }, blocks: { started: 0, pending: 0, maxMs: 0 }, catalogRetries: 0 };
+	const timing = (): ReadTiming => ({ started: 0, pending: 0, maxMs: 0 });
+	const stats: ReadStats = { catalog: timing(), blocks: timing(), lookahead: timing(), catalogRetries: 0 };
 	return {
 		stats,
 		async scan(domain, opts) {

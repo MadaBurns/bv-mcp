@@ -56,11 +56,13 @@ import {
 	STEP_UP_AFTER_PAGES,
 	MAX_STEP_UP_AFTER_PAGES,
 	WINDOW,
-	isAligned,
+	corroboratesCap,
 	learnCap,
 	pageInterrupted,
+	pageRanges,
 	pageServed,
 	pageSizeOf,
+	reconsiderCap,
 	recoverWindow,
 	reduceWindow,
 	resetPaging,
@@ -181,6 +183,9 @@ interface FetchStats {
 /** What the summary reports for a log that is far behind. */
 export interface LagReport {
 	behind: number;
+	/** Contiguous entries consumed, and the prefix covered by completed sends before the cursor compare-and-swap. */
+	entriesRead: number;
+	entriesSent: number;
 	pages: number;
 	medianMs: number | null;
 	maxMs: number | null;
@@ -289,7 +294,7 @@ async function get<T>(tick: Tick, url: string, read: (response: Response) => Pro
 			if (Date.now() >= tick.fetchUntil) throw new Deferral('fetch phase ended before this request had a slot');
 			if (tick.sendFailed || tick.fetches >= MAX_LOG_FETCHES) throw new Deferral('fetch budget exhausted');
 			if (state?.deferred) throw new Deferral(state.deferred);
-			if (state?.log.kind === 'rfc6962' && retryPending(state.log.logId, tick.now())) {
+			if (state && retryPending(state.log.logId, tick.now())) {
 				throw new Deferral('rate limited: HTTP 429 Retry-After is still in effect');
 			}
 			tick.fetches++;
@@ -297,7 +302,7 @@ async function get<T>(tick: Tick, url: string, read: (response: Response) => Pro
 			const reply = await tick.fetch(url, { headers: { 'user-agent': USER_AGENT }, signal: AbortSignal.timeout(tick.fetchTimeoutMs) });
 			// A later page can be throttled before an earlier short page ends its window. Block even requests still
 			// waiting for a slot, before this slot is handed on. Pages already fetched are consumed in order.
-			if (reply.status === 429 && state?.log.kind === 'rfc6962') {
+			if (reply.status === 429 && state) {
 				state.deferred = `rate limited: HTTP 429 from ${url}`;
 				state.retryAt = reduceWindow(state.log.logId, tick.now(), reply.headers.get('Retry-After'));
 			}
@@ -332,7 +337,7 @@ async function loadLogs(tick: Tick, now: number): Promise<TailedLog[]> {
 
 async function readHead(tick: Tick, state: LogState): Promise<number> {
 	const { log } = state;
-	if (log.kind === 'static') return checkpointTreeSize(await get(tick, `${log.url}checkpoint`, (response) => response.text()));
+	if (log.kind === 'static') return checkpointTreeSize(await get(tick, `${log.url}checkpoint`, (response) => response.text(), state, true));
 	const { tree_size: size } = await get(
 		tick,
 		`${log.url}ct/v1/get-sth`,
@@ -378,9 +383,8 @@ async function getEntries(tick: Tick, state: LogState, start: number, end: numbe
 
 /**
  * Up to WINDOW get-entries pages from the cursor, requested together and read in order. The cursor moves past
- * whatever each page returned. A short page ends the window: the pages after it start past a gap. When a later
- * page of the window did come back with entries, the short page was the log's own cap rather than a replica that
- * has not caught up, so later windows ask for that many per page.
+ * whatever each page returned. A short page ends the window. Later pages start past a gap, but they still
+ * carry evidence of pressure or a consistent page cap.
  *
  * A page that times out ends the window the same way: the pages before it stay observed (the cursor moves to the end
  * of the last good one), the pages after it start past a gap and are dropped, the timeout goes to last_error, and the
@@ -388,7 +392,7 @@ async function getEntries(tick: Tick, state: LogState, start: number, end: numbe
  */
 async function readEntries(tick: Tick, state: LogState, visitEnd: number): Promise<void> {
 	const logId = state.log.logId;
-	const ranges = pageRanges(tick, state, visitEnd);
+	const ranges = pageRanges(logId, state.next!, visitEnd, fetchesLeft(tick));
 	const pages = together(
 		ranges.map(
 			([start, end]) =>
@@ -396,6 +400,7 @@ async function readEntries(tick: Tick, state: LogState, visitEnd: number): Promi
 					getEntries(tick, state, start, end),
 		),
 	);
+	let largestServed = 0;
 	for (const [i, [start, end]] of ranges.entries()) {
 		let entries: unknown[];
 		try {
@@ -403,8 +408,9 @@ async function readEntries(tick: Tick, state: LogState, visitEnd: number): Promi
 			observePage(tick, state, entries, start, end);
 		} catch (error) {
 			// A discarded page can still carry a longer Retry-After. Its entries cannot bridge the failed range.
-			await Promise.allSettled(pages.slice(i + 1));
+			const later = await Promise.allSettled(pages.slice(i + 1));
 			if (!(error instanceof FetchTimeout)) {
+				recordDiscardedTimeout(tick, state, later);
 				pageInterrupted(logId);
 				throw error;
 			}
@@ -419,30 +425,14 @@ async function readEntries(tick: Tick, state: LogState, visitEnd: number): Promi
 		pageServed(logId);
 		if (entries.length < end - start + 1) {
 			state.stats.shortPages++;
-			await Promise.allSettled(pages.slice(i + 1));
+			const later = await Promise.allSettled(pages.slice(i + 1));
+			recordDiscardedTimeout(tick, state, later);
 			if (entries.length < STEPPED_DOWN_PAGE && (start + entries.length) % STEPPED_DOWN_PAGE === 0) stepDown(logId);
-			else if (await hasEntries(pages[i + 1])) learnCap(logId, entries.length);
+			else if (corroboratesCap(entries.length, later, ranges.slice(i + 1), largestServed)) learnCap(logId, entries.length);
 			return;
 		}
+		largestServed = Math.max(largestServed, entries.length);
 	}
-}
-
-/**
- * The window's [start, end] ranges from the cursor, at the log's page size. Stepped down, the first page ends at the
- * next multiple of the size and the rest are aligned to it, since logs that cut requests do so at those boundaries.
- */
-function pageRanges(tick: Tick, state: LogState, visitEnd: number): Array<[number, number]> {
-	const size = pageSizeOf(state.log.logId);
-	const aligned = isAligned(state.log.logId);
-	const count = Math.min(windowSizeOf(state.log.logId), fetchesLeft(tick));
-	const ranges: Array<[number, number]> = [];
-	let start = state.next!;
-	while (start < visitEnd && ranges.length < count) {
-		const stop = aligned ? start - (start % size) + size : start + size;
-		ranges.push([start, Math.min(stop, visitEnd) - 1]);
-		start = stop;
-	}
-	return ranges;
 }
 
 /** One page's entries into the log's observations; the cursor moves past them. */
@@ -460,13 +450,16 @@ function observePage(tick: Tick, state: LogState, entries: unknown[], start: num
 	state.next = start + entries.length;
 }
 
-/** Whether a page of the window came back with entries; a missing or failed page did not. */
-async function hasEntries(page: Promise<unknown[]> | undefined): Promise<boolean> {
-	if (!page) return false;
-	return page.then(
-		(entries) => entries.length > 0,
-		() => false,
-	);
+/** Count pressure once per failed window. Only the prefix was consumed, so retry the gap alone at
+ * the working page size. reduceWindow retains any longer Retry-After already observed by get(). */
+function recordDiscardedTimeout(tick: Tick, state: LogState, later: PromiseSettledResult<unknown[]>[]): void {
+	for (const page of later) {
+		if (page.status !== 'rejected' || !(page.reason instanceof FetchTimeout)) continue;
+		state.error = describe(page.reason);
+		state.timeoutsHandled++;
+		state.retryAt = reduceWindow(state.log.logId, tick.now());
+		return;
+	}
 }
 
 async function getTile(tick: Tick, state: LogState, tile: number): Promise<Array<CtLeaf | null>> {
@@ -489,11 +482,18 @@ async function getTile(tick: Tick, state: LogState, tile: number): Promise<Array
  */
 async function readTiles(tick: Tick, state: LogState, end: number): Promise<void> {
 	const first = Math.floor(state.next! / TILE_WIDTH);
-	const count = Math.min(WINDOW, end / TILE_WIDTH - first, fetchesLeft(tick));
+	const count = Math.min(windowSizeOf(state.log.logId), end / TILE_WIDTH - first, fetchesLeft(tick));
 	const tiles = Array.from({ length: count }, (_, i) => first + i);
 	const bodies = together(tiles.map((tile) => () => getTile(tick, state, tile)));
 	for (const [i, tile] of tiles.entries()) {
-		const entries = await bodies[i]!;
+		let entries: Array<CtLeaf | null>;
+		try {
+			entries = await bodies[i]!;
+		} catch (error) {
+			// A later tile may still carry Retry-After. Settle before committing the cursor at the gap.
+			await Promise.allSettled(bodies.slice(i + 1));
+			throw error;
+		}
 		for (let k = state.next! - tile * TILE_WIDTH; k < TILE_WIDTH; k++) observeEntry(tick, state, () => entries[k] ?? null);
 		state.next = (tile + 1) * TILE_WIDTH;
 	}
@@ -561,6 +561,7 @@ async function readHeadOnce(tick: Tick, state: LogState): Promise<boolean> {
 	state.treeSize = await readHead(tick, state);
 	if (state.next !== null) {
 		state.startBehind = Math.max(0, state.treeSize - state.next);
+		if (state.log.kind === 'rfc6962' && state.startBehind > 0) reconsiderCap(state.log.logId);
 		return true;
 	}
 	state.next = state.sentThrough = state.treeSize;
@@ -598,7 +599,7 @@ async function visit(tick: Tick, state: LogState): Promise<boolean> {
 
 /** Why a visit ended early. Progress up to the last complete page or tile stands; the cursor still advances to it. */
 function recordVisitFailure(state: LogState, error: unknown): void {
-	if (error instanceof Deferral) state.deferred = error.message;
+	if (error instanceof Deferral) state.deferred ??= error.message;
 	else if (!(error instanceof SendFailed)) state.error = describe(error); // a failed send is already on the log
 }
 
@@ -617,7 +618,7 @@ async function fetchPhase(tick: Tick, order: LogState[]): Promise<void> {
 	};
 	await Promise.all(Array.from({ length: LANES }, lane));
 	for (const state of order) {
-		if (state.log.kind === 'rfc6962' && !state.error && !state.deferred && state.stats.latencies.length >= WINDOW) {
+		if (!state.error && !state.deferred && state.stats.latencies.length >= WINDOW) {
 			recoverWindow(state.log.logId, tick.now());
 		}
 	}
@@ -645,6 +646,8 @@ function summarize(tick: Tick, killed: boolean, cursorsWritten: number): TickSum
 			const { latencies } = state.stats;
 			lagging[state.log.logId] = {
 				behind,
+				entriesRead: state.next! - state.cursorAt!,
+				entriesSent: state.sentThrough! - state.cursorAt!,
 				pages: latencies.length,
 				medianMs: median(latencies),
 				maxMs: latencies.length > 0 ? Math.max(...latencies) : null,

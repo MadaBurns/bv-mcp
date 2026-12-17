@@ -573,6 +573,30 @@ describe('encodeRun / decodeBlock', () => {
 		expect(alone.at(-1)!.key < run.blockIndex[3]!.firstKey).toBe(true);
 	});
 
+	it('accepts historical apex boundaries, folded wildcards and printable host forms on indexed reads', async () => {
+		const rows = [
+			obs('_check.a.example.test', { apex: 'a.example.test' }),
+			obs('*.XN--BCHER-KVA.example.test.'),
+			obs('service.example.test:443'),
+			obs('a.b.c.d.e.example.test'),
+		];
+		const run = await encodeRun(rows);
+		expect(await decodeBlock(run.bytes, run.blockIndex[0])).toEqual([...rows].sort(byKey));
+	});
+
+	it.each(['b.example.test', 'A.example.test', '.example.test', 'a..example.test', 'a.example.test.'])(
+		'rejects a name that disagrees with the stored key or folding rules (%s)',
+		async (name) => {
+			const run = await encodeRun([obs('a.example.test', { name })]);
+			await expect(decodeBlock(run.bytes, run.blockIndex[0])).rejects.toThrow('identity');
+		},
+	);
+
+	it('rejects a noncanonical sibling even when folding that spelling would recover the stored key', async () => {
+		const run = await encodeRun([sib('example.com', 'peer.test', { sibling: 'PEER.test.' })]);
+		await expect(decodeBlock(run.bytes, run.blockIndex[0])).rejects.toThrow('identity');
+	});
+
 	it('merges input rows that share a key, so a run holds one row per key', async () => {
 		const plain = obs('a.example.com', { notAfter: NOW + 1, issuer: 'R10' });
 		const wild = obs('*.a.example.com', { notAfter: NOW + 2, issuer: 'R11' });
@@ -679,7 +703,7 @@ describe('mergeSortedRuns', () => {
 		const runs = await Promise.all([run1, run2, run3].map((rows) => encodeRun(rows)));
 		const fetched: string[] = [];
 		const inputs = runs.map((run, i) =>
-			streamRun(run.blockIndex, async (entry) => {
+			streamRun(run.blockIndex, run.rows, async (entry) => {
 				fetched.push(`${i}@${entry.offset}`);
 				return blockOf(run.bytes, entry);
 			}),
