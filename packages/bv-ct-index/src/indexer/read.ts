@@ -46,6 +46,7 @@ import type {
 } from '../types';
 import { MissingRunObjectError, limiter, parseRunBlockIndex, readRange } from './blocks';
 import { CURRENT_GENERATION_SQL, DEFAULT_GENERATION } from './catalog';
+import { firstKeyBound, firstKeysColumn } from './first-keys';
 
 export const READ_CONCURRENCY = 6;
 export const INDEX_BATCH_SIZE = 32;
@@ -77,8 +78,9 @@ async function measure<T>(timing: ReadTiming, read: () => Promise<T>): Promise<T
 	}
 }
 
-type CatalogRun = Pick<RunDescriptor, 'id' | 'r2_key' | 'key_lo'> &
-	(Pick<RunDescriptor, 'key_hi' | 'bytes' | 'block_index'> | { key_hi: null; bytes: null; block_index: null });
+type CatalogRun = Pick<RunDescriptor, 'id' | 'r2_key' | 'key_lo'> & { first_keys?: string | null } & (
+		Pick<RunDescriptor, 'key_hi' | 'bytes' | 'block_index'> | { key_hi: null; bytes: null; block_index: null }
+	);
 
 /**
  * The blocks of a run that can hold keys in [start, hi]: block i holds keys from its firstKey up to, not
@@ -126,7 +128,7 @@ interface Source {
 	blocks: readonly BlockIndexEntry[] | null;
 	/** The next block to read; blocks.length once the run has nothing left in range. */
 	next: number;
-	/** No unread key of the run in range is below this: the scan start or the next block's first key, whichever is higher. */
+	/** No unread key in range is below this. A verified T0 prefix may raise the initial block bound. */
 	bound: string;
 	/** The bounded read/decode preparation of block `next`, once started. */
 	read: Promise<RunRow[]> | null;
@@ -397,8 +399,9 @@ export function catalogQuery(query: ScanQuery, deferIndexes = false): { sql: str
 	const detail = (column: 'key_hi' | 'bytes' | 'block_index') =>
 		deferIndexes ? `CASE WHEN key_lo <= ?2 THEN ${column} ELSE NULL END AS ${column}` : column;
 	const turns = [JSON.stringify([...pathSplitKeys(query.lo, 1), query.lo]), JSON.stringify(pathSplitKeys(bound, 0))];
+	const hints = deferIndexes && !query.siblings && query.after === null ? firstKeysColumn(query.lo) : '';
 	return {
-		sql: `SELECT id, r2_key, key_lo, ${detail('key_hi')}, ${detail('bytes')}, ${detail('block_index')} FROM runs WHERE rowid IN (
+		sql: `SELECT id, r2_key, key_lo, ${detail('key_hi')}, ${detail('bytes')}, ${detail('block_index')}${hints} FROM runs WHERE rowid IN (
 				SELECT rowid FROM runs WHERE ${current} AND key_split > ?3 AND key_split <= ?4
 				UNION ALL SELECT rowid FROM runs WHERE ${current} AND key_split IN (SELECT value FROM json_each(?5)) AND key_hi >= ?3
 				UNION ALL SELECT rowid FROM runs WHERE ${current} AND key_split IN (SELECT value FROM json_each(?6)) AND key_lo < ?4
@@ -421,16 +424,30 @@ async function scanOnce(
 			.all<CatalogRun>(),
 	);
 	query.signal?.throwIfAborted();
-	return readPage(new LazyMerge(env.INDEX, env.CURSORS, query, sourcesOf(results, query), prepare), query);
+	const sources = await sourcesOf(results, query);
+	query.signal?.throwIfAborted();
+	return readPage(new LazyMerge(env.INDEX, env.CURSORS, query, sources, prepare), query);
 }
 
 /** The merge inputs of a scan: each catalog run of the scan's kind with a block that can hold keys in range. */
-function sourcesOf(runs: readonly CatalogRun[], query: ScanQuery): Source[] {
+async function sourcesOf(runs: readonly CatalogRun[], query: ScanQuery): Promise<Source[]> {
 	const sources: Source[] = [];
+	const checks: Promise<void>[] = [];
 	for (const run of runs) {
 		const source = sourceOf(run, query, sources.length);
-		if (source !== null) sources.push(source);
+		if (source === null) continue;
+		sources.push(source);
+		if (run.first_keys && run.key_hi !== null && source.blocks && source.blocks[0]!.firstKey < query.lo) {
+			// The next block starts in range. A hint that would skip that known key contradicts the index.
+			const ceiling = source.blocks[1]?.firstKey ?? run.key_hi;
+			checks.push(
+				firstKeyBound(run.first_keys, run.r2_key, query.lo).then((bound) => {
+					if (bound !== null && bound > source.bound && bound <= ceiling) source.bound = bound;
+				}),
+			);
+		}
 	}
+	await Promise.all(checks);
 	return sources;
 }
 

@@ -22,6 +22,7 @@ import type { Env } from '../index';
 import { readMessageBody } from '../queue-envelope';
 import type { CertDetails, NameObservation, SiblingObservation } from '../types';
 import { CURRENT_GENERATION_SQL, RUNS_PREFIX, isKilled, ledgerStatement } from './catalog';
+import { FirstKeys } from './first-keys';
 
 /** While the kill switch is on, batches are retried after this delay (the queue drops a message after 3 retries). */
 export const KILLED_RETRY_DELAY_SECONDS = 3_600;
@@ -237,9 +238,10 @@ async function putRun(
 	r2Key: string,
 	rows: NameObservation[] | SiblingObservation[],
 	createdAt: string,
+	firstKeys?: FirstKeys,
 ): Promise<D1PreparedStatement | null> {
 	if (rows.length === 0) return null;
-	const run = await encodeRun(rows, { filterBitsPerEntry: T0_KEY_FILTER_BITS });
+	const run = await encodeRun(rows, { filterBitsPerEntry: T0_KEY_FILTER_BITS, onPrefixKey: firstKeys?.add.bind(firstKeys) });
 	await env.INDEX.put(r2Key, run.bytes);
 	// The generation is resolved in the statement itself (see catalog.ts).
 	return env.CURSORS.prepare(
@@ -314,16 +316,20 @@ export async function indexEntries(batch: MessageBatch<unknown>, env: Env, nowMs
 
 	const createdAt = new Date(nowMs).toISOString();
 	const stem = `${RUNS_PREFIX}t0/${nowMs}-${crypto.randomUUID()}`;
+	const namesKey = `${stem}.names.run`;
+	const firstKeys = new FirstKeys();
 	const inserts = [
-		await putRun(env, `${stem}.names.run`, names, createdAt),
+		await putRun(env, namesKey, names, createdAt, firstKeys),
 		await putRun(env, `${stem}.siblings.run`, siblings, createdAt),
 	].filter((statement): statement is D1PreparedStatement => statement !== null);
+	const hints = await firstKeys.statement(db, namesKey);
 
 	await db.batch([
 		...inserts,
+		...(hints ? [hints] : []),
 		db.prepare("INSERT OR IGNORE INTO meta (k, v) VALUES ('index_started_at', ?1)").bind(createdAt),
 		db.prepare("INSERT INTO meta (k, v) VALUES ('fresh_through', ?1) ON CONFLICT (k) DO UPDATE SET v = MAX(v, excluded.v)").bind(createdAt),
-		ledgerStatement(db, nowMs, { r2ClassA: inserts.length, r2ClassB: 0, d1Rows: inserts.length + 3 }),
+		ledgerStatement(db, nowMs, { r2ClassA: inserts.length, r2ClassB: 0, d1Rows: inserts.length + 3 + (hints ? 1 : 0) }),
 	]);
 	batch.ackAll();
 	return { killed: false, names: names.length, siblings: siblings.length, rejected };
