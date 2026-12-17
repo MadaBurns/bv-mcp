@@ -22,14 +22,14 @@ function query(reader: IndexReader, queryString = '', budgetMs?: number) {
 	return handleApiRequest(request, keys, { reader, budgetMs });
 }
 
-function faultLog() {
+function faultLog(route = '/enumerate') {
 	const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 	return (reason: 'ct_index_timeout' | 'ct_index_unavailable') => {
 		expect(spy).toHaveBeenCalledTimes(1);
 		const [line] = spy.mock.calls[0]!;
 		expect(JSON.stringify(spy.mock.calls)).not.toMatch(/synthetic-private-key|example\.com|runs\/|Bearer|private detail/i);
 		const event = JSON.parse(String(line));
-		expect(event).toMatchObject({ event: 'ct_index_api_fault', route: '/enumerate', reason, elapsedMs: expect.any(Number) });
+		expect(event).toMatchObject({ event: 'ct_index_api_fault', route, reason, elapsedMs: expect.any(Number) });
 		return event;
 	};
 }
@@ -44,11 +44,11 @@ async function recovered(name = domain) {
 
 // Derive the pair with the real encoder so a compression-level change cannot turn
 // this into a short-read test. The replacement sorts later, satisfying the old lower bound.
-async function equalLengthBlocks() {
+async function equalLengthBlocks(sharedFirst = false) {
 	const seen = new Map<number, ReturnType<typeof obs>>();
 	for (const prefix of 'abcdefghijklmnopqrstuvwxyz') {
 		const row = obs(`${prefix}.example.com`);
-		const replacement = await encodeRun([row]);
+		const replacement = await encodeRun(sharedFirst ? [obs(domain), row] : [row]);
 		const expected = seen.get(replacement.bytes.byteLength);
 		if (expected) return { expected, replacement };
 		seen.set(replacement.bytes.byteLength, row);
@@ -173,15 +173,22 @@ describe('CT storage integrity and recovery', () => {
 		expect(errors).not.toHaveBeenCalled();
 	});
 
-	it.each(['enumerate', 'compact'] as const)('rejects a different valid R2 block of the expected length during %s', async (path) => {
+	it.each([
+		['enumerate', false],
+		['compact', false],
+		['enumerate', true],
+		['compact', true],
+	] as const)('rejects an equal-length R2 substitution during %s (shared first key %s)', async (path, sharedFirst) => {
 		const env = testEnv();
-		const { expected, replacement } = await equalLengthBlocks();
-		await ingest(env, T, [expected]);
+		const { expected, replacement } = await equalLengthBlocks(sharedFirst);
+		const names = sharedFirst ? [obs(domain), expected] : [expected];
+		await ingest(env, T, names);
 		const original = await catalog();
 		const key = original[0]!.r2_key;
 		const bytes = await (await env.INDEX.get(key))!.arrayBuffer();
 		expect(replacement.bytes.byteLength).toBe(bytes.byteLength);
-		expect(replacement.keyLo > expected.key).toBe(true);
+		expect(replacement.keyLo === names[0]!.key).toBe(sharedFirst);
+		expect(replacement.keyHi > expected.key).toBe(true);
 		await env.INDEX.put(key, replacement.bytes);
 		const now = T + HOUR_MS + 12 * 60_000;
 		const [job] = (await runCompactionCron(env, now)).jobs;
@@ -201,7 +208,111 @@ describe('CT storage integrity and recovery', () => {
 			await env.INDEX.put(key, bytes);
 		}
 		if (path === 'compact') expect(await runCompactionJob(env, job!, undefined, now)).toBe('applied');
-		await recovered(expected.name);
+		const restored = await createReader(env, () => T).scan(domain, { limit: 5 });
+		expect(restored).toEqual({ names, truncated: false, cursor: null });
+	});
+
+	it.each(['name', 'name apex', 'sibling', 'sibling apex'] as const)(
+		'rejects a mismatched %s before serving or compacting',
+		async (field) => {
+			const env = testEnv();
+			const name = obs('*.a.example.com');
+			const link = sib(domain, 'a.test');
+			const links = field.startsWith('sibling');
+			const route = links ? '/sans' : '/enumerate';
+			const read = () =>
+				handleApiRequest(
+					new Request(`https://example.test${route}?domain=${domain}`, { headers: { authorization: `Bearer ${sensitive}` } }),
+					keys,
+					{
+						reader: createReader(env, () => T),
+					},
+				);
+			await ingest(env, T, links ? [] : [name], links ? [link] : []);
+			const original = (await catalog())[0]!;
+			const good = await encodeRun(links ? [link] : [name]);
+			const bad = await encodeRun(
+				links
+					? [{ ...link, [field === 'sibling' ? 'sibling' : 'apex']: 'other.test' }]
+					: [{ ...name, [field === 'name' ? 'name' : 'apex']: 'other.test' }],
+			);
+			// Keep the exact original keys, ordering and count. Let the catalog describe the actual compressed lengths.
+			expect([bad.keyLo, bad.keyHi, bad.rows]).toEqual([original.key_lo, original.key_hi, original.rows]);
+			const replace = async (run: typeof good) => {
+				await env.INDEX.put(original.r2_key, run.bytes);
+				await env.CURSORS.prepare('UPDATE runs SET block_index = ?1, bytes = ?2 WHERE id = ?3')
+					.bind(serializeBlockIndex(run.blockIndex), run.bytes.length, original.id)
+					.run();
+			};
+			const now = T + HOUR_MS + 12 * 60_000;
+			const [job] = (await runCompactionCron(env, now)).jobs;
+			expect(job?.inputs).toEqual([original.id]);
+			const readLog = faultLog(route);
+			await replace(bad);
+			const response = await read();
+			expect(response.status).toBe(503);
+			expect(await response.json()).toEqual({ error: 'ct_index_unavailable' });
+			expect(readLog('ct_index_unavailable').storage.catalogRetries).toBe(0);
+			await expect(runCompactionJob(env, job!, undefined, now)).rejects.toThrow(/identity/);
+			expect(await catalog()).toEqual([original]);
+			expect(await env.INDEX.head(original.r2_key)).not.toBeNull();
+			await replace(good);
+			expect(await runCompactionJob(env, job!, undefined, now)).toBe('applied');
+			const restored = await read();
+			expect(restored.status).toBe(200);
+			expect(await restored.json()).toMatchObject(links ? { names: [link.sibling] } : { subdomains: [name.name, `*.${name.name}`] });
+		},
+	);
+
+	it.each([-1, 1])('refuses a compaction input whose recorded count is off by %i before filtering expired rows', async (difference) => {
+		const env = testEnv();
+		const rows = Array.from({ length: 400 }, (_, i) => obs(`n${i}.example.com`, { issuer: 'T'.repeat(180) }));
+		rows[0]!.notAfter = T_S - 1;
+		await ingest(env, T, rows);
+		const original = (await catalog())[0]!;
+		expect(original.rows).toBe(rows.length);
+		const index = await env.CURSORS.prepare('SELECT block_index FROM runs').first<number[]>('block_index');
+		expect(parseBlockIndex(Uint8Array.from(index!)).length).toBeGreaterThan(1);
+		const now = T + HOUR_MS + 12 * 60_000;
+		const [job] = (await runCompactionCron(env, now)).jobs;
+		expect(job?.inputs).toEqual([original.id]);
+		const setCount = (n: number) => env.CURSORS.prepare('UPDATE runs SET rows = ?1 WHERE id = ?2').bind(n, original.id).run();
+		await setCount(rows.length + difference);
+		await expect(runCompactionJob(env, job!, undefined, now)).rejects.toThrow(/row count/);
+		expect(await catalog()).toEqual([{ ...original, rows: rows.length + difference }]);
+		expect(await env.INDEX.head(original.r2_key)).not.toBeNull();
+		await setCount(rows.length);
+		expect(await runCompactionJob(env, job!, undefined, now)).toBe('applied');
+		expect((await catalog()).reduce((sum, run) => sum + run.rows, 0)).toBe(rows.length - 1);
+	});
+
+	it('rejects a sibling block that ends before the catalogued high key', async () => {
+		const env = testEnv();
+		const links = [sib(domain, 'a.test'), sib(domain, 'b.test')];
+		await ingest(env, T, [], links);
+		const replace = (key: string) => env.CURSORS.prepare('UPDATE runs SET key_hi = ?1').bind(key).run();
+		await replace(sib(domain, 'c.test').key);
+		const reader = createReader(env, () => T);
+		await expect(reader.siblings(domain, { limit: 2 })).rejects.toThrow(/key-sorted/);
+		await replace(links[1]!.key);
+		expect(await reader.siblings(domain, { limit: 2 })).toEqual({ siblings: links, truncated: false });
+	});
+
+	it('rejects a block overlapping the next lower bound before returning a short page', async () => {
+		const env = testEnv();
+		const rows = Array.from({ length: 400 }, (_, i) => obs(`n${String(i).padStart(3, '0')}.example.com`, { issuer: 'T'.repeat(180) }));
+		await ingest(env, T, rows);
+		const full = Uint8Array.from((await env.CURSORS.prepare('SELECT block_index FROM runs').first<number[]>('block_index'))!);
+		const blocks = parseBlockIndex(full);
+		expect(blocks[1]!.firstKey > rows[1]!.key).toBe(true);
+		blocks[1]!.firstKey = rows[1]!.key;
+		const replace = (value: Uint8Array) => env.CURSORS.prepare('UPDATE runs SET block_index = ?1').bind(value).run();
+		await replace(serializeBlockIndex(blocks));
+		const reader = createReader(env, () => T);
+		await expect(reader.scan(domain, { limit: 1 })).rejects.toThrow(/key-sorted/);
+		expect(reader.stats?.blocks.started).toBe(1);
+		await replace(full);
+		expect((await reader.scan(domain, { limit: 1 })).names).toEqual([rows[0]]);
 	});
 
 	it('preserves sibling hits and abstains on misses beyond the correlation page limit', async () => {
@@ -255,8 +366,69 @@ function latch() {
 }
 
 describe('CT deadlines and late storage completions', () => {
+	it.each(['names', 'siblings', 'expired head'] as const)('proves a full %s page has more without ordering the next page', async (kind) => {
+		const env = testEnv();
+		const a = obs('a.example.com');
+		const b = obs('b.example.com');
+		const c = obs('c.example.com', { notAfter: T_S - 1 });
+		const d = obs('d.example.com');
+		const links = ['a.test', 'b.test', 'd.test'].map((name) => sib(domain, name));
+		if (kind === 'siblings') {
+			for (const link of links) await ingest(env, T, [], [link]);
+		} else {
+			await ingest(env, T, kind === 'expired head' ? [a, c, d] : [a]);
+			await ingest(env, T, [b]);
+			if (kind === 'names') await ingest(env, T, [d]);
+		}
+		const runs = await catalog();
+		const held = runs.find((run) => run.key_lo === (kind === 'siblings' ? links[1]!.key : b.key))!.r2_key;
+		const resume = latch();
+		const drained = latch();
+		let heldReads = 0;
+		const bucket = withFault(env.INDEX, 'get', async (...args) => {
+			if (args[0] !== held) return env.INDEX.get(...(args as [string, R2GetOptions]));
+			heldReads++;
+			await resume.wait;
+			drained.release();
+			return null;
+		});
+		const reader = createReader(testEnv({ INDEX: bucket }), () => T);
+		// The guard releases the stuck GET on a regression. Success must leave it pending.
+		const guard = setTimeout(resume.release, 750);
+		try {
+			const page = await (kind === 'siblings' ? reader.siblings(domain, { limit: 1 }) : reader.scan(domain, { limit: 1 }));
+			expect(heldReads).toBe(1);
+			expect(reader.stats?.blocks.pending).toBe(1);
+			expect(reader.stats?.lookahead).toMatchObject({ started: 1, pending: 0 });
+			expect(page.truncated).toBe(true);
+			const fresh = createReader(env, () => T);
+			if ('names' in page) {
+				expect(page.names).toEqual([a]);
+				const next = await fresh.scan(domain, { limit: 2, cursor: page.cursor });
+				expect(next).toEqual({ names: [b, d], truncated: false, cursor: null });
+			} else {
+				expect(page.siblings).toEqual([links[0]]);
+				expect((await fresh.siblings(domain, { limit: 3 })).siblings).toEqual(links);
+			}
+		} finally {
+			clearTimeout(guard);
+			resume.release();
+			if (heldReads > 0) await drained.wait;
+		}
+	});
+
+	it('requires a live in-range row to prove truncation', async () => {
+		const env = testEnv();
+		const first = obs('a.example.com');
+		await ingest(env, T, [first, obs('d.example.com', { notAfter: T_S - 1 }), obs('f.example.org')]);
+		await ingest(env, T, [obs('b.example.com', { notAfter: T_S - 1 })]);
+		await ingest(env, T, [obs('c.example.com', { notAfter: T_S - 1 })]);
+		expect(await createReader(env, () => T).scan(domain, { limit: 1 })).toEqual({ names: [first], cursor: null, truncated: false });
+	});
+
 	it.each(['/cert-meta', '/sans', '/correlate'])('does not retry a late missing object after %s timed out', async (route) => {
 		const env = testEnv();
+		const readLog = faultLog(route);
 		await ingest(env, T, [obs(domain)], [sib(domain, 'example.org')]);
 		const entered = latch();
 		const resume = latch();
@@ -280,6 +452,10 @@ describe('CT deadlines and late storage completions', () => {
 			const response = await pending;
 			expect(response.status).toBe(503);
 			expect(await response.json()).toEqual({ error: 'ct_index_timeout' });
+			expect(readLog('ct_index_timeout').storage).toMatchObject({
+				blocks: { pending: expect.any(Number) },
+				lookahead: { started: 0, pending: 0 },
+			});
 		} finally {
 			vi.useRealTimers();
 			resume.release();

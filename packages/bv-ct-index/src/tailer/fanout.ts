@@ -103,6 +103,8 @@ export async function runFanout(
 
 export interface ShardOutcome {
 	shard: number;
+	/** Time since the cron tick at the start of this shard, including planning and queue delay. */
+	scheduledAgeMs?: number;
 	/** The shard's tick, or null when the message was dropped as stale or malformed. */
 	summary: TickSummary | null;
 	skipped?: 'stale' | 'malformed';
@@ -128,12 +130,13 @@ export async function runShard(
 	options: { now?: number; fetch?: typeof fetch } = {},
 ): Promise<ShardOutcome> {
 	if (!isShardRequest(body)) return { shard: -1, summary: null, skipped: 'malformed' };
-	if ((options.now ?? Date.now()) - body.scheduledTime > STALE_SHARD_MS) return { shard: body.shard, summary: null, skipped: 'stale' };
+	const scheduledAgeMs = (options.now ?? Date.now()) - body.scheduledTime;
+	if (scheduledAgeMs > STALE_SHARD_MS) return { shard: body.shard, summary: null, skipped: 'stale', scheduledAgeMs };
 	const summary = await runTailer(env, {
 		scheduledTime: body.scheduledTime,
 		now: options.now,
 		fetch: options.fetch,
 		logIds: new Set(body.logIds),
 	});
-	return { shard: body.shard, summary };
+	return { shard: body.shard, summary, scheduledAgeMs };
 }

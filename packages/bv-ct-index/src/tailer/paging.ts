@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 /**
- * Page size and concurrency for each RFC 6962 log. The D1 meta table stores one timestamp per pressured log:
+ * Page size for RFC 6962 and concurrency for both log formats. The D1 meta table stores one timestamp per pressured log:
  * when the refusal happened or, if later, when Retry-After permits a request. Other tuning stays in the isolate.
  */
 
@@ -15,13 +15,39 @@ export const MAX_STEP_UP_AFTER_PAGES = 384;
 /** Maximum number of pages fetched in parallel for one log. */
 export const WINDOW = 4;
 const MAX_SERIAL_TICKS = 8;
+/** Tiny replies need more corroboration because a transient cut to one entry can exhaust the fetch budget. */
+export const LEARN_CONSECUTIVE = 2;
+export const LEARN_CONSECUTIVE_SMALL = 4;
+export const MIN_TRUSTED_PAGE = 8;
+
+export function capEvidenceNeeded(length: number): number {
+	return length < MIN_TRUSTED_PAGE ? LEARN_CONSECUTIVE_SMALL : LEARN_CONSECUTIVE;
+}
+
+/** A larger reply disproves the proposed cap. A clipped final request cannot corroborate it. */
+export function corroboratesCap(
+	length: number,
+	later: PromiseSettledResult<unknown[]>[],
+	ranges: Array<[number, number]>,
+	largestServed = 0,
+): boolean {
+	if (largestServed > length) return false;
+	let matches = 1;
+	for (const [i, page] of later.entries()) {
+		if (page.status === 'rejected') continue;
+		const [start, end] = ranges[i]!;
+		if (page.value.length > length) return false;
+		if (end - start + 1 > length && page.value.length === length) matches++;
+	}
+	return matches >= capEvidenceNeeded(length);
+}
 
 interface Paging {
-	/** Entries per page the log has been seen to serve when fewer than RFC6962_PAGE (a short page, then a page with entries). */
+	/** Entries per page corroborated by multiple matching short replies. */
 	cap: number | null;
 	/** What requests ask for: RFC6962_PAGE, or STEPPED_DOWN_PAGE after a timeout. */
 	limit: number;
-	/** Pages in a row that succeeded while stepped down. */
+	/** Consecutive successful pages at the current size. */
 	good: number;
 	/** Good pages needed to step back up. */
 	required: number;
@@ -77,6 +103,15 @@ export function restoreRetry(logId: string, retryAt: number, now: number): void 
 	entry.cleanTicks = 0;
 }
 
+/** Future deadline shared by tail and backfill. D1's ISO hold column requires a four-digit year. */
+export function retryAfterDeadline(now: number, retryAfter: string | null): number {
+	if (!retryAfter) return 0;
+	const raw = retryAfter.trim();
+	// Do not let Date.parse interpret malformed seconds as a calendar year.
+	const retryAt = /^\d+$/.test(raw) ? now + Number(raw) * 1000 : /^[a-z]{3}, /i.test(raw) ? Date.parse(raw) : NaN;
+	return Number.isSafeInteger(retryAt) && retryAt > now && retryAt < Date.UTC(10_000, 0, 1) ? retryAt : 0;
+}
+
 /** Re-read the gap alone after a timeout. On 429, the caller also stops this tick, even for Retry-After: 0. */
 export function reduceWindow(logId: string, now: number, retryAfter: string | null = null): number {
 	const entry = pagingOf(logId);
@@ -84,12 +119,7 @@ export function reduceWindow(logId: string, now: number, retryAfter: string | nu
 	entry.parallelism = 1;
 	entry.cleanTicks = 0;
 	entry.good = 0;
-	entry.retryAt = Math.max(now, entry.retryAt);
-	if (!retryAfter) return entry.retryAt;
-	const raw = retryAfter.trim();
-	// Do not let Date.parse interpret malformed seconds as a calendar year.
-	const retryAt = /^\d+$/.test(raw) ? now + Number(raw) * 1000 : /^[a-z]{3}, /i.test(raw) ? Date.parse(raw) : NaN;
-	if (Number.isSafeInteger(retryAt)) entry.retryAt = Math.max(entry.retryAt, retryAt);
+	entry.retryAt = Math.max(now, entry.retryAt, retryAfterDeadline(now, retryAfter));
 	return entry.retryAt;
 }
 
@@ -111,6 +141,21 @@ export function pageSizeOf(logId: string): number {
 /** Whether requests are aligned to the page size: they are while the log is stepped down. */
 export function isAligned(logId: string): boolean {
 	return (paging.get(logId)?.limit ?? RFC6962_PAGE) < RFC6962_PAGE;
+}
+
+/** Inclusive request ranges up to the exclusive visit end. After step-down the first request
+ * ends on the next page boundary so the remaining requests line up with the log's cuts. */
+export function pageRanges(logId: string, start: number, visitEnd: number, fetchesLeft: number): Array<[number, number]> {
+	const size = pageSizeOf(logId);
+	const aligned = isAligned(logId);
+	const count = Math.min(windowSizeOf(logId), fetchesLeft);
+	const ranges: Array<[number, number]> = [];
+	while (start < visitEnd && ranges.length < count) {
+		const stop = aligned ? start - (start % size) + size : start + size;
+		ranges.push([start, Math.min(stop, visitEnd) - 1]);
+		start = stop;
+	}
+	return ranges;
 }
 
 /**
@@ -138,6 +183,10 @@ export function pageServed(logId: string): void {
 	const entry = paging.get(logId);
 	if (!entry) return;
 	if (entry.limit >= RFC6962_PAGE) {
+		if (entry.cap !== null) {
+			entry.good++;
+			return;
+		}
 		// Back at the full size and holding: after STEP_UP_AFTER_PAGES good pages the doubled requirement is forgotten, so
 		// an occasional timeout on a healthy log does not ratchet it towards MAX_STEP_UP_AFTER_PAGES for the isolate's life.
 		if (entry.steppedUp && ++entry.good >= STEP_UP_AFTER_PAGES) {
@@ -154,7 +203,18 @@ export function pageServed(logId: string): void {
 	}
 }
 
-/** The log serves `entries` per page whatever is asked for. */
+/** Remember a corroborated cap without overriding the timeout step-down. */
 export function learnCap(logId: string, entries: number): void {
-	pagingOf(logId).cap = entries;
+	const entry = pagingOf(logId);
+	entry.cap = entries;
+	entry.good = 0;
+}
+
+/** Once per tick, give a recovered log a chance to serve a larger page from the actual cursor.
+ * This replaces a normal request. It never probes through a hold or adds another request lane. */
+export function reconsiderCap(logId: string): void {
+	const entry = paging.get(logId);
+	if (!entry || entry.cap === null || entry.limit < RFC6962_PAGE || entry.good < STEP_UP_AFTER_PAGES) return;
+	entry.cap = null;
+	entry.good = 0;
 }

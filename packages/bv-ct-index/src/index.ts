@@ -94,9 +94,13 @@ export type EntryProducerEnv = Pick<Env, 'ENTRIES' | 'CERT_DETAILS' | 'LAST_ISSU
 /** One shard per message; never retried (max_retries 0): the next tick re-plans the same logs from their cursors. */
 async function tailShards(batch: MessageBatch<unknown>, env: Env): Promise<void> {
 	for (const message of batch.messages) {
-		const { shard, summary, skipped } = await runShard(env, message.body);
+		const queueAgeMs = Date.now() - message.timestamp.getTime();
+		const { shard, summary, skipped, scheduledAgeMs } = await runShard(env, message.body);
+		const timing = scheduledAgeMs === undefined ? {} : { scheduledAgeMs, queueAgeMs };
 		console.log(
-			JSON.stringify(summary ? { event: 'ct_tailer_tick', shard, ...summary } : { event: 'ct_tailer_shard_skipped', shard, skipped }),
+			JSON.stringify(
+				summary ? { event: 'ct_tailer_tick', shard, ...timing, ...summary } : { event: 'ct_tailer_shard_skipped', shard, skipped, ...timing },
+			),
 		);
 		message.ack();
 	}
