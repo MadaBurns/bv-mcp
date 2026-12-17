@@ -87,13 +87,13 @@ describe('first page of a frequent prefix', () => {
 		const copied = measuredReader();
 		expect(await copied.reader.scan(domain, { limit: PAGE_LIMIT })).toEqual(first);
 		expect(copied.gets.length).toBeLessThanOrEqual(READ_CONCURRENCY + 2);
-		await testEnv().CURSORS.prepare("DELETE FROM meta WHERE k LIKE 'ct_first_v1:%'").run();
+		await testEnv().CURSORS.prepare("DELETE FROM meta WHERE k LIKE 'ct_first_v2:%'").run();
 		const legacy = measuredReader();
 		expect(await legacy.reader.scan(domain, { limit: PAGE_LIMIT })).toEqual(first);
 		expect(new Set(legacy.gets).size).toBe(25);
 	});
 
-	it('reads every tied first key, including a last wildcard and expired observations', async () => {
+	it('folds a first key tied across runs, including a last wildcard and expired observations, without opening each run (#1147)', async () => {
 		const rows: NameObservation[] = [];
 		for (let i = 0; i < 12; i++) {
 			const tie = obs(i === 11 ? '*.a.busy.test' : 'a.busy.test', {
@@ -109,7 +109,14 @@ describe('first page of a frequent prefix', () => {
 		expect(page.names).toEqual(expectedRows(rows, T_S).slice(0, 1));
 		expect(page.names[0]).toMatchObject({ wildcard: true, firstSeen: T_S - 911, notAfter: T_S + 100 });
 		expect(page.truncated).toBe(true);
-		expect(new Set(gets).size).toBe(12);
+		// Every run starts with the same name. Its twelve rows come from the hints; one run is opened to see what follows.
+		expect(new Set(gets).size).toBe(1);
+		// Without the hints the same page has to open all twelve.
+		await testEnv().CURSORS.prepare("DELETE FROM meta WHERE k LIKE 'ct_first_v2:%'").run();
+		const legacy = measuredReader();
+		expect(await legacy.reader.scan(domain, { limit: 1 })).toEqual(page);
+		expect(new Set(legacy.gets).size).toBe(12);
+		expect(await scanAll(measuredReader().reader, domain, 7)).toEqual(expectedRows(rows, T_S));
 	});
 
 	it('keeps exact apex hits, deeper searches and interleaved pages equal to a raw-row oracle', async () => {
@@ -143,7 +150,7 @@ describe('first page of a frequent prefix', () => {
 		);
 		await ingest(testEnv(), T, [obs('m.busy.test'), obs('n.busy.test')]);
 		expect((await catalog()).length).toBe(3);
-		const hints = await testEnv().CURSORS.prepare("SELECT k, v FROM meta WHERE k LIKE 'ct_first_v1:%'").all<{ k: string; v: string }>();
+		const hints = await testEnv().CURSORS.prepare("SELECT k, v FROM meta WHERE k LIKE 'ct_first_v2:%'").all<{ k: string; v: string }>();
 		expect(hints.results).toHaveLength(1);
 		expect(hints.results[0]!.v).toContain(obs('z0000.busy.test').key);
 		const { reader } = measuredReader();

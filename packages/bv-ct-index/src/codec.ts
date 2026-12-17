@@ -433,7 +433,8 @@ function rowLine(row: RunRow): string {
 	return `${fields.map(escapeField).join('\t')}\n`;
 }
 
-function parseRow(line: string): RunRow {
+/** One stored row line, without its newline (the inverse of rowLine). */
+export function parseRow(line: string): RunRow {
 	const f = line.split('\t').map(unescapeField);
 	const key = f[0]!;
 	if (key.startsWith(SIBLING_PREFIX)) {
@@ -500,8 +501,8 @@ export interface EncodedRun {
 export interface RunWriterOptions {
 	/** Key filter bits per distinct entry; KEY_FILTER_BITS_PER_ENTRY when absent. */
 	filterBitsPerEntry?: number;
-	/** Observe each sorted, distinct key with the shallowest prefix already computed for the filter. */
-	onPrefixKey?: (prefix: string, key: string) => void;
+	/** Observe each sorted, distinct key with the shallowest prefix already computed for the filter, and its stored row line. */
+	onPrefixKey?: (prefix: string, key: string, line: string) => void;
 }
 
 export interface RunWriter {
@@ -541,9 +542,10 @@ export function createRunWriter(options: RunWriterOptions = {}): RunWriter {
 			if (rows > 0 && row.key <= keyHi) {
 				throw new RangeError(`run rows out of order: ${JSON.stringify(row.key)} after ${JSON.stringify(keyHi)}`);
 			}
-			const line = encoder.encode(rowLine(row));
+			const text = rowLine(row);
+			const line = encoder.encode(text);
 			const prefix = filter.add(row.key);
-			if (prefix !== undefined) options.onPrefixKey?.(prefix, row.key);
+			if (prefix !== undefined) options.onPrefixKey?.(prefix, row.key, text);
 			if (openBytes > 0 && openBytes + line.byteLength > BLOCK_TARGET_BYTES) await closeBlock();
 			if (open.length === 0) openFirstKey = detached(row.key);
 			open.push(line);
