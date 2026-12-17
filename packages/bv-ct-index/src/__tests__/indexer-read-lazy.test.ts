@@ -109,6 +109,8 @@ async function heldCatalogRetry(stage: 'get' | 'body', retryFailure?: 'missing' 
 							id: `${first ? 'old' : 'fresh'}-${i}`,
 							r2_key: `${first ? 'old' : 'fresh'}-${i}`,
 							key_lo: run.blockIndex[0]!.firstKey,
+							key_hi: run.keyHi,
+							bytes: run.bytes.byteLength,
 							block_index: serializeBlockIndex(run.blockIndex),
 						})),
 					};
@@ -244,8 +246,9 @@ describe('lazy run opening', () => {
 		bytes.set(later.bytes, predecessor.bytes.byteLength);
 		await env.INDEX.put(failureKey, bytes);
 		const blockIndex = [...predecessor.blockIndex, ...later.blockIndex.map((block) => ({ ...block, offset: block.offset + predecessor.bytes.byteLength }))];
-		await env.CURSORS.prepare('UPDATE runs SET key_lo = ?1, key_split = NULL, block_index = ?2 WHERE id = ?3')
-			.bind(obs('a.foreign.com').key, serializeBlockIndex(blockIndex), runs.results[2]!.id).run();
+		await env.CURSORS.prepare('UPDATE runs SET key_lo = ?1, key_split = NULL, block_index = ?2, bytes = ?3, rows = 2 WHERE id = ?4')
+			.bind(obs('a.foreign.com').key, serializeBlockIndex(blockIndex), bytes.byteLength, runs.results[2]!.id)
+			.run();
 		const scanning = async (limit: number) => {
 			let release!: () => void;
 			const blocked = new Promise<void>((resolve) => { release = resolve; });
@@ -267,7 +270,27 @@ describe('lazy run opening', () => {
 		expect(page.names.map((row) => row.name)).toEqual(['b.hot.com']);
 		expect(page.truncated).toBe(true);
 		expect({ names: page.names, cursor: page.cursor }).toEqual(await eagerScan(env, 'hot.com', 1, null));
+		// z is already decoded. It proves there is a next page without requiring y just to order that page.
+		const two = await scanning(2);
+		expect(two.truncated).toBe(true);
+		expect({ names: two.names, cursor: two.cursor }).toEqual(await eagerScan(env, 'hot.com', 2, null));
 		await expect(scanning(3)).rejects.toThrow('later y preparation failed');
+	});
+
+	it('does not reopen a run ending at the exclusive cursor', async () => {
+		const env = testEnv();
+		const first = obs('a.example.test');
+		const second = obs('b.example.test');
+		await ingest(env, at(0), [first]);
+		await ingest(env, at(1), [second]);
+		const { bucket, opened } = recordingBucket(env.INDEX);
+		const page = await createReader(testEnv({ INDEX: bucket }), () => NOW_MS).scan('example.test', {
+			limit: 1,
+			cursor: cursorOf(first.key),
+		});
+		expect(page.names.map((item) => item.name)).toEqual([second.name]);
+		expect(page.cursor).toBeNull();
+		expect(opened.size).toBe(1);
 	});
 
 	it('ignores a failed speculative preparation beyond the page boundary', async () => {
@@ -292,7 +315,7 @@ describe('lazy run opening', () => {
 		const batches: number[] = [];
 		const db = withFault(env.CURSORS, 'prepare', (statement: unknown) => {
 			const prepared = env.CURSORS.prepare(statement as string);
-			if (!(statement as string).startsWith('SELECT id, r2_key, block_index FROM runs WHERE id IN')) return prepared;
+			if (!(statement as string).startsWith('SELECT id, r2_key, key_lo, key_hi, bytes, block_index FROM runs WHERE id IN')) return prepared;
 			return withFault(prepared, 'bind', (...args: unknown[]) => {
 				batches.push((JSON.parse(args[0] as string) as string[]).length);
 				return prepared.bind(...args);
@@ -317,7 +340,7 @@ describe('lazy run opening', () => {
 		let loads = 0;
 		const db = withFault(env.CURSORS, 'prepare', (statement: unknown) => {
 			const prepared = env.CURSORS.prepare(statement as string);
-			if (!(statement as string).startsWith('SELECT id, r2_key, block_index FROM runs WHERE id IN')) return prepared;
+			if (!(statement as string).startsWith('SELECT id, r2_key, key_lo, key_hi, bytes, block_index FROM runs WHERE id IN')) return prepared;
 			return withFault(prepared, 'bind', (...args: unknown[]) => {
 				const ids = JSON.parse(args[0] as string) as string[];
 				expect(ids.length).toBeLessThanOrEqual(INDEX_BATCH_SIZE);

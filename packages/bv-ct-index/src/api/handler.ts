@@ -9,16 +9,16 @@
  *   /cert-meta  src/tools/scan/post-processing.ts:203-233  an object with a non-empty string `issuer`, no truthy `error`
  * Every other field here is additive. Errors are `{ error: string }`, which bv-mcp reads as a failed source.
  *
- * /correlate has no bv-mcp parser yet: it is new surface, so its shape is set here (see api/correlate.ts for
- * the signals and for why each one reports a status rather than a boolean).
+ * /correlate supplies the signals read by src/tools/correlate-certificates.ts.
  *
  * Fault rule: bv-mcp treats ANY non-null certstream answer as final, so a fault must never look like an
- * empty answer. A reader throw, a blown budget and a never-populated index all answer 503. Only a RangeError
- * (a bad domain or cursor) answers 400. An empty 200 means the index was read and holds nothing.
+ * empty answer. A reader fault, a blown hard budget and a never-populated index all answer 503. Only
+ * input validation answers 400. A windowed 200 can be empty and resumable.
  */
 
 import { apexOf, nameKey } from '../codec';
-import type { CertDetails, IndexReader, NameObservation, SiblingObservation } from '../types';
+import { InvalidRequestError } from '../invalid-request';
+import type { CertDetails, IndexReader, NameObservation, ScanPage, SiblingObservation } from '../types';
 import { authenticate, type ApiKeys } from './auth';
 import { correlateRows, parseCandidates, parseWindow, readCorrelationInputs } from './correlate';
 
@@ -38,6 +38,17 @@ export interface ApiDeps {
 
 class BudgetExceededError extends Error {}
 class IndexNotReadyError extends Error {}
+
+/** Request-local progress only. Never log the domain, cursor, object keys or the storage error text. */
+interface Enumeration {
+	started: number;
+	windowed: boolean;
+	pages: number;
+	metaMs: number | null;
+	scanMs: number | null;
+	stoppedEarly: boolean;
+	controller: AbortController;
+}
 
 type ReaderMeta = Awaited<ReturnType<IndexReader['meta']>>;
 
@@ -121,8 +132,12 @@ const DAY_SECONDS = 86_400;
 
 function parseInstant(name: string, raw: string, endOfDay: boolean): number {
 	const value = raw.trim();
-	const ms = DATE_ONLY.test(value) ? Date.parse(`${value}T00:00:00.000Z`) : /^\d{4}-\d{2}-\d{2}T/.test(value) ? Date.parse(value) : Number.NaN;
-	if (Number.isNaN(ms)) throw new RangeError(`${name} must be an ISO date (2026-11-01) or timestamp (2026-11-01T00:00:00Z)`);
+	const ms = DATE_ONLY.test(value)
+		? Date.parse(`${value}T00:00:00.000Z`)
+		: /^\d{4}-\d{2}-\d{2}T/.test(value)
+			? Date.parse(value)
+			: Number.NaN;
+	if (Number.isNaN(ms)) throw new InvalidRequestError(`${name} must be an ISO date (2026-11-01) or timestamp (2026-11-01T00:00:00Z)`);
 	// A bare date names a whole UTC day, so as an upper bound it runs to the end of that day.
 	return Math.floor(ms / 1000) + (endOfDay && DATE_ONLY.test(value) ? DAY_SECONDS : 0);
 }
@@ -134,7 +149,7 @@ export function parseIssuanceWindow(params: URLSearchParams): IssuanceWindow | n
 	if (rawSince === null && rawUntil === null) return null;
 	const since = rawSince === null ? null : parseInstant('since', rawSince, false);
 	const until = rawUntil === null ? null : parseInstant('until', rawUntil, true);
-	if (since !== null && until !== null && since >= until) throw new RangeError('since must be earlier than until');
+	if (since !== null && until !== null && since >= until) throw new InvalidRequestError('since must be earlier than until');
 	return { since, until };
 }
 
@@ -193,34 +208,73 @@ function windowCoverage(window: IssuanceWindow, meta: ReaderMeta): { status: Win
  * raw pages (or the time share) per request; when the range holds more, `cursor` continues it and `truncated` says so,
  * so a window is never silently cut short. A page can come back empty with a cursor while later pages still match.
  */
-async function windowedScan(reader: IndexReader, domain: string, cursor: string | null, window: IssuanceWindow, budgetMs: number) {
-	const started = Date.now();
+async function windowedScan(
+	reader: IndexReader,
+	domain: string,
+	cursor: string | null,
+	window: IssuanceWindow,
+	budgetMs: number,
+	state: Enumeration,
+) {
+	const readUntil = state.started + Math.floor(budgetMs * WINDOW_READ_SHARE);
 	const rows: Array<{ row: NameObservation; matchedOn: MatchedOn[] }> = [];
 	let next = cursor;
 	let more = false;
 	for (let page = 0; page < WINDOW_MAX_RAW_PAGES; page++) {
-		const read = await reader.scan(domain, { limit: PAGE_LIMIT, cursor: next });
+		const remaining = readUntil - Date.now();
+		if (page > 0 && remaining <= 0) {
+			state.stoppedEarly = true;
+			break;
+		}
+		// A completed raw page proves both progress and a safe continuation, even without matches.
+		// The first page still has to succeed within the hard API budget.
+		const pending = reader.scan(domain, { limit: PAGE_LIMIT - rows.length, cursor: next, signal: state.controller.signal });
+		let read: ScanPage;
+		try {
+			read = page === 0 ? await pending : await withBudget(pending, remaining);
+		} catch (error) {
+			if (page === 0 || !(error instanceof BudgetExceededError)) throw error;
+			state.controller.abort();
+			state.stoppedEarly = true;
+			break;
+		}
+		if (read.truncated && (!read.cursor || read.cursor === next)) throw new Error('Missing or repeated CT continuation');
+		state.pages++;
 		for (const row of read.names) {
 			const matchedOn = issuedIn(row, window);
 			if (matchedOn.length > 0) rows.push({ row, matchedOn });
 		}
 		next = read.cursor;
 		more = read.truncated;
-		if (!more || rows.length >= PAGE_LIMIT || Date.now() - started > budgetMs * WINDOW_READ_SHARE) break;
+		if (!more || rows.length >= PAGE_LIMIT) break;
 	}
 	return { rows, cursor: more ? next : null, truncated: more };
 }
 
-async function enumerate(reader: IndexReader, domain: string, cursor: string | null, window: IssuanceWindow | null, budgetMs: number) {
-	const [page, meta] = await Promise.all([
+async function enumerate(
+	reader: IndexReader,
+	domain: string,
+	cursor: string | null,
+	window: IssuanceWindow | null,
+	budgetMs: number,
+	state: Enumeration,
+) {
+	const scan =
 		window === null
-			? reader.scan(domain, { limit: PAGE_LIMIT, cursor }).then((read) => ({
-					rows: read.names.map((row) => ({ row, matchedOn: undefined })),
-					cursor: read.cursor,
-					truncated: read.truncated,
-				}))
-			: windowedScan(reader, domain, cursor, window, budgetMs),
-		reader.meta(),
+			? reader.scan(domain, { limit: PAGE_LIMIT, cursor, signal: state.controller.signal }).then((read) => {
+					state.pages++;
+					return { rows: read.names.map((row) => ({ row, matchedOn: undefined })), cursor: read.cursor, truncated: read.truncated };
+				})
+			: windowedScan(reader, domain, cursor, window, budgetMs, state);
+	const [page, meta] = await Promise.all([
+		scan.then((page) => {
+			state.scanMs = Date.now() - state.started;
+			return page;
+		}),
+		reader.meta().then((meta) => {
+			state.metaMs = Date.now() - state.started;
+			return meta;
+		}),
 	]);
 	populated(meta);
 	// The index folds `*.x` into x with wildcard: true. bv-mcp counts wildcards from the `*.` prefix, so each
@@ -259,13 +313,13 @@ async function enumerate(reader: IndexReader, domain: string, cursor: string | n
 	};
 }
 
-async function sans(reader: IndexReader, domain: string) {
+async function sans(reader: IndexReader, domain: string, signal: AbortSignal) {
 	// A public suffix such as govt.nz has no registrable apex, so no certificate has siblings of it.
 	const apex = apexOf(domain);
 	const [page, meta] = await Promise.all([
 		apex === null
 			? Promise.resolve({ siblings: [] as SiblingObservation[], truncated: false })
-			: reader.siblings(apex, { limit: PAGE_LIMIT }),
+			: reader.siblings(apex, { limit: PAGE_LIMIT, signal }),
 		reader.meta(),
 	]);
 	populated(meta);
@@ -291,8 +345,8 @@ function detailsOf(details: CertDetails | undefined) {
 	return { notBefore: isoOf(details.notBefore), serial, keyType, keyBits, sigAlg: sigAlg || null, sanCount };
 }
 
-async function certMeta(reader: IndexReader, domain: string) {
-	const [page, meta] = await Promise.all([reader.scan(domain, { limit: 1 }), reader.meta()]);
+async function certMeta(reader: IndexReader, domain: string, signal: AbortSignal) {
+	const [page, meta] = await Promise.all([reader.scan(domain, { limit: 1, signal }), reader.meta()]);
 	populated(meta);
 	// The domain's own key sorts first in its range, so the first row is the exact name when it exists. It is
 	// already merged across runs: the issuer is the one from the row with the largest notAfter.
@@ -322,15 +376,15 @@ async function certMeta(reader: IndexReader, domain: string) {
 
 /**
  * /correlate?domain=&against=&window=. The candidates and the window are validated before any read, so a bad
- * request costs nothing and answers 400 (RangeError) rather than 503.
+ * request costs nothing and answers 400.
  */
-async function correlate(reader: IndexReader, domain: string, params: URLSearchParams) {
+async function correlate(reader: IndexReader, domain: string, params: URLSearchParams, signal: AbortSignal) {
 	const candidates = parseCandidates(params.get('against'), domain, parseDomain);
 	const windowSeconds = parseWindow(params.get('window'));
-	const [inputs, meta] = await Promise.all([readCorrelationInputs(reader, domain, candidates), reader.meta()]);
+	const [inputs, meta] = await Promise.all([readCorrelationInputs(reader, domain, candidates, signal), reader.meta()]);
 	populated(meta);
-	const report = correlateRows(domain, inputs.subject, inputs.siblings, inputs.candidates, windowSeconds);
-	const truncated = report.subject.truncated || report.candidates.some((candidate) => candidate.truncated);
+	const report = correlateRows(domain, inputs.subject, inputs.siblings, inputs.candidates, windowSeconds, inputs.siblingsTruncated);
+	const truncated = inputs.siblingsTruncated || report.subject.truncated || report.candidates.some((candidate) => candidate.truncated);
 	return {
 		domain,
 		window: windowSeconds,
@@ -356,12 +410,21 @@ function failure(status: number, error: string): Response {
 	return Response.json({ error }, { status });
 }
 
-function faultResponse(route: string, error: unknown): Response {
-	if (error instanceof RangeError) return failure(400, `invalid_request: ${error.message}`);
-	if (error instanceof BudgetExceededError) return failure(503, 'ct_index_timeout');
-	if (error instanceof IndexNotReadyError) return failure(503, 'index_not_ready');
-	console.error(JSON.stringify({ event: 'ct_index_api_fault', route, message: error instanceof Error ? error.message : String(error) }));
-	return failure(503, 'ct_index_unavailable');
+function progressOf(state: Enumeration, reader: IndexReader) {
+	const { windowed, pages, metaMs, scanMs } = state;
+	return { windowed, pages, metaMs, scanMs, elapsedMs: Date.now() - state.started, storage: reader.stats };
+}
+
+function faultResponse(route: string, error: unknown, progress?: ReturnType<typeof progressOf>): Response {
+	if (error instanceof InvalidRequestError) return failure(400, `invalid_request: ${error.message}`);
+	const reason =
+		error instanceof BudgetExceededError
+			? 'ct_index_timeout'
+			: error instanceof IndexNotReadyError
+				? 'index_not_ready'
+				: 'ct_index_unavailable';
+	console.error(JSON.stringify({ event: 'ct_index_api_fault', route, reason, ...progress }));
+	return failure(503, reason);
 }
 
 /** Days /ops/ledger returns when `days` is absent or not a number, and its inclusive bounds. */
@@ -425,17 +488,33 @@ export async function handleApiRequest(request: Request, env: ApiKeys, deps: Api
 	if (domain === null) return failure(400, 'invalid_request: domain must be a hostname');
 
 	const { reader, budgetMs = API_BUDGET_MS } = deps;
+	const controller = new AbortController();
+	const state: Enumeration | undefined =
+		route === '/enumerate'
+			? {
+					started: Date.now(),
+					windowed: url.searchParams.has('since') || url.searchParams.has('until'),
+					pages: 0,
+					metaMs: null,
+					scanMs: null,
+					stoppedEarly: false,
+					controller,
+				}
+			: undefined;
 	try {
-		const work: Promise<object> =
-			route === '/enumerate'
-				? enumerate(reader, domain, url.searchParams.get('cursor'), parseIssuanceWindow(url.searchParams), budgetMs)
-				: route === '/sans'
-					? sans(reader, domain)
-					: route === '/correlate'
-						? correlate(reader, domain, url.searchParams)
-						: certMeta(reader, domain);
-		return Response.json(await withBudget(work, budgetMs));
+		const work: Promise<object> = state
+			? enumerate(reader, domain, url.searchParams.get('cursor'), parseIssuanceWindow(url.searchParams), budgetMs, state)
+			: route === '/sans'
+				? sans(reader, domain, controller.signal)
+				: route === '/correlate'
+					? correlate(reader, domain, url.searchParams, controller.signal)
+					: certMeta(reader, domain, controller.signal);
+		const result = await withBudget(work, budgetMs);
+		if (state?.stoppedEarly) console.log(JSON.stringify({ event: 'ct_index_page_budget', route, ...progressOf(state, reader) }));
+		return Response.json(result);
 	} catch (error) {
-		return faultResponse(route, error);
+		return faultResponse(route, error, state && progressOf(state, reader));
+	} finally {
+		controller.abort();
 	}
 }

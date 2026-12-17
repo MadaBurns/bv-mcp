@@ -13,8 +13,8 @@
  * a duplicate run (harmless, the merge rule is idempotent) instead of re-putting an object that a compaction
  * job may already have consumed and be deleting.
  *
- * `meta.fresh_through` is the commit time of the latest indexed batch (ISO 8601, only ever advanced), i.e.
- * "the index has taken in everything the tailer handed over before this instant".
+ * `meta.fresh_through` advances only on a commit that stores at least one observation. Replayed batches
+ * can arrive out of order, so this timestamp alone cannot establish that every earlier batch arrived.
  */
 
 import { apexOf, encodeRun, nameKey, serializeBlockIndex, siblingKey } from '../codec';
@@ -305,6 +305,12 @@ export async function indexEntries(batch: MessageBatch<unknown>, env: Env, nowMs
 		}
 	}
 	if (rejected > 0) console.error(`bv-ct-index indexer: dropped ${rejected} invalid observation(s) or message(s)`);
+	if (names.length === 0 && siblings.length === 0) {
+		// An empty or wholly rejected delivery has no storage writes to count. Committing
+		// coverage here would turn a never-populated index into a successful empty lookup.
+		batch.ackAll();
+		return { killed: false, names: 0, siblings: 0, rejected };
+	}
 
 	const createdAt = new Date(nowMs).toISOString();
 	const stem = `${RUNS_PREFIX}t0/${nowMs}-${crypto.randomUUID()}`;

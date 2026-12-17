@@ -885,18 +885,23 @@ describe('discover_subdomains — owned CT index (bv-ct-index) honest coverage (
 		expect(result.countBasis).toBe('sample');
 	});
 
-	it('a 503 from the index on both routes is a source failure, never "zero results": crt.sh serves the answer (contract v2 b)', async () => {
+	it.each([
+		['ct_index_timeout', 'timeout'],
+		['ct_index_unavailable', 'http_error'],
+		['index_not_ready', 'http_error'],
+	])('records %s once and skips sibling-only /sans before the public fallback', async (error, outcome) => {
 		const { discoverSubdomains } = await import('../src/tools/discover-subdomains');
-		const binding = vi.fn(async () => Response.json({ error: 'ct_index_unavailable' }, { status: 503 }));
+		const binding = vi.fn(async (_input: RequestInfo | URL) => Response.json({ error }, { status: 503 }));
 		const asked = directBackends({ crtsh: () => Response.json([entry('www.example.com', 0)], { status: 200 }) });
 
 		const result = await discoverSubdomains('example.com', { fetch: binding as unknown as typeof fetch });
 
-		expect(binding).toHaveBeenCalledTimes(2);
+		expect(binding).toHaveBeenCalledTimes(1);
+		expect(String(binding.mock.calls[0]?.[0])).toContain('/enumerate?');
 		expect(asked).toEqual(['crtsh']);
 		expect(result.totalSubdomains).toBe(1);
 		const cs = certstreamSource(result);
-		expect(cs).toMatchObject({ outcome: 'http_error', contributed: false });
+		expect(cs).toMatchObject({ outcome, contributed: false });
 		expect(result.coverage?.unavailable).toContain('certstream');
 		expect(result.countBasis).toBe('floor');
 	});
@@ -1326,7 +1331,7 @@ describe('discover_subdomains — owned CT index (bv-ct-index) honest coverage (
 			const url = String(input instanceof Request ? input.url : input);
 			if (url.includes('/enumerate')) {
 				asked.push('enumerate');
-				return Response.json({ error: 'ct_index_timeout' }, { status: 503 });
+				return Response.json({ error: 'unknown_upstream_error' }, { status: 503 });
 			}
 			asked.push('sans');
 			// The owned index's /sans lists OTHER-apex co-listed names, none under the domain asked about.

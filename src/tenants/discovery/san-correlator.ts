@@ -139,7 +139,7 @@ export interface SanCorrelationOptions {
 	 */
 	skipCertspotter?: boolean;
 	/**
-	 * Caller-supplied abort signal. Cancels in-flight crt.sh fetches when the
+	 * Caller-supplied abort signal. Cancels the binding and direct fetches when the
 	 * audit budget fires — the JSON parse for tier-1 brands (mega-portfolio-scale)
 	 * is the single largest CPU sink in the orchestrator, so cancelling it
 	 * mid-stream is what lets the consumer's catch handler win the race
@@ -260,33 +260,29 @@ async function attemptCertstreamSans(
 	timeoutMs: number,
 	certstream: { fetch: typeof fetch },
 	certstreamAuthToken?: string,
+	callerSignal?: AbortSignal,
 ): Promise<{ answer: SanAnswer; owned: OwnedIndexCoverage | null } | null> {
 	const controller = new AbortController();
 	const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+	const signal = callerSignal ? AbortSignal.any([controller.signal, callerSignal]) : controller.signal;
 
-	let response: Response;
+	let data: CertstreamSansResponse | null;
 	try {
-		response = await certstream.fetch(`https://certstream/sans?domain=${encodeURIComponent(seedLower)}`, {
+		const response = await certstream.fetch(`https://certstream/sans?domain=${encodeURIComponent(seedLower)}`, {
 			headers: certstreamHeaders(certstreamAuthToken),
-			signal: controller.signal,
+			signal,
 		});
+		if (!response.ok) {
+			void disposeUnreadResponseBody(response);
+			return null;
+		}
+		data = await readJsonResponseCapped<CertstreamSansResponse>(response, MAX_CERTSTREAM_BODY_BYTES, signal);
 	} catch {
-		clearTimeout(timeoutId);
 		return null;
-	}
-
-	if (!response.ok) {
-		await disposeUnreadResponseBody(response);
+	} finally {
 		clearTimeout(timeoutId);
-		return null;
 	}
-
-	const parsed = await readJsonResponseCapped<CertstreamSansResponse>(response, MAX_CERTSTREAM_BODY_BYTES).finally(() =>
-		clearTimeout(timeoutId),
-	);
-	if (parsed === null) return null;
-	const data = parsed;
-	if (data.error || !Array.isArray(data.names)) return null;
+	if (!data || data.error || !Array.isArray(data.names) || data.names.some((name) => typeof name !== 'string' || !name.trim())) return null;
 
 	// Apply the same sibling filter as the direct crt.sh path: drop the seed,
 	// drop subdomains of the seed, drop wildcards (`*.foo.com` → `foo.com`),
@@ -791,6 +787,8 @@ export async function correlateSans(seedDomain: string, options: SanCorrelationO
 		coverage: buildCtCoverage(SAN_SOURCE_ORDER.filter((name) => attempts.has(name)).map((name) => attempts.get(name) as CtSourceAttempt)),
 	});
 
+	if (options.signal?.aborted) return withCoverage(emptyResult(seedLower, 'timeout'));
+
 	// #1004: Certspotter refuses EVERY query for a public-suffix apex with a
 	// categorical `not_allowed_by_plan` 403. Record that up front — a record only,
 	// no fetch is spent re-observing it — so it is present whichever path returns.
@@ -803,7 +801,17 @@ export async function correlateSans(seedDomain: string, options: SanCorrelationO
 	if (options.certstream) {
 		const certstreamTimeoutMs = Math.min(crtshDeadline - Date.now(), Math.floor(crtshWindowMs * CERTSTREAM_WINDOW_SHARE));
 		if (certstreamTimeoutMs > 0) {
-			const csResult = await attemptCertstreamSans(seedLower, certstreamTimeoutMs, options.certstream, options.certstreamAuthToken);
+			const csResult = await attemptCertstreamSans(
+				seedLower,
+				certstreamTimeoutMs,
+				options.certstream,
+				options.certstreamAuthToken,
+				options.signal,
+			);
+			if (options.signal?.aborted) {
+				record('certstream', 'timeout', false);
+				return withCoverage(emptyResult(seedLower, 'timeout'));
+			}
 			if (csResult !== null) {
 				const { answer, owned } = csResult;
 				const outcome = answerOutcome(answer);

@@ -101,7 +101,7 @@ describe('listCertificatesIssued', () => {
 		}
 	});
 
-	it('names the cursor to continue with when a page is not the whole answer', () => {
+	it.each(['full', 'compact'] as const)('does not assert absence on a covered empty page with more to read (%s)', (format) => {
 		const text = formatCertificatesIssued(
 			{
 				status: 'ok',
@@ -112,9 +112,46 @@ describe('listCertificatesIssued', () => {
 				truncated: true,
 				nextCursor: 'NEXT',
 			},
-			'compact',
+			format,
 		);
 		expect(text).toContain('cursor "NEXT"');
+		expect(text).toContain('No matching names on this page');
+		expect(text).not.toContain('No certificate in the index was issued');
+	});
+
+	it.each([
+		['ct_index_timeout', 'upstream_timeout'],
+		['ct_index_unavailable', 'upstream_unavailable'],
+		['index_not_ready', 'upstream_unavailable'],
+		['unknown', 'upstream_unavailable'],
+	])('classifies the owned 503 code %s without treating the lookup as empty', async (error, reason) => {
+		const onFailure = vi.fn();
+		const result = await listCertificatesIssued('example.test', binding({ error }, 503), undefined, { since: '2026-11-01', onFailure });
+		expect(result.status).toBe('unavailable');
+		expect(onFailure).toHaveBeenCalledExactlyOnceWith(reason);
+		if (reason === 'upstream_timeout') expect(result.reason).toContain('timed out');
+	});
+
+	it('limits an empty final page to the resumed portion of the window', async () => {
+		const result = await listCertificatesIssued('example.test', binding({ entries: [], window: WINDOW_OK, cursor: null }), undefined, {
+			since: '2026-11-01',
+			cursor: 'next',
+		});
+		expect(result).toMatchObject({ status: 'ok', truncated: false, continued: true });
+		expect(formatCertificatesIssued(result)).toContain('No matching names on this page');
+	});
+
+	it.each([null, '', ' ', 'current', 'a'.repeat(513)])('rejects a truncated page with an unusable cursor %j', async (cursor) => {
+		const result = await listCertificatesIssued(
+			'example.test',
+			binding({ entries: [], window: WINDOW_OK, truncated: true, cursor }),
+			undefined,
+			{
+				since: '2026-11-01',
+				cursor: 'current',
+			},
+		);
+		expect(result.status).toBe('unavailable');
 	});
 
 	it.each([['an unbound index', undefined, 'not bound']])(

@@ -26,14 +26,13 @@ import {
 	isSiblingRow,
 	keyFilterEntries,
 	mergeSortedRuns,
-	parseBlockIndex,
 	serializeBlockIndex,
 	streamRun,
 } from '../codec';
 import type { RunWriter } from '../codec';
 import type { Env } from '../index';
 import type { BlockIndexEntry, RunDescriptor, RunRow } from '../types';
-import { windowedBlockReader } from './blocks';
+import { parseRunBlockIndex, windowedBlockReader } from './blocks';
 import {
 	CURRENT_GENERATION_SQL,
 	RUNS_PREFIX,
@@ -294,7 +293,7 @@ export async function runCompactionJob(
 	const windowBytes = Math.min(MAX_WINDOW_BYTES, Math.max(MIN_WINDOW_BYTES, Math.floor(READ_BUDGET_BYTES / chains.length)));
 	const layers = chains.map(async function* (chain) {
 		for (const run of chain) {
-			const blockIndex = parseBlockIndex(run.block_index);
+			const blockIndex = parseRunBlockIndex(run.block_index, run);
 			yield* streamRun(
 				blockIndex,
 				windowedBlockReader(env.INDEX, run.r2_key, blockIndex, windowBytes, () => gets++),

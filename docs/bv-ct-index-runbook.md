@@ -8,6 +8,36 @@ works: [`packages/bv-ct-index/README.md`](../packages/bv-ct-index/README.md). Th
 
 Run every command from the **repo root**. Start with `nvm use` and `npm ci`.
 
+## Local CT chaos suite
+
+```sh
+npm run test:chaos:ct
+```
+
+The command builds the DNS checks and runs the complete CT index project plus the MCP suites that consume CT data.
+It uses local Workers, Miniflare D1 and R2, synthetic log responses, queue deliveries and service bindings. It needs
+no production credentials. The runner checks the Vitest report against the selected files and fails on skipped CT
+tests. The mixed binding suite has one inactive TLS feature-flag case, reported separately.
+
+| Failure injected | Required result |
+| --- | --- |
+| Log throttling, gaps, interrupted sends and a failed cursor commit after a successful send | The tailer resumes at the first unsent entry. Reversed duplicate deliveries produce one result per distinct name. |
+| Corrupt envelopes, invalid observations, empty batches and a paused writer | No false freshness or index start. A later valid delivery becomes visible. |
+| Partial object uploads, lost database acknowledgements and a catalog swap during a read | Uncommitted data stays invisible. Retries preserve names and siblings. A vanished run permits one fresh catalog lookup. |
+| Short or missing blocks, a different first key, or inconsistent catalog bounds and byte counts | A failed integrity check on a required read causes a 503. Compaction retains its inputs on failure. The same job can run after repair. |
+| A sibling lookup exceeds the correlation page limit | The API keeps observed links, marks misses unassessed and reports truncated coverage. |
+| Stalled metadata, catalog, object or later window page | No new reads after cancellation. At most six simultaneous block preparations per request. Only a completed raw page can supply a continuation. |
+| Silent response streams, malformed answers and cancelled MCP calls | Release the stream. Keep missing evidence unavailable or unassessed. Fallbacks run only while the caller has budget. |
+
+For `/enumerate`, inspect `ct_index_api_fault` for the fixed reason and `ct_index_page_budget` for a resumable early stop.
+`metaMs` and `scanMs` are elapsed times to successful completion of concurrent operations. A null value means that operation
+had no successful completion at the time of the event. `storage.catalog` and `storage.blocks` report starts, outstanding
+operations and the maximum elapsed milliseconds of finished reads. `catalogRetries` counts retries after missing runs.
+These events omit domains, cursors, credentials, object keys and raw exceptions.
+
+For a production decision, retain the separate peak check in section 7. Local fault tests cannot establish real-index
+latency. The existing acceptance gate still requires all 28 HTTP responses to succeed with p95 strictly below 1500 ms.
+
 ## Historical provisioning record (2026-10-17)
 
 The sidecar Worker is **already live**, as a version that predates the query API: version `f8b4a245`, deployed 2026-10-17 06:40Z, `index_started_at`
