@@ -110,6 +110,7 @@ async function heldCatalogRetry(stage: 'get' | 'body', retryFailure?: 'missing' 
 							r2_key: `${first ? 'old' : 'fresh'}-${i}`,
 							key_lo: run.blockIndex[0]!.firstKey,
 							key_hi: run.keyHi,
+							rows: run.rows,
 							bytes: run.bytes.byteLength,
 							block_index: serializeBlockIndex(run.blockIndex),
 						})),

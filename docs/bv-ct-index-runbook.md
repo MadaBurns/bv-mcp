@@ -150,6 +150,24 @@ leave the catalog as compaction rewrites them. Rolling the code back after 0005 
 both columns NULL. It is slower: 0005 drops the `runs_generation_tier_range` index, so the old catalog query reads every
 run of the current generation.
 
+### First-page reads of frequent domains
+
+New T0 names runs can record where a two-label domain first occurs. A truncated prefix of that key is a conservative
+lower bound. The merge still waits for every run that could contribute an earlier or equal key. Missing, overwritten
+or invalid hints use the existing block index. A hint never supplies certificate data or establishes truncation.
+Validation of a hint checks its payload and object identity. Only blocks actually read undergo content validation.
+If the scan decodes every block in a run, it also checks the catalog count before filtering the last block.
+Partial pages and resumed ranges never fetch extra blocks solely to verify that count.
+
+The writer keeps up to eight groups of at least 16 distinct keys, skipping exact apex hits. The extra statement in
+the existing D1 batch updates one of 4,096 shared `meta` slots. Each value holds at most 820 bytes, including a
+checksum and key prefixes from public CT. Slots persist until overwritten and may outlive a run or a rollback.
+Older readers ignore them. No migration, backfill, extra R2 PUT or change to the run format is required.
+
+During rollout compare D1 rows read and written, initial query payload size and R2 range reads at matching times in
+the compaction cycle. One logical upsert can also write an index entry. A full page with interleaved keys may still
+need every run. Keep the existing 28-request peak test and latency threshold.
+
 ### PUT-resilient fixed-eight trial — not accepted (#1147)
 
 The merged candidate combined the five-minute/two-minute statement-clock planner and fixed eight-input ordinary minimum
@@ -307,7 +325,7 @@ $D1 --command "SELECT COUNT(*) AS logs, SUM(next_index IS NULL) AS never_read, S
 $D1 --command "SELECT generation, tier, COUNT(*) AS runs, SUM(rows) AS rows, SUM(bytes) AS bytes FROM runs GROUP BY generation, tier ORDER BY generation, tier"
 
 # d. Index meta: current_generation, index_started_at, fresh_through (must keep moving forward)
-$D1 --command "SELECT k, v FROM meta"
+$D1 --command "SELECT k, v FROM meta WHERE k IN ('current_generation','index_started_at','fresh_through')"
 
 # e. The day's ledger
 $D1 --command "SELECT * FROM ops_ledger ORDER BY day DESC LIMIT 3"

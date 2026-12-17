@@ -172,9 +172,10 @@ class KeyFilterBuilder {
 
 	constructor(private readonly bitsPerEntry: number) {}
 
-	add(key: string): void {
+	add(key: string): string | undefined {
 		const entries = keyFilterEntries(key);
 		for (let depth = 0; depth < entries.length; depth++) this.addEntry(depth, entries[depth]!);
+		return entries[0];
 	}
 
 	finish(): Uint8Array | null {
@@ -499,6 +500,8 @@ export interface EncodedRun {
 export interface RunWriterOptions {
 	/** Key filter bits per distinct entry; KEY_FILTER_BITS_PER_ENTRY when absent. */
 	filterBitsPerEntry?: number;
+	/** Observe each sorted, distinct key with the shallowest prefix already computed for the filter. */
+	onPrefixKey?: (prefix: string, key: string) => void;
 }
 
 export interface RunWriter {
@@ -539,7 +542,8 @@ export function createRunWriter(options: RunWriterOptions = {}): RunWriter {
 				throw new RangeError(`run rows out of order: ${JSON.stringify(row.key)} after ${JSON.stringify(keyHi)}`);
 			}
 			const line = encoder.encode(rowLine(row));
-			filter.add(row.key);
+			const prefix = filter.add(row.key);
+			if (prefix !== undefined) options.onPrefixKey?.(prefix, row.key);
 			if (openBytes > 0 && openBytes + line.byteLength > BLOCK_TARGET_BYTES) await closeBlock();
 			if (open.length === 0) openFirstKey = detached(row.key);
 			open.push(line);
