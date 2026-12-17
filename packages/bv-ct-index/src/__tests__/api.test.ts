@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { API_BUDGET_MS, PAGE_LIMIT, handleApiRequest, parseDomain } from '../api/handler';
 import { READ_CALLERS, isAuthorized } from '../api/auth';
 import { nameKey, siblingKey } from '../codec';
+import { InvalidRequestError } from '../invalid-request';
 import type { IndexReader, NameObservation, ScanPage, SiblingObservation } from '../types';
 
 /** Response-body shape the assertions read; fields are optional because each route returns a subset. */
@@ -112,7 +113,7 @@ describe('GET /enumerate', () => {
 		});
 		const { response, body } = await call(reader, '/enumerate?domain=Example.COM.');
 		expect(response.status).toBe(200);
-		expect(calls.scan).toEqual([{ domain: 'example.com', opts: { limit: PAGE_LIMIT, cursor: null } }]);
+		expect(calls.scan).toEqual([{ domain: 'example.com', opts: { limit: PAGE_LIMIT, cursor: null, signal: expect.any(AbortSignal) } }]);
 		expect(body.domain).toBe('example.com');
 		// A wildcard row also lists `*.name`, because bv-mcp counts wildcards from the `*.` prefix.
 		expect(body.subdomains).toEqual(['example.com', 'api.example.com', 'dev.example.com', '*.dev.example.com']);
@@ -163,7 +164,7 @@ describe('GET /enumerate', () => {
 		expect(first.body.cursor).toBe('Y3Vyc29y');
 
 		await call(reader, '/enumerate?domain=amazonaws.com&cursor=Y3Vyc29y');
-		expect(calls.scan[1]!.opts).toEqual({ limit: PAGE_LIMIT, cursor: 'Y3Vyc29y' });
+		expect(calls.scan[1]!.opts).toEqual({ limit: PAGE_LIMIT, cursor: 'Y3Vyc29y', signal: expect.any(AbortSignal) });
 	});
 
 	it('answers a healthy empty index read with 200, zero names and coverage', async () => {
@@ -217,7 +218,7 @@ describe('GET /cert-meta', () => {
 		const { reader, calls } = fakeReader({ names: [row('example.com', { issuer: 'Google Trust Services WE1' })] });
 		const { response, body } = await call(reader, '/cert-meta?domain=example.com');
 		expect(response.status).toBe(200);
-		expect(calls.scan).toEqual([{ domain: 'example.com', opts: { limit: 1, cursor: undefined } }]);
+		expect(calls.scan).toEqual([{ domain: 'example.com', opts: { limit: 1, signal: expect.any(AbortSignal) } }]);
 		expect(body).toMatchObject({
 			domain: 'example.com',
 			issuer: 'Google Trust Services WE1',
@@ -424,9 +425,9 @@ describe('request validation', () => {
 		expect(calls.siblings).toEqual([]);
 	});
 
-	it('maps a reader RangeError (a cursor from another scan) to 400', async () => {
+	it('maps an explicit cursor validation error to 400', async () => {
 		const rejecting = failingReader({
-			scan: () => Promise.reject(new RangeError('cursor does not belong to this scan')),
+			scan: () => Promise.reject(new InvalidRequestError('cursor does not belong to this scan')),
 		});
 		const { response, body } = await call(rejecting, '/enumerate?domain=example.com&cursor=abc');
 		expect(response.status).toBe(400);

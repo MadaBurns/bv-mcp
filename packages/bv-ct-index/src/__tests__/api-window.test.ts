@@ -4,7 +4,7 @@
  * with a cursor and no silent cap, and the forward-only coverage statement.
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { PAGE_LIMIT, WINDOW_MAX_RAW_PAGES, handleApiRequest } from '../api/handler';
 import { nameKey } from '../codec';
 import type { IndexReader, NameObservation } from '../types';
@@ -65,11 +65,11 @@ function pagedReader(rows: NameObservation[], meta: Awaited<ReturnType<IndexRead
 	return { reader, calls };
 }
 
-async function get(reader: IndexReader, query: string) {
+async function get(reader: IndexReader, query: string, budgetMs?: number) {
 	const response = await handleApiRequest(
 		new Request(`https://bv-ct-index/enumerate?domain=example.com${query}`, { headers: { authorization: `Bearer ${KEY}` } }),
 		{ CT_INDEX_ADMIN_KEY: KEY },
-		{ reader },
+		{ reader, budgetMs },
 	);
 	return { response, body: (await response.json()) as WindowBody };
 }
@@ -228,11 +228,96 @@ describe('GET /enumerate window and the recorded latest issue date', () => {
 });
 
 describe('paging a window', () => {
-	// 1300 names; every third one falls in the window, so one raw page cannot hold them all.
+	// Every third name falls in the window, so one raw page cannot hold all matches.
 	const many = Array.from({ length: PAGE_LIMIT * 8 }, (_, i) =>
 		row(`h${String(i).padStart(5, '0')}.example.com`, i % 3 === 0 ? '2026-11-10T00:00:00Z' : '2026-09-01T00:00:00Z'),
 	);
 	const expected = many.filter((_, i) => i % 3 === 0).map((r) => r.name);
+
+	it('limits the final raw read to the remaining capacity without skipping the next match', async () => {
+		const rows = Array.from({ length: PAGE_LIMIT * 2 }, (_, i) =>
+			row(`a${i}.example.com`, i === 0 ? '2026-09-01T00:00:00Z' : '2026-11-10T00:00:00Z'),
+		);
+		const { reader, calls } = pagedReader(rows);
+		const query = '&since=2026-11-01';
+		const first = await get(reader, query);
+		expect(first.body).toMatchObject({ certificateCount: PAGE_LIMIT, truncated: true, cursor: String(PAGE_LIMIT + 1) });
+		expect(calls[1]).toEqual({ limit: 1, cursor: String(PAGE_LIMIT) });
+		const second = await get(reader, query + '&cursor=' + first.body.cursor);
+		expect([...first.body.subdomains, ...second.body.subdomains]).toEqual(rows.slice(1).map((r) => r.name));
+		expect(second.body.cursor).toBeNull();
+	});
+
+	it('does not launch another page when the first one used exactly the window time share', async () => {
+		const { reader, calls } = pagedReader(many);
+		const scan = reader.scan;
+		vi.useFakeTimers({ toFake: ['Date'] });
+		try {
+			reader.scan = async (domain, opts) => {
+				const page = await scan(domain, opts);
+				vi.setSystemTime(Date.now() + 600);
+				return page;
+			};
+			const { response, body } = await get(reader, '&since=2026-11-01', 1000);
+			expect(response.status).toBe(200);
+			expect(calls).toHaveLength(1);
+			expect(body).toMatchObject({ cursor: String(PAGE_LIMIT), truncated: true, subdomains: expected.slice(0, Math.ceil(PAGE_LIMIT / 3)) });
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it.each([false, true])('resumes a stalled follow-up scan from the last finished raw page (first page matched: %s)', async (matched) => {
+		const raw = many.slice(0, PAGE_LIMIT).map((item) => ({ ...item, firstSeen: epoch('2026-09-01T00:00:00Z') }));
+		if (matched) raw[0] = many[0]!;
+		const last = row('last.example.com', '2026-11-10T00:00:00Z');
+		const { reader } = pagedReader([...raw, last]);
+		const scan = reader.scan;
+		let attempts = 0;
+		reader.scan = async (domain, opts) => {
+			if (++attempts === 2) return new Promise<never>(() => undefined);
+			return scan(domain, opts);
+		};
+		// Freeze the elapsed-time check while the first page is being constructed.
+		// Only the follow-up deadline should expire in this scenario.
+		vi.useFakeTimers({ toFake: ['Date'] });
+		const first = await get(reader, '&since=2026-11-01', 100).finally(() => vi.useRealTimers());
+		expect(first.response.status).toBe(200);
+		expect(attempts).toBe(2);
+		expect(first.body).toMatchObject({
+			subdomains: matched ? [many[0]!.name] : [],
+			cursor: String(PAGE_LIMIT),
+			truncated: true,
+			coverage: { truncated: true },
+		});
+		const resumed = await get(reader, '&since=2026-11-01&cursor=' + first.body.cursor);
+		expect(resumed.body).toMatchObject({ subdomains: [last.name], truncated: false, cursor: null });
+	});
+
+	it('does not convert an actual reader failure into a partial success', async () => {
+		const { reader } = pagedReader(many);
+		const scan = reader.scan;
+		reader.scan = (domain, opts) => (opts.cursor ? Promise.reject(new Error('storage failed')) : scan(domain, opts));
+		const { response, body } = await get(reader, '&since=2026-11-01');
+		expect(response.status).toBe(503);
+		expect(body).toEqual({ error: 'ct_index_unavailable' });
+	});
+
+	it.each([null, '', '500'])('rejects a truncated raw page without progress (cursor %j)', async (cursor) => {
+		const { reader } = pagedReader(many);
+		reader.scan = async () => ({ names: [], cursor, truncated: true });
+		const { response, body } = await get(reader, '&since=2026-11-01&cursor=500');
+		expect(response.status).toBe(503);
+		expect(body).toEqual({ error: 'ct_index_unavailable' });
+	});
+
+	it('retains the hard timeout on a stalled first page even with a supplied cursor', async () => {
+		const { reader } = pagedReader(many);
+		reader.scan = () => new Promise<never>(() => undefined);
+		const { response, body } = await get(reader, '&since=2026-11-01&cursor=500', 25);
+		expect(response.status).toBe(503);
+		expect(body).toEqual({ error: 'ct_index_timeout' });
+	});
 
 	it('reaches every match across cursors with no silent cap', async () => {
 		const { reader } = pagedReader(many);

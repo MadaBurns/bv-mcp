@@ -282,17 +282,17 @@ export function certPostureInputFromCertMeta(domain: string, body: unknown, nowM
 
 /** Read `/cert-meta` for the scanned domain. Any failure, or an unbound binding, is null (abstain). */
 async function loadCertPostureInput(domain: string, options: WebPostureOptions, signal: AbortSignal): Promise<CertPostureInput | null> {
-	if (!options.certstream) return null;
+	if (!options.certstream || signal.aborted) return null;
 	try {
 		const response = await options.certstream.fetch(`https://certstream/cert-meta?domain=${encodeURIComponent(domain)}`, {
 			headers: certstreamHeaders(options.certstreamAuthToken),
 			signal,
 		});
 		if (!response.ok) {
-			await disposeUnreadResponseBody(response);
+			void disposeUnreadResponseBody(response);
 			return null;
 		}
-		const body = await readJsonResponseCapped<unknown>(response, CERT_META_MAX_BODY_BYTES);
+		const body = await readJsonResponseCapped<unknown>(response, CERT_META_MAX_BODY_BYTES, signal);
 		return certPostureInputFromCertMeta(domain, body, options.nowMs ?? Date.now());
 	} catch {
 		return null;

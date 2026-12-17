@@ -36,6 +36,10 @@ Additive fields (bv-mcp reads `coverage`, `truncated` and `entries[]` since SQ-3
   `freshThrough`: the index is forward-only, so an empty window that is not `covered` means not looked at, never none
   issued. A bad `since`/`until` (or `since` not before `until`) answers 400. Searching all domains by window is the
   separate unbuilt key space under "Not done here".
+- A windowed request returns at most 500 matching names. The first raw page and metadata must succeed within
+  the 1500 ms budget. Subsequent raw pages share the first 900 ms of that budget. If the time share runs out,
+  resume with the cursor from the last completed page and the same domain and dates. Even a page with no matches
+  can carry a cursor. A storage failure still returns 503. A new request resumes strictly after the cursor key.
 - `/enumerate` pages with `&cursor=<cursor from the previous page>`. A wildcard row (the index folds `*.x` into `x`
   with `wildcard: true`) is listed as both `x` and `*.x`. `certificateCount` is the number of distinct names read.
 - A public suffix such as `govt.nz` is a plain range scan on `/enumerate`. On `/sans` it has no registrable apex, so
@@ -94,6 +98,10 @@ not settle must not read as a measured negative — an investigation that takes 
 nothing" draws a conclusion the data does not carry. A page limit reached on either side turns a *miss* into
 `not-assessed`; a *hit* stays measured, because unread rows could only add matches or closer issuance times.
 
+The subject's sibling set has its own 200-row limit. A matching row remains `observed` when that set is cut short.
+Unresolved sibling links report `not-assessed` with reason `page-limit-reached`, and both top-level and coverage
+truncation flags are true. The name scans keep their own truncation flags.
+
 The same rule covers rows the chosen basis could not examine, for the same reason: on the `log-entry` basis when
 only some rows carry `loggedAt`, and on the `not-before-same-issuer` basis when a second issuer is present, the
 comparison ran over part of the population, so a *miss* reports `not-assessed` with reason
@@ -111,9 +119,13 @@ comparison ran over part of the population, so a *miss* reports `not-assessed` w
 | 404/405 | Unknown path / non-GET method (after auth).                                                                 |
 | 503     | Any reader throw (D1 or R2 fault), the 1500 ms internal budget, or an index that has never been populated.  |
 
-A fault is never an empty 200: bv-mcp treats any non-null answer as final, so an empty 200 on a fault would stop it
-falling through to crt.sh. `503` bodies are `{ "error": "ct_index_unavailable" | "ct_index_timeout" | "index_not_ready" }`
-and carry no internal detail.
+A `503` carries only `ct_index_unavailable`, `ct_index_timeout` or `index_not_ready` in its `error` field.
+Only validated request errors produce a 400. Storage and decoder errors stay private. A completely rejected or empty
+delivery leaves `indexStartedAt` and `freshThrough` unchanged.
+
+When discovery recognizes one of these owned-index failures on `/enumerate`, it skips the sibling-only `/sans`
+route and uses the remaining budget for its usual direct sources. Unrecognized legacy responses keep their existing
+fallback. Issuance-window queries and certificate correlation require the owned index and report unavailable on failure.
 
 ## Not done here
 

@@ -106,9 +106,24 @@ export interface ScanPage {
 	truncated: boolean;
 	cursor: string | null;
 }
+
+/** Per-request counters for the catalog and block reads, including outstanding I/O at the deadline. */
+export interface ReadTiming {
+	started: number;
+	pending: number;
+	maxMs: number;
+}
+export interface ReadStats {
+	catalog: ReadTiming;
+	blocks: ReadTiming;
+	catalogRetries: number;
+}
+
 export interface IndexReader {
-	scan(domain: string, opts: { limit: number; cursor?: string | null }): Promise<ScanPage>; // all names == domain or under it, merged across tiers, expired dropped
-	siblings(apex: string, opts: { limit: number }): Promise<{ siblings: SiblingObservation[]; truncated: boolean }>;
+	readonly stats?: ReadStats;
+	/** All live names at or under domain, merged across tiers. Cancellation stops further storage work. */
+	scan(domain: string, opts: { limit: number; cursor?: string | null; signal?: AbortSignal }): Promise<ScanPage>;
+	siblings(apex: string, opts: { limit: number; signal?: AbortSignal }): Promise<{ siblings: SiblingObservation[]; truncated: boolean }>;
 	// entriesBehind: unread log entries summed over the logs with a cursor; null before any log has one.
 	meta(): Promise<{ indexStartedAt: string | null; freshThrough: string | null; entriesBehind: number | null; generation: number }>;
 }

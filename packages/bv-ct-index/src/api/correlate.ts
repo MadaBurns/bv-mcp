@@ -33,6 +33,7 @@
  */
 
 import { apexOf } from '../codec';
+import { InvalidRequestError } from '../invalid-request';
 import type { IndexReader, NameObservation, SiblingObservation } from '../types';
 
 /** Candidates one call compares against the subject. Each adds a scan; the budget, not the logic, sets the cap. */
@@ -66,7 +67,7 @@ export interface SiblingLinkSignal {
 	 * Absent when the row predates the field.
 	 */
 	apexCount?: number;
-	reason?: 'subject-has-no-apex';
+	reason?: 'subject-has-no-apex' | 'page-limit-reached';
 }
 
 export interface CoIssuanceSignal {
@@ -148,10 +149,16 @@ function sharedCertificate(subject: DomainRows, candidate: DomainRows): SharedCe
  * the subject. A certificate spanning more than MAX_SIBLING_APEXES apexes writes no sibling rows at all, so an
  * 'absent' here is a measured absence of a sibling ROW, which the field name says and the module header spells out.
  */
-function siblingLink(subjectApex: string | null, siblings: readonly SiblingObservation[], candidate: string): SiblingLinkSignal {
+function siblingLink(
+	subjectApex: string | null,
+	siblings: readonly SiblingObservation[],
+	candidate: string,
+	truncated: boolean,
+): SiblingLinkSignal {
 	if (subjectApex === null) return { status: 'not-assessed', firstSeen: null, notAfter: null, reason: 'subject-has-no-apex' };
 	const candidateApex = apexOf(candidate);
 	const row = siblings.find((sibling) => sibling.sibling === candidateApex || sibling.sibling === candidate);
+	if (row === undefined && truncated) return { status: 'not-assessed', firstSeen: null, notAfter: null, reason: 'page-limit-reached' };
 	if (row === undefined) return { status: 'absent', firstSeen: null, notAfter: null };
 	return {
 		status: 'observed',
@@ -274,6 +281,7 @@ export function correlateRows(
 	siblings: readonly SiblingObservation[],
 	candidates: ReadonlyArray<{ domain: string; rows: DomainRows }>,
 	windowSeconds: number,
+	siblingsTruncated = false,
 ): { subject: SubjectReport; candidates: CandidateReport[] } {
 	const subjectApex = apexOf(subjectDomain);
 	return {
@@ -289,7 +297,7 @@ export function correlateRows(
 			names: rows.names.length,
 			truncated: rows.truncated,
 			sharedCertificate: sharedCertificate(subject, rows),
-			siblingLink: siblingLink(subjectApex, siblings, domain),
+			siblingLink: siblingLink(subjectApex, siblings, domain, siblingsTruncated),
 			coIssuance: coIssuance(subject, rows, windowSeconds),
 			sharedIssuers: sharedIssuers(subject.names, rows.names),
 		})),
@@ -298,15 +306,18 @@ export function correlateRows(
 
 /** `against`: 1..CORRELATE_CANDIDATES distinct hostnames, comma-separated, none of them the subject. */
 export function parseCandidates(raw: string | null, subject: string, parseDomain: (value: string | null) => string | null): string[] {
-	if (raw === null) throw new RangeError('against must be a comma-separated list of hostnames');
-	const parts = raw.split(',').map((part) => part.trim()).filter((part) => part.length > 0);
-	if (parts.length === 0) throw new RangeError('against must name at least one hostname');
-	if (parts.length > CORRELATE_CANDIDATES) throw new RangeError(`against takes at most ${CORRELATE_CANDIDATES} hostnames`);
+	if (raw === null) throw new InvalidRequestError('against must be a comma-separated list of hostnames');
+	const parts = raw
+		.split(',')
+		.map((part) => part.trim())
+		.filter((part) => part.length > 0);
+	if (parts.length === 0) throw new InvalidRequestError('against must name at least one hostname');
+	if (parts.length > CORRELATE_CANDIDATES) throw new InvalidRequestError(`against takes at most ${CORRELATE_CANDIDATES} hostnames`);
 	const domains: string[] = [];
 	for (const part of parts) {
 		const domain = parseDomain(part);
-		if (domain === null) throw new RangeError(`against holds a value that is not a hostname: ${JSON.stringify(part)}`);
-		if (domain === subject) throw new RangeError('against must not repeat the subject domain');
+		if (domain === null) throw new InvalidRequestError('against must contain only hostnames');
+		if (domain === subject) throw new InvalidRequestError('against must not repeat the subject domain');
 		if (!domains.includes(domain)) domains.push(domain);
 	}
 	return domains;
@@ -315,9 +326,9 @@ export function parseCandidates(raw: string | null, subject: string, parseDomain
 /** `window`: whole seconds, 0..MAX_WINDOW_SECONDS; DEFAULT_WINDOW_SECONDS when absent. */
 export function parseWindow(raw: string | null): number {
 	if (raw === null) return DEFAULT_WINDOW_SECONDS;
-	if (!/^\d{1,7}$/.test(raw.trim())) throw new RangeError('window must be a whole number of seconds');
+	if (!/^\d{1,7}$/.test(raw.trim())) throw new InvalidRequestError('window must be a whole number of seconds');
 	const seconds = Number(raw.trim());
-	if (seconds > MAX_WINDOW_SECONDS) throw new RangeError(`window must be at most ${MAX_WINDOW_SECONDS} seconds`);
+	if (seconds > MAX_WINDOW_SECONDS) throw new InvalidRequestError(`window must be at most ${MAX_WINDOW_SECONDS} seconds`);
 	return seconds;
 }
 
@@ -329,20 +340,29 @@ export async function readCorrelationInputs(
 	reader: IndexReader,
 	subjectDomain: string,
 	candidates: readonly string[],
-): Promise<{ subject: DomainRows; siblings: SiblingObservation[]; candidates: Array<{ domain: string; rows: DomainRows }> }> {
+	signal?: AbortSignal,
+): Promise<{
+	subject: DomainRows;
+	siblings: SiblingObservation[];
+	siblingsTruncated: boolean;
+	candidates: Array<{ domain: string; rows: DomainRows }>;
+}> {
 	const apex = apexOf(subjectDomain);
 	const scan = async (domain: string): Promise<DomainRows> => {
-		const page = await reader.scan(domain, { limit: CORRELATE_PAGE_LIMIT });
+		const page = await reader.scan(domain, { limit: CORRELATE_PAGE_LIMIT, signal });
 		return { names: page.names, truncated: page.truncated };
 	};
 	const [subject, siblingPage, ...rows] = await Promise.all([
 		scan(subjectDomain),
-		apex === null ? Promise.resolve({ siblings: [] as SiblingObservation[], truncated: false }) : reader.siblings(apex, { limit: CORRELATE_PAGE_LIMIT }),
+		apex === null
+			? Promise.resolve({ siblings: [] as SiblingObservation[], truncated: false })
+			: reader.siblings(apex, { limit: CORRELATE_PAGE_LIMIT, signal }),
 		...candidates.map(scan),
 	]);
 	return {
 		subject,
 		siblings: siblingPage.siblings,
+		siblingsTruncated: siblingPage.truncated,
 		candidates: candidates.map((domain, at) => ({ domain, rows: rows[at]! })),
 	};
 }

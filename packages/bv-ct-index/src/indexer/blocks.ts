@@ -4,7 +4,32 @@
  * throws: a missing object or a short body must never read as an empty block.
  */
 
-import type { BlockIndexEntry } from '../types';
+import { parseBlockIndex } from '../codec';
+import type { BlockIndexEntry, RunDescriptor } from '../types';
+
+/** Writers never catalog empty runs. Validate before pruning or compaction so a
+ * damaged manifest cannot masquerade as an empty range or retire live data. */
+export function parseRunBlockIndex(
+	blob: Parameters<typeof parseBlockIndex>[0],
+	run: Pick<RunDescriptor, 'key_lo' | 'key_hi' | 'bytes'>,
+): BlockIndexEntry[] {
+	const blocks = parseBlockIndex(blob);
+	if (blocks.length === 0) throw new Error('Empty block index on a catalogued run');
+	if (blocks[0]!.firstKey !== run.key_lo || blocks.at(-1)!.firstKey > run.key_hi) {
+		throw new Error('Run is not key-sorted against its catalog bounds');
+	}
+	let offset = 0;
+	let previous = '';
+	for (const block of blocks) {
+		if (block.offset !== offset || block.length <= 0 || block.firstKey <= previous) throw new Error('Invalid run block index');
+		offset += block.length;
+		previous = block.firstKey;
+	}
+	// A serialized prefix is a perfectly valid index in isolation. It cannot
+	// describe the full object unless its last byte reaches the catalog size.
+	if (offset !== run.bytes) throw new Error('Block index does not cover the catalogued run');
+	return blocks;
+}
 
 /** The catalog lists a run whose R2 object is gone. */
 export class MissingRunObjectError extends Error {

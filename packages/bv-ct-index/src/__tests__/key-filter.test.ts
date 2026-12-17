@@ -197,8 +197,9 @@ describe('interval index (key_split)', () => {
 			const { results } = await env.CURSORS.prepare(sql)
 				.bind(...params)
 				.all<{ r2_key: string }>();
-			const start = after ?? lo;
-			const expected = runs.filter((run) => run.generation === 1 && run.lo <= hi && run.hi >= start).map((run) => run.id);
+			const expected = runs
+				.filter((run) => run.generation === 1 && run.lo <= hi && (after === null ? run.hi >= lo : run.hi > after))
+				.map((run) => run.id);
 			expect(results.map((r) => r.r2_key).sort(), JSON.stringify(query)).toEqual(expected.sort());
 		}
 	});

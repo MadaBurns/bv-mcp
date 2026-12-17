@@ -19,6 +19,7 @@
  */
 
 import { certstreamHeaders } from '../lib/certstream-headers';
+import { readCtIndexFault } from '../lib/ct-index-fault';
 import { disposeUnreadResponseBody, readJsonResponseCapped } from '../lib/response-body';
 import type { OutputFormat } from '../handlers/tool-args';
 
@@ -51,6 +52,8 @@ export interface CertificatesIssuedResult {
 	/** True when this page is not the whole answer: pass `nextCursor` as `cursor` to continue. */
 	truncated: boolean;
 	nextCursor: string | null;
+	/** Earlier pages may already have contained matches even when this last page is empty. */
+	continued?: boolean;
 	coverage?: {
 		source?: string;
 		indexStartedAt?: string | null;
@@ -76,10 +79,11 @@ export interface CertificatesIssuedOptions {
 
 interface IndexEnumerateBody {
 	entries?: Array<Record<string, unknown>>;
+	timedOut?: boolean;
 	truncated?: boolean;
 	cursor?: string | null;
 	window?: { since?: string | null; until?: string | null; status?: string; note?: string; reissueCaveat?: string };
-	coverage?: CertificatesIssuedResult['coverage'];
+	coverage?: CertificatesIssuedResult['coverage'] & { truncated?: boolean };
 	error?: string;
 }
 
@@ -93,8 +97,9 @@ function indexFailure(status: number): CertificateLookupFailure {
 const str = (value: unknown): string | null => (typeof value === 'string' && value.length > 0 ? value : null);
 
 function entryOf(raw: Record<string, unknown>): IssuedNameEntry | null {
+	if (!raw || typeof raw !== 'object') return null;
 	const name = str(raw.name);
-	if (name === null) return null;
+	if (name === null || !name.trim()) return null;
 	return {
 		name,
 		firstSeen: str(raw.firstSeen),
@@ -120,6 +125,7 @@ export async function listCertificatesIssued(
 	};
 	if (!certstream) return unavailable('internal_error', 'The certificate index is not bound to this deployment.');
 	if (!options.since && !options.until) return unavailable('input_error', 'A window needs since, until or both.');
+	if (options.signal?.aborted) return unavailable('upstream_timeout', 'The certificate lookup was cancelled.');
 	const params = new URLSearchParams({ domain });
 	if (options.since) params.set('since', options.since);
 	if (options.until) params.set('until', options.until);
@@ -135,27 +141,47 @@ export async function listCertificatesIssued(
 			signal: controller.signal,
 		});
 		if (!response.ok) {
-			// A 400 names a bad window or cursor in its body; every other status carries nothing a caller can use.
-			const detail =
-				response.status === 400
-					? await response.json().then(
-							(b: unknown) => (b as IndexEnumerateBody | null)?.error,
-							() => undefined,
-						)
-					: undefined;
-			if (response.status !== 400) await disposeUnreadResponseBody(response);
+			let detail: string | null = null;
+			if (response.status === 400) {
+				const refused = await readJsonResponseCapped<IndexEnumerateBody>(response, 4096, controller.signal);
+				detail = str(refused?.error);
+			} else if (response.status === 503) {
+				if ((await readCtIndexFault(response, controller.signal)) === 'ct_index_timeout') {
+					return unavailable('upstream_timeout', 'The certificate index timed out (HTTP 503).');
+				}
+			} else {
+				void disposeUnreadResponseBody(response);
+			}
 			return unavailable(
 				indexFailure(response.status),
 				detail ? `The certificate index refused the request: ${detail}` : `The certificate index answered HTTP ${response.status}.`,
 			);
 		}
-		const body = await readJsonResponseCapped<IndexEnumerateBody>(response, MAX_BODY_BYTES);
+		const body = await readJsonResponseCapped<IndexEnumerateBody>(response, MAX_BODY_BYTES, controller.signal);
+		controller.signal.throwIfAborted();
 		const window = body?.window;
-		if (!body || !Array.isArray(body.entries) || !window || !COVERAGE_STATUSES.includes(window.status ?? '')) {
+		if (
+			!body ||
+			body.error ||
+			body.timedOut ||
+			!Array.isArray(body.entries) ||
+			!window ||
+			!COVERAGE_STATUSES.includes(window.status ?? '')
+		) {
 			return unavailable('upstream_unavailable', 'The certificate index answered without a window; its response was not trusted.');
 		}
 		const names = body.entries.map(entryOf).filter((e): e is IssuedNameEntry => e !== null);
-		const nextCursor = typeof body.cursor === 'string' ? body.cursor : null;
+		if (names.length !== body.entries.length) {
+			return unavailable('upstream_unavailable', 'The certificate index returned an invalid name entry.');
+		}
+		const nextCursor = str(body.cursor);
+		const flags = [body.truncated, body.coverage?.truncated];
+		if (
+			flags.some((flag) => flag !== undefined && flag !== (nextCursor !== null)) ||
+			(body.cursor != null && (!nextCursor || !nextCursor.trim() || nextCursor.length > 512 || nextCursor === options.cursor))
+		) {
+			return unavailable('upstream_unavailable', 'The certificate index returned an unusable continuation cursor.');
+		}
 		return {
 			status: 'ok',
 			domain,
@@ -170,6 +196,7 @@ export async function listCertificatesIssued(
 			returned: names.length,
 			truncated: body.truncated === true || nextCursor !== null,
 			nextCursor,
+			...(options.cursor && { continued: true }),
 			...(body.coverage ? { coverage: body.coverage } : {}),
 		};
 	} catch {
@@ -208,7 +235,8 @@ export function formatCertificatesIssued(result: CertificatesIssuedResult, forma
 	}
 	const window = result.window!;
 	const range = `${window.since ?? 'the start of the index'} to ${window.until ?? 'now'}`;
-	const more = result.truncated && result.nextCursor ? ` More follow: call again with cursor "${result.nextCursor}".` : '';
+	const more = result.truncated && result.nextCursor ? ` Continue with cursor "${result.nextCursor}".` : '';
+	const empty = result.truncated || result.continued ? 'No matching names on this page.' : emptyMeaning(window.status);
 	const header = `${result.returned} name${result.returned === 1 ? '' : 's'} on certificates issued ${range} [window ${window.status}]`;
 	const caveat = window.reissueCaveat ?? '';
 	const behind = result.coverage?.entriesBehind;
@@ -225,7 +253,7 @@ export function formatCertificatesIssued(result: CertificatesIssuedResult, forma
 	if (format === 'compact') {
 		return [
 			`Certificates issued: ${result.domain} - ${header}.${more}`,
-			...(result.returned === 0 ? [emptyMeaning(window.status)] : lines),
+			...(result.returned === 0 ? [empty] : lines),
 			window.status === 'covered' ? '' : window.note,
 			lagNote,
 			caveat,
@@ -238,7 +266,7 @@ export function formatCertificatesIssued(result: CertificatesIssuedResult, forma
 		'',
 		header + '.' + more,
 		'',
-		...(result.returned === 0 ? [emptyMeaning(window.status)] : ['name | matched on | notBefore | issuer', ...lines]),
+		...(result.returned === 0 ? [empty] : ['name | matched on | notBefore | issuer', ...lines]),
 		'',
 		window.note,
 		...(lagNote ? [lagNote] : []),

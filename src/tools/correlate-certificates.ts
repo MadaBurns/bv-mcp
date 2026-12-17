@@ -72,6 +72,7 @@ export interface CertificateCorrelationOptions {
 }
 
 interface IndexCorrelateBody {
+	timedOut?: boolean;
 	window?: number;
 	subject?: Record<string, unknown>;
 	candidates?: unknown;
@@ -169,6 +170,7 @@ export async function correlateCertificates(
 ): Promise<CertificateCorrelationResult> {
 	const asked = options.windowSeconds ?? null;
 	if (!certstream) return unavailable(domain, candidates, asked, 'The certificate index is not bound to this deployment.');
+	if (options.signal?.aborted) return unavailable(domain, candidates, asked, 'The certificate lookup was cancelled.');
 	const params = new URLSearchParams({ domain, against: candidates.join(',') });
 	if (options.windowSeconds !== undefined) params.set('window', String(options.windowSeconds));
 
@@ -183,10 +185,9 @@ export async function correlateCertificates(
 		});
 		if (!response.ok) {
 			// A 400 names a bad window or candidate list in its body; every other status carries nothing a caller can use.
-			const refused =
-				response.status === 400 ? await readJsonResponseCapped<IndexCorrelateBody>(response, MAX_BODY_BYTES).catch(() => null) : null;
+			const refused = response.status === 400 ? await readJsonResponseCapped<IndexCorrelateBody>(response, 4096, controller.signal) : null;
 			const detail = typeof refused?.error === 'string' ? refused.error : undefined;
-			if (response.status !== 400) await disposeUnreadResponseBody(response);
+			if (response.status !== 400) void disposeUnreadResponseBody(response);
 			return unavailable(
 				domain,
 				candidates,
@@ -194,16 +195,20 @@ export async function correlateCertificates(
 				detail ? `The certificate index refused the request: ${detail}` : `The certificate index answered HTTP ${response.status}.`,
 			);
 		}
-		const body = await readJsonResponseCapped<IndexCorrelateBody>(response, MAX_BODY_BYTES);
+		const body = await readJsonResponseCapped<IndexCorrelateBody>(response, MAX_BODY_BYTES, controller.signal);
+		controller.signal.throwIfAborted();
 		const reported = Array.isArray(body?.candidates) ? body.candidates.map(candidateOf) : null;
-		if (!body || !reported || reported.some((candidate) => candidate === null)) {
+		if (!body || body.error || body.timedOut || !reported || reported.some((candidate) => candidate === null)) {
 			return unavailable(domain, candidates, asked, 'The certificate index answered without usable signals; its response was not trusted.');
 		}
-		const byDomain = new Map((reported as CandidateCorrelation[]).map((candidate) => [candidate.domain, candidate]));
+		const byDomain = new Map((reported as CandidateCorrelation[]).map((candidate) => [candidate.domain.toLowerCase(), candidate]));
+		if (byDomain.size !== reported.length) {
+			return unavailable(domain, candidates, asked, 'The certificate index returned conflicting candidate records.');
+		}
 		// Keep the caller's order, and never drop a candidate the index left out: it is unassessed, not unrelated.
 		const merged = candidates.map(
 			(candidate) =>
-				byDomain.get(candidate) ?? {
+				byDomain.get(candidate.toLowerCase()) ?? {
 					domain: candidate,
 					names: null,
 					truncated: false,

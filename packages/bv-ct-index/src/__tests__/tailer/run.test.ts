@@ -11,6 +11,10 @@ import cursorsSql from '../../../migrations/0001_log_cursors.sql?raw';
 import catalogSql from '../../../migrations/0002_catalog.sql?raw';
 import cursorErrorsSql from '../../../migrations/0003_cursor_errors.sql?raw';
 import type { Env } from '../../index';
+import { handleApiRequest } from '../../api/handler';
+import { createReader } from '../../indexer/read';
+import { indexEntries } from '../../indexer/write';
+import { applyCatalog, fakeBatch, testEnv, withFault } from '../indexer-harness';
 import { LOG_LIST_URL, TILE_WIDTH, precertTbsFromLeafInput, tilePath } from '../../tailer/ct';
 import {
 	HEADER_SLOTS,
@@ -171,6 +175,63 @@ beforeEach(async () => {
 			.filter((statement) => statement !== '');
 		await db.batch(statements.map((statement) => db.prepare(statement)));
 	}
+});
+
+describe('tailer to query API replay', () => {
+	it('replays a successful send after a cursor commit failure and deduplicates reversed deliveries', async () => {
+		// The indexer needs the full set of catalog migrations. All log responses come from fakeNetwork.
+		await applyCatalog();
+		await seed(RFC.log_id, 'rfc6962', RFC.url, 0);
+		const queue = fakeQueue();
+		// Replace the local leaf fixture's CN and SANs with equal-length synthetic names to preserve DER lengths.
+		const source = RFC6962_PRECERT_FACTS.names[0]!;
+		const entries = ['a.t.test', 'b.t.test'].map((name) => {
+			expect(name.length).toBe(source.length);
+			return { leaf_input: btoa(atob(RFC6962_PRECERT_LEAF_INPUT).replaceAll(source, name)), extra_data: '' };
+		});
+		const net = intercept(fakeNetwork({ rfcSize: 1 }), (url) => {
+			if (!url.startsWith(`${RFC.url}ct/v1/get-entries?`)) return;
+			const params = new URL(url).searchParams;
+			return Response.json({ entries: entries.slice(Number(params.get('start')), Number(params.get('end')) + 1) });
+		});
+		const options = { scheduledTime: NOW, now: NOW, fetch: net.fetch, logIds: new Set([RFC.log_id]) };
+		const tick = (database: D1Database) => runTailer({ CURSORS: database, ENTRIES: queue.queue }, options);
+		const broken = withFault(db, 'batch', async () => {
+			expect(queue.sent).toMatchObject([{ startIndex: 0, endIndex: 1, names: [{ name: 'a.t.test' }] }]);
+			throw new Error('cursor commit failed after send');
+		});
+		await expect(tick(broken)).rejects.toThrow('cursor commit failed after send');
+		expect(await cursor(RFC.log_id)).toMatchObject({ next_index: 0 });
+
+		// The log gained another leaf before retry. The old range must still be included.
+		net.rfcSize = 2;
+		expect(await tick(db)).toMatchObject({ entries: 2, precerts: 2, cursorsWritten: 1 });
+		expect(queue.sent[1]).toMatchObject({ startIndex: 0, endIndex: 2, names: [{ name: 'a.t.test' }, { name: 'b.t.test' }] });
+		expect(await cursor(RFC.log_id)).toMatchObject({ next_index: 2, tree_size: 2 });
+		expect((await tick(db)).entries).toBe(0);
+		expect(queue.bodies).toHaveLength(2);
+
+		const index = testEnv();
+		for (const body of [...queue.bodies].reverse()) {
+			const delivery = fakeBatch('bv-ct-index-entries', [body]);
+			expect((await indexEntries(delivery, index, NOW)).rejected).toBe(0);
+			expect(delivery.ackedAll).toBe(true);
+		}
+		const request = new Request('https://example.test/enumerate?domain=t.test', { headers: { authorization: 'Bearer test-key' } });
+		const response = await handleApiRequest(request, index, { reader: createReader(index, () => NOW) });
+		expect(response.status).toBe(200);
+		expect(await response.json()).toMatchObject({
+			certificateCount: 2,
+			entries: [
+				{ name: 'a.t.test', wildcard: true },
+				{ name: 'b.t.test', wildcard: true },
+			],
+			subdomains: ['a.t.test', '*.a.t.test', 'b.t.test', '*.b.t.test'],
+			truncated: false,
+			cursor: null,
+			coverage: { entriesBehind: 0 },
+		});
+	});
 });
 
 describe('runTailer', () => {

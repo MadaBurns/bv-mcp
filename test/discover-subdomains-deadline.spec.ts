@@ -9,23 +9,21 @@
 // when the deadline trips, return whatever data is available, and mark the
 // result `partial: true` if the deadline was the reason for stopping.
 
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import { discoverSubdomains } from '../src/tools/discover-subdomains';
 
 describe('discoverSubdomains — deadline propagation', () => {
+	afterEach(() => {
+		vi.unstubAllGlobals();
+	});
+
 	it('returns immediately when deadlineMs is already in the past', async () => {
-		// `discoverSubdomains` has a deadline guard at the very top (line ~215)
-		// that returns emptyResult(domain, sourceUnavailable=true, partial=true)
-		// before issuing ANY network call. With deadlineMs already past, we
-		// must return synchronously without making a single fetch.
-		const start = Date.now();
+		const network = vi.fn<typeof fetch>().mockRejectedValue(new Error('unexpected provider lookup'));
+		vi.stubGlobal('fetch', network);
 		const result = await discoverSubdomains('example.com', undefined, undefined, {
 			deadlineMs: Date.now() - 1,
 		});
-		const elapsed = Date.now() - start;
-
-		// Returned essentially immediately — no fetches issued.
-		expect(elapsed).toBeLessThan(1_000);
+		expect(network).not.toHaveBeenCalled();
 		// Marked partial so consumers know this is a budget-trip, not a true
 		// "no subdomains found" answer.
 		expect(result.partial).toBe(true);

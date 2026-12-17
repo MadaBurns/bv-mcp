@@ -28,14 +28,23 @@ import {
 	keyFilterHashes,
 	keyFilterProbe,
 	mergeObservations,
-	parseBlockIndex,
 	pathSplitKeys,
 	rangeFor,
 	siblingKey,
 } from '../codec';
 import type { Env } from '../index';
-import type { BlockIndexEntry, IndexReader, NameObservation, RunRow, SiblingObservation } from '../types';
-import { MissingRunObjectError, limiter, readRange } from './blocks';
+import { InvalidRequestError } from '../invalid-request';
+import type {
+	BlockIndexEntry,
+	IndexReader,
+	NameObservation,
+	ReadStats,
+	ReadTiming,
+	RunDescriptor,
+	RunRow,
+	SiblingObservation,
+} from '../types';
+import { MissingRunObjectError, limiter, parseRunBlockIndex, readRange } from './blocks';
 import { CURRENT_GENERATION_SQL, DEFAULT_GENERATION } from './catalog';
 
 export const READ_CONCURRENCY = 6;
@@ -51,12 +60,25 @@ export interface ScanQuery {
 	now: number;
 }
 
-interface CatalogRun {
-	id: string;
-	r2_key: string;
-	key_lo: string;
-	block_index: ArrayBuffer | ArrayBufferView | number[] | null;
+interface ReadRequest extends ScanQuery {
+	stats: ReadStats;
+	signal?: AbortSignal;
 }
+
+async function measure<T>(timing: ReadTiming, read: () => Promise<T>): Promise<T> {
+	const start = Date.now();
+	timing.started++;
+	timing.pending++;
+	try {
+		return await read();
+	} finally {
+		timing.pending--;
+		timing.maxMs = Math.max(timing.maxMs, Date.now() - start);
+	}
+}
+
+type CatalogRun = Pick<RunDescriptor, 'id' | 'r2_key' | 'key_lo'> &
+	(Pick<RunDescriptor, 'key_hi' | 'bytes' | 'block_index'> | { key_hi: null; bytes: null; block_index: null });
 
 /**
  * The blocks of a run that can hold keys in [start, hi]: block i holds keys from its firstKey up to, not
@@ -85,9 +107,9 @@ function decodeCursor(cursor: string, lo: string, hi: string): string {
 	try {
 		key = atob(cursor.replace(/-/g, '+').replace(/_/g, '/'));
 	} catch {
-		throw new RangeError('malformed cursor');
+		throw new InvalidRequestError('malformed cursor');
 	}
-	if (key < lo || key > hi) throw new RangeError('cursor does not belong to this scan');
+	if (key < lo || key > hi) throw new InvalidRequestError('cursor does not belong to this scan');
 	return key;
 }
 
@@ -160,7 +182,7 @@ class LazyMerge {
 	constructor(
 		private readonly bucket: R2Bucket,
 		private readonly db: D1Database,
-		private readonly query: ScanQuery,
+		private readonly query: ReadRequest,
 		sources: readonly Source[],
 		private readonly prepare: ReturnType<typeof limiter>,
 	) {
@@ -171,6 +193,11 @@ class LazyMerge {
 	async nextRow(): Promise<RunRow | null> {
 		while (this.mustRead()) await this.readFront();
 		return this.ready.length === 0 ? null : this.popMerged();
+	}
+
+	/** After popMerged all ready keys are later. Folding ties takes max(notAfter), so a live head stays live. */
+	hasLiveHead(): boolean {
+		return this.ready.some((source) => rowOf(source).notAfter >= this.query.now);
 	}
 
 	/** True when the front pending run could hold a key at or below the smallest row read so far. */
@@ -194,7 +221,9 @@ class LazyMerge {
 
 	/** Prepares at most six blocks and consumes whichever required preparation finishes first. */
 	private async readFront(): Promise<void> {
+		this.query.signal?.throwIfAborted();
 		await this.loadIndexes();
+		this.query.signal?.throwIfAborted();
 		const front = this.pending[0];
 		if (front === undefined || front.blocks === null) return;
 		if (front.failure !== null) throw front.failure.error;
@@ -242,15 +271,17 @@ class LazyMerge {
 		if (this.pending[0]?.blocks !== null) return;
 		const deferred = this.pending.slice(0, INDEX_BATCH_SIZE).filter((source) => source.blocks === null);
 		if (deferred.length === 0) return;
-		const { results } = await this.db
-			.prepare('SELECT id, r2_key, block_index FROM runs WHERE id IN (SELECT value FROM json_each(?1))')
-			.bind(JSON.stringify(deferred.map((source) => source.id)))
-			.all<CatalogRun>();
+		const { results } = await measure(this.query.stats.catalog, () =>
+			this.db
+				.prepare('SELECT id, r2_key, key_lo, key_hi, bytes, block_index FROM runs WHERE id IN (SELECT value FROM json_each(?1))')
+				.bind(JSON.stringify(deferred.map((source) => source.id)))
+				.all<CatalogRun>(),
+		);
 		const indexes = new Map(results.map((run) => [run.id, run]));
 		for (const source of deferred) {
 			const run = indexes.get(source.id);
 			if (run === undefined || run.r2_key !== source.r2Key || run.block_index === null) throw new MissingRunObjectError(source.r2Key);
-			source.blocks = blocksFor(parseBlockIndex(run.block_index), this.query.after ?? this.query.lo, this.query.hi);
+			source.blocks = blocksFor(parseRunBlockIndex(run.block_index, run), this.query.after ?? this.query.lo, this.query.hi);
 			if (source.blocks.length === 0) this.pending.splice(this.pending.indexOf(source), 1);
 			else if (source.blocks[0]!.firstKey > source.bound) source.bound = source.blocks[0]!.firstKey;
 		}
@@ -260,7 +291,12 @@ class LazyMerge {
 	private startRead(source: Source): void {
 		if (source.read !== null || source.blocks === null || source.failure !== null) return;
 		const entry = source.blocks[source.next]!;
-		source.read = this.prepare(() => readRange(this.bucket, source.r2Key, entry.offset, entry.length).then(decodeBlock)).catch((error: unknown) => {
+		source.read = this.prepare(() => {
+			this.query.signal?.throwIfAborted();
+			return measure(this.query.stats.blocks, () => readRange(this.bucket, source.r2Key, entry.offset, entry.length)).then((bytes) =>
+				decodeBlock(bytes, entry.firstKey),
+			);
+		}).catch((error: unknown) => {
 			source.failure = { error };
 			source.read = null;
 			this.reading--;
@@ -353,25 +389,38 @@ function rangeBound(hi: string): string {
  */
 export function catalogQuery(query: ScanQuery, deferIndexes = false): { sql: string; params: unknown[] } {
 	const bound = rangeBound(query.hi);
+	// A run ending at the cursor was exhausted by the previous page. Keep the initial lower bound inclusive.
+	const overlap = query.after === null ? 'key_hi >= ?2' : 'key_hi > ?2';
 	const filter = filterTerm(query.lo);
 	const current = `generation = ${CURRENT_GENERATION_SQL}`;
+	// Keep the integrity fields with the index so a deferred run adds no key payload to the initial read.
+	const detail = (column: 'key_hi' | 'bytes' | 'block_index') =>
+		deferIndexes ? `CASE WHEN key_lo <= ?2 THEN ${column} ELSE NULL END AS ${column}` : column;
 	const turns = [JSON.stringify([...pathSplitKeys(query.lo, 1), query.lo]), JSON.stringify(pathSplitKeys(bound, 0))];
 	return {
-		sql: `SELECT id, r2_key, key_lo, ${deferIndexes ? 'CASE WHEN key_lo <= ?2 THEN block_index ELSE NULL END' : 'block_index'} AS block_index FROM runs WHERE rowid IN (
+		sql: `SELECT id, r2_key, key_lo, ${detail('key_hi')}, ${detail('bytes')}, ${detail('block_index')} FROM runs WHERE rowid IN (
 				SELECT rowid FROM runs WHERE ${current} AND key_split > ?3 AND key_split <= ?4
 				UNION ALL SELECT rowid FROM runs WHERE ${current} AND key_split IN (SELECT value FROM json_each(?5)) AND key_hi >= ?3
 				UNION ALL SELECT rowid FROM runs WHERE ${current} AND key_split IN (SELECT value FROM json_each(?6)) AND key_lo < ?4
 				UNION ALL SELECT rowid FROM runs WHERE ${current} AND key_split IS NULL AND key_lo <= ?1
-			) AND key_lo <= ?1 AND key_hi >= ?2 AND ${filter.sql}`,
+			) AND key_lo <= ?1 AND ${overlap} AND ${filter.sql}`,
 		params: [query.hi, query.after ?? query.lo, query.lo, bound, ...turns, ...filter.params],
 	};
 }
 
-async function scanOnce(env: Env, query: ScanQuery, prepare: ReturnType<typeof limiter>): Promise<{ rows: RunRow[]; truncated: boolean }> {
+async function scanOnce(
+	env: Env,
+	query: ReadRequest,
+	prepare: ReturnType<typeof limiter>,
+): Promise<{ rows: RunRow[]; truncated: boolean }> {
+	query.signal?.throwIfAborted();
 	const catalogRuns = catalogQuery(query, true);
-	const { results } = await env.CURSORS.prepare(catalogRuns.sql)
-		.bind(...catalogRuns.params)
-		.all<CatalogRun>();
+	const { results } = await measure(query.stats.catalog, () =>
+		env.CURSORS.prepare(catalogRuns.sql)
+			.bind(...catalogRuns.params)
+			.all<CatalogRun>(),
+	);
+	query.signal?.throwIfAborted();
 	return readPage(new LazyMerge(env.INDEX, env.CURSORS, query, sourcesOf(results, query), prepare), query);
 }
 
@@ -389,7 +438,7 @@ function sourceOf(run: CatalogRun, query: ScanQuery, input: number): Source | nu
 	// A run holds one kind only, and name ranges never reach into the sibling keyspace.
 	if (run.key_lo.startsWith(SIBLING_PREFIX) !== query.siblings) return null;
 	const start = query.after ?? query.lo;
-	const blocks = run.block_index === null ? null : blocksFor(parseBlockIndex(run.block_index), start, query.hi);
+	const blocks = run.block_index === null ? null : blocksFor(parseRunBlockIndex(run.block_index, run), start, query.hi);
 	if (blocks?.length === 0) return null;
 	const bound = blocks === null ? run.key_lo : blocks[0]!.firstKey > start ? blocks[0]!.firstKey : start;
 	return { input, id: run.id, r2Key: run.r2_key, blocks, next: 0, bound, read: null, failure: null, rows: [], at: 0 };
@@ -402,18 +451,23 @@ async function readPage(merge: LazyMerge, query: ScanQuery): Promise<{ rows: Run
 		if (row.notAfter < query.now) continue;
 		if (rows.length === query.limit) return { rows, truncated: true };
 		rows.push(row);
+		// If another live row is certain, ordering it against unopened runs is work for the next page.
+		if (rows.length === query.limit && merge.hasLiveHead()) return { rows, truncated: true };
 	}
 	return { rows, truncated: false };
 }
 
-async function scanRange(env: Env, query: ScanQuery): Promise<{ rows: RunRow[]; truncated: boolean }> {
-	// Abandoned preparations may still be reading when a catalog swap starts the retry. They keep their slots
-	// until read + decode settles; the fresh attempt can use free slots without waiting for all old reads to drain.
-	const prepare = limiter(READ_CONCURRENCY);
+async function scanRange(
+	env: Env,
+	query: ReadRequest,
+	prepare: ReturnType<typeof limiter>,
+): Promise<{ rows: RunRow[]; truncated: boolean }> {
 	try {
 		return await scanOnce(env, query, prepare);
 	} catch (error) {
 		if (!(error instanceof MissingRunObjectError)) throw error;
+		query.signal?.throwIfAborted();
+		query.stats.catalogRetries++;
 		return scanOnce(env, query, prepare);
 	}
 }
@@ -421,12 +475,18 @@ async function scanRange(env: Env, query: ScanQuery): Promise<{ rows: RunRow[]; 
 /** `clock` returns epoch ms; tests pin it. */
 export function createReader(env: Env, clock: () => number = Date.now): IndexReader {
 	const now = () => Math.floor(clock() / 1000);
+	// One reader per request. Speculative reads retain their slots until they settle,
+	// even when a later page, another domain or a catalog retry begins.
+	const prepare = limiter(READ_CONCURRENCY);
+	const stats = { catalog: { started: 0, pending: 0, maxMs: 0 }, blocks: { started: 0, pending: 0, maxMs: 0 }, catalogRetries: 0 };
 	return {
+		stats,
 		async scan(domain, opts) {
 			const { lo, hi } = rangeFor(domain);
 			checkLimit(opts.limit);
 			const after = opts.cursor ? decodeCursor(opts.cursor, lo, hi) : null;
-			const page = await scanRange(env, { lo, hi, after, limit: opts.limit, siblings: false, now: now() });
+			const query = { lo, hi, after, limit: opts.limit, siblings: false, now: now(), stats, signal: opts.signal };
+			const page = await scanRange(env, query, prepare);
 			return {
 				names: page.rows as NameObservation[],
 				truncated: page.truncated,
@@ -437,7 +497,17 @@ export function createReader(env: Env, clock: () => number = Date.now): IndexRea
 			checkLimit(opts.limit);
 			// 's\x00' + reversed(apex) + '\x00': siblingKey normalizes and checks the apex exactly as the writers did.
 			const prefix = siblingKey(apex, 'a').slice(0, -1);
-			const page = await scanRange(env, { lo: prefix, hi: `${prefix}\uffff`, after: null, limit: opts.limit, siblings: true, now: now() });
+			const query = {
+				lo: prefix,
+				hi: `${prefix}\uffff`,
+				after: null,
+				limit: opts.limit,
+				siblings: true,
+				now: now(),
+				stats,
+				signal: opts.signal,
+			};
+			const page = await scanRange(env, query, prepare);
 			return { siblings: page.rows as SiblingObservation[], truncated: page.truncated };
 		},
 		async meta() {

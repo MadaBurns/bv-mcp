@@ -42,6 +42,7 @@ import { sanitizeOutputText } from '../lib/output-sanitize';
 import { isPublicSuffixApex } from '../lib/public-suffix';
 import { disposeUnreadResponseBody, readTextResponseCappedDetailed, readJsonResponseCapped } from '../lib/response-body';
 import { certstreamHeaders } from '../lib/certstream-headers';
+import { readCtIndexFault } from '../lib/ct-index-fault';
 
 /**
  * Synchronous handler budget for `discover_subdomains` (ms).
@@ -1401,10 +1402,10 @@ function httpFailureOutcome(status: number, restrictionDeclared = false): CtSour
  * message (which in the measured case names the refused domain and a vendor
  * contact address) must never reach a caller, a log line, or the cache.
  */
-async function classifyHttpFailure(response: Response): Promise<Omit<SourceResult, 'entries'>> {
+async function classifyHttpFailure(response: Response, signal: AbortSignal): Promise<Omit<SourceResult, 'entries'>> {
 	const httpStatus = response.status;
 	// Only recognized machine codes escape this small, bounded read. Upstream text is discarded.
-	const body = await readJsonResponseCapped<{ code?: unknown }>(response, CT_REFUSAL_BODY_MAX_BYTES);
+	const body = await readJsonResponseCapped<{ code?: unknown }>(response, CT_REFUSAL_BODY_MAX_BYTES, signal);
 	const apiErrorCode = body?.code === 'timeout' || body?.code === 'not_allowed_by_plan' ? body.code : undefined;
 	return {
 		outcome: httpFailureOutcome(httpStatus, apiErrorCode !== undefined && CT_DECLARED_RESTRICTION_CODES.has(apiErrorCode)),
@@ -1420,8 +1421,8 @@ async function fetchCrtShEntries(domain: string, signal: AbortSignal): Promise<S
 			signal,
 			redirect: 'manual',
 		});
-		if (!response.ok) return { ...(await classifyHttpFailure(response)), entries: [] };
-		const body = await readTextResponseCappedDetailed(response, CT_SOURCE_MAX_BODY_BYTES);
+		if (!response.ok) return { ...(await classifyHttpFailure(response, signal)), entries: [] };
+		const body = await readTextResponseCappedDetailed(response, CT_SOURCE_MAX_BODY_BYTES, signal);
 		if (body.text === null)
 			return {
 				outcome: signal.aborted ? 'timeout' : body.overflowed ? 'http_error' : 'error',
@@ -1514,13 +1515,13 @@ export async function fetchCertspotterEntries(
 
 			if (!response.ok) {
 				const retryAfterSeconds = response.status === 429 ? parseRetryAfterSeconds(response.headers.get('retry-after')) : undefined;
-				const failure = await classifyHttpFailure(response);
+				const failure = await classifyHttpFailure(response, signal);
 				if (pagesRead === 0) return { ...failure, entries: [], retryAfterSeconds };
 				diagnostics = { httpStatus: failure.httpStatus, apiErrorCode: failure.apiErrorCode, retryAfterSeconds };
 				stopIncomplete();
 				break;
 			}
-			const body = await readTextResponseCappedDetailed(response, CT_SOURCE_MAX_BODY_BYTES);
+			const body = await readTextResponseCappedDetailed(response, CT_SOURCE_MAX_BODY_BYTES, signal);
 			if (body.text === null) {
 				diagnostics = {
 					httpStatus: response.status,
@@ -1892,12 +1893,16 @@ async function readFreshCache(
 }
 
 /** A 200 carrying an `error` body or the wrong shape is not a healthy answer; only the transport succeeded. */
+function validNameList(names: unknown): names is string[] {
+	return Array.isArray(names) && names.every((name) => typeof name === 'string' && name.trim().length > 0);
+}
+
 function enumerateHealthy(data: CertstreamEnumerateResponse | null): data is CertstreamEnumerateResponse {
-	return Boolean(data) && !data?.error && Array.isArray(data?.subdomains);
+	return !data?.error && validNameList(data?.subdomains);
 }
 
 function sansHealthy(data: CertstreamSansResponse | null): data is CertstreamSansResponse {
-	return Boolean(data) && !data?.error && Array.isArray(data?.names);
+	return !data?.error && validNameList(data?.names);
 }
 
 /** A transport-level `ok` whose body was unhealthy is an `error` outcome; any other outcome stands. */
@@ -2035,10 +2040,9 @@ async function queryCertstream(
 	const stage = enumerateStage(domain, enumerate);
 	if (stage.fast) return stage.fast;
 
-	// Deadline gate: if we already burned the budget on /enumerate, skip /sans
-	// and let the orchestrator decide whether to fall through to crt.sh. One
-	// request HAS been issued by now, so the attempt is recorded either way.
-	if (deadlineExceeded(options)) {
+	// The owned /sans only lists other apexes. On a known index fault, save the
+	// remaining time for direct sources. Unknown bindings retain their fallback.
+	if (enumerate.ownedFailure || deadlineExceeded(options)) {
 		return { result: null, attempt: certstreamAttempt(stage.outcome, false) };
 	}
 
@@ -2050,6 +2054,7 @@ async function queryCertstream(
 interface CertstreamEndpointOutcome<T> {
 	data: T | null;
 	outcome: CtSourceOutcome;
+	ownedFailure?: boolean;
 }
 
 /**
@@ -2159,11 +2164,16 @@ async function queryCertstreamEndpoint<T>(
 			signal: composed.signal,
 		});
 		if (!response.ok) {
-			if (response.status === 403) return { data: null, outcome: (await classifyHttpFailure(response)).outcome };
-			await disposeUnreadResponseBody(response);
+			if (response.status === 403) return { data: null, outcome: (await classifyHttpFailure(response, composed.signal)).outcome };
+			if (response.status === 503) {
+				const fault = await readCtIndexFault(response, composed.signal);
+				return { data: null, outcome: fault === 'ct_index_timeout' ? 'timeout' : 'http_error', ownedFailure: fault !== null };
+			}
+			void disposeUnreadResponseBody(response);
 			return { data: null, outcome: httpFailureOutcome(response.status) };
 		}
-		const data = await readJsonResponseCapped<T>(response, CT_SOURCE_MAX_BODY_BYTES);
+		const data = await readJsonResponseCapped<T>(response, CT_SOURCE_MAX_BODY_BYTES, composed.signal);
+		if (composed.signal.aborted) return { data: null, outcome: 'timeout' };
 		return data === null ? { data: null, outcome: 'error' } : { data, outcome: 'ok' };
 	} catch {
 		// An abort is the inner CT timeout or the caller's deadline; either way the
@@ -2175,9 +2185,9 @@ async function queryCertstreamEndpoint<T>(
 	}
 }
 
-/** True when an absolute deadline (epoch ms) has been crossed. */
+/** Caller cancellation ends the whole ladder. A per-source timeout still permits fallback. */
 function deadlineExceeded(options?: DiscoverSubdomainsOptions): boolean {
-	return typeof options?.deadlineMs === 'number' && Date.now() >= options.deadlineMs;
+	return options?.signal?.aborted === true || (typeof options?.deadlineMs === 'number' && Date.now() >= options.deadlineMs);
 }
 
 interface ComposedSignal {
