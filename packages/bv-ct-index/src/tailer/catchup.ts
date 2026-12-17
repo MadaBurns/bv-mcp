@@ -23,7 +23,7 @@
  * ObservationBatch messages.
  *
  * Files: this one (the run), catchup-paging.ts (constants, SQL, pure paging/lease/page-size helpers), catchup-types.ts,
- * catchup-dispatch.ts (the cron's side). All are re-exported from here.
+ * catchup-fetch.ts (request slots and upstream pressure) and catchup-dispatch.ts (the cron's side).
  *
  * Limits this is sized against (Cloudflare docs): scheduled handlers and queue consumers 15 min wall
  * time (developers.cloudflare.com/workers/platform/limits/); CPU 30 s default, 300 s here via limits.cpu_ms; 10,000
@@ -47,8 +47,8 @@
  *
  * A failed fetch or send is written to the row's last_error and leaves the cursor where the last good send put it. An
  * empty page and an HTTP 429 are deferrals, as in the tail: nothing is recorded but the time. Either way no further page
- * is started once one has failed, and the row is held off for CATCHUP_BACKOFF_MS from the failure, so a limited log is
- * not hammered.
+ * is started once one has failed. The row backs off for at least CATCHUP_BACKOFF_MS from the failure, or until the
+ * latest explicit Retry-After on a 429 from this row if that is later.
  *
  * Page size: a short page's length is saved on the row (page_size) only after it was seen on LEARN_CONSECUTIVE consecutive
  * pages (4 under 8 entries), and a stored size is probed upward (one request for a full page at an aligned start) on every
@@ -84,6 +84,7 @@ import { limiter } from '../indexer/blocks';
 import type { CtLeaf, ObservationBatch, RunRow } from '../types';
 import { TILE_WIDTH, parseDataTile, precertTbsFromLeafInput, tilePath } from './ct';
 import { FLUSH_ROWS, HEADER_SLOTS, MAX_EMITTED, RFC6962_PAGE, describeError } from './index';
+import { Deferral, HttpError, PhaseEnded, RateLimited, get, readStopped } from './catchup-fetch';
 import {
 	ADD_TO_LEDGER,
 	ADVANCE,
@@ -107,9 +108,7 @@ import {
 	SELECT_ROWS,
 	SET_PAGE_SIZE,
 	TOUCH,
-	USER_AGENT,
 	budgetFrom,
-	isTimeout,
 	leaseEnd,
 	nextStreak,
 	pageEnd,
@@ -137,7 +136,7 @@ interface Pending {
 	generation: number;
 }
 
-interface Work {
+export interface Work {
 	row: BackfillRow;
 	/** Nothing at or past this is read: upper_index, or for a static-ct log upper_index rounded down to a tile. */
 	ceiling: number;
@@ -153,6 +152,9 @@ interface Work {
 	/** Where the next page starts; equals `next` while nothing is in flight. */
 	launchNext: number;
 	pending: Pending[];
+	/** A discarded page cannot advance this row, but its headers may still extend a provider hold. */
+	headers: Set<Promise<Response>>;
+	retryAt: number;
 	generation: number;
 	/** The row's read is over: nothing further starts. */
 	closed: boolean;
@@ -172,7 +174,7 @@ interface Work {
 	startEntries: number;
 }
 
-interface Run {
+export interface Run {
 	db: D1Database;
 	/** This run's lease on the row (the hold_until it set when it claimed it). */
 	lease: string;
@@ -217,19 +219,6 @@ interface Run {
 	deferred: Record<string, string>;
 }
 
-class HttpError extends Error {
-	constructor(
-		readonly status: number,
-		url: string,
-	) {
-		super(`HTTP ${status} from ${url}`);
-	}
-}
-/** Ends a row's read without an error: not served yet, or rate limited. */
-class Deferral extends Error {}
-class RateLimited extends Deferral {}
-/** A request that had no slot before the phase ended: the normal end of a run, not a failure. */
-class PhaseEnded extends Error {}
 /** Ends a row's read after a failed send; the error is already recorded. */
 class SendFailed extends Error {}
 /** Ends a row's read: an overlapping run moved the cursor, so this run's work on the row is over. */
@@ -243,10 +232,6 @@ function held(work: Work): number {
 	return work.observations.names.size + work.observations.siblings.size;
 }
 
-function readStopped(run: Run, work: Work): boolean {
-	return run.sendFailed || run.killed || work.closed || work.halt || work.leaseLost || Date.now() >= run.until;
-}
-
 function canFetch(run: Run, work: Work): boolean {
 	return !readStopped(run, work) && work.launches < work.fetchCap && run.entries < work.entryCap;
 }
@@ -254,47 +239,6 @@ function canFetch(run: Run, work: Work): boolean {
 /** Pages of `size` entries a tile window may start without the run's entries passing the row's cap by more than one page. */
 function pagesWithinEntryCap(run: Run, work: Work, size: number): number {
 	return Math.max(1, Math.ceil((work.entryCap - run.entries) / size));
-}
-
-/**
- * GETs `url` through a header slot; a 429 is a RateLimited deferral, any other non-2xx an HttpError, a network failure
- * names the URL. The time from the request's start to the end of the body read is the page's latency.
- */
-async function get<T>(run: Run, work: Work, url: string, read: (response: Response) => Promise<T>): Promise<T> {
-	const named = (error: unknown) =>
-		error instanceof Deferral || error instanceof PhaseEnded ? error : new Error(`${describeError(error)} (${url})`);
-	const generation = work.generation;
-	let response: Response;
-	let started = 0;
-	try {
-		response = await run.slot(() => {
-			if (readStopped(run, work) || generation !== work.generation) throw new PhaseEnded('read stopped before this request had a slot');
-			run.fetches++;
-			work.stats.fetches++;
-			started = Date.now();
-			return run.fetch(url, { headers: { 'user-agent': USER_AGENT }, signal: AbortSignal.timeout(run.timeoutMs) });
-		});
-	} catch (error) {
-		if (isTimeout(error)) work.stats.timeouts++;
-		throw named(error);
-	}
-	if (!response.ok) {
-		await response.body?.cancel();
-		if (response.status === 429) {
-			work.stats.rateLimited++;
-			throw new RateLimited(`rate limited: HTTP 429 from ${url}`);
-		}
-		work.stats.httpErrors++;
-		throw new HttpError(response.status, url);
-	}
-	try {
-		const value = await read(response);
-		work.latencies.push(Date.now() - started);
-		return value;
-	} catch (error) {
-		if (isTimeout(error)) work.stats.timeouts++;
-		throw named(error);
-	}
 }
 
 /** Starts every request at once; a rejection is still seen by whoever awaits it, but never goes unhandled. */
@@ -603,8 +547,15 @@ async function catchUpRow(run: Run, db: D1Database, work: Work): Promise<void> {
 		}
 	}
 	if (failure instanceof PhaseEnded) failure = undefined;
+	// Wait only for outstanding headers (bounded by the fetch timeout). A kill must still return immediately.
+	if (!run.killed && !work.finished && work.headers.size) await Promise.allSettled(work.headers);
+	if (!failure && !work.finished && work.retryAt > 0) {
+		failure = new RateLimited('rate limited: HTTP 429 Retry-After on a discarded page');
+		failedAt = Date.now();
+	}
+	if (!failure) return;
 	// The back-off runs from the failure, not from the start of a run that may have lasted two minutes.
-	const holdUntil = new Date(run.now + (failedAt - run.startedMs) + CATCHUP_BACKOFF_MS).toISOString();
+	const holdUntil = new Date(Math.max(work.retryAt, run.now + (failedAt - run.startedMs) + CATCHUP_BACKOFF_MS)).toISOString();
 	const at = new Date(run.now).toISOString();
 	const { log_id: logId, upper_index: upper } = work.row;
 	if (failure instanceof Deferral) {
@@ -614,7 +565,7 @@ async function catchUpRow(run: Run, db: D1Database, work: Work): Promise<void> {
 		if ((result.meta?.changes ?? 0) === 0) return;
 		if (!(failure instanceof RateLimited)) work.stats.deferrals++;
 		run.deferred[logId] = failure.message;
-	} else if (failure) {
+	} else {
 		const message = describeError(failure);
 		const result = await db.prepare(RECORD_ERROR).bind(message, at, logId, upper, holdUntil, run.lease).run();
 		run.d1Rows += rowsTouched(result.meta);
@@ -773,6 +724,8 @@ export async function runCatchup(
 			pageSize: run.pageSize ?? row.page_size ?? RFC6962_PAGE,
 			launchNext: row.next_index,
 			pending: [],
+			headers: new Set(),
+			retryAt: 0,
 			generation: 0,
 			closed: false,
 			launches: 0,

@@ -36,7 +36,7 @@ export const CATCHUP_PAGES_IN_FLIGHT_MAX = 8;
 export const CATCHUP_PHASE_MS = 100_000;
 /** A request is cut off after this; longer than the tail's 5 s because a get-entries page was measured at 1-3 s from outside the Worker. */
 export const CATCHUP_FETCH_TIMEOUT_MS = 15_000;
-/** A row that deferred or failed is left alone this long, counted from the failure (it skips one dispatch). */
+/** Minimum hold after a failure or deferral. A later Retry-After extends it. */
 export const CATCHUP_BACKOFF_MS = 180_000;
 /** A lease outlasts the run's phase and one request timeout by this much; a normal run releases it long before. */
 export const CATCHUP_LEASE_GRACE_MS = 60_000;

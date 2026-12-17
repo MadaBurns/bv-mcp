@@ -23,6 +23,7 @@ tests. The mixed binding suite has one inactive TLS feature-flag case, reported 
 | --- | --- |
 | Log throttling, gaps, interrupted sends and a failed cursor commit after a successful send | The tailer resumes at the first unsent entry. Reversed duplicate deliveries produce one result per distinct name. |
 | Mixed full and short RFC 6962 pages, or HTTP 429 on a static checkpoint or tile | A larger reply anywhere in the window rules out a smaller cap. A static log keeps its longest Retry-After across restarts, including replies after a gap. |
+| Backfill HTTP 429 with a ten-minute Retry-After | Only that row waits for the longer of three minutes and the latest valid deadline, even after a short page or a missing tile. The next dispatch at expiry can resume from the saved cursor. |
 | Corrupt envelopes, invalid observations, empty batches and a paused writer | No false freshness or index start. A later valid delivery becomes visible. |
 | Partial object uploads, lost database acknowledgements and a catalog swap during a read | Uncommitted data stays invisible. Retries preserve names and siblings. A vanished run permits one fresh catalog lookup. |
 | Short or missing blocks, a different first key, or inconsistent catalog bounds and byte counts | A failed integrity check on a required read causes a 503. Compaction retains its inputs on failure. The same job can run after repair. |

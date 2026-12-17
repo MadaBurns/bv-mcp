@@ -103,6 +103,15 @@ export function restoreRetry(logId: string, retryAt: number, now: number): void 
 	entry.cleanTicks = 0;
 }
 
+/** Future deadline shared by tail and backfill. D1's ISO hold column requires a four-digit year. */
+export function retryAfterDeadline(now: number, retryAfter: string | null): number {
+	if (!retryAfter) return 0;
+	const raw = retryAfter.trim();
+	// Do not let Date.parse interpret malformed seconds as a calendar year.
+	const retryAt = /^\d+$/.test(raw) ? now + Number(raw) * 1000 : /^[a-z]{3}, /i.test(raw) ? Date.parse(raw) : NaN;
+	return Number.isSafeInteger(retryAt) && retryAt > now && retryAt < Date.UTC(10_000, 0, 1) ? retryAt : 0;
+}
+
 /** Re-read the gap alone after a timeout. On 429, the caller also stops this tick, even for Retry-After: 0. */
 export function reduceWindow(logId: string, now: number, retryAfter: string | null = null): number {
 	const entry = pagingOf(logId);
@@ -110,12 +119,7 @@ export function reduceWindow(logId: string, now: number, retryAfter: string | nu
 	entry.parallelism = 1;
 	entry.cleanTicks = 0;
 	entry.good = 0;
-	entry.retryAt = Math.max(now, entry.retryAt);
-	if (!retryAfter) return entry.retryAt;
-	const raw = retryAfter.trim();
-	// Do not let Date.parse interpret malformed seconds as a calendar year.
-	const retryAt = /^\d+$/.test(raw) ? now + Number(raw) * 1000 : /^[a-z]{3}, /i.test(raw) ? Date.parse(raw) : NaN;
-	if (Number.isSafeInteger(retryAt)) entry.retryAt = Math.max(entry.retryAt, retryAt);
+	entry.retryAt = Math.max(now, entry.retryAt, retryAfterDeadline(now, retryAfter));
 	return entry.retryAt;
 }
 
