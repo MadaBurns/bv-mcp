@@ -398,7 +398,7 @@ async function correlate(reader: IndexReader, domain: string, params: URLSearchP
 }
 
 function withBudget<T>(work: Promise<T>, ms: number): Promise<T> {
-	let timer: number | null = null;
+	let timer: ReturnType<typeof setTimeout>;
 	const deadline = new Promise<never>((_, reject) => {
 		timer = setTimeout(() => reject(new BudgetExceededError(`over ${ms} ms`)), ms);
 	});

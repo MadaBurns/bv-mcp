@@ -149,7 +149,12 @@ function sharedCertificate(subject: DomainRows, candidate: DomainRows): SharedCe
  * the subject. A certificate spanning more than MAX_SIBLING_APEXES apexes writes no sibling rows at all, so an
  * 'absent' here is a measured absence of a sibling ROW, which the field name says and the module header spells out.
  */
-function siblingLink(subjectApex: string | null, siblings: readonly SiblingObservation[], candidate: string, truncated: boolean): SiblingLinkSignal {
+function siblingLink(
+	subjectApex: string | null,
+	siblings: readonly SiblingObservation[],
+	candidate: string,
+	truncated: boolean,
+): SiblingLinkSignal {
 	if (subjectApex === null) return { status: 'not-assessed', firstSeen: null, notAfter: null, reason: 'subject-has-no-apex' };
 	const candidateApex = apexOf(candidate);
 	const row = siblings.find((sibling) => sibling.sibling === candidateApex || sibling.sibling === candidate);

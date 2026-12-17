@@ -17,6 +17,7 @@ const patterns = [
 	`${index}/tailer/run.test.ts`,
 	`${index}/tailer/catchup.test.ts`,
 	'test/chaos/ct-index.chaos.test.ts',
+	'test/chaos/ct-cross-worker.chaos.test.ts',
 	'test/chaos/ct-metadata-sans.chaos.test.ts',
 	'test/chaos/san-auth-degradation.chaos.test.ts',
 	'test/chaos/registrar-pipeline.chaos.test.ts',
