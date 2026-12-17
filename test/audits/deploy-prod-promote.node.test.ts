@@ -5,11 +5,13 @@
 // real script and reads the real cloudflare.config.ts with node:fs / node:child_process.
 
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { PRODUCTION_WORKER_NAME, VERSION_ID_ENV, buildPromoteArgv, resolveVersionId } from '../../scripts/deploy-prod-promote.mjs';
+import { cfProjectDir, resolveMcpCfCli } from '../../scripts/lib/mcp-cf.mjs';
 
 const root = process.cwd();
 const scriptPath = join(root, 'scripts/deploy-prod-promote.mjs');
@@ -53,6 +55,14 @@ describe('deploy-prod-promote: fail closed without an explicit version id', () =
 });
 
 describe('deploy-prod-promote: the cf argv', () => {
+	it('finds the pinned CLI from the real workspace install without starting it', () => {
+		expect(cfProjectDir).toBe(realpathSync(join(root, 'packages/bv-dns-security-mcp')));
+		const fromProject = createRequire(join(cfProjectDir, 'package.json'));
+		const installed = fromProject('cf/package.json');
+		expect(installed.version).toBe(fromProject('./package.json').devDependencies.cf);
+		expect(resolveMcpCfCli()).toBe(realpathSync(join(dirname(fromProject.resolve('cf/package.json')), installed.bin.cf)));
+	});
+
 	it('promotes exactly the named version to 100% with the strategy cf requires live', () => {
 		expect(buildPromoteArgv(VERSION_ID)).toEqual([
 			'workers',
@@ -87,33 +97,69 @@ describe('deploy-prod-promote: the cf argv', () => {
 	});
 });
 
-describe('deploy-prod-promote: end to end through a stand-in cf', () => {
-	it('spawns the config package\'s own cf with the built argv from that package as the cwd', () => {
-		// Copy the script into a temp tree shaped like the repo so its import.meta.url-relative cf path resolves to a
-		// recording stand-in, never the real cf (this test must not touch the network or the production Worker).
-		const tree = mkdtempSync(join(tmpdir(), 'bv-promote-'));
-		try {
-			mkdirSync(join(tree, 'scripts'), { recursive: true });
-			mkdirSync(join(tree, 'packages/bv-dns-security-mcp/node_modules/.bin'), { recursive: true });
-			writeFileSync(join(tree, 'scripts/deploy-prod-promote.mjs'), readFileSync(scriptPath, 'utf8'));
-			const record = join(tree, 'record.json');
-			const standIn = join(tree, 'packages/bv-dns-security-mcp/node_modules/.bin/cf');
+// Only synthetic packages in this tree can record a spawn. No real deployment command is run.
+function promoteFixture(hoisted: string | null, nested: string | null, bin = './bin/cf.cjs') {
+	const tree = mkdtempSync(join(tmpdir(), 'bv-promote-'));
+	try {
+		const project = join(tree, 'packages/bv-dns-security-mcp');
+		const record = join(tree, 'record.json');
+		mkdirSync(join(tree, 'scripts/lib'), { recursive: true });
+		mkdirSync(project, { recursive: true });
+		copyFileSync(scriptPath, join(tree, 'scripts/deploy-prod-promote.mjs'));
+		const helper = 'scripts/lib/mcp-cf.mjs';
+		copyFileSync(join(root, helper), join(tree, helper));
+		writeFileSync(join(project, 'package.json'), JSON.stringify({ devDependencies: { cf: '1.2.3' } }));
+		for (const [where, version] of [[tree, hoisted], [project, nested]] as const) {
+			if (version === null) continue;
+			const dir = join(where, 'node_modules/cf');
+			mkdirSync(join(dir, 'bin'), { recursive: true });
+			writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'cf', version, bin: { cf: bin } }));
 			writeFileSync(
-				standIn,
-				`require('node:fs').writeFileSync(${JSON.stringify(record)}, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd() }));`,
+				join(dir, 'bin/cf.cjs'),
+				`require('node:fs').writeFileSync(${JSON.stringify(record)}, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(), bin: __filename }));`,
 			);
-			chmodSync(standIn, 0o755);
-			const result = spawnSync(process.execPath, [join(tree, 'scripts/deploy-prod-promote.mjs'), VERSION_ID], {
-				encoding: 'utf8',
-				env: { PATH: process.env.PATH ?? '' },
-			});
-			expect(result.status, result.stderr).toBe(0);
-			const seen = JSON.parse(readFileSync(record, 'utf8')) as { argv: string[]; cwd: string };
-			expect(seen.argv).toEqual(buildPromoteArgv(VERSION_ID));
-			// The temp tree sits behind macOS's /var -> /private/var symlink, which also pins that main() runs when argv[1] is a symlinked path.
-			expect(seen.cwd.endsWith('packages/bv-dns-security-mcp')).toBe(true);
-		} finally {
-			rmSync(tree, { recursive: true, force: true });
 		}
+		const result = spawnSync(process.execPath, [join(tree, 'scripts/deploy-prod-promote.mjs'), VERSION_ID], {
+			cwd: tree,
+			encoding: 'utf8',
+			env: { PATH: '' },
+		});
+		const seen = existsSync(record) ? JSON.parse(readFileSync(record, 'utf8')) : null;
+		return { result, seen, project: realpathSync(project) };
+	} finally {
+		rmSync(tree, { recursive: true, force: true });
+	}
+}
+
+describe('deploy-prod-promote: end to end through a stand-in cf', () => {
+	it.each([
+		['hoisted', '1.2.3', null],
+		['nested with a different root version', '1.0.0', '1.2.3'],
+	] as const)('uses the pinned %s binary with the config package as cwd', (_, hoisted, nested) => {
+		const { result, seen, project } = promoteFixture(hoisted, nested);
+		expect(result.status, result.stderr).toBe(0);
+		expect(seen).toEqual({
+			argv: buildPromoteArgv(VERSION_ID),
+			cwd: project,
+			bin: join(project, nested ? '.' : '../..', 'node_modules/cf/bin/cf.cjs'),
+		});
+	});
+
+	it.each([
+		['no install', null, null],
+		['wrong root version', '1.0.0', null],
+		['stale nested install shadowing a correct root', '1.2.3', '1.0.0'],
+	] as const)('refuses %s before starting any binary', (_, hoisted, nested) => {
+		const { result, seen } = promoteFixture(hoisted, nested);
+		expect(result.status).toBe(1);
+		expect(result.stderr).toContain('npm ci');
+		expect(seen).toBeNull();
+	});
+
+	it('refuses a bin path that escapes the selected package', () => {
+		const { result, seen } = promoteFixture('1.2.3', null, '../../scripts/deploy-prod-promote.mjs');
+		expect(result.status).toBe(1);
+		expect(result.stderr).toContain('outside the installed package');
+		expect(seen).toBeNull();
 	});
 });

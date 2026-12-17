@@ -11,12 +11,11 @@
 // passed. `--bypass-deployment-checks` (formerly `--force`) is never passed: cf's guard against rolling back to
 // a version whose secrets have changed should stop the promote, not be skipped.
 //
-// cf has no --config: it evaluates ./cloudflare.config.ts in its cwd, so it is spawned from the config package
-// and from that package's own pinned install (the repo root hoists the sidecars' older cf, which cannot type
-// the function-form config).
+// cf evaluates ./cloudflare.config.ts in its cwd, even when npm hoists the CLI to the root.
 import { spawnSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
+import { cfProjectDir, resolveMcpCfCli } from './lib/mcp-cf.mjs';
 
 /** cloudflare.config.ts PRODUCTION_WORKER_NAME; test/audits/deploy-prod-promote.node.test.ts pins the two together. */
 export const PRODUCTION_WORKER_NAME = 'bv-dns-security-mcp';
@@ -55,16 +54,15 @@ function main() {
 		process.exit(1);
 	}
 
-	let argv;
+	let argv, cfCliPath;
 	try {
 		argv = buildPromoteArgv(versionId);
+		cfCliPath = resolveMcpCfCli();
 	} catch (error) {
 		console.error(`Refusing to promote: ${error instanceof Error ? error.message : String(error)}`);
 		process.exit(1);
 	}
 
-	const cfProjectDir = fileURLToPath(new URL('../packages/bv-dns-security-mcp/', import.meta.url));
-	const cfCliPath = fileURLToPath(new URL('../packages/bv-dns-security-mcp/node_modules/.bin/cf', import.meta.url));
 	const result = spawnSync(process.execPath, [cfCliPath, ...argv], { stdio: 'inherit', cwd: cfProjectDir });
 	if (result.error) {
 		console.error(`cf failed to start: ${result.error.message}`);

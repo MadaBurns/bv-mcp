@@ -1,7 +1,8 @@
+// SPDX-License-Identifier: BUSL-1.1
 import { existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
+import { cfProjectDir, resolveMcpCfCli } from './lib/mcp-cf.mjs';
 
 // BV_DEPLOY_OVERLAY_PATH is a test hook: it points cloudflare.config.ts's production mode at a different overlay
 // than the one the injector below validates and writes wrangler.production.jsonc from. Exported in an operator
@@ -27,12 +28,8 @@ if (!existsSync(privateConfigPath)) {
 const require = createRequire(import.meta.url);
 const tsxCliPath = require.resolve('tsx/cli');
 
-// The main Worker ships through `cf` (Phase 5, US-8). cf has no --config: it evaluates ./cloudflare.config.ts in its
-// cwd, and refuses to build at an npm workspace root, so it runs from the config-only package
-// packages/bv-dns-security-mcp and from THAT package's pinned install (cf 1.0.0-beta.9; the repo root hoists the
-// sidecars' older beta.5, which cannot type the function-form config).
-const cfProjectDir = fileURLToPath(new URL('../packages/bv-dns-security-mcp/', import.meta.url));
-const cfCliPath = fileURLToPath(new URL('../packages/bv-dns-security-mcp/node_modules/.bin/cf', import.meta.url));
+// Validate the workspace pin before running preflights. cf still loads its config from the workspace.
+const cfCliPath = resolveMcpCfCli();
 
 // `npm` is a shell script on Windows (npm.cmd), which spawnSync only runs through a shell.
 const npmCommand = process.platform === 'win32' ? 'npm.cmd' : 'npm';
