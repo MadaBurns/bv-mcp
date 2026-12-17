@@ -825,3 +825,125 @@ WHERE index1 = 'tool_call'
 GROUP BY tier, tool_name
 ORDER BY tier, call_count DESC`;
 }
+
+// ─── Directory-style health figures (/internal/analytics/health) ────────────
+
+/** First day the failure event series exists; a window reaching back before this is only partly measured. */
+export const HEALTH_SERIES_START = '2026-12-14';
+
+/** Window lengths, in days, answered by the health route. */
+export const HEALTH_WINDOW_DAYS = [1, 7, 30] as const;
+
+/**
+ * `mcp_http_error` reasons set before a request reaches execution (src/index.ts `/mcp` middleware,
+ * the batch-size check and `rejectUnsupportedVersion`). Such a request writes no `mcp_request` row,
+ * so it is added to the request total. Pinned against the emitting code by
+ * test/audits/health-pre-execution-reasons.audit.test.ts.
+ */
+export const PRE_EXECUTION_HTTP_REASONS = [
+	'auth_missing',
+	'credential_rejected',
+	'auth_throttled',
+	'auth_unavailable',
+	'batch_too_large',
+	'protocol_unsupported',
+	'session_unavailable',
+] as const;
+
+/**
+ * Session reasons that also exist on the executed path: a POST refused for its session writes an
+ * `mcp_request` row (outcome `session_missing` / `session_invalid`), so it is already in the total.
+ * Only the stream GET and session DELETE variants (method label `GET` / `DELETE`) never execute.
+ */
+export const SESSION_HTTP_REASONS = ['session_missing', 'session_invalid'] as const;
+export const SESSION_CONTROL_METHODS = ['GET', 'DELETE'] as const;
+
+const sqlList = (values: readonly string[]) => values.map((v) => `'${v}'`).join(', ');
+
+/**
+ * Request and error counts for one window, in one pass over three event types. Every count is
+ * weighted by `_sample_interval`. `requests` = executed + pre_execution (no request counted twice).
+ */
+export function queryHealthCounts(days: string, dataset?: string): string {
+	days = safeInterval(days);
+	return `SELECT
+  SUM(if(index1 = 'mcp_request', _sample_interval, 0)) AS executed,
+  SUM(if(index1 = 'mcp_http_error' AND (blob3 IN (${sqlList(PRE_EXECUTION_HTTP_REASONS)})
+    OR (blob3 IN (${sqlList(SESSION_HTTP_REASONS)}) AND blob1 IN (${sqlList(SESSION_CONTROL_METHODS)}))), _sample_interval, 0)) AS pre_execution,
+  SUM(if(index1 = 'mcp_http_error', _sample_interval, 0)) AS http_errors,
+  SUM(if(index1 = 'mcp_http_error' AND double1 >= 500, _sample_interval, 0)) AS http_server_errors,
+  SUM(if(index1 = 'tool_call', _sample_interval, 0)) AS tool_calls,
+  SUM(if(index1 = 'tool_call' AND blob3 = 'error', _sample_interval, 0)) AS tool_errors
+FROM ${resolveAnalyticsDataset(dataset)}
+WHERE index1 IN ('mcp_request', 'mcp_http_error', 'tool_call')
+  AND timestamp > NOW() - INTERVAL '${days}' DAY`;
+}
+
+/** The five most frequent `mcp_http_error` reasons in the window. */
+export function queryHealthTopErrorReasons(days: string, dataset?: string): string {
+	days = safeInterval(days);
+	return `SELECT
+  blob3 AS reason,
+  SUM(_sample_interval) AS error_count
+FROM ${resolveAnalyticsDataset(dataset)}
+WHERE index1 = 'mcp_http_error'
+  AND timestamp > NOW() - INTERVAL '${days}' DAY
+GROUP BY reason
+ORDER BY error_count DESC
+LIMIT 5`;
+}
+
+export type HealthBand = 'healthy' | 'worth_a_look' | 'degraded';
+
+/** Directory bands: at most 2% healthy, above 2% worth a look, above 5% degraded. */
+export function healthBand(requestErrorPct: number): HealthBand {
+	if (requestErrorPct > 5) return 'degraded';
+	if (requestErrorPct > 2) return 'worth_a_look';
+	return 'healthy';
+}
+
+export interface HealthWindow {
+	days: number;
+	partial: boolean;
+	requests: number;
+	requestErrors: number;
+	requestErrorPct: number;
+	toolCalls: number;
+	toolErrors: number;
+	errorPct: number;
+	band: HealthBand;
+	topErrorReasons: Array<{ reason: string; count: number }>;
+}
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+/** Shape one window from the two query results. The SQL API returns counts as strings: `Number()` them. */
+export function buildHealthWindow(
+	days: number,
+	counts: Record<string, unknown> | undefined,
+	reasons: Array<Record<string, unknown>>,
+	now: number = Date.now(),
+): HealthWindow {
+	const n = (key: string) => Number(counts?.[key] ?? 0) || 0;
+	const requests = n('executed') + n('pre_execution');
+	const requestErrors = n('http_errors');
+	const toolErrors = n('tool_errors');
+	const pct = (count: number) => (requests > 0 ? round2((count * 100) / requests) : 0);
+	const requestErrorPct = pct(requestErrors);
+	const rawRequestErrorPct = requests > 0 ? (requestErrors * 100) / requests : 0;
+	return {
+		days,
+		partial: now - days * 86_400_000 < Date.parse(`${HEALTH_SERIES_START}T00:00:00Z`),
+		requests,
+		requestErrors,
+		requestErrorPct,
+		toolCalls: n('tool_calls'),
+		toolErrors,
+		errorPct: pct(n('http_server_errors') + toolErrors),
+		band: healthBand(rawRequestErrorPct),
+		topErrorReasons: reasons
+			.map((r) => ({ reason: String(r.reason ?? ''), count: Number(r.error_count ?? 0) || 0 }))
+			.sort((a, b) => b.count - a.count)
+			.slice(0, 5),
+	};
+}

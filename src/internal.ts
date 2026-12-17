@@ -117,6 +117,11 @@ import {
 	queryTierToolUsage,
 	queryTierLatency,
 	queryTierErrorRate,
+	queryHealthCounts,
+	queryHealthTopErrorReasons,
+	buildHealthWindow,
+	HEALTH_SERIES_START,
+	HEALTH_WINDOW_DAYS,
 	queryTierCachePerformance,
 	queryTierRateLimits,
 	queryTierSessions,
@@ -2037,6 +2042,35 @@ async function handleAnalyticsTierSummary(c: import('hono').Context<InternalAppE
 		return c.json({ error: 'Analytics query failed', detail: queryFailureDetail(err) }, 502);
 	}
 }
+
+/**
+ * GET /internal/analytics/health
+ *
+ * The two health figures the Claude connector directory publishes, for 1, 7 and 30 days:
+ * request-error rate (band: 2% / 5%) and error rate including tool results marked as errors.
+ * Requests with an unparseable body carry no method label and are not counted.
+ */
+internalRoutes.get('/analytics/health', async (c) => {
+	const config = requireAnalyticsConfig(c.env);
+	if (!config) {
+		return c.json({ error: 'Analytics not configured (CF_ACCOUNT_ID + CF_ANALYTICS_TOKEN required)' }, 500);
+	}
+	const now = Date.now();
+	try {
+		const windows = await Promise.all(
+			HEALTH_WINDOW_DAYS.map(async (days) => {
+				const [counts, reasons] = await Promise.all([
+					queryAnalyticsEngine(config.accountId, config.token, queryHealthCounts(String(days), config.dataset)),
+					queryAnalyticsEngine(config.accountId, config.token, queryHealthTopErrorReasons(String(days), config.dataset)),
+				]);
+				return buildHealthWindow(days, counts[0], reasons, now);
+			}),
+		);
+		return c.json({ seriesStart: HEALTH_SERIES_START, coverage: 'labelled_requests_only', windows });
+	} catch (err) {
+		return c.json({ error: 'Analytics query failed', detail: queryFailureDetail(err) }, 502);
+	}
+});
 
 /**
  * GET /internal/analytics/key-usage

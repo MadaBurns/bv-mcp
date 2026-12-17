@@ -386,3 +386,30 @@ describe('per-tier analytics query builders', () => {
 		expect(sql).not.toContain('DROP');
 	});
 });
+
+describe('health builders', () => {
+	it('queryHealthCounts weights by _sample_interval, uses the pre-execution reason list and no unsupported syntax', async () => {
+		const { queryHealthCounts, PRE_EXECUTION_HTTP_REASONS } = await import('../src/lib/analytics-queries');
+		const sql = queryHealthCounts('30');
+		expect(sql).toContain("INTERVAL '30' DAY");
+		expect(sql).not.toMatch(/CASE\s+WHEN|GREATEST|COUNT\(\*\)/i);
+		expect(sql).not.toMatch(/\bCOUNT\(/i);
+		for (const reason of PRE_EXECUTION_HTTP_REASONS) expect(sql).toContain(`'${reason}'`);
+		expect(sql).toContain("blob3 = 'error'");
+		expect(sql).toContain('double1 >= 500');
+	});
+
+	it('queryHealthTopErrorReasons groups mcp_http_error by reason, top five', async () => {
+		const { queryHealthTopErrorReasons } = await import('../src/lib/analytics-queries');
+		const sql = queryHealthTopErrorReasons('7');
+		expect(sql).toContain("index1 = 'mcp_http_error'");
+		expect(sql).toContain('GROUP BY reason');
+		expect(sql).toContain('LIMIT 5');
+	});
+
+	it('buildHealthWindow converts string counts with Number()', async () => {
+		const { buildHealthWindow } = await import('../src/lib/analytics-queries');
+		const w = buildHealthWindow(7, { executed: '90', pre_execution: '10', http_errors: '10' }, [], Date.parse('2027-03-01T00:00:00Z'));
+		expect(w).toMatchObject({ requests: 100, requestErrors: 10, requestErrorPct: 10, partial: false });
+	});
+});
