@@ -582,13 +582,20 @@ export async function encodeRun(rows: NameObservation[] | SiblingObservation[], 
 	return writer.finish();
 }
 
-/** Decode one block. For indexed reads, bind the data to the advertised first
- * key too, since a different valid block can have the same compressed length. */
-export async function decodeBlock(bytes: Uint8Array, expectedFirstKey?: string): Promise<RunRow[]> {
+/** Check the complete decoded block before range pruning. A different valid block
+ * can have both the expected compressed length and the expected first key. */
+export async function decodeBlock(bytes: Uint8Array, expected?: BlockIndexEntry): Promise<RunRow[]> {
 	const text = await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
 	if (!text.endsWith('\n')) throw new RangeError('run block is empty or truncated');
 	const rows = text.slice(0, -1).split('\n').map(parseRow);
-	if (expectedFirstKey !== undefined && rows[0]?.key !== expectedFirstKey) {
+	if (!expected) return rows;
+	const last = rows.at(-1)!.key;
+	if (
+		rows[0]!.key !== expected.firstKey ||
+		(expected.lastKey !== undefined && last !== expected.lastKey) ||
+		(expected.nextFirstKey !== undefined && last >= expected.nextFirstKey) ||
+		rows.some((row, i) => i > 0 && row.key <= rows[i - 1]!.key)
+	) {
 		throw new RangeError('run is not key-sorted against its block index');
 	}
 	return rows;
@@ -602,7 +609,7 @@ export async function* streamRun(
 	blockIndex: readonly BlockIndexEntry[],
 	readBlock: (entry: BlockIndexEntry) => Promise<Uint8Array>,
 ): AsyncGenerator<RunRow> {
-	for (const entry of blockIndex) yield* await decodeBlock(await readBlock(entry), entry.firstKey);
+	for (const entry of blockIndex) yield* await decodeBlock(await readBlock(entry), entry);
 }
 
 interface MergeHead<T> {

@@ -84,6 +84,22 @@ describe('the catch-up queue', () => {
 		expect(batch.acked).toEqual(['m0']);
 	});
 
+	it('separates time since scheduling from queue residence on a stale shard without logging its body', async () => {
+		const now = Date.now();
+		const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+		try {
+			const batch = fakeBatch(TAIL_QUEUE, [{ scheduledTime: now - 55_000, shard: 3, logIds: [ROW.log_id] }]);
+			batch.messages[0]!.timestamp.setTime(now - 33_000);
+			const out = await lines(() => worker.queue(batch, testEnv()));
+			expect(out).toEqual([
+				{ event: 'ct_tailer_shard_skipped', shard: 3, skipped: 'stale', scheduledAgeMs: 55_000, queueAgeMs: 33_000 },
+			]);
+			expect(batch.acked).toEqual(['m0']);
+		} finally {
+			clock.mockRestore();
+		}
+	});
+
 	it('leaves the tail queue exactly as it was: a catch-up-shaped body there is a malformed shard, not a catch-up run', async () => {
 		const fetchSpy = vi.fn(async () => new Response('no', { status: 500 }));
 		vi.stubGlobal('fetch', fetchSpy);

@@ -4,7 +4,8 @@
  * which documents the design). Nothing here touches the network or the database.
  */
 
-import { RFC6962_PAGE } from './index';
+import { capEvidenceNeeded, RFC6962_PAGE } from './paging';
+export { LEARN_CONSECUTIVE, LEARN_CONSECUTIVE_SMALL, MIN_TRUSTED_PAGE } from './paging';
 
 /** Own schedule, apart from the tail's `* * * * *`: another invocation, so its own connection slots and subrequests. */
 export const CATCHUP_CRON = '*/2 * * * *';
@@ -43,11 +44,6 @@ export const CATCHUP_LEASE_GRACE_MS = 60_000;
 export const CATCHUP_STALE_MS = 90_000;
 /** A row's read re-reads the kill switches at most this often, so a switch thrown mid-run takes effect within it. */
 export const KILL_RECHECK_MS = 5_000;
-/** A short page's length is saved as the log's page size only after it was seen on this many consecutive pages. */
-export const LEARN_CONSECUTIVE = 2;
-/** Below MIN_TRUSTED_PAGE it takes this many (a transient 1-entry page must not become the size for good). */
-export const LEARN_CONSECUTIVE_SMALL = 4;
-export const MIN_TRUSTED_PAGE = 8;
 /** A stored page size under this is probed for an upward correction on every run; a larger one on one run in PROBE_EVERY_RUNS. */
 export const PROBE_BELOW = 32;
 export const PROBE_EVERY_RUNS = 30;
@@ -107,8 +103,7 @@ export interface ShortStreak {
  */
 export function nextStreak(streak: ShortStreak | null, length: number): { streak: ShortStreak; learn: boolean } {
 	const count = streak && streak.length === length ? streak.count + 1 : 1;
-	const needed = length < MIN_TRUSTED_PAGE ? LEARN_CONSECUTIVE_SMALL : LEARN_CONSECUTIVE;
-	return { streak: { length, count }, learn: count >= needed };
+	return { streak: { length, count }, learn: count >= capEvidenceNeeded(length) };
 }
 
 /**

@@ -20,10 +20,13 @@ export function parseRunBlockIndex(
 	}
 	let offset = 0;
 	let previous = '';
-	for (const block of blocks) {
+	for (const [i, block] of blocks.entries()) {
 		if (block.offset !== offset || block.length <= 0 || block.firstKey <= previous) throw new Error('Invalid run block index');
 		offset += block.length;
 		previous = block.firstKey;
+		const next = blocks[i + 1];
+		if (next) block.nextFirstKey = next.firstKey;
+		else block.lastKey = run.key_hi;
 	}
 	// A serialized prefix is a perfectly valid index in isolation. It cannot
 	// describe the full object unless its last byte reaches the catalog size.

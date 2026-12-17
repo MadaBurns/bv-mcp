@@ -56,11 +56,13 @@ import {
 	STEP_UP_AFTER_PAGES,
 	MAX_STEP_UP_AFTER_PAGES,
 	WINDOW,
-	isAligned,
+	corroboratesCap,
 	learnCap,
 	pageInterrupted,
+	pageRanges,
 	pageServed,
 	pageSizeOf,
+	reconsiderCap,
 	recoverWindow,
 	reduceWindow,
 	resetPaging,
@@ -181,6 +183,9 @@ interface FetchStats {
 /** What the summary reports for a log that is far behind. */
 export interface LagReport {
 	behind: number;
+	/** Contiguous entries consumed, and the prefix covered by completed sends before the cursor compare-and-swap. */
+	entriesRead: number;
+	entriesSent: number;
 	pages: number;
 	medianMs: number | null;
 	maxMs: number | null;
@@ -378,9 +383,8 @@ async function getEntries(tick: Tick, state: LogState, start: number, end: numbe
 
 /**
  * Up to WINDOW get-entries pages from the cursor, requested together and read in order. The cursor moves past
- * whatever each page returned. A short page ends the window: the pages after it start past a gap. When a later
- * page of the window did come back with entries, the short page was the log's own cap rather than a replica that
- * has not caught up, so later windows ask for that many per page.
+ * whatever each page returned. A short page ends the window. Later pages start past a gap, but they still
+ * carry evidence of pressure or a consistent page cap.
  *
  * A page that times out ends the window the same way: the pages before it stay observed (the cursor moves to the end
  * of the last good one), the pages after it start past a gap and are dropped, the timeout goes to last_error, and the
@@ -388,7 +392,7 @@ async function getEntries(tick: Tick, state: LogState, start: number, end: numbe
  */
 async function readEntries(tick: Tick, state: LogState, visitEnd: number): Promise<void> {
 	const logId = state.log.logId;
-	const ranges = pageRanges(tick, state, visitEnd);
+	const ranges = pageRanges(logId, state.next!, visitEnd, fetchesLeft(tick));
 	const pages = together(
 		ranges.map(
 			([start, end]) =>
@@ -403,8 +407,9 @@ async function readEntries(tick: Tick, state: LogState, visitEnd: number): Promi
 			observePage(tick, state, entries, start, end);
 		} catch (error) {
 			// A discarded page can still carry a longer Retry-After. Its entries cannot bridge the failed range.
-			await Promise.allSettled(pages.slice(i + 1));
+			const later = await Promise.allSettled(pages.slice(i + 1));
 			if (!(error instanceof FetchTimeout)) {
+				recordDiscardedTimeout(tick, state, later);
 				pageInterrupted(logId);
 				throw error;
 			}
@@ -419,30 +424,13 @@ async function readEntries(tick: Tick, state: LogState, visitEnd: number): Promi
 		pageServed(logId);
 		if (entries.length < end - start + 1) {
 			state.stats.shortPages++;
-			await Promise.allSettled(pages.slice(i + 1));
+			const later = await Promise.allSettled(pages.slice(i + 1));
+			recordDiscardedTimeout(tick, state, later);
 			if (entries.length < STEPPED_DOWN_PAGE && (start + entries.length) % STEPPED_DOWN_PAGE === 0) stepDown(logId);
-			else if (await hasEntries(pages[i + 1])) learnCap(logId, entries.length);
+			else if (corroboratesCap(entries.length, later, ranges.slice(i + 1))) learnCap(logId, entries.length);
 			return;
 		}
 	}
-}
-
-/**
- * The window's [start, end] ranges from the cursor, at the log's page size. Stepped down, the first page ends at the
- * next multiple of the size and the rest are aligned to it, since logs that cut requests do so at those boundaries.
- */
-function pageRanges(tick: Tick, state: LogState, visitEnd: number): Array<[number, number]> {
-	const size = pageSizeOf(state.log.logId);
-	const aligned = isAligned(state.log.logId);
-	const count = Math.min(windowSizeOf(state.log.logId), fetchesLeft(tick));
-	const ranges: Array<[number, number]> = [];
-	let start = state.next!;
-	while (start < visitEnd && ranges.length < count) {
-		const stop = aligned ? start - (start % size) + size : start + size;
-		ranges.push([start, Math.min(stop, visitEnd) - 1]);
-		start = stop;
-	}
-	return ranges;
 }
 
 /** One page's entries into the log's observations; the cursor moves past them. */
@@ -460,13 +448,16 @@ function observePage(tick: Tick, state: LogState, entries: unknown[], start: num
 	state.next = start + entries.length;
 }
 
-/** Whether a page of the window came back with entries; a missing or failed page did not. */
-async function hasEntries(page: Promise<unknown[]> | undefined): Promise<boolean> {
-	if (!page) return false;
-	return page.then(
-		(entries) => entries.length > 0,
-		() => false,
-	);
+/** Count pressure once per failed window. Only the prefix was consumed, so retry the gap alone at
+ * the working page size. reduceWindow retains any longer Retry-After already observed by get(). */
+function recordDiscardedTimeout(tick: Tick, state: LogState, later: PromiseSettledResult<unknown[]>[]): void {
+	for (const page of later) {
+		if (page.status !== 'rejected' || !(page.reason instanceof FetchTimeout)) continue;
+		state.error = describe(page.reason);
+		state.timeoutsHandled++;
+		state.retryAt = reduceWindow(state.log.logId, tick.now());
+		return;
+	}
 }
 
 async function getTile(tick: Tick, state: LogState, tile: number): Promise<Array<CtLeaf | null>> {
@@ -561,6 +552,7 @@ async function readHeadOnce(tick: Tick, state: LogState): Promise<boolean> {
 	state.treeSize = await readHead(tick, state);
 	if (state.next !== null) {
 		state.startBehind = Math.max(0, state.treeSize - state.next);
+		if (state.log.kind === 'rfc6962' && state.startBehind > 0) reconsiderCap(state.log.logId);
 		return true;
 	}
 	state.next = state.sentThrough = state.treeSize;
@@ -645,6 +637,8 @@ function summarize(tick: Tick, killed: boolean, cursorsWritten: number): TickSum
 			const { latencies } = state.stats;
 			lagging[state.log.logId] = {
 				behind,
+				entriesRead: state.next! - state.cursorAt!,
+				entriesSent: state.sentThrough! - state.cursorAt!,
 				pages: latencies.length,
 				medianMs: median(latencies),
 				maxMs: latencies.length > 0 ? Math.max(...latencies) : null,

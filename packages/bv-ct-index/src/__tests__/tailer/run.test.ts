@@ -33,6 +33,7 @@ import {
 	type TailerOptions,
 } from '../../tailer';
 import { readMessageBody } from '../../queue-envelope';
+import { windowSizeOf } from '../../tailer/paging';
 import type { ObservationBatch } from '../../types';
 import {
 	MULTI_APEX_TILE_LEAF,
@@ -857,6 +858,86 @@ describe('runTailer', () => {
 			},
 		);
 
+		it('backs off after discarded requests time out behind a short successful page, including on the next cold shard', async () => {
+			await seed(RFC.log_id, 'rfc6962', RFC.url, 0);
+			const net = fakeNetwork({ rfcSize: 1_024, pageCap: 32 });
+			const original = net.fetch;
+			let reading = false;
+			let refused = 0;
+			net.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+				if (!String(input).includes('get-entries?')) return original(input, init);
+				if (reading) {
+					refused++;
+					throw timeoutError();
+				}
+				reading = true;
+				try {
+					return await original(input, init);
+				} finally {
+					reading = false;
+				}
+			}) as typeof fetch;
+			const result = await run(net, fakeQueue());
+			expect(refused).toBe(WINDOW - 1);
+			expect(result.errors[RFC.log_id]).toMatch(/timeout/i);
+			expect(result.entries).toBe(net.rfcSize);
+			expect(windowSizeOf(RFC.log_id)).toBe(1);
+			expect(await cursor(RFC.log_id)).toMatchObject({ next_index: net.rfcSize });
+			resetLogListMemo();
+			net.rfcSize += 1_024;
+			const next = NOW + 60_000;
+			const retry = await runTailer({ CURSORS: db, ENTRIES: fakeQueue().queue }, { scheduledTime: next, now: next, fetch: net.fetch });
+			expect(retry.errors).toEqual({});
+			expect(refused).toBe(WINDOW - 1);
+			expect(retry.entries).toBe(1_024);
+			expect(await cursor(RFC.log_id)).toMatchObject({ next_index: net.rfcSize });
+		});
+
+		it('does not turn a one-off single entry into a permanent cap when a later page is larger', async () => {
+			await seed(RFC.log_id, 'rfc6962', RFC.url, 0);
+			const net = intercept(fakeNetwork({ rfcSize: 1_024, pageCap: 256 }), (url) =>
+				url.includes('get-entries?start=0&') ? Response.json({ entries: [{ leaf_input: RFC6962_PRECERT_LEAF_INPUT }] }) : undefined,
+			);
+			const result = await run(net, fakeQueue());
+			expect(pagesAsked(net).length).toBeLessThanOrEqual(2 * WINDOW);
+			expect(pagesAsked(net)[WINDOW]).toEqual([1, 256]);
+			expect(result.entries).toBe(net.rfcSize);
+			expect(result.precerts).toBe(512);
+			expect(pageSizeOf(RFC.log_id)).toBe(RFC6962_PAGE);
+			expect(await cursor(RFC.log_id)).toMatchObject({ next_index: net.rfcSize });
+		});
+
+		it('can resume full aligned reads after a provider stops clipping every reply', async () => {
+			await seed(RFC.log_id, 'rfc6962', RFC.url, 0);
+			const first = fakeNetwork({ rfcSize: 1_024, pageCap: 32 });
+			expect((await run(first, fakeQueue())).entries).toBe(1_024);
+			const second = fakeNetwork({ rfcSize: 4_096, pageCap: RFC6962_PAGE });
+			expect((await run(second, fakeQueue(), NOW + 60_000)).entries).toBe(3_072);
+			expect(pagesAsked(second).some(([start, end]) => start % RFC6962_PAGE === 0 && end - start + 1 === RFC6962_PAGE)).toBe(true);
+			expect(pageSizeOf(RFC.log_id)).toBe(RFC6962_PAGE);
+			expect(await cursor(RFC.log_id)).toMatchObject({ next_index: 4_096 });
+		});
+
+		it('keeps the longest 429 hold even when a sibling times out behind a short page', async () => {
+			await seed(RFC.log_id, 'rfc6962', RFC.url, 0);
+			const net = intercept(fakeNetwork({ rfcSize: 1_024, pageCap: 32 }), (url) => {
+				if (url.includes('get-entries?start=256&')) throw timeoutError();
+				if (url.includes('get-entries?start=512&')) return new Response(null, { status: 429, headers: { 'Retry-After': '180' } });
+			});
+			const result = await run(net, fakeQueue());
+			expect(result.errors[RFC.log_id]).toMatch(/timeout/i);
+			expect(result.deferred[RFC.log_id]).toContain('429');
+			expect(result.entries).toBe(32);
+			expect(await cursor(RFC.log_id)).toMatchObject({ next_index: 32 });
+			resetLogListMemo();
+			const retry = fakeNetwork({ rfcSize: 1_024, pageCap: 256 });
+			const step = (now: number) => runTailer({ CURSORS: db, ENTRIES: fakeQueue().queue }, { scheduledTime: now, now, fetch: retry.fetch });
+			expect((await step(NOW + 120_000)).deferred[RFC.log_id]).toContain('Retry-After');
+			expect(pagesAsked(retry)).toEqual([]);
+			expect((await step(NOW + 180_000)).entries).toBe(992);
+			expect(pagesAsked(retry)[0]?.[0]).toBe(32);
+		});
+
 		it('defers after a speculative HTTP 429 even if the preceding page was short, then resumes exactly at the gap', async () => {
 			await seed(RFC.log_id, 'rfc6962', RFC.url, 0);
 			const limited = intercept(fakeNetwork({ rfcSize: 512, pageCap: 32 }), (url) =>
@@ -1098,6 +1179,9 @@ describe('runTailer', () => {
 			const summary = await run(net, fakeQueue(), NOW);
 			const report = summary.lagging[RFC.log_id]!;
 			expect(report.behind).toBeGreaterThanOrEqual(LAG_REPORT_THRESHOLD);
+			expect(report.entriesRead).toBeGreaterThan(0);
+			expect(report.entriesSent).toBe(report.entriesRead);
+			expect(report.entriesSent).toBe((await cursor(RFC.log_id))!.next_index);
 			expect(report.pages).toBeGreaterThan(0);
 			expect(report.medianMs).toEqual(expect.any(Number));
 			expect(report.maxMs).toBeGreaterThanOrEqual(report.medianMs!);

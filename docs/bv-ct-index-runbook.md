@@ -342,10 +342,12 @@ The fix, in the tailer since 2026-10-23:
   Each queue consumer invocation is its own top-level invocation, so each shard gets its own six header slots and subrequest
   limit. A service binding to the Worker itself would not: a Worker reached through a service binding shares the caller's
   connection limit ([Workers limits](https://developers.cloudflare.com/workers/platform/limits/#simultaneous-open-connections)).
-- A shard message older than 50 seconds is dropped unread (`ct_tailer_shard_skipped`, `skipped: "stale"`), because the next
-  tick has already sent a fresh one for the same logs. The queue never retries a shard (`max_retries: 0`) for the same reason.
-- A visit asks for up to four pages or tiles of one log at once, and learns a log's page size from a short page that has a full
-  one after it.
+- A shard starting over 50 seconds after its scheduled tick is dropped unread (`ct_tailer_shard_skipped`, `skipped: "stale"`).
+  The next tick plans from the saved cursors. Compare `scheduledAgeMs` with `queueAgeMs` at consumer start to separate
+  time before enqueue from time waiting in the queue. Neither includes the shard's own fetch time.
+- A visit asks for up to four pages or tiles of one log at once. RFC 6962 logs need matching short replies in a window
+  before a page cap is learned (two cuts, or four for fewer than eight entries). A timeout beyond a gap still reduces
+  parallelism. After 24 successful pages at a learned cap, a subsequent tick can try a larger page at the cursor.
 - A request's timeout starts when it gets a header slot, not while it waits for one. A request that gets its slot after the fetch
   phase has ended is not sent, so queued requests cannot run into the next tick.
 - A log's rows count as sent, for skipping the same rows on another log, only once its own sends have resolved.
@@ -365,14 +367,15 @@ two minutes; `src/tailer/catchup.ts`). Create it BEFORE deploying a version that
 Watch after the deploy (read-only):
 
 ```bash
-# Total backlog: run it twice, an hour apart. It must fall.
-$D1 --command "SELECT SUM(tree_size - next_index) AS behind, datetime('now') AS at FROM log_cursors"
+# Same population as the API's entriesBehind, including retained cursors for inactive logs.
+$D1 --command "SELECT SUM(MAX(tree_size - next_index, 0)) AS behind, datetime('now') AS at FROM log_cursors"
 ```
 
-The `backlog` field on `ct_tailer_fanout` is the same number. Expect it to fall by roughly the read rate minus about 212k entries a
-minute. If it does not fall, read the per-shard `ct_tailer_tick` lines: `entries` per shard and `errors`. Each tick should log
-four `ct_tailer_tick` lines with different `shard` values. If `ct_tailer_shard_skipped` lines with `stale` keep appearing, the
-consumer is not running the shards side by side, and the four share one minute between them. More traffic also means
+Use `ct_tailer_fanout.backlog` for active logs only. Compare samples an hour apart with the same active log set.
+If the gap grows, inspect `ct_tailer_tick.lagging` by log. Compare `entriesRead` and `entriesSent` (the contiguous
+prefix covered by completed sends) with the saved cursor delta. A completed send can still lose the cursor race.
+Check `timeouts`, `rateLimited`, and `shortPages` alongside the per-shard `errors`. Account for every planned shard
+using both `ct_tailer_tick` and `ct_tailer_shard_skipped`. More traffic also means
 more queue messages, more tier-0 runs and more compaction. Check the cost watch (step 11) daily for the first week.
 
 Before running `npx wrangler rollback --name bv-ct-index`, check the stored row and queue formats in section 9.
@@ -401,8 +404,11 @@ D1="npx wrangler d1 execute bv-ct-index-cursors --remote --config packages/bv-ct
 $D1 --command "SELECT substr(created_at, 1, 13) AS hour, COUNT(*) AS runs, SUM(rows) AS rows FROM runs WHERE tier = 0 GROUP BY hour ORDER BY hour"
 # Kill switch across ALL ledger rows (isKilled reads MAX(killed), not today's row only)
 $D1 --command "SELECT MAX(killed) AS killed FROM ops_ledger"
-# Queue backlog and consumer
+# Consumer configuration
 npx wrangler queues info bv-ct-index-compact
+# Get the queue_id for the exact bv-ct-index-compact queue, then read its backlog metrics.
+node_modules/.bin/cf queues list
+node_modules/.bin/cf queues metrics get "${COMPACT_QUEUE_ID:?set the verified compact queue ID}"
 # Across one :17 mark: the plan line, job starts, and any non-ok outcome
 npx wrangler tail bv-ct-index --format json | grep --line-buffered -E 'ct_compaction_plan|ct_compaction_job|bv-ct-index-compact|exceeded'
 ```
@@ -548,6 +554,10 @@ Pass: **p95 under 1.5 s and every status 200, `amazonaws.com` and `microsoft.com
 (operator ruling, 2026-10-26). A `503` with `ct_index_timeout` means the API's own 1500 ms budget tripped, which is a failure of this
 gate. The laptop round trip is inside the number, so it is conservative. The in-Worker figure is the one the
 benchmark reports. Record the result with `story_log` on US-12.
+
+For `ct_index_api_fault`, compare `storage.catalog.pending`, `storage.blocks.pending` and `storage.lookahead.pending`.
+A pending block may be speculative. A pending lookahead means a full page is still waiting for evidence of another live
+row or exhaustion. A zero pending count alone cannot establish the cause of a timeout.
 
 The retained-baseline #1147 measurement failed: **2 of 28 requests returned 503 and p95 was 1573.98 ms**. Keep that
 failure with the evidence. The phase/coalescing candidate also failed its peak gate (2/28 HTTP 503, p95 1594.84 ms) and

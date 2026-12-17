@@ -6,9 +6,13 @@ import {
 	STEPPED_DOWN_PAGE,
 	STEP_UP_AFTER_PAGES,
 	WINDOW,
+	corroboratesCap,
 	isAligned,
+	learnCap,
+	pageRanges,
 	pageServed,
 	pageSizeOf,
+	reconsiderCap,
 	recoverWindow,
 	reduceWindow,
 	resetPaging,
@@ -35,6 +39,41 @@ const pagesToStepUp = (logId: string) => {
 
 describe('paging', () => {
 	beforeEach(() => resetPaging());
+
+	it('bounds the next window by the cursor, alignment, visit end, fetch budget and pressure', () => {
+		expect(pageRanges('a', 29, 850, 0)).toEqual([]);
+		expect(pageRanges('a', 29, 850, 2)).toEqual([[29, 284], [285, 540]]);
+		stepDown('a');
+		expect(pageRanges('a', 29, 70, 4)).toEqual([[29, 31], [32, 63], [64, 69]]);
+		reduceWindow('a', 1000);
+		expect(pageRanges('a', 29, 70, 4)).toEqual([[29, 31]]);
+	});
+
+	it('requires corroborating cuts, rejecting a clipped tail and a contradictory larger reply', () => {
+		const reply = (n: number) => ({ status: 'fulfilled' as const, value: Array<unknown>(n) });
+		const later: Array<[number, number]> = [[256, 511], [512, 767], [768, 1023]];
+		expect(corroboratesCap(32, [reply(32)], [[256, 287]])).toBe(false);
+		expect(corroboratesCap(32, [reply(32)], later)).toBe(true);
+		expect(corroboratesCap(32, [reply(32), reply(128)], later)).toBe(false);
+		expect(corroboratesCap(1, [reply(1), reply(1)], later)).toBe(false);
+		expect(corroboratesCap(1, [reply(1), reply(1), reply(1)], later)).toBe(true);
+	});
+
+	it('reconsiders a learned cap only after sustained success, without lifting a pressure hold', () => {
+		learnCap('a', 8);
+		serve('a', STEP_UP_AFTER_PAGES - 1);
+		reconsiderCap('a');
+		expect(pageSizeOf('a')).toBe(8);
+		reduceWindow('a', 1000, '180');
+		reconsiderCap('a');
+		expect(pageSizeOf('a')).toBe(8);
+		expect(retryPending('a', 2000)).toBe(true);
+		serve('a', STEP_UP_AFTER_PAGES);
+		reconsiderCap('a');
+		expect(pageSizeOf('a')).toBe(RFC6962_PAGE);
+		expect(windowSizeOf('a')).toBe(1);
+		expect(retryPending('a', 2000)).toBe(true);
+	});
 
 	it('a step-down asks for aligned small pages, and enough good pages bring the full size back', () => {
 		stepDown('a');
