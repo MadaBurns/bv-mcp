@@ -8,6 +8,10 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+### Changed
+
+- A first certificate search for a very busy domain opens fewer index files. When the same name starts the domain's entries in many recent files, the index now keeps that first entry beside its catalog, so a search folds it without opening each file. A file that is opened later is checked against that entry, and the search fails if they differ (#1147).
+
 ## [3.129.10] - 2026-12-17
 
 ### Fixed

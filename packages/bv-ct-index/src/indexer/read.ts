@@ -46,7 +46,7 @@ import type {
 } from '../types';
 import { MissingRunObjectError, limiter, parseRunBlockIndex, readRange } from './blocks';
 import { CURRENT_GENERATION_SQL, DEFAULT_GENERATION } from './catalog';
-import { firstKeyBound, firstKeysColumn } from './first-keys';
+import { firstKeysColumn, firstRow } from './first-keys';
 
 export const READ_CONCURRENCY = 6;
 export const INDEX_BATCH_SIZE = 32;
@@ -131,8 +131,12 @@ interface Source {
 	remaining: number | null;
 	/** The next block to read; blocks.length once the run has nothing left in range. */
 	next: number;
-	/** No unread key in range is below this. A verified T0 prefix may raise the initial block bound. */
+	/** No unread key in range is below this. */
 	bound: string;
+	/** A hinted first row, already in `rows`, until the block that holds it is read and agrees with it. */
+	head: RunRow | null;
+	/** The bound of the rows after a hinted first row, which the block index cannot give. */
+	resume: string | null;
 	/** The bounded read/decode preparation of block `next`, once started. */
 	read: Promise<RunRow[]> | null;
 	/** A failed preparation remains ordered by its lower bound, but holds no preparation slot. */
@@ -191,7 +195,11 @@ class LazyMerge {
 		sources: readonly Source[],
 		private readonly prepare: ReturnType<typeof limiter>,
 	) {
-		for (const source of sources) insertSorted(this.pending, source, beforeByBound);
+		// A hinted run starts with its first row in hand and is opened only once the merge moves past that row.
+		for (const source of sources) {
+			if (source.rows.length > 0) insertSorted(this.ready, source, beforeByRow);
+			else insertSorted(this.pending, source, beforeByBound);
+		}
 	}
 
 	/** The next merged row (expired rows included), or null once every run is done. */
@@ -341,10 +349,19 @@ class LazyMerge {
 				source.next = source.blocks!.length;
 				break;
 			}
+			if (source.head !== null) {
+				// The hinted row was merged already. The run has to start with exactly that row.
+				if (JSON.stringify(row) !== JSON.stringify(source.head)) throw new RangeError(`run ${source.r2Key} disagrees with its first-row hint`);
+				source.head = null;
+				last = row.key;
+				continue;
+			}
 			assertAscending(source, last, row.key);
 			kept.push(row);
 			last = row.key;
 		}
+		// A run that ends without the hinted row never held it.
+		if (source.head !== null && source.next >= source.blocks!.length) throw new RangeError(`run ${source.r2Key} disagrees with its first-row hint`);
 		return kept;
 	}
 
@@ -365,7 +382,8 @@ class LazyMerge {
 		}
 		source.rows = [];
 		if (source.next >= source.blocks!.length) return;
-		source.bound = source.blocks![source.next]!.firstKey;
+		source.bound = source.resume ?? source.blocks![source.next]!.firstKey;
+		source.resume = null;
 		insertSorted(this.pending, source, beforeByBound);
 	}
 }
@@ -460,11 +478,14 @@ async function sourcesOf(runs: readonly CatalogRun[], query: ScanQuery): Promise
 		if (source === null) continue;
 		sources.push(source);
 		if (run.first_keys && run.key_hi !== null && source.blocks && source.blocks[0]!.firstKey < query.lo) {
-			// The next block starts in range. A hint that would skip that known key contradicts the index.
+			// The next block starts in range. A hinted row beyond that known key contradicts the index.
 			const ceiling = source.blocks[1]?.firstKey ?? run.key_hi;
 			checks.push(
-				firstKeyBound(run.first_keys, run.r2_key, query.lo).then((bound) => {
-					if (bound !== null && bound > source.bound && bound <= ceiling) source.bound = bound;
+				firstRow(run.first_keys, run.r2_key, query.lo).then((first) => {
+					if (first === null || first.row.key > ceiling) return;
+					source.rows = [first.row];
+					source.head = first.row;
+					source.resume = first.next;
 				}),
 			);
 		}
@@ -497,6 +518,8 @@ function sourceOf(run: CatalogRun, query: ScanQuery, input: number): Source | nu
 		remaining: run.rows ?? 0,
 		next: 0,
 		bound: run.key_lo > start ? run.key_lo : start,
+		head: null,
+		resume: null,
 		read: null,
 		failure: null,
 		rows: [],
