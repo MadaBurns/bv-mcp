@@ -2048,9 +2048,17 @@ async function handleAnalyticsTierSummary(c: import('hono').Context<InternalAppE
  *
  * The two health figures the Claude connector directory publishes, for 1, 7 and 30 days:
  * request-error rate (band: 2% / 5%) and error rate including tool results marked as errors.
- * `coverage: 'public_mcp_failures_only'`: the total holds every executed request (bound door and legacy
- * messages endpoint included) plus failures refused before execution on the public `/mcp` endpoint;
- * failures on those two other paths, and bodies too malformed to label, are not recorded (`queryHealthCounts`).
+ *
+ * Coverage (`coverage: 'public_mcp_failures_only'`): the total holds every executed request (bound door and
+ * legacy messages endpoint included) plus failures refused before execution on the public `/mcp` endpoint;
+ * failures on those two other paths, and bodies too malformed to label, are not recorded
+ * (`queryHealthCounts`). Successful stream GETs and DELETEs are in no total. A window reaching back before
+ * the failure series began is counted only from `since`, so it is never diluted by requests that could not
+ * have a failure row.
+ *
+ * `directory` on each window is the `claude_connector` slice and is the figure to hold against the
+ * directory's badge. The directory may count things this Worker cannot see (sign-in endpoints outside
+ * `/mcp`, blocks at the edge), so agreement is close, not exact.
  */
 internalRoutes.get('/analytics/health', async (c) => {
 	const config = requireAnalyticsConfig(c.env);
@@ -2065,7 +2073,7 @@ internalRoutes.get('/analytics/health', async (c) => {
 					queryAnalyticsEngine(config.accountId, config.token, queryHealthCounts(String(days), config.dataset)),
 					queryAnalyticsEngine(config.accountId, config.token, queryHealthTopErrorReasons(String(days), config.dataset)),
 				]);
-				return buildHealthWindow(days, counts[0], reasons, now);
+				return buildHealthWindow(days, counts, reasons, now);
 			}),
 		);
 		return c.json({ seriesStart: HEALTH_SERIES_START, coverage: 'public_mcp_failures_only', windows });

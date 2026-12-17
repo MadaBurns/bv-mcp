@@ -828,8 +828,14 @@ ORDER BY tier, call_count DESC`;
 
 // ─── Directory-style health figures (/internal/analytics/health) ────────────
 
-/** First day the failure event series exists; a window reaching back before this is only partly measured. */
-export const HEALTH_SERIES_START = '2026-12-14';
+/**
+ * First instant every request in a total could also have a failure row: the first whole hour after the first
+ * `mcp_http_error` event (2026-12-14T03:xx UTC). Requests before it are in no total.
+ */
+export const HEALTH_SERIES_START = '2026-12-14T04:00:00Z';
+
+/** The client type the Claude directory's own traffic carries (set from the connector's request header by `detectMcpClient`). */
+export const DIRECTORY_CLIENT = 'claude_connector';
 
 /** Window lengths, in days, answered by the health route. */
 export const HEALTH_WINDOW_DAYS = [1, 7, 30] as const;
@@ -859,9 +865,16 @@ export const PRE_EXECUTION_HTTP_REASONS = [
 	'legacy_owner_proof_invalid',
 ] as const;
 
+/** The window's lower bound: its own length, and never earlier than the series start (no diluted totals). */
+function healthTimeBounds(days: string): string {
+	const seriesStart = HEALTH_SERIES_START.replace('T', ' ').replace('Z', '');
+	return `AND timestamp > NOW() - INTERVAL '${days}' DAY
+  AND timestamp >= toDateTime('${seriesStart}')`;
+}
+
 /**
- * Request and error counts for one window, in one pass over two event types. Every count is weighted
- * by `_sample_interval`. `requests` = executed + pre_execution, no request counted twice:
+ * Request and error counts per client type for one window, in one pass over two event types. Every count is
+ * weighted by `_sample_interval`. `requests` = executed + pre_execution, no request counted twice:
  *
  * - `executed`: every `mcp_request` row, i.e. every executed request, including calls from the bound
  *   door and the legacy `/mcp/messages` endpoint.
@@ -869,11 +882,17 @@ export const PRE_EXECUTION_HTTP_REASONS = [
  *   or session DELETE failure (they never execute), and a POST failure whose reason is in
  *   `PRE_EXECUTION_HTTP_REASONS`. Failures on the bound door and the legacy endpoint are not recorded.
  * - `tool_calls` / `tool_errors`: executed requests by outcome (blob13), so they share the total's scope.
+ *
+ * Column layouts this reads (src/lib/analytics.ts): `mcp_request` blob7 = client type, blob13 = outcome;
+ * `mcp_http_error` blob1 = method label, blob2 = client type, blob3 = reason, double1 = status. The client
+ * is one expression over both so one GROUP BY serves both event types. Rows are summed over clients for the
+ * all-clients figure (`buildHealthWindow`), so that figure equals the sum by construction.
  */
 export function queryHealthCounts(days: string, dataset?: string): string {
 	days = safeInterval(days);
 	const preExecutionReasons = PRE_EXECUTION_HTTP_REASONS.map((r) => `'${r}'`).join(', ');
 	return `SELECT
+  if(index1 = 'mcp_request', blob7, blob2) AS client,
   SUM(if(index1 = 'mcp_request', _sample_interval, 0)) AS executed,
   SUM(if(index1 = 'mcp_http_error' AND (blob1 IN ('GET', 'DELETE') OR blob3 IN (${preExecutionReasons})), _sample_interval, 0)) AS pre_execution,
   SUM(if(index1 = 'mcp_http_error', _sample_interval, 0)) AS http_errors,
@@ -882,21 +901,26 @@ export function queryHealthCounts(days: string, dataset?: string): string {
   SUM(if(index1 = 'mcp_request' AND blob13 = 'tool_error', _sample_interval, 0)) AS tool_errors
 FROM ${resolveAnalyticsDataset(dataset)}
 WHERE index1 IN ('mcp_request', 'mcp_http_error')
-  AND timestamp > NOW() - INTERVAL '${days}' DAY`;
+  ${healthTimeBounds(days)}
+GROUP BY client`;
 }
 
-/** The five most frequent `mcp_http_error` reasons in the window. */
+/**
+ * `mcp_http_error` reasons per client type (blob2 = client, blob3 = reason). Grouped by client so the same
+ * rows give the all-clients and the connector top five; ordered by count, bounded by clients x reasons.
+ */
 export function queryHealthTopErrorReasons(days: string, dataset?: string): string {
 	days = safeInterval(days);
 	return `SELECT
+  blob2 AS client,
   blob3 AS reason,
   SUM(_sample_interval) AS error_count
 FROM ${resolveAnalyticsDataset(dataset)}
 WHERE index1 = 'mcp_http_error'
-  AND timestamp > NOW() - INTERVAL '${days}' DAY
-GROUP BY reason
+  ${healthTimeBounds(days)}
+GROUP BY client, reason
 ORDER BY error_count DESC
-LIMIT 5`;
+LIMIT 500`;
 }
 
 export type HealthBand = 'healthy' | 'worth_a_look' | 'degraded';
@@ -908,48 +932,94 @@ export function healthBand(requestErrorPct: number): HealthBand {
 	return 'healthy';
 }
 
-export interface HealthWindow {
-	days: number;
-	partial: boolean;
+/** Request-error figures for one slice of traffic. */
+export interface HealthFigures {
 	requests: number;
 	requestErrors: number;
 	requestErrorPct: number;
-	toolCalls: number;
-	toolErrors: number;
-	errorPct: number;
 	band: HealthBand;
 	topErrorReasons: Array<{ reason: string; count: number }>;
 }
 
+export interface HealthWindow extends HealthFigures {
+	days: number;
+	/** The window reaches back before the failure series began, so it is counted only from `since`. */
+	partial: boolean;
+	/** When counting began, if `partial`; null for a window wholly after the series start. */
+	since: string | null;
+	toolCalls: number;
+	toolErrors: number;
+	errorPct: number;
+	/** The same figures for `claude_connector` traffic alone: the one to hold against the directory's badge. */
+	directory: HealthFigures;
+}
+
 const round2 = (n: number) => Math.round(n * 100) / 100;
+const num = (v: unknown) => Number(v ?? 0) || 0;
+
+/** Sum count rows over the clients that pass `keep`. */
+function sumRows(rows: Array<Record<string, unknown>>, keep: (client: string) => boolean) {
+	const t = { executed: 0, pre_execution: 0, http_errors: 0, http_server_errors: 0, tool_calls: 0, tool_errors: 0 };
+	for (const r of rows) {
+		if (!keep(String(r.client ?? ''))) continue;
+		for (const k of Object.keys(t) as Array<keyof typeof t>) t[k] += num(r[k]);
+	}
+	return t;
+}
+
+/** Top five reasons over the clients that pass `keep`; rows arrive ordered by count, so ties keep that order. */
+function topReasons(rows: Array<Record<string, unknown>>, keep: (client: string) => boolean) {
+	const byReason = new Map<string, number>();
+	for (const r of rows) {
+		if (!keep(String(r.client ?? ''))) continue;
+		const reason = String(r.reason ?? '');
+		byReason.set(reason, (byReason.get(reason) ?? 0) + num(r.error_count));
+	}
+	return [...byReason].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([reason, count]) => ({ reason, count }));
+}
+
+function figures(requests: number, requestErrors: number, topErrorReasons: HealthFigures['topErrorReasons']): HealthFigures & { rawPct: number } {
+	// The band is judged on the unrounded figure; only the response is rounded.
+	const rawPct = requests > 0 ? (requestErrors * 100) / requests : 0;
+	return { requests, requestErrors, requestErrorPct: round2(rawPct), band: healthBand(rawPct), topErrorReasons, rawPct };
+}
 
 /**
- * Shape one window from the two query results. The SQL API returns counts as strings: `Number()` them.
- * `reasons` arrive already ordered and capped by the query's `ORDER BY ... LIMIT 5`.
+ * Shape one window from the two query results (rows per client type). The SQL API returns counts as
+ * strings: `Number()` them.
  */
 export function buildHealthWindow(
 	days: number,
-	counts: Record<string, unknown> | undefined,
-	reasons: Array<Record<string, unknown>>,
+	countRows: Array<Record<string, unknown>>,
+	reasonRows: Array<Record<string, unknown>>,
 	now: number = Date.now(),
 ): HealthWindow {
-	const n = (key: string) => Number(counts?.[key] ?? 0) || 0;
-	const requests = n('executed') + n('pre_execution');
-	const requestErrors = n('http_errors');
-	const toolErrors = n('tool_errors');
-	const pct = (count: number) => (requests > 0 ? (count * 100) / requests : 0);
-	// The band is judged on the unrounded figure; only the response is rounded.
-	const requestErrorPct = pct(requestErrors);
+	const all = sumRows(countRows, () => true);
+	const requests = all.executed + all.pre_execution;
+	const total = figures(requests, all.http_errors, topReasons(reasonRows, () => true));
+	const conn = sumRows(countRows, (c) => c === DIRECTORY_CLIENT);
+	const dir = figures(conn.executed + conn.pre_execution, conn.http_errors, topReasons(reasonRows, (c) => c === DIRECTORY_CLIENT));
+	const seriesStart = Date.parse(HEALTH_SERIES_START);
+	const partial = now - days * 86_400_000 < seriesStart;
+	const errorPct = requests > 0 ? ((all.http_server_errors + all.tool_errors) * 100) / requests : 0;
 	return {
 		days,
-		partial: now - days * 86_400_000 < Date.parse(`${HEALTH_SERIES_START}T00:00:00Z`),
+		partial,
+		since: partial ? HEALTH_SERIES_START : null,
 		requests,
-		requestErrors,
-		requestErrorPct: round2(requestErrorPct),
-		toolCalls: n('tool_calls'),
-		toolErrors,
-		errorPct: round2(pct(n('http_server_errors') + toolErrors)),
-		band: healthBand(requestErrorPct),
-		topErrorReasons: reasons.map((r) => ({ reason: String(r.reason ?? ''), count: Number(r.error_count ?? 0) || 0 })),
+		requestErrors: total.requestErrors,
+		requestErrorPct: total.requestErrorPct,
+		toolCalls: all.tool_calls,
+		toolErrors: all.tool_errors,
+		errorPct: round2(errorPct),
+		band: total.band,
+		topErrorReasons: total.topErrorReasons,
+		directory: {
+			requests: dir.requests,
+			requestErrors: dir.requestErrors,
+			requestErrorPct: dir.requestErrorPct,
+			band: dir.band,
+			topErrorReasons: dir.topErrorReasons,
+		},
 	};
 }
