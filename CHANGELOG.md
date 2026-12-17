@@ -8,6 +8,17 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.129.10] - 2026-12-17
+
+### Fixed
+
+- Certificate Transparency readers now respect longer retry deadlines and resume at the first missing entry. A temporary short response no longer forces small requests when a larger response contradicts it (#1575).
+- Certificate searches reject inconsistent index records. Compaction keeps the original data when an input fails validation, and complete reads verify row counts before returning results (#1575, #1576).
+
+### Changed
+
+- For frequently queried domains, the index can defer reads that cannot contribute to the first page. Searches retain the same ordering and pagination when this metadata is missing or stale (#1576).
+
 ## [3.129.9] - 2026-12-17
 
 ### Fixed
