@@ -34,6 +34,31 @@ async function spanning(i: number, rows: NameObservation[]) {
 }
 
 describe('first page of a frequent prefix', () => {
+	it.each(['initial', 'deferred'] as const)('checks the raw count on a complete %s run, including expired rows', async (mode) => {
+		const rows = Array.from({ length: 420 }, (_, i) => obs(`n${label(i)}.busy.test`, { issuer: 'T'.repeat(180) }));
+		rows[0]!.notAfter = T_S - 1;
+		if (mode === 'initial') await spanning(0, rows);
+		else await ingest(testEnv(), T, rows);
+		const original = (await catalog())[0]!;
+		const set = (count: number | null) => testEnv().CURSORS.prepare('UPDATE runs SET rows = ?1 WHERE id = ?2').bind(count, original.id).run();
+		await set(original.rows + 1);
+		const { reader, gets } = measuredReader();
+		// The first page is entirely inside one block. Do not read beyond the evidence needed for it.
+		const first = await reader.scan(domain, { limit: 1 });
+		expect(first.names).toEqual([rows[1]]);
+		expect(first.truncated).toBe(true);
+		expect(gets.length).toBeLessThanOrEqual(2);
+		await expect(reader.scan(domain, { limit: PAGE_LIMIT })).rejects.toThrow(/row count/);
+		await set(original.rows - 1);
+		await expect(reader.scan(domain, { limit: PAGE_LIMIT })).rejects.toThrow(/row count/);
+		await set(null);
+		await expect(reader.scan(domain, { limit: PAGE_LIMIT })).rejects.toThrow(/row count/);
+		await set(original.rows);
+		expect((await reader.scan(domain, { limit: PAGE_LIMIT })).names).toEqual(rows.slice(1));
+		// A resumed range can start in the middle of the object.
+		expect(await scanAll(reader, domain, 173)).toEqual(rows.slice(1));
+	});
+
 	it('defers broad runs that really contain the domain but only after a full earlier page', async () => {
 		const rows = Array.from({ length: PAGE_LIMIT + 1 }, (_, i) => obs(`a${label(i)}.busy.test`));
 		await ingest(testEnv(), T, rows);

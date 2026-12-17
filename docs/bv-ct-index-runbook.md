@@ -153,6 +153,8 @@ New T0 names runs can record where a two-label domain first occurs. A truncated 
 lower bound. The merge still waits for every run that could contribute an earlier or equal key. Missing, overwritten
 or invalid hints use the existing block index. A hint never supplies certificate data or establishes truncation.
 Validation of a hint checks its payload and object identity. Only blocks actually read undergo content validation.
+If the scan decodes every block in a run, it also checks the catalog count before filtering the last block.
+Partial pages and resumed ranges never fetch extra blocks solely to verify that count.
 
 The writer keeps up to eight groups of at least 16 distinct keys, skipping exact apex hits. The extra statement in
 the existing D1 batch updates one of 4,096 shared `meta` slots. Each value holds at most 820 bytes, including a

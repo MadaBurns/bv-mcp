@@ -78,7 +78,8 @@ async function measure<T>(timing: ReadTiming, read: () => Promise<T>): Promise<T
 	}
 }
 
-type CatalogRun = Pick<RunDescriptor, 'id' | 'r2_key' | 'key_lo'> & { first_keys?: string | null } & (
+type IndexedRun = Pick<RunDescriptor, 'id' | 'r2_key' | 'key_lo' | 'key_hi' | 'bytes' | 'block_index'>;
+type CatalogRun = Pick<RunDescriptor, 'id' | 'r2_key' | 'key_lo' | 'rows'> & { first_keys?: string | null } & (
 		Pick<RunDescriptor, 'key_hi' | 'bytes' | 'block_index'> | { key_hi: null; bytes: null; block_index: null }
 	);
 
@@ -126,6 +127,8 @@ interface Source {
 	readonly r2Key: string;
 	readonly id: string;
 	blocks: readonly BlockIndexEntry[] | null;
+	/** Raw rows still expected. A range that omits whole blocks cannot verify this count. */
+	remaining: number | null;
 	/** The next block to read; blocks.length once the run has nothing left in range. */
 	next: number;
 	/** No unread key in range is below this. A verified T0 prefix may raise the initial block bound. */
@@ -277,15 +280,13 @@ class LazyMerge {
 			this.db
 				.prepare('SELECT id, r2_key, key_lo, key_hi, bytes, block_index FROM runs WHERE id IN (SELECT value FROM json_each(?1))')
 				.bind(JSON.stringify(deferred.map((source) => source.id)))
-				.all<CatalogRun>(),
+				.all<IndexedRun>(),
 		);
 		const indexes = new Map(results.map((run) => [run.id, run]));
 		for (const source of deferred) {
 			const run = indexes.get(source.id);
 			if (run === undefined || run.r2_key !== source.r2Key || run.block_index === null) throw new MissingRunObjectError(source.r2Key);
-			source.blocks = blocksFor(parseRunBlockIndex(run.block_index, run), this.query.after ?? this.query.lo, this.query.hi);
-			if (source.blocks.length === 0) this.pending.splice(this.pending.indexOf(source), 1);
-			else if (source.blocks[0]!.firstKey > source.bound) source.bound = source.blocks[0]!.firstKey;
+			if (!attachIndex(source, run, this.query)) this.pending.splice(this.pending.indexOf(source), 1);
 		}
 		this.pending.sort((a, b) => (beforeByBound(a, b) ? -1 : beforeByBound(b, a) ? 1 : 0));
 	}
@@ -311,6 +312,13 @@ class LazyMerge {
 
 	/** The rows of a decoded block inside the scan range. Past `hi`, the run is done. */
 	private inRange(source: Source, rows: readonly RunRow[]): RunRow[] {
+		if (source.remaining !== null) {
+			source.remaining -= rows.length;
+			const blocksLeft = source.blocks!.length - source.next;
+			if (source.remaining < blocksLeft || (blocksLeft === 0 && source.remaining !== 0)) {
+				throw new RangeError('run row count disagrees with catalog');
+			}
+		}
 		const kept: RunRow[] = [];
 		let last: string | null = null;
 		for (const row of rows) {
@@ -401,7 +409,7 @@ export function catalogQuery(query: ScanQuery, deferIndexes = false): { sql: str
 	const turns = [JSON.stringify([...pathSplitKeys(query.lo, 1), query.lo]), JSON.stringify(pathSplitKeys(bound, 0))];
 	const hints = deferIndexes && !query.siblings && query.after === null ? firstKeysColumn(query.lo) : '';
 	return {
-		sql: `SELECT id, r2_key, key_lo, ${detail('key_hi')}, ${detail('bytes')}, ${detail('block_index')}${hints} FROM runs WHERE rowid IN (
+		sql: `SELECT id, r2_key, key_lo, rows, ${detail('key_hi')}, ${detail('bytes')}, ${detail('block_index')}${hints} FROM runs WHERE rowid IN (
 				SELECT rowid FROM runs WHERE ${current} AND key_split > ?3 AND key_split <= ?4
 				UNION ALL SELECT rowid FROM runs WHERE ${current} AND key_split IN (SELECT value FROM json_each(?5)) AND key_hi >= ?3
 				UNION ALL SELECT rowid FROM runs WHERE ${current} AND key_split IN (SELECT value FROM json_each(?6)) AND key_lo < ?4
@@ -451,14 +459,37 @@ async function sourcesOf(runs: readonly CatalogRun[], query: ScanQuery): Promise
 	return sources;
 }
 
+/** A complete selection can verify the count as blocks arrive. Never open another block just for the check. */
+function attachIndex(source: Source, run: IndexedRun, query: ScanQuery): boolean {
+	const all = parseRunBlockIndex(run.block_index, run);
+	const blocks = blocksFor(all, query.after ?? query.lo, query.hi);
+	if (!blocks.length) return false;
+	source.blocks = blocks;
+	if (blocks.length !== all.length) source.remaining = null;
+	if (blocks[0]!.firstKey > source.bound) source.bound = blocks[0]!.firstKey;
+	return true;
+}
+
 function sourceOf(run: CatalogRun, query: ScanQuery, input: number): Source | null {
 	// A run holds one kind only, and name ranges never reach into the sibling keyspace.
 	if (run.key_lo.startsWith(SIBLING_PREFIX) !== query.siblings) return null;
 	const start = query.after ?? query.lo;
-	const blocks = run.block_index === null ? null : blocksFor(parseRunBlockIndex(run.block_index, run), start, query.hi);
-	if (blocks?.length === 0) return null;
-	const bound = blocks === null ? run.key_lo : blocks[0]!.firstKey > start ? blocks[0]!.firstKey : start;
-	return { input, id: run.id, r2Key: run.r2_key, blocks, next: 0, bound, read: null, failure: null, rows: [], at: 0 };
+	const source: Source = {
+		input,
+		id: run.id,
+		r2Key: run.r2_key,
+		blocks: null,
+		// A missing count is invalid for any populated run. Only range pruning may disable the check.
+		remaining: run.rows ?? 0,
+		next: 0,
+		bound: run.key_lo > start ? run.key_lo : start,
+		read: null,
+		failure: null,
+		rows: [],
+		at: 0,
+	};
+	if (run.block_index !== null && !attachIndex(source, run, query)) return null;
+	return source;
 }
 
 /** Up to `limit` live rows, and whether another live row follows them. */
