@@ -720,6 +720,7 @@ for (const path of authedPaths) {
 			c.req.url,
 		);
 		if (legacyOwnerProof.status === 'invalid') {
+			c.set('mcpHttpFailure', 'legacy_owner_proof_invalid');
 			return c.json({ error: 'invalid_legacy_brand_owner_proof' }, 400, { 'Cache-Control': 'no-store' });
 		}
 		if (legacyOwnerProof.status === 'valid') {
@@ -1015,12 +1016,14 @@ app.post('/mcp', async (c) => {
 	const accept = headersLc['accept'];
 	const contentTypeError = validateContentType(headersLc['content-type']);
 	if (contentTypeError) {
+		c.set('mcpHttpFailure', 'content_type_rejected');
 		return sseErrorResponse(contentTypeError.payload!, contentTypeError.status!, accept);
 	}
 
 	try {
 		await reconcileBrandOwnerForRequest(entries, tierAuthResult, c.env.BRAND_AUDIT_DB);
 	} catch (error) {
+		c.set('mcpHttpFailure', 'owner_reconciliation_failed');
 		logError(error instanceof Error ? error : 'Brand owner reconciliation failed', {
 			severity: 'error',
 			correlationId,

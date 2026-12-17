@@ -835,9 +835,15 @@ export const HEALTH_SERIES_START = '2026-12-14';
 export const HEALTH_WINDOW_DAYS = [1, 7, 30] as const;
 
 /**
- * `mcp_http_error` reasons set before a request reaches execution (src/index.ts `/mcp` middleware,
- * the batch-size check and `rejectUnsupportedVersion`). Such a request writes no `mcp_request` row,
- * so it is added to the request total. Pinned against the emitting code by
+ * `mcp_http_error` reasons a POST to `/mcp` can only get before it reaches execution, so it writes no
+ * `mcp_request` row and is added to the request total. Each is an explicit label set at its return
+ * (src/index.ts `/mcp` middleware and POST handler, `rejectUnsupportedVersion`).
+ *
+ * Never list a reason `emitMcpHttpError` derives from the status alone (`invalid_request`,
+ * `auth_required`, `forbidden`, `content_type`, `rate_limited`, `server_error`, `other`): those are
+ * also written after execution, which already counted the request. A POST refused for its session
+ * (`session_missing` / `session_invalid`) is executed too. Stream GET and session DELETE failures are
+ * counted by method instead, whatever their reason. Pinned against the emitting code by
  * test/audits/health-pre-execution-reasons.audit.test.ts.
  */
 export const PRE_EXECUTION_HTTP_REASONS = [
@@ -848,34 +854,34 @@ export const PRE_EXECUTION_HTTP_REASONS = [
 	'batch_too_large',
 	'protocol_unsupported',
 	'session_unavailable',
+	'content_type_rejected',
+	'owner_reconciliation_failed',
+	'legacy_owner_proof_invalid',
 ] as const;
 
 /**
- * Session reasons that also exist on the executed path: a POST refused for its session writes an
- * `mcp_request` row (outcome `session_missing` / `session_invalid`), so it is already in the total.
- * Only the stream GET and session DELETE variants (method label `GET` / `DELETE`) never execute.
- */
-export const SESSION_HTTP_REASONS = ['session_missing', 'session_invalid'] as const;
-export const SESSION_CONTROL_METHODS = ['GET', 'DELETE'] as const;
-
-const sqlList = (values: readonly string[]) => values.map((v) => `'${v}'`).join(', ');
-
-/**
- * Request and error counts for one window, in one pass over three event types. Every count is
- * weighted by `_sample_interval`. `requests` = executed + pre_execution (no request counted twice).
+ * Request and error counts for one window, in one pass over two event types. Every count is weighted
+ * by `_sample_interval`. `requests` = executed + pre_execution, no request counted twice:
+ *
+ * - `executed`: every `mcp_request` row, i.e. every executed request, including calls from the bound
+ *   door and the legacy `/mcp/messages` endpoint.
+ * - `pre_execution`: failures refused before execution on the public `/mcp` endpoint. Every stream GET
+ *   or session DELETE failure (they never execute), and a POST failure whose reason is in
+ *   `PRE_EXECUTION_HTTP_REASONS`. Failures on the bound door and the legacy endpoint are not recorded.
+ * - `tool_calls` / `tool_errors`: executed requests by outcome (blob13), so they share the total's scope.
  */
 export function queryHealthCounts(days: string, dataset?: string): string {
 	days = safeInterval(days);
+	const preExecutionReasons = PRE_EXECUTION_HTTP_REASONS.map((r) => `'${r}'`).join(', ');
 	return `SELECT
   SUM(if(index1 = 'mcp_request', _sample_interval, 0)) AS executed,
-  SUM(if(index1 = 'mcp_http_error' AND (blob3 IN (${sqlList(PRE_EXECUTION_HTTP_REASONS)})
-    OR (blob3 IN (${sqlList(SESSION_HTTP_REASONS)}) AND blob1 IN (${sqlList(SESSION_CONTROL_METHODS)}))), _sample_interval, 0)) AS pre_execution,
+  SUM(if(index1 = 'mcp_http_error' AND (blob1 IN ('GET', 'DELETE') OR blob3 IN (${preExecutionReasons})), _sample_interval, 0)) AS pre_execution,
   SUM(if(index1 = 'mcp_http_error', _sample_interval, 0)) AS http_errors,
   SUM(if(index1 = 'mcp_http_error' AND double1 >= 500, _sample_interval, 0)) AS http_server_errors,
-  SUM(if(index1 = 'tool_call', _sample_interval, 0)) AS tool_calls,
-  SUM(if(index1 = 'tool_call' AND blob3 = 'error', _sample_interval, 0)) AS tool_errors
+  SUM(if(index1 = 'mcp_request' AND blob13 IN ('tool_ok', 'tool_error'), _sample_interval, 0)) AS tool_calls,
+  SUM(if(index1 = 'mcp_request' AND blob13 = 'tool_error', _sample_interval, 0)) AS tool_errors
 FROM ${resolveAnalyticsDataset(dataset)}
-WHERE index1 IN ('mcp_request', 'mcp_http_error', 'tool_call')
+WHERE index1 IN ('mcp_request', 'mcp_http_error')
   AND timestamp > NOW() - INTERVAL '${days}' DAY`;
 }
 
@@ -917,7 +923,10 @@ export interface HealthWindow {
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
-/** Shape one window from the two query results. The SQL API returns counts as strings: `Number()` them. */
+/**
+ * Shape one window from the two query results. The SQL API returns counts as strings: `Number()` them.
+ * `reasons` arrive already ordered and capped by the query's `ORDER BY ... LIMIT 5`.
+ */
 export function buildHealthWindow(
 	days: number,
 	counts: Record<string, unknown> | undefined,
@@ -928,22 +937,19 @@ export function buildHealthWindow(
 	const requests = n('executed') + n('pre_execution');
 	const requestErrors = n('http_errors');
 	const toolErrors = n('tool_errors');
-	const pct = (count: number) => (requests > 0 ? round2((count * 100) / requests) : 0);
+	const pct = (count: number) => (requests > 0 ? (count * 100) / requests : 0);
+	// The band is judged on the unrounded figure; only the response is rounded.
 	const requestErrorPct = pct(requestErrors);
-	const rawRequestErrorPct = requests > 0 ? (requestErrors * 100) / requests : 0;
 	return {
 		days,
 		partial: now - days * 86_400_000 < Date.parse(`${HEALTH_SERIES_START}T00:00:00Z`),
 		requests,
 		requestErrors,
-		requestErrorPct,
+		requestErrorPct: round2(requestErrorPct),
 		toolCalls: n('tool_calls'),
 		toolErrors,
-		errorPct: pct(n('http_server_errors') + toolErrors),
-		band: healthBand(rawRequestErrorPct),
-		topErrorReasons: reasons
-			.map((r) => ({ reason: String(r.reason ?? ''), count: Number(r.error_count ?? 0) || 0 }))
-			.sort((a, b) => b.count - a.count)
-			.slice(0, 5),
+		errorPct: round2(pct(n('http_server_errors') + toolErrors)),
+		band: healthBand(requestErrorPct),
+		topErrorReasons: reasons.map((r) => ({ reason: String(r.reason ?? ''), count: Number(r.error_count ?? 0) || 0 })),
 	};
 }

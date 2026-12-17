@@ -395,7 +395,10 @@ describe('health builders', () => {
 		expect(sql).not.toMatch(/CASE\s+WHEN|GREATEST|COUNT\(\*\)/i);
 		expect(sql).not.toMatch(/\bCOUNT\(/i);
 		for (const reason of PRE_EXECUTION_HTTP_REASONS) expect(sql).toContain(`'${reason}'`);
-		expect(sql).toContain("blob3 = 'error'");
+		expect(sql).toContain("blob13 = 'tool_error'");
+		expect(sql).toContain("blob1 IN ('GET', 'DELETE')");
+		// tool_call rows are also written by the internal door and tenant scans: never part of this query.
+		expect(sql).not.toContain("'tool_call'");
 		expect(sql).toContain('double1 >= 500');
 	});
 
@@ -404,6 +407,7 @@ describe('health builders', () => {
 		const sql = queryHealthTopErrorReasons('7');
 		expect(sql).toContain("index1 = 'mcp_http_error'");
 		expect(sql).toContain('GROUP BY reason');
+		expect(sql).toContain('ORDER BY error_count DESC');
 		expect(sql).toContain('LIMIT 5');
 	});
 

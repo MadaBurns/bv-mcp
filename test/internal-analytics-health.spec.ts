@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: BUSL-1.1
 //
-// GET /internal/analytics/health: the directory's two health figures, built from stubbed Analytics Engine rows.
-// The stub answers by SQL text: the counts query and the top-reasons query are told apart by their SELECT.
+// GET /internal/analytics/health: the directory's two health figures, built from synthetic Analytics Engine
+// event rows. The stub runs the counts query's own conditions over those rows (a small evaluator for the
+// `SUM(if(<cond>, _sample_interval, 0)) AS name` lines and the WHERE clause), so a wrong condition in the
+// query fails here and not only in production. The top-reasons query is answered with a canned list in the
+// order its ORDER BY would return.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { HealthWindow } from '../src/lib/analytics-queries';
 
 afterEach(() => {
 	vi.restoreAllMocks();
@@ -14,46 +18,182 @@ const WEB_KEY = 'web-internal-capability-test-key-32-bytes';
 const AUTH = { authorization: `Bearer ${WEB_KEY}` };
 const CONFIGURED = { BV_WEB_INTERNAL_KEY: WEB_KEY, CF_ACCOUNT_ID: 'acct-1', CF_ANALYTICS_TOKEN: 'ae-token' };
 
-type Counts = Partial<Record<'executed' | 'pre_execution' | 'http_errors' | 'http_server_errors' | 'tool_calls' | 'tool_errors', number>>;
+type Row = Record<string, string | number>;
+type HealthBody = { seriesStart: string; coverage: string; windows: HealthWindow[]; error?: string };
 
-function stub(counts: Counts, reasons: Array<{ reason: string; error_count: number }> = []) {
+// ─── Synthetic event rows (blob layouts: src/lib/analytics-queries.ts header) ───
+
+const times = (n: number, row: Row): Row[] => Array.from({ length: n }, () => ({ ...row }));
+/** An executed request: one `mcp_request` row, outcome in blob13. */
+const executed = (n: number, outcome = 'rpc_ok', method = 'tools/call') => times(n, { index1: 'mcp_request', blob1: method, blob13: outcome });
+/** A failed HTTP request on the public `/mcp` endpoint: method label, reason, status. */
+const httpError = (n: number, method: string, reason: string, status: number) =>
+	times(n, { index1: 'mcp_http_error', blob1: method, blob2: 'unknown', blob3: reason, double1: status });
+/** A `tool_call` row, which other doors (internal routes, tenant scans) also write. */
+const toolCallRow = (n: number, isError: boolean) => times(n, { index1: 'tool_call', blob1: 'check_spf', blob3: isError ? 'error' : 'ok' });
+
+// ─── A minimal evaluator for the condition subset the counts query uses ───
+
+type Token = string;
+function tokenize(src: string): Token[] {
+	const out: Token[] = [];
+	const re = /\s*(>=|<=|=|\(|\)|,|'[^']*'|\d+(?:\.\d+)?|[A-Za-z_][A-Za-z0-9_]*)/y;
+	const end = src.trimEnd().length;
+	let pos = 0;
+	while (pos < end) {
+		re.lastIndex = pos;
+		const m = re.exec(src);
+		if (!m) throw new Error(`untokenizable SQL near: ${src.slice(pos)}`);
+		out.push(m[1]);
+		pos = re.lastIndex;
+	}
+	return out;
+}
+
+function evaluate(cond: string, row: Row): boolean {
+	const t = tokenize(cond);
+	let i = 0;
+	const value = (tok: Token): string | number => (tok.startsWith("'") ? tok.slice(1, -1) : Number(tok));
+	const field = (name: string) => row[name] ?? (name.startsWith('double') ? 0 : '');
+	const consume = (tok: Token) => {
+		if (t[i++] !== tok) throw new Error(`expected ${tok} at ${i - 1} in: ${cond}`);
+	};
+	const comparison = (): boolean => {
+		if (t[i] === '(') {
+			i++;
+			const r = disjunction();
+			consume(')');
+			return r;
+		}
+		const name = t[i++];
+		const op = t[i++];
+		if (op === 'IN') {
+			consume('(');
+			const list: Array<string | number> = [value(t[i++])];
+			while (t[i] === ',') {
+				i++;
+				list.push(value(t[i++]));
+			}
+			consume(')');
+			return list.includes(field(name));
+		}
+		const rhs = value(t[i++]);
+		if (op === '=') return field(name) === rhs;
+		if (op === '>=') return Number(field(name)) >= Number(rhs);
+		if (op === '<=') return Number(field(name)) <= Number(rhs);
+		throw new Error(`unsupported operator ${op} in: ${cond}`);
+	};
+	const conjunction = (): boolean => {
+		let r = comparison();
+		while (t[i] === 'AND') {
+			i++;
+			r = comparison() && r;
+		}
+		return r;
+	};
+	const disjunction = (): boolean => {
+		let r = conjunction();
+		while (t[i] === 'OR') {
+			i++;
+			r = conjunction() || r;
+		}
+		return r;
+	};
+	const r = disjunction();
+	if (i !== t.length) throw new Error(`trailing tokens in: ${cond}`);
+	return r;
+}
+
+/** Run the counts query over `rows`: the WHERE clause (minus the time bound) and every SUM(if(...)) column. */
+function runCounts(sql: string, rows: Row[]): Record<string, string> {
+	const where = sql.match(/\nWHERE (.+)\n\s+AND timestamp/)![1];
+	const kept = rows.filter((r) => evaluate(where, r));
+	const out: Record<string, string> = {};
+	const columns = [...sql.matchAll(/^\s*SUM\(if\((.+), _sample_interval, 0\)\) AS (\w+),?$/gm)];
+	expect(columns.length).toBeGreaterThan(0);
+	for (const [, cond, name] of columns) out[name] = String(kept.filter((r) => evaluate(cond, r)).length);
+	return out;
+}
+
+function stub(rows: Row[], reasons: Array<{ reason: string; error_count: number }> = []) {
 	return vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
 		const sql = String((init as RequestInit).body);
 		// AE returns numbers as strings.
-		const row = Object.fromEntries(Object.entries(counts).map(([k, v]) => [k, String(v)]));
-		const data = sql.includes('AS reason') ? reasons.map((r) => ({ reason: r.reason, error_count: String(r.error_count) })) : [row];
+		const data = sql.includes('AS reason')
+			? reasons.map((r) => ({ reason: r.reason, error_count: String(r.error_count) }))
+			: [runCounts(sql, rows)];
 		return new Response(JSON.stringify({ data }), { status: 200, headers: { 'content-type': 'application/json' } });
 	});
 }
 
-async function health() {
+async function health(): Promise<{ res: Response; body: HealthBody }> {
 	const { internalRoutes } = await import('../src/internal');
 	const res = await internalRoutes.request('/analytics/health', { headers: AUTH }, CONFIGURED);
-	return { res, body: (await res.json()) as any };
+	return { res, body: (await res.json()) as HealthBody };
 }
 
-const window30 = (body: any) => body.windows.find((w: any) => w.days === 30);
+const window30 = (body: HealthBody): HealthWindow => body.windows.find((w) => w.days === 30)!;
+
+describe('health counts evaluator (test harness)', () => {
+	it('evaluates AND/OR/IN/>= and rejects what it cannot read', () => {
+		const row: Row = { index1: 'mcp_http_error', blob1: 'GET', blob3: 'x', double1: 503 };
+		expect(evaluate("index1 = 'mcp_http_error' AND (blob1 IN ('GET', 'DELETE') OR blob3 IN ('y'))", row)).toBe(true);
+		expect(evaluate("index1 = 'mcp_http_error' AND (blob1 IN ('POST') OR blob3 IN ('y'))", row)).toBe(false);
+		expect(evaluate('double1 >= 500', row)).toBe(true);
+		expect(() => evaluate('blob1 LIKE 1', row)).toThrow();
+	});
+});
 
 describe('GET /internal/analytics/health', () => {
-	it('90 executed + 10 rejected sign-ins: 10% request errors, degraded, 0% error rate', async () => {
-		stub({ executed: 90, pre_execution: 10, http_errors: 10 });
+	it('90 executed + 10 rejected sign-ins: 100 requests, 10% request errors, degraded, 0% error rate', async () => {
+		stub([...executed(90), ...httpError(10, 'initialize', 'credential_rejected', 401)]);
 		const { res, body } = await health();
 		expect(res.status).toBe(200);
-		expect(body.coverage).toBe('labelled_requests_only');
+		expect(body.coverage).toBe('public_mcp_failures_only');
 		expect(body.seriesStart).toBe('2026-12-14');
-		expect(body.windows.map((w: any) => w.days)).toEqual([1, 7, 30]);
+		expect(body.windows.map((w) => w.days)).toEqual([1, 7, 30]);
 		expect(window30(body)).toMatchObject({ requests: 100, requestErrors: 10, requestErrorPct: 10, errorPct: 0, band: 'degraded' });
 	});
 
-	it('4 tool results marked as errors move errorPct to 4 and leave requestErrorPct at 10', async () => {
-		stub({ executed: 90, pre_execution: 10, http_errors: 10, tool_calls: 50, tool_errors: 4 });
-		const w = window30((await health()).body);
-		expect(w).toMatchObject({ requestErrorPct: 10, errorPct: 4, toolCalls: 50, toolErrors: 4 });
+	it('90 executed + 10 wrong-content-type POSTs: 100 requests, 10%, degraded', async () => {
+		stub([...executed(90), ...httpError(10, 'initialize', 'content_type_rejected', 415)]);
+		expect(window30((await health()).body)).toMatchObject({ requests: 100, requestErrors: 10, requestErrorPct: 10, band: 'degraded' });
 	});
 
-	it('counts 5xx http errors in errorPct', async () => {
-		stub({ executed: 100, http_errors: 3, http_server_errors: 3 });
-		expect(window30((await health()).body)).toMatchObject({ requestErrorPct: 3, errorPct: 3 });
+	it('a window holding only rate-limited stream GET failures is 100% request errors, not 0%', async () => {
+		stub(httpError(7, 'GET', 'rate_limited', 429));
+		expect(window30((await health()).body)).toMatchObject({ requests: 7, requestErrors: 7, requestErrorPct: 100, band: 'degraded' });
+	});
+
+	it('counts every session DELETE failure, whatever its reason', async () => {
+		stub([...executed(8), ...httpError(1, 'DELETE', 'session_invalid', 404), ...httpError(1, 'DELETE', 'server_error', 500)]);
+		expect(window30((await health()).body)).toMatchObject({ requests: 10, requestErrors: 2, requestErrorPct: 20 });
+	});
+
+	it('does not add a POST failure written after execution to the total (its mcp_request row already counts it)', async () => {
+		stub([
+			...executed(90),
+			...executed(10, 'rate_limited'),
+			...httpError(10, 'tools/call', 'rate_limited', 429),
+			...executed(5, 'session_missing', 'ping'),
+			...httpError(5, 'ping', 'session_missing', 400),
+		]);
+		expect(window30((await health()).body)).toMatchObject({ requests: 105, requestErrors: 15 });
+	});
+
+	it('errorPct counts executed requests with outcome tool_error; tool_call rows from other doors do not move it', async () => {
+		const base = [...executed(96, 'tool_ok'), ...executed(4, 'tool_error')];
+		stub(base);
+		const before = window30((await health()).body);
+		expect(before).toMatchObject({ requests: 100, toolCalls: 100, toolErrors: 4, errorPct: 4, requestErrorPct: 0 });
+		vi.restoreAllMocks();
+		stub([...base, ...toolCallRow(30, true), ...toolCallRow(30, false)]);
+		expect(window30((await health()).body)).toEqual(before);
+	});
+
+	it('counts 5xx failures in errorPct', async () => {
+		stub([...executed(97), ...httpError(3, 'tools/call', 'owner_reconciliation_failed', 503)]);
+		expect(window30((await health()).body)).toMatchObject({ requests: 100, requestErrorPct: 3, errorPct: 3 });
 	});
 
 	it.each([
@@ -62,48 +202,43 @@ describe('GET /internal/analytics/health', () => {
 		[5, 'worth_a_look'],
 		[6, 'degraded'],
 	])('100 requests with %i failures is %s', async (failures, band) => {
-		stub({ executed: 100, http_errors: failures });
-		expect(window30((await health()).body).band).toBe(band);
+		stub([...executed(100 - failures), ...httpError(failures, 'initialize', 'auth_missing', 401)]);
+		const w = window30((await health()).body);
+		expect(w.requests).toBe(100);
+		expect(w.band).toBe(band);
 	});
 
-	it('lists reasons in order of count, top five', async () => {
-		stub({ executed: 10 }, [
-			{ reason: 'b', error_count: 2 },
+	it('keeps the reasons in the order the query returned them', async () => {
+		const reasons = [
 			{ reason: 'a', error_count: 9 },
+			{ reason: 'b', error_count: 2 },
 			{ reason: 'c', error_count: 1 },
-			{ reason: 'd', error_count: 1 },
-			{ reason: 'e', error_count: 1 },
-			{ reason: 'f', error_count: 1 },
-		]);
-		const reasons = window30((await health()).body).topErrorReasons;
-		expect(reasons).toHaveLength(5);
-		expect(reasons.slice(0, 2)).toEqual([
-			{ reason: 'a', count: 9 },
-			{ reason: 'b', count: 2 },
-		]);
+		];
+		stub(executed(10), reasons);
+		expect(window30((await health()).body).topErrorReasons).toEqual(reasons.map((r) => ({ reason: r.reason, count: r.error_count })));
 	});
 
 	it('marks a window reaching before seriesStart partial, and a later one complete', async () => {
-		stub({ executed: 1 });
+		stub(executed(1));
 		vi.useFakeTimers({ toFake: ['Date'] });
 		vi.setSystemTime(new Date('2026-12-18T00:00:00Z'));
 		let body = (await health()).body;
-		expect(body.windows.map((w: any) => w.partial)).toEqual([false, true, true]);
+		expect(body.windows.map((w) => w.partial)).toEqual([false, true, true]);
 		vi.setSystemTime(new Date('2026-12-25T00:00:00Z'));
 		body = (await health()).body;
-		expect(body.windows.map((w: any) => w.partial)).toEqual([false, false, true]);
+		expect(body.windows.map((w) => w.partial)).toEqual([false, false, true]);
 		vi.setSystemTime(new Date('2027-02-01T00:00:00Z'));
 		body = (await health()).body;
-		expect(body.windows.map((w: any) => w.partial)).toEqual([false, false, false]);
+		expect(body.windows.map((w) => w.partial)).toEqual([false, false, false]);
 	});
 
 	it('reports zero percentages when there are no requests', async () => {
-		stub({});
+		stub([]);
 		expect(window30((await health()).body)).toMatchObject({ requests: 0, requestErrorPct: 0, errorPct: 0, band: 'healthy' });
 	});
 
 	it('401s without the web key and never queries', async () => {
-		const spy = stub({});
+		const spy = stub([]);
 		const { internalRoutes } = await import('../src/internal');
 		const res = await internalRoutes.request('/analytics/health', {}, CONFIGURED);
 		expect(res.status).toBe(401);

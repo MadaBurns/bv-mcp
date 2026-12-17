@@ -2048,7 +2048,9 @@ async function handleAnalyticsTierSummary(c: import('hono').Context<InternalAppE
  *
  * The two health figures the Claude connector directory publishes, for 1, 7 and 30 days:
  * request-error rate (band: 2% / 5%) and error rate including tool results marked as errors.
- * Requests with an unparseable body carry no method label and are not counted.
+ * `coverage: 'public_mcp_failures_only'`: the total holds every executed request (bound door and legacy
+ * messages endpoint included) plus failures refused before execution on the public `/mcp` endpoint;
+ * failures on those two other paths, and bodies too malformed to label, are not recorded (`queryHealthCounts`).
  */
 internalRoutes.get('/analytics/health', async (c) => {
 	const config = requireAnalyticsConfig(c.env);
@@ -2066,7 +2068,7 @@ internalRoutes.get('/analytics/health', async (c) => {
 				return buildHealthWindow(days, counts[0], reasons, now);
 			}),
 		);
-		return c.json({ seriesStart: HEALTH_SERIES_START, coverage: 'labelled_requests_only', windows });
+		return c.json({ seriesStart: HEALTH_SERIES_START, coverage: 'public_mcp_failures_only', windows });
 	} catch (err) {
 		return c.json({ error: 'Analytics query failed', detail: queryFailureDetail(err) }, 502);
 	}
