@@ -8,6 +8,14 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.129.9] - 2026-12-17
+
+### Fixed
+
+- Certificate searches now limit concurrent index reads. If a later page takes too long, a date-filtered search can resume from the last completed page (#1573).
+- When a certificate search hits the page limit, it keeps confirmed links and marks unresolved links as unassessed. Empty or rejected batches leave the index freshness timestamp unchanged (#1573).
+- MCP deployment and promotion now find the pinned Cloudflare CLI when npm installs it at the workspace root (#1572).
+
 ## [3.129.8] - 2026-12-16
 
 ### Changed
