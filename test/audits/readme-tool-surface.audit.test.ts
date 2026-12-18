@@ -45,7 +45,7 @@ describe('README tool surface', () => {
 		expect(resourcesSource).toContain('TOOLS.length');
 		expect(resourcesSource).toContain("tool.name.startsWith('check_')");
 		expect(vscodeReadme).toContain(`**${toolCount} DNS & email security tools**`);
-		expect(vscodeReadme).toContain(`All ${toolCount} tools`);
+		expect(vscodeReadme).toContain(`${toolCount} tools are available`);
 		expect(vscodeReadme).toContain(`## Tools (${toolCount})`);
 		expect(vscodeReadme).toContain(`${checkToolCount} \`check_*\` tools`);
 		expect(vscodePackage.description).toContain(`${toolCount} DNS & email security tools`);

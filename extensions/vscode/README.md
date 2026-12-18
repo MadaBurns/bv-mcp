@@ -1,6 +1,6 @@
 # BlackVeil DNS — MCP Security Scanner
 
-**84 DNS & email security tools** for GitHub Copilot Chat. No install, no API key — just ask Copilot to scan any domain.
+**84 DNS & email security tools** for GitHub Copilot Chat. Scanning and the free tools need no API key, and some tools need a paid plan. Just ask Copilot to scan any domain.
 
 ![BlackVeil DNS](https://raw.githubusercontent.com/MadaBurns/bv-mcp/main/assets/bv-logo-full.png)
 
@@ -10,7 +10,7 @@
 2. Open GitHub Copilot Chat (`Ctrl+Shift+I` / `Cmd+Shift+I`)
 3. Ask: **"scan example.com"**
 
-That's it. All 84 tools are available instantly.
+That's it. 84 tools are available: scanning and the free tools work straight away with no key, and some tools need a paid plan (marked † below).
 
 ## What You Get
 
@@ -24,22 +24,22 @@ That's it. All 84 tools are available instantly.
 
 ## Tools (84)
 
-The extension exposes the hosted MCP `tools/list` surface: 84 tools, including 35 `check_*` tools. The table below groups the most common workflows; Copilot can call every registered tool returned by the server.
+The extension exposes the hosted MCP `tools/list` surface: 84 tools, including 35 `check_*` tools. The table below groups the most common workflows; Copilot can call every registered tool returned by the server. † requires a paid plan.
 
 | Email Auth | Infrastructure | Brand & Threats | Intelligence |
 |---|---|---|---|
 | `check_spf` | `check_dnssec` | `check_bimi` | `get_benchmark` |
 | `check_dmarc` | `check_ns` | `check_tlsrpt` | `get_provider_insights` |
-| `check_dkim` | `check_caa` | `check_lookalikes` | `assess_spoofability` |
-| `check_mta_sts` | `check_ssl` | `check_shadow_domains` | `map_supply_chain` |
+| `check_dkim` | `check_caa` | `check_lookalikes` † | `assess_spoofability` |
+| `check_mta_sts` | `check_ssl` | `check_shadow_domains` † | `map_supply_chain` † |
 | `check_mx` | `check_http_security` | | `resolve_spf_chain` |
-| `check_mx_reputation` | `check_dane` | **DNS Hygiene** | `discover_subdomains` |
+| `check_mx_reputation` | `check_dane` | **DNS Hygiene** | `discover_subdomains` † |
 | `check_subdomailing` | `check_dane_https` | `check_txt_hygiene` | `map_compliance` |
-| | `check_svcb_https` | | `simulate_attack_paths` |
+| | `check_svcb_https` | | `simulate_attack_paths` † |
 | **Meta** | `check_srv` | **Remediation** | `analyze_drift` |
 | `scan_domain` | `check_zone_hygiene` | `generate` (artifact=fix_plan, | `check_resolver_consistency` |
-| `batch_scan` | | spf_record, dmarc_record, | |
-| `compare_domains` | | dkim_config, mta_sts_policy, | |
+| `batch_scan` † | | spf_record, dmarc_record, | |
+| `compare_domains` † | | dkim_config, mta_sts_policy, | |
 | `compare_baseline` | | rollout_plan) | |
 | `explain_finding` | | `validate_fix` | |
 
@@ -63,7 +63,7 @@ Use these with a domain you own or have permission to assess.
 
 ### Free Tier (default)
 
-No API key needed. 25 scans/day per IP without a key, 50 per free key. Other checks have tool-specific daily limits. Tools marked paid require a Developer or Enterprise plan.
+No API key needed. Without a key: 25 scans/day per IP, at most 12 distinct domains a day, and 50 requests a minute per IP. A free key gets 50 per day. Other checks have tool-specific daily limits. Tools marked † require a Developer or Enterprise plan.
 
 ### With API Key
 
@@ -98,7 +98,7 @@ Add to your VS Code settings or `.vscode/mcp.json`:
 
 ## Privacy
 
-All checks are **read-only** — they never modify a target. Assess only domains you own or have explicit permission to test. Most are passive lookups of public DNS records via Cloudflare DNS-over-HTTPS; `check_authoritative_dns_infra` and `check_root_server_set` query authoritative and root nameservers directly over TCP/53, and for authenticated callers `check_authoritative_dns_infra` also tests whether a domain's nameservers refuse a zone transfer (no zone data is retrieved). Results are cached briefly: 5 minutes by default, up to an hour for some slower lookups such as `check_lookalikes`, and up to six hours for `discover_subdomains`. `force_refresh` bypasses the cache and is limited per day. The hosted service keeps an access log (90 days by default); see the [privacy policy](https://www.blackveilsecurity.com/privacy).
+All checks are **read-only** — they never modify a target. Assess only domains you own or have explicit permission to test. Most are passive lookups of public DNS records via Cloudflare DNS-over-HTTPS; `check_authoritative_dns_infra`, `check_root_server_set` and `check_ns` query authoritative and root nameservers directly over TCP/53, and for authenticated callers `check_authoritative_dns_infra` also tests whether a domain's nameservers refuse a zone transfer (no zone data is retrieved). Most results are cached briefly: 5 minutes by default, up to an hour for some slower lookups such as `check_lookalikes`, and up to six hours for `discover_subdomains`. `force_refresh` bypasses the cache and is limited per day. The hosted service keeps an access log (90 days by default); see the [privacy policy](https://www.blackveilsecurity.com/privacy).
 
 ## Links
 

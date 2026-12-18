@@ -75,7 +75,7 @@ export const TOOL_SURFACE_TOKENS: ToolSurfaceToken[] = [
 		expected: PUBLIC_TOOL_COUNT,
 		label: 'vscode README hero',
 	},
-	{ file: 'extensions/vscode/README.md', pattern: /All (\d+) tools are available instantly\./, expected: PUBLIC_TOOL_COUNT, label: 'vscode README quick start' },
+	{ file: 'extensions/vscode/README.md', pattern: /That's it\. (\d+) tools are available:/, expected: PUBLIC_TOOL_COUNT, label: 'vscode README quick start' },
 	{ file: 'extensions/vscode/README.md', pattern: /## Tools \((\d+)\)/, expected: PUBLIC_TOOL_COUNT, label: 'vscode README Tools heading' },
 	{
 		file: 'extensions/vscode/README.md',
