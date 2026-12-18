@@ -245,14 +245,13 @@ Or via CLI:
 claude mcp add --transport http blackveil-dns https://dns-mcp.blackveilsecurity.com/mcp
 ```
 
-**With API key** — Claude Code's native HTTP transport can send custom headers. Use the native command with `--header`, reading the key from an environment variable so it never lands in the command text:
+**With API key** — Claude Code's native HTTP transport can send custom headers. Use the native command with `--header`, with the key already set in your environment as `BV_API_KEY`:
 
 ```bash
-export BV_API_KEY="YOUR_API_KEY"
 claude mcp add --transport http blackveil-dns https://dns-mcp.blackveilsecurity.com/mcp --header "Authorization: Bearer $BV_API_KEY"
 ```
 
-The same setup in JSON uses a `headers` field, and Claude Code expands `${BV_API_KEY}` from your environment when it reads the config:
+Your shell expands `$BV_API_KEY` before the command runs, so the saved server entry holds the key itself. To keep the key out of the saved config, use the JSON form with a `headers` field instead: Claude Code expands `${BV_API_KEY}` from your environment each time it reads the config.
 
 ```json
 {
@@ -272,15 +271,9 @@ Use one authentication method per server entry.
 
 If `.mcp.json` is committed in your project, keep it on the free-tier URL or reference the environment variable as above, never a literal key. Put live keys in user-level client settings or a local ignored override, not in a tracked repository file.
 
-**Fallback for a client that cannot set headers** — run the `mcp-remote` bridge, which forwards the `Authorization` header from a local process:
-
-```bash
-claude mcp add blackveil-dns -- npx -y mcp-remote https://dns-mcp.blackveilsecurity.com/mcp --header "Authorization: Bearer $BV_API_KEY"
-```
-
 > **Note:** Hosted production rejects `?api_key=` credentials (they are ignored and the request proceeds as free tier). Self-hosted or legacy deployments can keep that fallback only by leaving `REJECT_QUERY_API_KEY` unset or false.
 
-Important: if you script this setup, source the key from environment (`BV_API_KEY`) and avoid embedding token literals in shell history. `mcp-remote` and `npx` add a local bridge process, so native HTTP, with or without `--header`, is preferred; keep the bridge for a client that cannot set headers.
+Important: if you script this setup, source the key from environment (`BV_API_KEY`) and avoid embedding token literals in shell history. `mcp-remote` and `npx` add a local bridge process, so native HTTP, with or without `--header`, is preferred.
 
 ## Smithery
 

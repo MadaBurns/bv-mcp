@@ -63,7 +63,7 @@ Use these with a domain you own or have permission to assess.
 
 ### Free Tier (default)
 
-No API key needed. Without a key: 25 scans/day per IP, at most 12 distinct domains a day, and 50 requests a minute per IP. A free key gets 50 calls a day per tool. Other checks have tool-specific daily limits. Tools marked † require a Developer or Enterprise plan.
+No API key needed. Without a key: 25 scans/day per IP, at most 12 distinct domains a day, and 50 requests a minute per IP; other checks have tool-specific daily limits. A free key gets 50 calls a day per tool. Tools marked † require a Developer or Enterprise plan.
 
 ### With API Key
 
@@ -98,7 +98,7 @@ Add to your VS Code settings or `.vscode/mcp.json`:
 
 ## Privacy
 
-All checks are **read-only** — they never modify a target. Assess only domains you own or have explicit permission to test. Most are passive lookups of public DNS records via Cloudflare DNS-over-HTTPS; `check_authoritative_dns_infra`, `check_root_server_set` and `check_ns` query authoritative and root nameservers directly over TCP/53, and for authenticated callers `check_authoritative_dns_infra` also tests whether a domain's nameservers refuse a zone transfer (no zone data is retrieved). Most results are cached briefly: 5 minutes by default, up to an hour for some slower lookups such as `check_lookalikes`, and up to six hours for `discover_subdomains`. `force_refresh` bypasses the cache and is limited per day. The hosted service keeps an access log (90 days by default); see the [privacy policy](https://www.blackveilsecurity.com/privacy).
+All checks are **read-only** — they never modify a target. Assess only domains you own or have explicit permission to test. Most are passive lookups of public DNS records via Cloudflare DNS-over-HTTPS; `check_authoritative_dns_infra`, `check_root_server_set` and `check_ns` query authoritative and root nameservers directly over TCP/53, and for authenticated callers `check_authoritative_dns_infra` also tests whether a domain's nameservers refuse a zone transfer (no zone data is retrieved). Most results are cached briefly: 5 minutes by default, up to an hour for some slower lookups such as `check_lookalikes`, and up to six hours for `discover_subdomains`. `force_refresh` bypasses the cache and is limited per day on the free tier. The hosted service keeps an access log (90 days by default); see the [privacy policy](https://www.blackveilsecurity.com/privacy).
 
 ## Links
 
