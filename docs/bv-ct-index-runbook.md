@@ -605,6 +605,13 @@ The v3.129.10 measurement on 2026-12-17 (`22:31` UTC, after a reconciled `22:17`
 It failed on the all-success requirement and was not rerun. The fault line showed 43 block reads started and 6 pending
 at the deadline. The first-row hints above are the response to it.
 
+After the first-row hints were deployed (2026-12-17 `23:37` UTC), two entry gates failed and **no peak requests were
+made**, so the candidate has no latency result yet. The `00:17` UTC plan (180 jobs over 4,230 inputs, mostly the daily
+T1 to T2 roll-up) drained with all 180 unique jobs applied, but one compact-queue invocation raised an R2 PUT error
+(code 10058, concurrent requests for the same object) before its retry applied. The `01:17` UTC plan was the daily T3
+plan, **2,025 jobs over 11,062 inputs**; the compact queue still held 1,568 messages at `01:25:36` UTC. Avoid both
+hours for a trial: measure after a quarter-past plan that is neither of the two daily ones.
+
 The retained-baseline #1147 measurement failed: **2 of 28 requests returned 503 and p95 was 1573.98 ms**. Keep that
 failure with the evidence. The phase/coalescing candidate also failed its peak gate (2/28 HTTP 503, p95 1594.84 ms) and
 was rejected. The request-wide retry limiter is retained as a correctness fix; passing offline regressions, a binding
