@@ -6,6 +6,7 @@ description: >-
   SubdoMailing risks where an SPF include chain exposes a dangling domain.
   Covers SPF, DMARC, DKIM, DNSSEC, SSL/TLS, MTA-STS, CAA, BIMI, brand audits,
   subdomain takeover, HTTP security headers, and authoritative DNS infrastructure.
+  Bulk scanning and brand audits need a paid plan.
 
 startCommand:
   type: http
@@ -16,7 +17,10 @@ startCommand:
         type: string
         title: API Key
         description: >-
-          Optional API key for higher rate limits and premium features.
-          Leave blank to use the free tier (50 req/min).
+          Optional API key. The hosted server ignores keys sent in the URL,
+          which is how this field is passed, so a key entered here is served
+          as the free tier; send the key as an Authorization header instead.
+          Leave blank to use the free tier: 25 scans/day per IP and at most
+          50 requests a minute per IP. Other checks have tool-specific limits.
     required: []
   url: "https://dns-mcp.blackveilsecurity.com/mcp{{#if apiKey}}?api_key={{apiKey}}{{/if}}"

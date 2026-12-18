@@ -84,7 +84,7 @@ Add to `.vscode/mcp.json`:
     {
       "id": "bv-api-key",
       "type": "promptString",
-      "description": "Blackveil DNS API key",
+      "description": "BlackVeil DNS API key",
       "password": true
     }
   ]
@@ -208,7 +208,7 @@ No npm install required. MCP connectors are configured on the web and auto-sync 
 
 1. Open [claude.ai](https://claude.ai) → **Settings** → **Connectors** → **Add custom connector**
 2. Enter:
-   - **Name**: `Blackveil DNS`
+   - **Name**: `BlackVeil DNS`
    - **URL**: `https://dns-mcp.blackveilsecurity.com/mcp`
 3. Save — the connector syncs automatically to Claude iOS and Android apps
 
@@ -245,57 +245,35 @@ Or via CLI:
 claude mcp add --transport http blackveil-dns https://dns-mcp.blackveilsecurity.com/mcp
 ```
 
-**With API key** — use `mcp-remote` to forward the `Authorization` header from a local bridge:
-
-```json
-{
-  "mcpServers": {
-    "blackveil-dns": {
-      "command": "npx",
-      "args": [
-        "-y",
-        "mcp-remote",
-        "https://dns-mcp.blackveilsecurity.com/mcp",
-        "--header",
-        "Authorization: Bearer YOUR_API_KEY"
-      ]
-    }
-  }
-}
-```
-
-Use one authentication method per server entry. Claude Code's native HTTP transport may ignore custom `headers` from config files; use native HTTP for the free hosted tier, OAuth-capable connectors where available, or `mcp-remote` when you need static API-key auth.
-
-If `.mcp.json` is committed in your project, keep it on the free-tier URL or use placeholders only. Put live keys in user-level client settings or a local ignored override, not in a tracked repository file.
-
-Or via CLI:
+**With API key** — Claude Code's native HTTP transport can send custom headers. Use the native command with `--header`, with the key already set in your environment as `BV_API_KEY`:
 
 ```bash
-claude mcp add blackveil-dns -- npx -y mcp-remote https://dns-mcp.blackveilsecurity.com/mcp --header "Authorization: Bearer YOUR_API_KEY"
+claude mcp add --transport http blackveil-dns https://dns-mcp.blackveilsecurity.com/mcp --header "Authorization: Bearer $BV_API_KEY"
 ```
 
-If you need to source the key from an environment variable, keep the same bridge shape and expand the header from your shell or ignored local client config:
+Your shell expands `$BV_API_KEY` before the command runs, so the saved server entry holds the key itself. To keep the key out of the saved config, use the JSON form with a `headers` field instead: Claude Code expands `${BV_API_KEY}` from your environment each time it reads the config.
 
 ```json
 {
   "mcpServers": {
     "blackveil-dns": {
-      "command": "npx",
-      "args": [
-        "-y",
-        "mcp-remote",
-        "https://dns-mcp.blackveilsecurity.com/mcp",
-        "--header",
-        "Authorization: Bearer YOUR_API_KEY"
-      ]
+      "type": "http",
+      "url": "https://dns-mcp.blackveilsecurity.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${BV_API_KEY}"
+      }
     }
   }
 }
 ```
+
+Use one authentication method per server entry.
+
+If `.mcp.json` is committed in your project, keep it on the free-tier URL or reference the environment variable as above, never a literal key. Put live keys in user-level client settings or a local ignored override, not in a tracked repository file.
 
 > **Note:** Hosted production rejects `?api_key=` credentials (they are ignored and the request proceeds as free tier). Self-hosted or legacy deployments can keep that fallback only by leaving `REJECT_QUERY_API_KEY` unset or false.
 
-Important: if you script this setup, source the key from environment (`BV_API_KEY`) and avoid embedding token literals in shell history. `mcp-remote` and `npx` add a local bridge process, so native HTTP is preferred for unauthenticated/free hosted usage unless you specifically need header forwarding.
+Important: if you script this setup, source the key from environment (`BV_API_KEY`) and avoid embedding token literals in shell history. `mcp-remote` and `npx` add a local bridge process, so native HTTP, with or without `--header`, is preferred.
 
 ## Smithery
 
@@ -399,7 +377,9 @@ Authenticated requests bypass per-IP rate limits and apply the caller's tier quo
 
 The `?api_key=<YOUR_API_KEY>` fallback is legacy/self-host compatibility only. Hosted production sets `REJECT_QUERY_API_KEY=true`, so URL credentials are ignored and the request proceeds as unauthenticated/free tier.
 
-**Important:** Claude Code and some other clients' native HTTP transport do not forward custom `headers` from config files. Use OAuth-capable hosted connectors where available, or the `mcp-remote` bridge approach shown in the per-client sections.
+Clients that cannot set `Authorization` can send `X-API-Key` instead. Bearer credentials take precedence when both are present.
+
+**Important:** if your client has a `headers` field or a `--header` option, use it; Claude Code has both (see its section above). Use OAuth-capable hosted connectors where available. Keep the `mcp-remote` bridge shown in the per-client sections only as a fallback for a client that cannot set headers.
 
 Do not configure both legacy `?api_key=` and `Authorization` for the same server. A stale placeholder in either location can make startup fail with `401 Unauthorized` or silently drop to the free tier, depending on deployment flags.
 
@@ -464,7 +444,7 @@ If your connector asks you to sign in, use the account linked to your MCP worksp
 | Client | Recommended Auth Method | Notes |
 |--------|-------------------------|-------|
 | Claude Mobile | Hosted connector OAuth | Customer OAuth is enabled on the hosted endpoint |
-| Claude Code | `mcp-remote --header` | Native HTTP is fine for free hosted usage; use the bridge for static keys |
+| Claude Code | `claude mcp add --transport http ... --header` | Native HTTP with a header; `mcp-remote` only as a fallback |
 | VS Code / Copilot | `headers` field | Supports secret prompt |
 | Cursor | `headers` field | Direct header support |
 | Windsurf | `headers` field | Direct header support |

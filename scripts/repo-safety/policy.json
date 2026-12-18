@@ -85,7 +85,6 @@
 		"SUPPORT.md",
 		"package.json",
 		"package-lock.json",
-		"public/index.html",
 		"conductor/pdf-engine-tdd.md",
 		"docs/client-setup.md",
 		"extensions/vscode/README.md",

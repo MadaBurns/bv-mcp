@@ -42,7 +42,7 @@ const RESOURCES: McpResource[] = [
 		uri: 'dns-security://guides/security-checks',
 		name: 'DNS Security Checks Guide',
 		description:
-			'Overview of all DNS/email security checks performed by Blackveil DNS, including SPF, DMARC, DKIM, DNSSEC, SSL/TLS, MTA-STS, NS, CAA, MX, and Subdomain Takeover.',
+			'Overview of all DNS/email security checks performed by BlackVeil DNS, including SPF, DMARC, DKIM, DNSSEC, SSL/TLS, MTA-STS, NS, CAA, MX, and Subdomain Takeover.',
 		mimeType: 'text/markdown',
 	},
 	{

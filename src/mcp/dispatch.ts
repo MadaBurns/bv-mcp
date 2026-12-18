@@ -370,7 +370,7 @@ async function handleInitialize(options: DispatchMcpMethodOptions): Promise<Disp
 				prompts: { listChanged: false },
 			},
 			serverInfo: {
-				name: 'Blackveil DNS',
+				name: 'BlackVeil DNS',
 				version: options.serverVersion,
 				description:
 					options.toolProfile === 'core'
