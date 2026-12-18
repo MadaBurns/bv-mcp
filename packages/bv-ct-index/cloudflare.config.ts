@@ -22,8 +22,13 @@ export default defineConfig({
 		entrypoint: 'src/index.ts',
 		workersDev: false,
 		previewUrls: false,
+		// Same as wrangler.jsonc: 1 invocation in 20 is traced, which records where it ran and which region served each D1 query.
 		observability: {
 			enabled: true,
+			traces: {
+				enabled: true,
+				headSamplingRate: 0.05,
+			},
 		},
 		// Same as wrangler.jsonc `limits.cpu_ms`: compaction jobs need more than the 30 s default (5 min is the consumer maximum).
 		limits: {

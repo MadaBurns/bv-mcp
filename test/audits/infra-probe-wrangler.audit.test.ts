@@ -27,6 +27,7 @@ interface WranglerConfig {
 	route?: unknown;
 	triggers?: { crons?: string[] };
 	placement?: { mode?: string; region?: string };
+	observability?: { enabled?: boolean; traces?: { enabled?: boolean; head_sampling_rate?: number } };
 	r2_buckets?: Array<{ binding?: string; bucket_name?: string }>;
 	d1_databases?: Array<{ binding?: string; database_name?: string; database_id?: string }>;
 	queues?: {
@@ -196,6 +197,13 @@ describe('infra probe wrangler wiring', () => {
 			// inside a 1500 ms deadline. A hint in only one file would leave the deployed Worker running wherever its caller does.
 			expect(ctIndexConfig.placement?.region).toBe('aws:ap-southeast-2');
 			expect(one(/\bplacement:\s*\{\s*region:\s*['"]([^'"]+)['"]/)).toEqual([ctIndexConfig.placement?.region]);
+		});
+
+		it('traces the same sampled share of invocations in both configs', () => {
+			// Traces are the only record of where an invocation ran and which region served its D1 queries; stored traces are
+			// billed, so the rate is pinned: a drift to 1 in either file would trace every queue and cron invocation.
+			expect(ctIndexConfig.observability?.traces).toEqual({ enabled: true, head_sampling_rate: 0.05 });
+			expect(one(/\btraces:\s*\{\s*enabled:\s*(true|false),\s*headSamplingRate:\s*([\d.]+)/)).toEqual(['true', '0.05']);
 		});
 
 		it('binds the same R2 bucket, D1 database (id injected at deploy time) and queue producers as the test config', () => {

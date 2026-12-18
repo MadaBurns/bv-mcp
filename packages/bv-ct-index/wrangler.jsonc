@@ -115,7 +115,15 @@
 			"CT_INDEX_ADMIN_KEY"
 		]
 	},
+	// Traces record where each invocation ran (`cloudflare.colo`) and, on every D1 span, which region served the query and how
+	// long the SQL itself took. That is the only record of whether the placement hint above lands beside the storage, and of
+	// where the crons and queue consumers run. Stored traces are billed, so 1 invocation in 20 is traced (about 1,000 a day).
+	// Logs are unchanged. Kept in step with cloudflare.config.ts by test/audits/infra-probe-wrangler.audit.test.ts.
 	"observability": {
-		"enabled": true
+		"enabled": true,
+		"traces": {
+			"enabled": true,
+			"head_sampling_rate": 0.05
+		}
 	}
 }
