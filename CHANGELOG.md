@@ -8,6 +8,8 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.129.12] - 2026-12-18
+
 ### Changed
 
 - The certificate index sidecar now carries a placement hint so its read routes run beside its storage, which is in Oceania. Certificate searches made from far away, such as the hourly monitoring job when it lands in Europe, spent most of their 1.5 second budget on storage round trips and timed out. Takes effect at the next sidecar deploy (#1147).

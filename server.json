@@ -8,7 +8,7 @@
 		"url": "https://github.com/MadaBurns/bv-mcp",
 		"source": "github"
 	},
-	"version": "3.129.11",
+	"version": "3.129.12",
 	"remotes": [
 		{
 			"type": "streamable-http",
