@@ -84,7 +84,7 @@ Add to `.vscode/mcp.json`:
     {
       "id": "bv-api-key",
       "type": "promptString",
-      "description": "Blackveil DNS API key",
+      "description": "BlackVeil DNS API key",
       "password": true
     }
   ]
@@ -208,7 +208,7 @@ No npm install required. MCP connectors are configured on the web and auto-sync 
 
 1. Open [claude.ai](https://claude.ai) → **Settings** → **Connectors** → **Add custom connector**
 2. Enter:
-   - **Name**: `Blackveil DNS`
+   - **Name**: `BlackVeil DNS`
    - **URL**: `https://dns-mcp.blackveilsecurity.com/mcp`
 3. Save — the connector syncs automatically to Claude iOS and Android apps
 

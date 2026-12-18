@@ -1,6 +1,6 @@
 {
 	"name": "blackveil-dns",
-	"displayName": "Blackveil DNS — MCP Security Scanner",
+	"displayName": "BlackVeil DNS — MCP Security Scanner",
 	"description": "84 DNS & email security tools for GitHub Copilot Chat via MCP. Scan SPF, DMARC, DKIM, DNSSEC, SSL, MTA-STS, and more — no install, no API key required.",
 	"version": "1.0.0",
 	"publisher": "BlackveilSecurity",

@@ -16,7 +16,8 @@ startCommand:
         type: string
         title: API Key
         description: >-
-          Optional API key for higher rate limits and premium features.
-          Leave blank to use the free tier (50 req/min).
+          Optional API key for higher limits and paid tools.
+          Leave blank to use the free tier (25 scans/day per IP without a key,
+          50 per free key; other checks have tool-specific limits).
     required: []
   url: "https://dns-mcp.blackveilsecurity.com/mcp{{#if apiKey}}?api_key={{apiKey}}{{/if}}"

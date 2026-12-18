@@ -289,7 +289,7 @@ describe('Session keep-alive - Legacy SSE heartbeat', () => {
 		const messageChunk = await readSseChunk(streamRes);
 		expect(messageChunk).toContain('event: message');
 		expect(messageChunk).toContain('"protocolVersion"');
-		expect(messageChunk).toContain('"Blackveil DNS"');
+		expect(messageChunk).toContain('"BlackVeil DNS"');
 
 		// Clean up: terminate session
 		const delReq = new Request<unknown, IncomingRequestCfProperties>(`http://example.com/mcp?sessionId=${sessionId}`, {

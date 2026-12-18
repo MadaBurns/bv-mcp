@@ -1,8 +1,8 @@
-# Blackveil DNS — MCP Security Scanner
+# BlackVeil DNS — MCP Security Scanner
 
 **84 DNS & email security tools** for GitHub Copilot Chat. No install, no API key — just ask Copilot to scan any domain.
 
-![Blackveil DNS](https://raw.githubusercontent.com/MadaBurns/bv-mcp/main/assets/bv-logo-full.png)
+![BlackVeil DNS](https://raw.githubusercontent.com/MadaBurns/bv-mcp/main/assets/bv-logo-full.png)
 
 ## Quick Start
 
@@ -45,18 +45,25 @@ The extension exposes the hosted MCP `tools/list` surface: 84 tools, including 3
 
 ## Example Prompts
 
-- `scan anthropic.com` — full security scan with maturity staging
-- `check the SPF record for github.com` — individual check
-- `compare google.com vs microsoft.com` — head-to-head comparison
-- `generate a DMARC record for my-startup.com` — ready-to-publish DNS records
-- `simulate attack paths for example.com` — threat modeling from DNS posture
-- `map compliance for my-company.com` — NIST/PCI/SOC2/CIS mapping
+Use these with a domain you own or have permission to assess.
+
+**Free tier**
+
+- `scan example.com` — full security scan with maturity staging
+- `check the SPF record for example.com` — individual check
+- `generate a DMARC record for example.com` — ready-to-publish DNS records
+- `map compliance for example.com` — NIST/PCI/SOC2/CIS mapping
+
+**Paid plans**
+
+- `compare example.com vs example.org` — head-to-head comparison (`compare_domains`)
+- `simulate attack paths for example.com` — threat modeling from DNS posture (`simulate_attack_paths`)
 
 ## Configuration
 
 ### Free Tier (default)
 
-No API key needed. 25 scans/day, tool-specific checks/day, 50 req/min.
+No API key needed. 25 scans/day per IP without a key, 50 per free key. Other checks have tool-specific daily limits. Tools marked paid require a Developer or Enterprise plan.
 
 ### With API Key
 
@@ -77,7 +84,7 @@ Add to your VS Code settings or `.vscode/mcp.json`:
     {
       "id": "bv-api-key",
       "type": "promptString",
-      "description": "Blackveil DNS API key",
+      "description": "BlackVeil DNS API key",
       "password": true
     }
   ]
@@ -91,7 +98,7 @@ Add to your VS Code settings or `.vscode/mcp.json`:
 
 ## Privacy
 
-All checks are **read-only** — they never modify a target, and no authorization is required from the target domain. Most are passive lookups of public DNS records via Cloudflare DNS-over-HTTPS; `check_authoritative_dns_infra` and `check_root_server_set` query authoritative and root nameservers directly over TCP/53, and for authenticated callers `check_authoritative_dns_infra` also tests whether a domain's nameservers refuse a zone transfer (no zone data is retrieved). Results are cached briefly (5 minutes by default, up to an hour for a few slow tools such as `check_lookalikes`). The hosted service keeps an access log (90 days by default); see the [privacy policy](https://www.blackveilsecurity.com/privacy).
+All checks are **read-only** — they never modify a target. Assess only domains you own or have explicit permission to test. Most are passive lookups of public DNS records via Cloudflare DNS-over-HTTPS; `check_authoritative_dns_infra` and `check_root_server_set` query authoritative and root nameservers directly over TCP/53, and for authenticated callers `check_authoritative_dns_infra` also tests whether a domain's nameservers refuse a zone transfer (no zone data is retrieved). Results are cached briefly: 5 minutes by default, up to an hour for some slower lookups such as `check_lookalikes`, and up to six hours for `discover_subdomains`. `force_refresh` bypasses the cache and is limited per day. The hosted service keeps an access log (90 days by default); see the [privacy policy](https://www.blackveilsecurity.com/privacy).
 
 ## Links
 

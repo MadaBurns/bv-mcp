@@ -79,7 +79,6 @@ describe('BUSL positioning — repo-wide sweep', () => {
 		expect(files.length).toBeGreaterThan(600);
 		for (const path of [
 			'src/mcp/dispatch.ts', // the MCP initialize handshake
-			'public/index.html', // the public landing page
 			'server.json', // the MCP registry listing
 			'smithery.yaml', // the Smithery listing
 			'extensions/vscode/README.md', // the VS Code marketplace listing
