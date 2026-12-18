@@ -8,7 +8,15 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.129.11] - 2026-12-18
+
+### Added
+
+- An internal, read-only health route reports request and error rates for the public MCP endpoint over 1, 7 and 30 days, for all clients and for the connector directory's own traffic, with the most common failure reasons. It is reachable only through the service binding with the web application's key (#1579).
+
 ### Changed
+
+- A POST that fails before a tool or method runs is now counted once as a request and once as an error, with a reason label for each early refusal. Responses to clients are unchanged (#1579).
 
 - A first certificate search for a very busy domain opens fewer index files. When the same name starts the domain's entries in many recent files, the index now keeps that first entry beside its catalog, so a search folds it without opening each file. A file that is opened later is checked against that entry, and the search fails if they differ (#1147).
 
