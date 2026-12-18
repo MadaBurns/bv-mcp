@@ -8,6 +8,19 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.129.13] - 2026-12-18
+
+### Changed
+
+- The server now names itself `BlackVeil DNS` in `serverInfo.name`, the overview resource and the sign-in consent page (was `Blackveil DNS`). Nothing compares against the name (#1587).
+- The VS Code extension page states which tools need a paid plan, the free-tier limits and the cache times as the code has them, and tells readers to assess only domains they own or have permission to test (#1587).
+- The setup guide configures a keyed Claude Code connection with the client's own header option in place of a local bridge, and documents the `X-API-Key` header (#1587).
+- The Smithery listing no longer promises higher limits for a key entered there: that key travels in the URL, which the hosted server ignores (#1587).
+
+### Removed
+
+- `public/index.html`, a stale page that nothing served (#1587).
+
 ## [3.129.12] - 2026-12-18
 
 ### Changed
