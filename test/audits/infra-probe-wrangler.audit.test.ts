@@ -26,6 +26,7 @@ interface WranglerConfig {
 	routes?: unknown;
 	route?: unknown;
 	triggers?: { crons?: string[] };
+	placement?: { mode?: string; region?: string };
 	r2_buckets?: Array<{ binding?: string; bucket_name?: string }>;
 	d1_databases?: Array<{ binding?: string; database_name?: string; database_id?: string }>;
 	queues?: {
@@ -188,6 +189,13 @@ describe('infra probe wrangler wiring', () => {
 			// and /correlate's shared-certificate signal then answer null forever for rows written while it was off.
 			expect(ctIndexConfig.vars?.CERT_DETAILS).toBe('on');
 			expect(one(/\bCERT_DETAILS:\s*bindings\.text\(\s*['"]([^'"]+)['"]\s*\)/)).toEqual(['on']);
+		});
+
+		it('places fetch() beside the Oceania storage with the same region hint in both configs', () => {
+			// The bucket and the database are both in Oceania, and a first-page read makes several serial round trips to them
+			// inside a 1500 ms deadline. A hint in only one file would leave the deployed Worker running wherever its caller does.
+			expect(ctIndexConfig.placement?.region).toBe('aws:ap-southeast-2');
+			expect(one(/\bplacement:\s*\{\s*region:\s*['"]([^'"]+)['"]/)).toEqual([ctIndexConfig.placement?.region]);
 		});
 
 		it('binds the same R2 bucket, D1 database (id injected at deploy time) and queue producers as the test config', () => {

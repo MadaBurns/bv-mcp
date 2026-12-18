@@ -25,6 +25,14 @@
 	"limits": {
 		"cpu_ms": 300000
 	},
+	// Run /enumerate and the other fetch routes beside the index's storage: the R2 bucket and the D1 database are both in
+	// Oceania, and a read makes several serial round trips to them inside a 1500 ms deadline. Without a hint the Worker runs
+	// wherever its caller does (the MCP Worker, over the service binding), which for the hourly monitoring job is a different
+	// location every hour. Cloudflare documents a hint as moving fetch() only, so the crons keep running where they do today.
+	// Kept in step with cloudflare.config.ts by test/audits/infra-probe-wrangler.audit.test.ts.
+	"placement": {
+		"region": "aws:ap-southeast-2"
+	},
 	"triggers": {
 		// Tailer every minute; compaction planner every 15 min (T0 -> T1 each tick, every tier at :17; src/indexer/plan.ts);
 		// bounded catch-up reader every 2 min, its own invocation apart from the tailer (src/tailer/catchup.ts CATCHUP_CRON).
