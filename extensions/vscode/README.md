@@ -63,7 +63,7 @@ Use these with a domain you own or have permission to assess.
 
 ### Free Tier (default)
 
-No API key needed. Without a key: 25 scans/day per IP, at most 12 distinct domains a day, and 50 requests a minute per IP. A free key gets 50 per day. Other checks have tool-specific daily limits. Tools marked † require a Developer or Enterprise plan.
+No API key needed. Without a key: 25 scans/day per IP, at most 12 distinct domains a day, and 50 requests a minute per IP. A free key gets 50 calls a day per tool. Other checks have tool-specific daily limits. Tools marked † require a Developer or Enterprise plan.
 
 ### With API Key
 

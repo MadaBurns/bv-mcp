@@ -386,7 +386,7 @@ The `?api_key=<YOUR_API_KEY>` fallback is legacy/self-host compatibility only. H
 
 Clients that cannot set `Authorization` can send `X-API-Key` instead. Bearer credentials take precedence when both are present.
 
-**Important:** most clients can set a `headers` field or a `--header` option; Claude Code does (see its section above). Use OAuth-capable hosted connectors where available. Keep the `mcp-remote` bridge shown in the per-client sections only as a fallback for a client that cannot set headers.
+**Important:** if your client has a `headers` field or a `--header` option, use it; Claude Code has both (see its section above). Use OAuth-capable hosted connectors where available. Keep the `mcp-remote` bridge shown in the per-client sections only as a fallback for a client that cannot set headers.
 
 Do not configure both legacy `?api_key=` and `Authorization` for the same server. A stale placeholder in either location can make startup fail with `401 Unauthorized` or silently drop to the free tier, depending on deployment flags.
 

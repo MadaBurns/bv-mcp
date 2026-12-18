@@ -2,8 +2,8 @@ name: BlackVeil DNS Security MCP
 description: >-
   DNS and email security scanner with 84 MCP tools. Bulk-scan multiple domains
   at once (bulk scanning and brand audits need a paid plan), benchmark against
-  the industry average and sector percentile, detect whether a domain's posture improved or regressed via drift analysis, and catch
-  SubdoMailing risks where an SPF include chain exposes a dangling domain.
+  the industry average and sector percentile, detect whether a domain's posture
+  improved or regressed via drift analysis, and catch SubdoMailing risks where an SPF include chain exposes a dangling domain.
   Covers SPF, DMARC, DKIM, DNSSEC, SSL/TLS, MTA-STS, CAA, BIMI, brand audits,
   subdomain takeover, HTTP security headers, and authoritative DNS infrastructure.
 
@@ -17,7 +17,7 @@ startCommand:
         title: API Key
         description: >-
           Optional API key for higher limits and paid tools.
-          Leave blank to use the free tier (25 scans/day per IP without a key,
-          at most 50 requests a minute per IP, 50 per free key; other checks have tool-specific limits).
+          Leave blank to use the free tier: 25 scans/day per IP and at most
+          50 requests a minute per IP. Other checks have tool-specific limits.
     required: []
   url: "https://dns-mcp.blackveilsecurity.com/mcp{{#if apiKey}}?api_key={{apiKey}}{{/if}}"
