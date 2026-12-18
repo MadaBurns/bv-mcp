@@ -10,8 +10,8 @@ the next one.**
 
 This skill owns the stretch between "the PRs exist" and "`main` holds them". It does not
 deploy, tag, or publish. `npm run deploy:prod` is operator-run and stays entirely out of
-scope here — this skill ends with a `## Continuation prompt` that hands off to
-**`bv-mcp-release`** for the version-bump/tag/deploy/registry flow.
+scope here — this skill ends by pointing at **`bv-mcp-release`** for the
+version-bump/tag/deploy/registry flow.
 
 ## 0. Preflight — establish the base before reading a single PR
 
@@ -37,13 +37,37 @@ git rev-parse origin/main      # ← the verified base; quote it in the manifest
 gh pr list --state open --json number,title,isDraft,headRefName,baseRefName,mergeable,statusCheckRollup,labels,updatedAt
 ```
 
-- Skip drafts — list them as "not considered", do not classify them.
+- Skip drafts, and PRs opened by another session, unless the operator names them — list
+  them as "not considered", do not classify them. A named one is classified like any other
+  and its manifest row says "draft" and/or names the owning session; it merges only on the
+  go for that manifest, and a draft is marked ready only after that go.
 - Note each PR's class (workflow-only / docs-only / dependency bump / code) — it decides
   merge order in §3.
 
 ## 2. Classify each PR: READY or HOLD, one line of reason
 
-### Required vs advisory (branch protection settled 2026-08-23)
+### First: are hosted checks and branch protection actually there?
+
+```bash
+gh api repos/<owner>/bv-mcp/branches/main/protection   # 404 "Branch not protected" = no required checks
+gh run list --limit 6 --json workflowName,conclusion,createdAt
+```
+
+Measured 2026-12-18: `main` was unprotected and the six most recent hosted runs had all failed; the one job inspected was never started. A run that fails
+before its jobs start, or a check that never appears, is **no evidence** — never wait on
+it, and never read its absence as green. When hosted checks are absent:
+
+- **The gate is local, on the exact head commit**, in a worktree set up with
+  `scripts/worktree-setup.sh`: `npm run ci:local` and a full `npm test`, both exit 0. For a
+  PR that is not yours, check out its head and run them yourself.
+- Record the head SHA, the base SHA and the test counts in the manifest row as `MEASURED`.
+- `wait-for-ci.sh` and Step 2a do not apply — they wait on runs that will not arrive.
+- `strict` is not enforced for you: after each merge, re-fetch, and re-run the local gate
+  on the next PR merged onto the new `main` before merging it.
+
+Everything below describes the state when the canonical protection is applied.
+
+### Required vs advisory (canonical protection, 2026-08-23)
 
 **Exactly four checks are required:** `build-and-test`, `Secret & PII scan`,
 `Dependency audit`, `File hygiene check`. Everything else — `contract`, `fast-checks`,
@@ -102,7 +126,7 @@ short SHA, and `gh run watch` can exit before the run ends.
 | --- | --- |
 | **`build-and-test` red or still pending on `ci.yml`** | See Step 2a. HOLD until ITS run reports `success`, regardless of what `gh pr checks` shows. |
 | **Merge conflict** (`mergeable: CONFLICTING`) | See conflict classes below. HOLD; resolve by regenerating, never by hand-merging a generated file. |
-| **Owned by another live session** | The PR is a concurrent orchestrator's in-flight wave: its board tickets hold live claims or "groom-close follows this PR's merge" comments, or its branch is a `fix-wave-*` another session composed. HOLD and name the session, even when every gate is green — two sessions racing `gh pr update-branch` / `gh pr merge` on one PR is the shared-checkout hazard, and the owner's groomClose depends on the merge commit it expects to make. (Measured 2026-09-24: #1140 was green-but-BEHIND and owned by session 6e2d5d00; this session held it.) |
+| **Owned by another live session** | The PR is a concurrent orchestrator's in-flight wave: its board tickets hold live claims or "groom-close follows this PR's merge" comments, or its branch is a `fix-wave-*` another session composed. HOLD and name the session, even when every gate is green, unless the operator named that PR for this queue (§1) — two sessions racing `gh pr update-branch` / `gh pr merge` on one PR is the shared-checkout hazard, and the owner's groomClose depends on the merge commit it expects to make. (Measured 2026-09-24: #1140 was green-but-BEHIND and owned by session 6e2d5d00; this session held it.) |
 | **Operator-hold label / satellite work** | An operator hold is a decision, not an obstacle. HOLD and name the label. |
 | **Unreviewed security-relevant change** | Auth, tenant scope, SSRF/`safeFetch`, `/internal/*` keys, secrets. HOLD and route to a security review first (`bv-mcp-security-surface` names the surface); a review after merge is an incident report. |
 | **Scoring-behavior change without the lockstep bump** | If the PR touches `packages/dns-checks/src/scoring/`, `parity-fixtures.ts`, or `types.ts` without bumping `packages/dns-checks/package.json` + `PARITY_CORPUS_VERSION` together, the required `build-and-test` job already blocks it (`check:scoring-contract-change`) — read the failure, do not try to work around it here. Full rule: `bv-mcp-release`. |
@@ -192,15 +216,13 @@ time is normal here, not a bug in this process.
 
 - **Close linked Sidequest tickets** with the merge SHA as evidence (`gh pr view <n>
   --json mergeCommit`).
-- **Reap worktrees with the Sidequest sweep, NOT `git janitor`:**
-  ```bash
-  node <sidequest.js> worktrees sweep --yes --project /Applications/Github/bv-mcp
-  ```
-  `git janitor` reads a squash-merged branch's "pushed" test as false — the remote branch
+- **Reap worktrees with the `sidequest:tidy` skill, NOT `git janitor`** (the older
+  `worktrees sweep` command this section used to name is gone).
+  `git janitor` reads a merged branch's "pushed" test as false — the remote branch
   is deleted on merge (`delete_branch_on_merge=true`), so its local commits never match
   anything upstream, and janitor reports `KEEP (uncommitted=0 pushed=no)` for **every**
   integrated tree. Measured **2026-09-18**: 47 worktrees, janitor would have removed 0.
-  Measured **2026-09-20**: the sweep classified 52 trees and removed 13 (6
+  Measured **2026-09-20**, with the older sweep command: it classified 52 trees and removed 13 (6
   `patch_equivalent` + 7 `ticket_done`) where janitor's `[gone]`-branch list held exactly
   one candidate.
 - **Measure disk, don't extrapolate.** `df -g` before and after; `du -sh .worktrees` the
@@ -218,7 +240,8 @@ branch is about to do.
 | PR | Outcome (merged / held / closed) | Evidence |
 | --- | --- | --- |
 
-Then emit this block, always, verbatim heading included:
+Only when the operator asks for a continuation or hand-off prompt (ruling 2026-10-11: never
+unasked), emit this block:
 
 ````text
 ## Continuation prompt
@@ -245,7 +268,7 @@ that leg.
 | "Auto-merge will pick these up once I flip the label" | Auto-merge is disabled at the repo level (`enablePullRequestAutoMerge` GraphQL error). There is no queue — every PR needs this session's own walk through §4. |
 | "I checked `mergeStateStatus` at manifest time, that's enough" | It's recomputed asynchronously after every merge. Re-check in the last moment before `gh pr merge`, every time. |
 | "The branch-deletion error means the merge failed" | A "failed to delete local branch … used by worktree" line printed AFTER `gh pr merge` is a successful merge. Confirm with `gh pr view --json state,mergeCommit`, don't assume from the error text. |
-| "`git janitor` says 0 worktrees to clean, so there's nothing to reap" | Janitor is blind to squash-merged branches in this repo (measured twice). Use the Sidequest `worktrees sweep`. |
+| "`git janitor` says 0 worktrees to clean, so there's nothing to reap" | Janitor is blind to merged branches whose remote ref was deleted (measured twice). Use the `sidequest:tidy` skill. |
 | "Merged, so it's shipped" | Merged ≠ deployed. `npm run deploy:prod` is operator-run and outside this skill's scope — hand off to `bv-mcp-release`. |
 
 ## Claim provenance — label it, or do not say it

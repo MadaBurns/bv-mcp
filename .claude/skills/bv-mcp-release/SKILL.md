@@ -14,7 +14,7 @@ Each step names the evidence that ends it. The sections below hold the detail.
 0. **Read this file from `origin/main`.** A main checkout that is behind loads a stale copy of this skill (2026-11-17: 27 commits behind, missing the tag hand-off and `ship.sh` failure notes). `git fetch origin && git diff --stat HEAD origin/main -- .claude/skills/bv-mcp-release/` must be empty, or read the file with `git show origin/main:`.
 1. **Scope.** `git fetch origin --tags`, then `git log --first-parent --oneline v<last>..origin/main` and `gh pr list --state open`. Done when you can name every commit the release carries and have asked the operator about any green open PR that would change the version. Note whether a carried commit touches a sidecar source path; if so, step 5 applies.
 2. **Bump.** In a worktree from `origin/main`: `npm version <X.Y.Z> --no-git-tag-version`, then write the CHANGELOG entry by hand (see "Pre-bump locally before tagging"). `.release/unreleased/*.md` fragments are source text for that entry; nothing consumes or deletes them at release. Done when `git diff --stat` shows exactly the four version surfaces.
-3. **Merge.** Merge only when all four required checks are `success` on the pushed head, counting BOTH `build-and-test` runs: five required check-runs in total. GitHub reports the PR mergeable while the slower run does not exist yet, so count the runs. Hold every other merge until the ship is done.
+3. **Merge.** Merge only when all four required checks are `success` on the pushed head, counting BOTH `build-and-test` runs: five required check-runs in total. GitHub reports the PR mergeable while the slower run does not exist yet, so count the runs. When hosted checks are absent (read `gh run list` and the protection API first; measured so on 2026-12-18), the gate is `npm run ci:local` plus a full `npm test` on the pushed head, as `bv-mcp-merge-queue` §2 says, and the GitHub Release is created by hand after the ship because `publish.yml` fails before its jobs start. Hold every other merge until the ship is done.
 4. **Tag.** Hand the operator the tag and push lines (see "The agent hands over three lines"). Done when `git ls-remote --tags origin v<X.Y.Z>` shows the merge commit.
 5. **Sidecars, only if touched.** From a detached worktree at the tag: `scripts/worktree-setup.sh && npm run deploy:<sidecar>`. Done on "Deploy complete". It must precede the ship, which blocks on sidecar freshness.
 6. **Ship.** `ship.sh <X.Y.Z>`. Done on `ALL PASS`; see "Reading a `ship.sh` failure" for the exits that are not failures.
@@ -79,7 +79,8 @@ npm version <X.Y.Z> --no-git-tag-version --allow-same-version   # package.json +
 # ⚠️ The stub is inserted ABOVE the existing `## [Unreleased]` section, not in place of it: delete the `- TODO` stub, retitle the
 # populated `[Unreleased]` heading to `[X.Y.Z] - date`, and leave an EMPTY `## [Unreleased]` above it. Skipping this left a
 # stray `[3.76.0]` TODO block + duplicate `[Unreleased]` in the file for two releases (removed in #960).
-git commit -am "chore: release <X.Y.Z>" && git push origin main   # via PR — direct push to main is blocked
+git commit -am "chore: release <X.Y.Z>"                            # on a release branch
+git push origin <release-branch> && gh pr create                   # merge via PR, never a direct push to main
 git tag v<X.Y.Z> <merged-main-HEAD> && git push origin v<X.Y.Z>   # tag the squashed merge commit, not the bump-branch tip
 ```
 

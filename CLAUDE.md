@@ -153,13 +153,13 @@ scanners — reword, never widen the configs. The gate list and both traps:
 
 ## CI/CD & Deploy
 
-- **Required checks are exactly four**: `build-and-test`, `Secret & PII scan`,
-  `Dependency audit`, `File hygiene check`. Everything else (`contract`,
-  `fast-checks`, `typecheck-tests`, `dogfood-scan`) is
-  advisory — a green-but-`BLOCKED` PR waits on one of the four.
-- **Branch protection (SETTLED 2026-08-23)**: those four + `strict=true`, **NO
-  required reviews** (deliberate — solo maintainer), `enforce_admins=true`. ⚠️
-  `PUT .../protection` is FULL-REPLACE — re-apply the whole canonical object.
+- ⚠️ **Read live state first** (protection API, `gh run list`): on 2026-12-18
+  `main` was unprotected and hosted runs were failing unstarted. With hosted checks absent the
+  gate is local — `npm run ci:local` + full `npm test` on the exact commit.
+- **Canonical protection (2026-08-23), when applied**: four required checks —
+  `build-and-test`, `Secret & PII scan`, `Dependency audit`, `File hygiene
+  check` — + `strict=true`, **NO required reviews**, `enforce_admins=true`; the
+  rest is advisory. ⚠️ `PUT .../protection` is FULL-REPLACE.
 - ⚠️ **`build-and-test` is reported by TWO workflows** (`ci.yml` and
   `ci-docs.yml`, exact path complements — keep them that way), and in `ci.yml`
   it is a same-name aggregator over `preflight` + `test-shard`; the job id and
