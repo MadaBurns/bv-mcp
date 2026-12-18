@@ -152,17 +152,37 @@ run of the current generation.
 
 ### First-page reads of frequent domains
 
-New T0 names runs can record where a two-label domain first occurs. A truncated prefix of that key is a conservative
-lower bound. The merge still waits for every run that could contribute an earlier or equal key. Missing, overwritten
-or invalid hints use the existing block index. A hint never supplies certificate data or establishes truncation.
-Validation of a hint checks its payload and object identity. Only blocks actually read undergo content validation.
-If the scan decodes every block in a run, it also checks the catalog count before filtering the last block.
-Partial pages and resumed ranges never fetch extra blocks solely to verify that count.
+A new T0 names run can record the first row of a two-label domain, whole, together with a prefix of the key that
+follows it (#1147). A busy domain's first names recur: one name re-issued all day is the first row of the domain in
+a large share of the fresh runs, and a lower bound alone cannot skip those runs because the tied row has to be folded
+from each of them. The reader takes the recorded row as that run's current row without opening the run, then waits
+on the next-key prefix as the lower bound of the rest. The merge still waits for every run that could contribute an
+earlier or equal key, and tied rows still fold in input order.
 
-The writer keeps up to eight groups of at least 16 distinct keys, skipping exact apex hits. The extra statement in
-the existing D1 batch updates one of 4,096 shared `meta` slots. Each value holds at most 820 bytes, including a
-checksum and key prefixes from public CT. Slots persist until overwritten and may outlive a run or a rollback.
-Older readers ignore them. No migration, backfill, extra R2 PUT or change to the run format is required.
+Each hint line carries a checksum over the line and the run's immutable object key. A missing, overwritten, stale or
+damaged line leaves the run to be read from its block index as before. When a hinted run is opened later, its first
+row in range must equal the recorded row exactly; a different or absent row fails the read
+(`disagrees with its first-row hint`). The next-key prefix is only a bound: it never supplies a row or establishes
+truncation. If the scan decodes every block in a run, it also checks the catalog count before filtering the last
+block. Partial pages and resumed ranges never fetch extra blocks solely to verify that count.
+
+**Behaviour change from the bound-only hints.** A page that is filled from recorded first rows does not open those
+runs, so it does not notice that one of their objects is missing from R2, and a live recorded row can establish
+`truncated`. The next read that needs that run still fails as before.
+
+The writer keeps the eight largest groups of at least 16 distinct keys in a run, the domain's own apex row included,
+and skips a group whose first row is longer than 640 characters. The extra statement in the existing D1 batch updates
+one of 4,096 shared `meta` slots named `ct_first_v2:`. A value holds at most 6,264 bytes of public CT data and
+checksums (about 2.5 KB measured on the first runs after deploy), and the catalog query returns only the scanned
+domain's line. Slots persist until overwritten and may outlive a run or a rollback. Older readers ignore them, and
+this reader ignores the earlier `ct_first_v1:` slots, which are no longer written and are never cleaned up (at most
+4,096 small rows). No migration, backfill, extra R2 PUT or change to the run format is required.
+
+Only domains among a run's eight largest groups get a line. On the first runs after the 2026-12-17 deploy that
+included `amazonaws.com` in every slot and none of `microsoft.com`, `x.com`, `spacex.com` or `govt.nz`; those read as
+before. An offline replay of the reader over 77 live run objects (62 T0) needed 20 block reads for the first page of
+`amazonaws.com`, against 50 with the bound-only hints and 79 with none, and returned the same page. That is a count of
+reads, not a latency result.
 
 During rollout compare D1 rows read and written, initial query payload size and R2 range reads at matching times in
 the compaction cycle. One logical upsert can also write an index entry. A full page with interleaved keys may still
@@ -579,6 +599,11 @@ benchmark reports. Record the result with `story_log` on US-12.
 For `ct_index_api_fault`, compare `storage.catalog.pending`, `storage.blocks.pending` and `storage.lookahead.pending`.
 A pending block may be speculative. A pending lookahead means a full page is still waiting for evidence of another live
 row or exhaustion. A zero pending count alone cannot establish the cause of a timeout.
+
+The v3.129.10 measurement on 2026-12-17 (`22:31` UTC, after a reconciled `22:17` plan of 191 jobs over 4,559 inputs,
+194 T0 runs at the peak) returned **27 of 28 HTTP 200 with one `amazonaws.com` 503 `ct_index_timeout`; p95 1220.96 ms**.
+It failed on the all-success requirement and was not rerun. The fault line showed 43 block reads started and 6 pending
+at the deadline. The first-row hints above are the response to it.
 
 The retained-baseline #1147 measurement failed: **2 of 28 requests returned 503 and p95 was 1573.98 ms**. Keep that
 failure with the evidence. The phase/coalescing candidate also failed its peak gate (2/28 HTTP 503, p95 1594.84 ms) and
