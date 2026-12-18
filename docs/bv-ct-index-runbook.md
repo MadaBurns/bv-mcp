@@ -612,6 +612,14 @@ T1 to T2 roll-up) drained with all 180 unique jobs applied, but one compact-queu
 plan, **2,025 jobs over 11,062 inputs**; the compact queue still held 1,568 messages at `01:25:36` UTC. Avoid both
 hours for a trial: measure after a quarter-past plan that is neither of the two daily ones.
 
+The first trial that met its entry gate ran on 2026-12-18 at `02:31` UTC against the deployed first-row hints. The
+`02:17` plan had 119 jobs over 3,507 inputs; all 119 unique jobs applied with no failed invocation, and the compact
+queue was empty before and after. At the peak there were 252 T0 runs and 4,917 T1 runs. Caller controls passed
+(matching caller 200, other caller 401, no credentials 401). The result was **28 of 28 HTTP 200, p95 1098.98 ms**
+(median 289.95 ms, maximum 1205.08 ms, the first `amazonaws.com` request). This passes the unchanged gate at that
+hour. It was early in the UTC day, when T1 holds the fewest runs; a trial late in the UTC day, the hour of the failed
+`22:31` measurement, is still required before the latency acceptance is treated as settled.
+
 The retained-baseline #1147 measurement failed: **2 of 28 requests returned 503 and p95 was 1573.98 ms**. Keep that
 failure with the evidence. The phase/coalescing candidate also failed its peak gate (2/28 HTTP 503, p95 1594.84 ms) and
 was rejected. The request-wide retry limiter is retained as a correctness fix; passing offline regressions, a binding
