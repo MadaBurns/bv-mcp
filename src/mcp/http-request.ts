@@ -125,7 +125,15 @@ export function resolveM365PrincipalIdentity(
 export function startHttpRequest(c: Context<AppEnv>) {
 	const startTime = Date.now();
 	const correlationId = makeCorrelationId(c.req.raw.headers);
-	const analytics = createAnalyticsClient(c.env.MCP_ANALYTICS);
+	const baseAnalytics = createAnalyticsClient(c.env.MCP_ANALYTICS);
+	// Tell the HTTP failure emitter that this request already has a request row (any message of a batch).
+	const analytics: typeof baseAnalytics = {
+		...baseAnalytics,
+		emitRequestEvent: (event) => {
+			c.set('mcpRequestRowWritten', true);
+			baseAnalytics.emitRequestEvent(event);
+		},
+	};
 	logAnalyticsBindingStatus(analytics.enabled);
 	const body = c.get('mcpParsedBody');
 	return {

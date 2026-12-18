@@ -200,6 +200,21 @@ describe('GET /internal/analytics/health', () => {
 		expect(window30((await health()).body)).toMatchObject({ requests: 105, requestErrors: 15 });
 	});
 
+	it('99 executed + 1 unlabelled-before-execution failure: 100 requests, 1 request error, 1% on both rates', async () => {
+		stub([...executed(99), ...httpError(1, 'tools/call', 'pre_execution_error', 500)]);
+		expect(window30((await health()).body)).toMatchObject({ requests: 100, requestErrors: 1, requestErrorPct: 1, errorPct: 1 });
+	});
+
+	it('a window holding only pre-execution errors is 100% request errors and degraded, not healthy', async () => {
+		stub(httpError(3, 'ping', 'pre_execution_error', 500));
+		expect(window30((await health()).body)).toMatchObject({ requests: 3, requestErrorPct: 100, band: 'degraded' });
+	});
+
+	it('100 executed requests of which one also has a server_error failure row: 100 requests, not 101', async () => {
+		stub([...executed(100), ...httpError(1, 'tools/call', 'server_error', 500)]);
+		expect(window30((await health()).body)).toMatchObject({ requests: 100 });
+	});
+
 	it('errorPct counts executed requests with outcome tool_error; tool_call rows from other doors do not move it', async () => {
 		const base = [...executed(96, 'tool_ok'), ...executed(4, 'tool_error')];
 		stub(base);

@@ -150,6 +150,13 @@ describe('health request total: pre-execution failures on the /mcp POST path', (
 		expect(PRE_EXECUTION_HTTP_REASONS.filter((r) => derived.has(r))).toEqual([]);
 	});
 
+	it('the POST failure emitter labels a server error with no request row pre_execution_error', () => {
+		expect(PRE_EXECUTION_HTTP_REASONS).toContain('pre_execution_error');
+		expect(unionMembers().has('pre_execution_error')).toBe(true);
+		expect(indexSrc).toMatch(/failure = 'pre_execution_error'/);
+		expect(statusDerivedReasons().has('pre_execution_error')).toBe(false);
+	});
+
 	it('every label set at an emitting site, and every McpHttpFailure member, is classified', () => {
 		const classified = new Set<string>([...PRE_EXECUTION_HTTP_REASONS, ...EXECUTED_POST_REASONS]);
 		const set = emitted();

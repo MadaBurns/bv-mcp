@@ -863,6 +863,7 @@ export const PRE_EXECUTION_HTTP_REASONS = [
 	'content_type_rejected',
 	'owner_reconciliation_failed',
 	'legacy_owner_proof_invalid',
+	'pre_execution_error',
 ] as const;
 
 /** The window's lower bound: its own length, and never earlier than the series start (no diluted totals). */

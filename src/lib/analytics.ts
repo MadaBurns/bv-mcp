@@ -89,7 +89,9 @@ export type McpHttpFailure =
 	| 'session_invalid'
 	| 'content_type_rejected'
 	| 'owner_reconciliation_failed'
-	| 'legacy_owner_proof_invalid';
+	| 'legacy_owner_proof_invalid'
+	/** A POST that threw before any request row was written: answered 500, counted in the health total. */
+	| 'pre_execution_error';
 
 const HTTP_ERROR_REASONS = new Map<number, string>([
 	[400, 'invalid_request'],
