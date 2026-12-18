@@ -29,6 +29,11 @@ export default defineConfig({
 		limits: {
 			cpuMs: 300_000,
 		},
+		// Same as wrangler.jsonc `placement.region`: fetch() runs beside the Oceania R2 bucket and D1 database, not wherever the
+		// calling MCP Worker happens to run. Cloudflare documents a hint as moving fetch() only, so the crons keep running where they do today.
+		placement: {
+			region: 'aws:ap-southeast-2',
+		},
 		triggers: [
 			// Tailer every minute; compaction planner every 15 min (T0 -> T1 each tick, every tier at :17; src/indexer/plan.ts).
 			triggers.scheduled({ schedule: '* * * * *' }),
