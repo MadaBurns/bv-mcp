@@ -10,6 +10,7 @@ import {
 	GradeSchema,
 	TierSchema,
 } from '../../src/schemas/primitives';
+import { TOOLS } from '../../src/schemas/tool-definitions';
 
 describe('DomainSchema', () => {
 	it('accepts valid domain', () => {
@@ -64,8 +65,13 @@ describe('ToolNameSchema', () => {
 	it('rejects names with uppercase', () => {
 		expect(() => ToolNameSchema.parse('Check_SPF')).toThrow();
 	});
-	it('rejects names over 30 chars', () => {
-		expect(() => ToolNameSchema.parse('a'.repeat(31))).toThrow();
+	it('accepts a 64-char name and rejects a 65-char one', () => {
+		expect(ToolNameSchema.parse('a'.repeat(64))).toBe('a'.repeat(64));
+		expect(() => ToolNameSchema.parse('a'.repeat(65))).toThrow();
+	});
+	it('accepts every registered tool name, so the internal door can reach each one', () => {
+		const refused = TOOLS.map((tool) => tool.name).filter((name) => !ToolNameSchema.safeParse(name).success);
+		expect(refused).toEqual([]);
 	});
 });
 

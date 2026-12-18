@@ -97,6 +97,36 @@ describe('Internal service binding routes', () => {
 			expect(reconFetch).toHaveBeenCalled();
 			expect(String(reconFetch.mock.calls[0]?.[0])).toContain('/buckets/api/scan/trigger');
 		});
+
+		// Regression: the door's tool-name limit was 30 characters, shorter than these two
+		// registered start tools, so every such call was answered 400 before dispatch.
+		it.each(['osint_investigate_infrastructure_start', 'osint_investigate_supply_chain_start'])(
+			'lets %s through the internal door to bv2-recon',
+			async (name) => {
+				const reconFetch = vi.fn(
+					async (_input: RequestInfo | URL) =>
+						new Response(JSON.stringify({ investigationId: 'test-investigation-123', status: 'started' }), {
+							status: 200,
+							headers: { 'Content-Type': 'application/json' },
+						}),
+				);
+				const reconEnv = {
+					...testEnv,
+					BV_RECON: { fetch: reconFetch },
+					BV_RECON_KEY: 'test-recon-key',
+				} as typeof testEnv;
+				const request = new Request<unknown, IncomingRequestCfProperties>('http://example.com/internal/tools/call', {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({ name, arguments: { query: 'example.com' } }),
+				});
+				const ctx = createExecutionContext();
+				const response = await worker.fetch(request, reconEnv, ctx);
+				await waitOnExecutionContext(ctx);
+				expect(response.status).toBe(200);
+				expect(reconFetch).toHaveBeenCalled();
+			},
+		);
 	});
 
 	describe('brand-audit subsystem wiring', () => {

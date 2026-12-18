@@ -20,8 +20,8 @@ export const SessionIdSchema = z.string().regex(/^[0-9a-f]{64}$/);
 /** DKIM selector — valid DNS label, max 63 chars. Trims and lowercases input before validation. */
 export const DkimSelectorSchema = z.string().transform(s => s.trim().toLowerCase()).pipe(z.string().max(63).regex(/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/));
 
-/** Internal route tool name — lowercase + underscores, max 30 chars. */
-export const ToolNameSchema = z.string().min(1).max(30).regex(/^[a-z_]+$/);
+/** Internal route tool name — lowercase + underscores, max 64 chars (the registry's own name limit). */
+export const ToolNameSchema = z.string().min(1).max(64).regex(/^[a-z_]+$/);
 
 /** Safe label for array elements (provider names, MX hosts). */
 export const SafeLabelSchema = z.string().min(1).max(253);
