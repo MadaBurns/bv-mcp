@@ -18,9 +18,16 @@ describe('InternalToolCallSchema', () => {
 		const result = InternalToolCallSchema.safeParse({ name: 'Check_SPF' });
 		expect(result.success).toBe(false);
 	});
-	it('rejects name over 30 chars', () => {
-		const result = InternalToolCallSchema.safeParse({ name: 'a'.repeat(31) });
+	it('rejects name over 64 chars', () => {
+		const result = InternalToolCallSchema.safeParse({ name: 'a'.repeat(65) });
 		expect(result.success).toBe(false);
+	});
+	it('accepts the longest registered start tool name', () => {
+		const result = InternalToolCallSchema.safeParse({
+			name: 'osint_investigate_infrastructure_start',
+			arguments: { query: 'example.com' },
+		});
+		expect(result.success).toBe(true);
 	});
 });
 
