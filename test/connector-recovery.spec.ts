@@ -594,7 +594,15 @@ describe('MCP connector measurements', () => {
 		expect((await post(gated, headers, bindings)).status).toBe(401);
 		expect((await post(Array(5).fill(gated), headers, bindings)).status).toBe(400);
 		expect((await post(initialize, headers, { ...bindings, REQUIRE_AUTH: 'true' } as Env)).status).toBe(401);
-		expect((await post(initialize, { ...headers, 'Content-Type': 'text/plain' }, bindings)).status).toBe(415);
+		// The analytics label is internal: the client-visible status, headers and body stay as they were.
+		const wrongType = await post(initialize, { ...headers, 'Content-Type': 'text/plain' }, bindings);
+		expect(wrongType.status).toBe(415);
+		expect(wrongType.headers.get('content-type')).toMatch(/^application\/json/);
+		expect(await wrongType.json()).toEqual({
+			jsonrpc: '2.0',
+			id: null,
+			error: { code: -32600, message: 'Unsupported Media Type: Content-Type must be application/json' },
+		});
 		expect((await post(initialize, headers, bindings)).status).toBe(200);
 		expect(rows('mcp_http_error')).toEqual(
 			[
@@ -604,7 +612,7 @@ describe('MCP connector measurements', () => {
 				['tools/call', 'auth_required', 401],
 				['batch', 'batch_too_large', 400],
 				['initialize', 'auth_missing', 401],
-				['initialize', 'content_type', 415],
+				['initialize', 'content_type_rejected', 415],
 			].map(([method, reason, status]) => ({
 				indexes: ['mcp_http_error'],
 				blobs: [method, 'claude_connector', reason, ...(reason === 'protocol_unsupported' ? ['other'] : [])],

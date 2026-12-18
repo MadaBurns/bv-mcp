@@ -438,6 +438,8 @@ export type AppEnv = {
 		apiKeyInQuery: boolean;
 		mcpHttpMethod?: string;
 		mcpHttpFailure?: McpHttpFailure;
+		/** Set once the request-row writer has emitted an `mcp_request` row for this HTTP request. */
+		mcpRequestRowWritten?: boolean;
 		mcpRejectedProtocolVersion?: string;
 		// Set by the shared ingress middleware before either MCP POST route runs.
 		mcpParsedBody: JsonRpcRequest | unknown[];
@@ -513,7 +515,11 @@ function isListedOrigin(origin: string, allowedOrigins?: string): boolean {
 // session controls and parsed RPCs opt in below. Diagnostics stay read-only.
 app.use('/mcp', async (c, next) => {
 	await next();
-	const failure = c.get('mcpHttpFailure');
+	let failure = c.get('mcpHttpFailure');
+	// A POST that failed with a server error before any request row was written (an exception ahead of
+	// execution) would otherwise carry the status-derived `server_error` and count as an error without
+	// a request. Label it so the health total includes it; after a row was written it stays `server_error`.
+	if (!failure && c.req.method === 'POST' && c.res.status >= 500 && !c.get('mcpRequestRowWritten')) failure = 'pre_execution_error';
 	// A cached 404 for a closed stream must not be reused for the next session.
 	if (failure === 'session_missing' || failure === 'session_invalid') c.header('Cache-Control', 'no-store');
 	const method = c.get('mcpHttpMethod');
@@ -720,6 +726,7 @@ for (const path of authedPaths) {
 			c.req.url,
 		);
 		if (legacyOwnerProof.status === 'invalid') {
+			c.set('mcpHttpFailure', 'legacy_owner_proof_invalid');
 			return c.json({ error: 'invalid_legacy_brand_owner_proof' }, 400, { 'Cache-Control': 'no-store' });
 		}
 		if (legacyOwnerProof.status === 'valid') {
@@ -1015,12 +1022,14 @@ app.post('/mcp', async (c) => {
 	const accept = headersLc['accept'];
 	const contentTypeError = validateContentType(headersLc['content-type']);
 	if (contentTypeError) {
+		c.set('mcpHttpFailure', 'content_type_rejected');
 		return sseErrorResponse(contentTypeError.payload!, contentTypeError.status!, accept);
 	}
 
 	try {
 		await reconcileBrandOwnerForRequest(entries, tierAuthResult, c.env.BRAND_AUDIT_DB);
 	} catch (error) {
+		c.set('mcpHttpFailure', 'owner_reconciliation_failed');
 		logError(error instanceof Error ? error : 'Brand owner reconciliation failed', {
 			severity: 'error',
 			correlationId,

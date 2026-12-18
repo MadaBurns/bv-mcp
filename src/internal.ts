@@ -117,6 +117,11 @@ import {
 	queryTierToolUsage,
 	queryTierLatency,
 	queryTierErrorRate,
+	queryHealthCounts,
+	queryHealthTopErrorReasons,
+	buildHealthWindow,
+	HEALTH_SERIES_START,
+	HEALTH_WINDOW_DAYS,
 	queryTierCachePerformance,
 	queryTierRateLimits,
 	queryTierSessions,
@@ -2037,6 +2042,45 @@ async function handleAnalyticsTierSummary(c: import('hono').Context<InternalAppE
 		return c.json({ error: 'Analytics query failed', detail: queryFailureDetail(err) }, 502);
 	}
 }
+
+/**
+ * GET /internal/analytics/health
+ *
+ * The two health figures the Claude connector directory publishes, for 1, 7 and 30 days:
+ * request-error rate (band: 2% / 5%) and error rate including tool results marked as errors.
+ *
+ * Coverage (`coverage: 'public_mcp_failures_only'`): the total holds every executed request (bound door and
+ * legacy messages endpoint included) plus failures refused before execution on the public `/mcp` endpoint;
+ * failures on those two other paths, and bodies too malformed to label, are not recorded
+ * (`queryHealthCounts`). Successful stream GETs and DELETEs are in no total. A window reaching back before
+ * the failure series began is counted only from `since`, so it is never diluted by requests that could not
+ * have a failure row.
+ *
+ * `directory` on each window is the `claude_connector` slice and is the figure to hold against the
+ * directory's badge. The directory may count things this Worker cannot see (sign-in endpoints outside
+ * `/mcp`, blocks at the edge), so agreement is close, not exact.
+ */
+internalRoutes.get('/analytics/health', async (c) => {
+	const config = requireAnalyticsConfig(c.env);
+	if (!config) {
+		return c.json({ error: 'Analytics not configured (CF_ACCOUNT_ID + CF_ANALYTICS_TOKEN required)' }, 500);
+	}
+	const now = Date.now();
+	try {
+		const windows = await Promise.all(
+			HEALTH_WINDOW_DAYS.map(async (days) => {
+				const [counts, reasons] = await Promise.all([
+					queryAnalyticsEngine(config.accountId, config.token, queryHealthCounts(String(days), config.dataset)),
+					queryAnalyticsEngine(config.accountId, config.token, queryHealthTopErrorReasons(String(days), config.dataset)),
+				]);
+				return buildHealthWindow(days, counts, reasons, now);
+			}),
+		);
+		return c.json({ seriesStart: HEALTH_SERIES_START, coverage: 'public_mcp_failures_only', windows });
+	} catch (err) {
+		return c.json({ error: 'Analytics query failed', detail: queryFailureDetail(err) }, 502);
+	}
+});
 
 /**
  * GET /internal/analytics/key-usage
