@@ -555,7 +555,7 @@ describe('DNS Security MCP Server', () => {
 			};
 			expect(body.jsonrpc).toBe('2.0');
 			expect(body.id).toBe(1);
-			expect(body.result.serverInfo.name).toBe('Blackveil DNS');
+			expect(body.result.serverInfo.name).toBe('BlackVeil DNS');
 			expect(body.result.serverInfo.description).toBeTruthy();
 			// Request sent params:{} (no protocolVersion) → negotiation returns the server's latest.
 			expect(body.result.protocolVersion).toBe('2025-11-25');
@@ -1270,7 +1270,7 @@ describe('DNS Security MCP Server', () => {
 				result: { protocolVersion: string; serverInfo: { name: string } };
 			}>(await initializeResponse.text());
 			expect(initializeBody.result.protocolVersion).toBe('2025-03-26');
-			expect(initializeBody.result.serverInfo.name).toBe('Blackveil DNS');
+			expect(initializeBody.result.serverInfo.name).toBe('BlackVeil DNS');
 
 			const initializedNotification = new Request('http://example.com/mcp', {
 				method: 'POST',
@@ -1556,7 +1556,7 @@ describe('DNS Security MCP Server', () => {
 			}>(messageChunk);
 			// Request sent params:{} (no protocolVersion) → negotiation returns the server's latest.
 			expect(payload.result.protocolVersion).toBe('2025-11-25');
-			expect(payload.result.serverInfo.name).toBe('Blackveil DNS');
+			expect(payload.result.serverInfo.name).toBe('BlackVeil DNS');
 
 			const deleteRequest = new Request('http://example.com/mcp', {
 				method: 'DELETE',

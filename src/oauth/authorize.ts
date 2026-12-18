@@ -50,7 +50,7 @@ function renderConsentPage(params: { client_id: string; client_name?: string; qu
 </head><body>
  <form class="card" method="POST" action="/oauth/authorize">
   <h2>Authorize Access</h2>
-  <p>Client <code>${escapeHtml(params.client_name ?? params.client_id)}</code> is requesting access to your Blackveil DNS MCP server.</p>
+  <p>Client <code>${escapeHtml(params.client_name ?? params.client_id)}</code> is requesting access to your BlackVeil DNS MCP server.</p>
   ${err}
   <label>Owner API key<input type="password" name="api_key" autofocus required/></label>
   <input type="hidden" name="_q" value="${escapeHtml(params.query)}"/>
