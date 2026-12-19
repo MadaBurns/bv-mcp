@@ -372,4 +372,27 @@ describe('#994 — scan post-processing preserves controlPresent / recordPresent
 		vi.doUnmock('../src/lib/cdn-fallback-detection');
 		vi.doUnmock('../src/lib/dns-records');
 	});
+
+	it('appendCdnFinding re-derives the verdict when the http_security result was not measured', async () => {
+		vi.doMock('../src/lib/dns-records', () => ({
+			queryDnsRecords: vi.fn().mockResolvedValue([]),
+		}));
+		vi.doMock('../src/lib/cdn-fallback-detection', () => ({
+			detectCloudflareFallback: vi.fn().mockReturnValue({ isCloudflare: true, confidence: 'heuristic', signals: ['ns', 'ip'] }),
+		}));
+		const { applyScanPostProcessing } = await import('../src/tools/scan/post-processing');
+
+		const unmeasured: CheckResult = {
+			...buildCheckResult('http_security', [createFinding('http_security', 'HSTS enabled', 'info', 'Strict-Transport-Security present.')]),
+			checkStatus: 'timeout',
+			verdict: 'clean',
+		};
+		const updated = await applyScanPostProcessing('example.com', [mailBearingMx(), unmeasured]);
+		const http = updated.find((result) => result.category === 'http_security');
+
+		expect(http?.checkStatus).toBe('timeout');
+		expect(http?.verdict).toBe('not_assessed');
+		vi.doUnmock('../src/lib/cdn-fallback-detection');
+		vi.doUnmock('../src/lib/dns-records');
+	});
 });

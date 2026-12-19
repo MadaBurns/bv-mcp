@@ -149,6 +149,16 @@ describe('checkSubdomainTakeover with the certificate index', () => {
 		expect(result.findings[0].metadata).not.toHaveProperty('ctIndexAvailable');
 	});
 
+	it('an index that answered with only built-in names still records how many it held', async () => {
+		mockDns();
+		const result = await run({ certstream: certstreamReturning({ subdomains: [`www.${DOMAIN}`, `mail.${DOMAIN}`] }) });
+		const clean = result.findings[0];
+		expect(clean.metadata?.sweepSource).toBe('builtin');
+		expect(clean.metadata?.sweptCount).toBe(15);
+		expect(clean.metadata?.ctIndexAvailable).toBe(2);
+		expect(clean.metadata).not.toHaveProperty('ctIndexFallback');
+	});
+
 	it('a capped sample records how many names the index held in total', async () => {
 		mockDns();
 		const subdomains = Array.from({ length: 250 }, (_, i) => `h${i}.${DOMAIN}`);

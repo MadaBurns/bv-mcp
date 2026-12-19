@@ -523,7 +523,7 @@ describe('subdomain-takeover-analysis', () => {
 			expect(outcome.targetResolutionFailed).toBe(true);
 		});
 
-		it.each(['x.zendesk.com', 'abc.unbouncepages.com', 'v.vanity-sites.appiancloud.com', 'spherical-deer-1.herokudns.com'])(
+		it.each(['x.zendesk.com', 'abc.unbouncepages.com', 'v.vanity-sites.appiancloud.com', 'quiet-river-1.herokudns.com'])(
 			'reports %s with no answer as not assessed by DNS',
 			async (target) => {
 				const dns = makeDNS({ 'a.example.com|CNAME': [`${target}.`], [`${target}|A`]: [] });

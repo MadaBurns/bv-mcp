@@ -110,7 +110,8 @@ export async function checkSubdomainTakeover(
 		...(callerList ? { requestedCount: callerList.length } : {}),
 		...(truncated ? { truncatedTo: MAX_SUBDOMAINS } : {}),
 		...(aRecordVectorSampled ? { aRecordVectorSampledTo: aRecordCap } : {}),
-		...(!callerList && discovered && options?.discoveredAvailable !== undefined ? { ctIndexAvailable: options.discoveredAvailable } : {}),
+		// Stamped whenever the index answered, including when every name it returned is a built-in one.
+		...(!callerList && options?.discoveredAvailable !== undefined ? { ctIndexAvailable: options.discoveredAvailable } : {}),
 		...(!callerList && !discovered && options?.discoveryFallback ? { ctIndexFallback: options.discoveryFallback } : {}),
 	};
 	// A caller list that was not fully swept is a partial answer: `partial: true` keeps it

@@ -2,7 +2,7 @@
 
 /** scan_domain post-processing: heuristic CDN attribution on the `http_security` result (Cloudflare NS+IP+cert, then ASN). */
 
-import { type CheckResult, type Finding, createFinding } from '../../lib/scoring';
+import { type CheckResult, type Finding, createFinding, withVerdict } from '../../lib/scoring';
 import { queryTxtRecords } from '../../lib/dns';
 import { queryDnsRecords } from '../../lib/dns-records';
 import { detectCloudflareFallback } from '../../lib/cdn-fallback-detection';
@@ -203,11 +203,12 @@ async function addAsnCdnHeuristic(
  */
 function appendCdnFinding(httpResult: CheckResult, results: CheckResult[], cdnFinding: Finding): CheckResult[] {
 	const updated = rebuildPreservingSignals(httpResult, [...httpResult.findings, cdnFinding]);
-	const merged: CheckResult = {
+	// The overrides below change what the verdict is derived from, so re-derive it.
+	const merged: CheckResult = withVerdict({
 		...updated,
 		score: httpResult.score,
 		passed: httpResult.passed,
 		checkStatus: httpResult.checkStatus,
-	};
+	});
 	return upsertCheckResult(results, merged);
 }
