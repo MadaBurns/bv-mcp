@@ -51,6 +51,17 @@ export interface SubdomainTakeoverOptions {
 	 * from findings. TTL is evidence only; it is never a score input.
 	 */
 	rawQueryDNS?: RawDNSQueryFunction;
+	/**
+	 * Names found by a discovery step (the owned certificate index), swept IN ADDITION to the
+	 * built-in names when no explicit `subdomains` list is given. Deduped, and capped with the
+	 * built-in names at `MAX_SUBDOMAINS`. The sweep is then reported as `ct-index`. An explicit
+	 * `subdomains` list takes precedence and these are ignored.
+	 */
+	discoveredSubdomains?: readonly string[];
+	/** Distinct eligible names the discovery step held before its own cap; stamped on the sweep. */
+	discoveredAvailable?: number;
+	/** Why discovery added no names (unbound, failed, empty); stamped on the sweep. */
+	discoveryFallback?: 'unbound' | 'failed' | 'empty';
 }
 
 /**
@@ -78,7 +89,14 @@ export async function checkSubdomainTakeover(
 	const dedupedCaller = callerList ? Array.from(new Set(callerList.map((s) => s.trim()).filter(Boolean))) : [];
 	const truncated = dedupedCaller.length > MAX_SUBDOMAINS;
 	const explicit = dedupedCaller.slice(0, MAX_SUBDOMAINS);
-	const subdomainsToScan = callerList ? explicit : KNOWN_SUBDOMAINS;
+	// A discovered `www.<domain>` is the built-in `www` under another spelling: sweep it once.
+	const builtinFqdns = new Set(KNOWN_SUBDOMAINS.map((label) => `${label}.${domain}`.toLowerCase()));
+	const discoveredNames =
+		!callerList && options?.discoveredSubdomains
+			? Array.from(new Set(options.discoveredSubdomains.map((s) => s.trim()).filter((s) => s !== '' && !builtinFqdns.has(s.toLowerCase()))))
+			: [];
+	const discovered = discoveredNames.length > 0 ? [...KNOWN_SUBDOMAINS, ...discoveredNames].slice(0, MAX_SUBDOMAINS) : null;
+	const subdomainsToScan = callerList ? explicit : (discovered ?? KNOWN_SUBDOMAINS);
 
 	const aRecordCap = options?.aRecordVectorSampleCap;
 	// True only when the cap actually cuts the sweep short — a cap ≥ the sweep size
@@ -88,10 +106,12 @@ export async function checkSubdomainTakeover(
 	// The sweep denominator, computed once and stamped on EVERY finding returned below.
 	const sweep: SweepDescriptor = {
 		sweptCount: subdomainsToScan.length,
-		sweepSource: callerList ? 'caller' : 'builtin',
+		sweepSource: callerList ? 'caller' : discovered ? 'ct-index' : 'builtin',
 		...(callerList ? { requestedCount: callerList.length } : {}),
 		...(truncated ? { truncatedTo: MAX_SUBDOMAINS } : {}),
 		...(aRecordVectorSampled ? { aRecordVectorSampledTo: aRecordCap } : {}),
+		...(!callerList && discovered && options?.discoveredAvailable !== undefined ? { ctIndexAvailable: options.discoveredAvailable } : {}),
+		...(!callerList && !discovered && options?.discoveryFallback ? { ctIndexFallback: options.discoveryFallback } : {}),
 	};
 	// A caller list that was not fully swept is a partial answer: `partial: true` keeps it
 	// out of both `!partial` cache predicates (#900 class).

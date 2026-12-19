@@ -387,7 +387,7 @@ describe('checkSubdomainTakeover', () => {
 	it('returns info when no takeover vectors found', async () => {
 		const queryDNS = createMockDNS({});
 		const result = await checkSubdomainTakeover('example.com', queryDNS);
-		expect(result.findings[0].title).toBe('No dangling CNAME records found');
+		expect(result.findings[0].title).toBe('No dangling aliases among 15 names (built-in list)');
 	});
 
 	it('detects dangling CNAME to takeover service', async () => {

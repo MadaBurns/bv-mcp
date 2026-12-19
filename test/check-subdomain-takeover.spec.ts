@@ -45,7 +45,7 @@ describe('checkSubdomainTakeover', () => {
 		expect(result.category).toBe('subdomain_takeover');
 		expect(result.findings).toHaveLength(1);
 		expect(result.findings[0].severity).toBe('info');
-		expect(result.findings[0].title).toContain('No dangling CNAME');
+		expect(result.findings[0].title).toContain('No dangling aliases');
 		expect(result.findings[0].metadata?.verificationStatus).toBe('not_exploitable');
 	});
 
@@ -160,7 +160,7 @@ describe('checkSubdomainTakeover', () => {
 
 		// Other subdomains DID answer, so the clean verdict still stands — narrowed to the
 		// subdomains actually swept, with the unassessed one disclosed.
-		const clean = result.findings.find((f) => f.title.includes('No dangling CNAME'));
+		const clean = result.findings.find((f) => f.title.includes('No dangling aliases'));
 		expect(clean).toBeDefined();
 		expect(clean!.metadata?.subdomainsUnmeasured).toContain('portal');
 
@@ -223,7 +223,7 @@ describe('checkSubdomainTakeover', () => {
 		// Non-third-party CNAME should not trigger any findings
 		expect(result.findings).toHaveLength(1);
 		expect(result.findings[0].severity).toBe('info');
-		expect(result.findings[0].title).toContain('No dangling CNAME');
+		expect(result.findings[0].title).toContain('No dangling aliases');
 	});
 
 	it('abstains when every outer CNAME query fails (#948)', async () => {
@@ -275,7 +275,7 @@ describe('checkSubdomainTakeover', () => {
 		// A partial failure still emits the verdict — narrowed to what answered.
 		expect(result.checkStatus).toBeUndefined();
 		expect(result.findings).toHaveLength(1);
-		expect(result.findings[0].title).toContain('No dangling CNAME');
+		expect(result.findings[0].title).toContain('No dangling aliases');
 		expect(result.findings[0].metadata?.subdomainsUnmeasured).toEqual(['www']);
 	});
 
@@ -475,7 +475,7 @@ describe('checkSubdomainTakeover', () => {
 		// Should not produce a critical finding since the probe errored out
 		expect(result.findings).toHaveLength(1);
 		expect(result.findings[0].severity).toBe('info');
-		expect(result.findings[0].title).toContain('No dangling CNAME');
+		expect(result.findings[0].title).toContain('No dangling aliases');
 	});
 
 	it('detects A/AAAA-only host pointing to unclaimed Cloudways infrastructure (#973)', async () => {
@@ -544,7 +544,7 @@ describe('checkSubdomainTakeover', () => {
 		const result = await run('example.com');
 		expect(result.findings).toHaveLength(1);
 		expect(result.findings[0].severity).toBe('info');
-		expect(result.findings[0].title).toContain('No dangling CNAME');
+		expect(result.findings[0].title).toContain('No dangling aliases');
 	});
 
 	describe('Cloudways iframe-marker live miss (#973 reopen, 2026-09-15)', () => {
@@ -640,7 +640,7 @@ describe('checkSubdomainTakeover', () => {
 			const result = await run('example.com');
 			expect(result.findings).toHaveLength(1);
 			expect(result.findings[0].severity).toBe('info');
-			expect(result.findings[0].title).toContain('No dangling CNAME');
+			expect(result.findings[0].title).toContain('No dangling aliases');
 		});
 
 		it('control: a normal page with an unrelated iframe produces no finding', async () => {
@@ -656,7 +656,7 @@ describe('checkSubdomainTakeover', () => {
 			const result = await run('example.com');
 			expect(result.findings).toHaveLength(1);
 			expect(result.findings[0].severity).toBe('info');
-			expect(result.findings[0].title).toContain('No dangling CNAME');
+			expect(result.findings[0].title).toContain('No dangling aliases');
 		});
 	});
 
@@ -692,7 +692,7 @@ describe('checkSubdomainTakeover', () => {
 		});
 
 		const result = await run('example.com');
-		expect(result.findings[0].title).toContain('No dangling CNAME');
+		expect(result.findings[0].title).toContain('No dangling aliases');
 		expect(robotsFetches).toEqual(new Map(hosts.map((h) => [h, 1])));
 	});
 
@@ -743,7 +743,7 @@ describe('checkSubdomainTakeover wrapper sweep descriptor (#1201)', () => {
 		mockAllEmpty();
 		const { checkSubdomainTakeover } = await import('../src/tools/check-subdomain-takeover');
 		const result = await checkSubdomainTakeover('example.com', undefined, { subdomains: callerNames, budgetMs: 5_000 });
-		const clean = result.findings.find((f) => f.title.includes('No dangling CNAME'));
+		const clean = result.findings.find((f) => f.title.includes('No dangling aliases'));
 		expect(clean).toBeDefined();
 		expect(clean!.metadata?.sweptCount).toBe(5);
 		expect(clean!.metadata?.sweepSource).toBe('caller');
@@ -756,7 +756,7 @@ describe('checkSubdomainTakeover wrapper sweep descriptor (#1201)', () => {
 		mockAllEmpty();
 		const { checkSubdomainTakeover } = await import('../src/tools/check-subdomain-takeover');
 		const result = await checkSubdomainTakeover('example.com', undefined, { subdomains: callerNames });
-		const clean = result.findings.find((f) => f.title.includes('No dangling CNAME'));
+		const clean = result.findings.find((f) => f.title.includes('No dangling aliases'));
 		expect(clean!.metadata?.sweptCount).toBe(5);
 		expect(clean!.metadata).not.toHaveProperty('aRecordVectorSampledTo');
 	});
@@ -778,7 +778,7 @@ describe('checkSubdomainTakeover wrapper sweep descriptor (#1201)', () => {
 		expect(result.checkStatus).toBe('error');
 		expect(result.partial).toBe(true);
 		expect(result.findings[0].metadata?.reason).toBe('caller_list_unusable');
-		expect(result.findings.some((f) => f.title.includes('No dangling CNAME'))).toBe(false);
+		expect(result.findings.some((f) => f.title.includes('No dangling aliases'))).toBe(false);
 	});
 
 	it('a budget-cut probe note carries the sweep descriptor', async () => {
@@ -816,6 +816,6 @@ describe('checkSubdomainTakeover wrapper sweep descriptor (#1201)', () => {
 		expect(note!.metadata?.sweptCount).toBe(2);
 		expect(note!.metadata?.sweepSource).toBe('caller');
 		expect(note!.metadata?.requestedCount).toBe(2);
-		expect(result.findings.some((f) => f.title.includes('No dangling CNAME'))).toBe(false);
+		expect(result.findings.some((f) => f.title.includes('No dangling aliases'))).toBe(false);
 	}, 15_000);
 });

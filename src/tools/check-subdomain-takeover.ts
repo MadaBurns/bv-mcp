@@ -23,6 +23,7 @@ import type { CheckResult } from '../lib/scoring';
 import { buildCheckResult, createFinding, withVerdict } from '../lib/scoring';
 import { HTTPS_TIMEOUT_MS } from '../lib/config';
 import { createFetchBudget, type FetchBudget } from '../lib/fetch-budget';
+import { fetchTakeoverNamesFromCtIndex } from '../lib/takeover-names';
 
 export interface SubdomainTakeoverWrapperOptions {
 	/**
@@ -51,6 +52,14 @@ export interface SubdomainTakeoverWrapperOptions {
 	 * Absent (every direct `check_subdomain_takeover` call) → unchanged behaviour.
 	 */
 	budgetMs?: number;
+	/**
+	 * The BV_CERTSTREAM binding (the owned certificate index). With it, and no explicit
+	 * `subdomains`, the sweep also covers up to 100 names the index holds for the domain, in
+	 * addition to the 15 built-in ones. Unbound or unanswered → the built-in names alone, and the
+	 * headline says so.
+	 */
+	certstream?: { fetch: typeof fetch };
+	certstreamAuthToken?: string;
 }
 
 /** True for the robots.txt fetch the gate issues itself, as opposed to a fingerprint probe. */
@@ -181,10 +190,16 @@ export async function checkSubdomainTakeover(
 	const budgeted = options?.budgetMs !== undefined;
 	const { fetchFn, wasCut } = resolveProbeFetch(budget, budgeted);
 
+	// An explicit list is the caller's own question; discovery only widens the default sweep.
+	const hasExplicit = (options?.subdomains?.length ?? 0) > 0;
+	const lookup = hasExplicit ? null : await fetchTakeoverNamesFromCtIndex(domain, options?.certstream, options?.certstreamAuthToken);
+
 	const result = (await checkSubdomainTakeoverPkg(domain, makeQueryDNS(dnsOptions), {
 		timeout: dnsOptions?.timeoutMs ?? HTTPS_TIMEOUT_MS,
 		fetchFn,
 		...(options?.subdomains ? { subdomains: options.subdomains } : {}),
+		...(lookup?.sample ? { discoveredSubdomains: lookup.sample.names, discoveredAvailable: lookup.sample.available } : {}),
+		...(lookup?.fallback ? { discoveryFallback: lookup.fallback } : {}),
 		...(budgeted ? { aRecordVectorSampleCap: SCAN_A_RECORD_VECTOR_SAMPLE_CAP } : {}),
 	})) as CheckResult;
 

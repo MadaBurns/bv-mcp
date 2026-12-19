@@ -833,14 +833,16 @@ export function getNoTakeoverFinding(domain: string, options?: { aRecordVectorSa
 	// #1201: state the denominator — how many names the all-clear is a claim about, and
 	// whose list they came from — instead of "the known/active subdomains".
 	const swept = sweep
-		? `the ${sweep.sweptCount} subdomains swept (${sweep.sweepSource === 'caller' ? 'caller-supplied' : 'built-in'} list)`
+		? `the ${sweep.sweptCount} subdomains swept (${sweepSourceLabel(sweep.sweepSource)})`
 		: 'the known/active subdomains swept by this check';
 	const truncation =
 		sweep?.truncatedTo !== undefined
 			? ` The caller-supplied list exceeded the ${sweep.truncatedTo}-name cap and was truncated to the first ${sweep.truncatedTo} unique names; the remainder were not swept, so this is a partial answer and is not cached.`
 			: '';
 	return createTakeoverFinding(
-		'No dangling CNAME records found',
+		// The headline states its own denominator: how many names, and whose list. Without a
+		// sweep descriptor there is no N to state, so the bare form stays.
+		sweep ? `No dangling aliases among ${sweep.sweptCount} names (${sweepSourceLabel(sweep.sweepSource)})` : 'No dangling CNAME records found',
 		'info',
 		// #973: this must not read as "no takeover exposure" — it is a claim about the
 		// specific vectors this check models, not every way a subdomain can be hijacked.
@@ -860,15 +862,37 @@ export function getNoTakeoverFinding(domain: string, options?: { aRecordVectorSa
  * finding list) was drawn from. Optional keys are ABSENT, never `undefined`/0, when
  * they do not apply.
  */
+export type SweepSource = 'caller' | 'builtin' | 'ct-index';
+
+/** Plain-words source of a sweep, as it appears in the headline and the detail. */
+export function sweepSourceLabel(source: SweepSource): string {
+	if (source === 'caller') return 'caller-supplied list';
+	if (source === 'ct-index') return 'our certificate index plus the built-in list';
+	return 'built-in list';
+}
+
 export interface SweepDescriptor {
 	/** How many subdomains were actually swept. */
 	sweptCount: number;
-	/** Whose list: the caller's `subdomains`, or the built-in `KNOWN_SUBDOMAINS`. */
-	sweepSource: 'caller' | 'builtin';
+	/**
+	 * Whose list: the caller's `subdomains`, the built-in `KNOWN_SUBDOMAINS`, or `ct-index`
+	 * (names discovered from the owned certificate index, swept together with the built-in names).
+	 */
+	sweepSource: SweepSource;
 	/** Raw length of the caller list as received (before trim/dedupe/cap). Caller sweeps only. */
 	requestedCount?: number;
 	/** The cap the deduped caller list was cut to. Set only when it exceeded the cap. */
 	truncatedTo?: number;
 	/** The A/AAAA-vector sample cap. Set only when it actually cut the sweep short. */
 	aRecordVectorSampledTo?: number;
+	/**
+	 * How many distinct eligible names the certificate index held before the sample cap. Present
+	 * only for a `ct-index` sweep, so a capped sample is not read as the full list.
+	 */
+	ctIndexAvailable?: number;
+	/**
+	 * Why the certificate index added no names to a default sweep. Present only when discovery was
+	 * attempted or expected and the sweep fell back to the built-in names.
+	 */
+	ctIndexFallback?: 'unbound' | 'failed' | 'empty';
 }
