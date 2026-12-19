@@ -1,0 +1,74 @@
+# Parked features: flags merged switched off
+
+Status: this note records, for each feature merged behind a default-off flag,
+what it needs, what was decided and when it is next looked at. It holds flag
+state and dates only. Recorded 2026-12-19. Reviewing a parked feature means
+changing its Decision line, not deleting the entry.
+
+## SCAN_DISPATCH_ENABLED
+
+- Merged: 2026-06-29 (#460).
+- State today: off. Switching it on today would do nothing, because the
+  dispatcher's `consumerBlocksDispatch` guard returns before any schedule row
+  is claimed.
+- Needs: three things.
+  1. Something that calls `upsertSchedule` to enrol domains into the schedule.
+  2. A queue consumer that accepts the dispatcher's message
+     (`ScanQueueMessageSchema` requires `cycle_id` and `sub_tenant_id`, which the
+     message lacks).
+  3. Something that calls `markCompleted` when a scan finishes.
+- Decision (2026-12-19): the remaining build is planned as its own piece of
+  work; the flag stays off until then.
+- Next review: when that plan is agreed.
+
+## TENANT_ROUTING_MODE
+
+- Merged: 2026-06-29 (#460).
+- State today: off.
+- Needs: a Workers for Platforms dispatch namespace, which is not provisioned.
+- Decision (2026-12-19): parked.
+- Next review: 2027-03-19.
+
+## ANALYTICS_ROLLUP_INTERNAL
+
+- Merged: 2026-06-29 (#460); wired to the internal door 2026-11-02.
+- State today: off; the operator's production switch-on is in progress.
+- Needs: the `mcp_access_rollup` table to exist in production.
+- Decision (2026-12-19): switch on.
+
+## ANALYTICS_ARCHIVE_ENABLED
+
+- Merged: 2026-06-29 (#460).
+- State today: off; the operator's production switch-on is in progress.
+- Needs: a storage bucket bound as `MCP_ACCESS_LOG_ARCHIVE`, with a 12-month
+  expiry rule.
+- Decision (2026-12-19): switch on.
+
+## PROFILE_ACCUMULATOR_SHARDING
+
+- Merged: 2026-06-20 (#428).
+- State today: off.
+- Needs: a throughput reason to shard, per its own design note
+  (`profile-accumulator-sharding.md`); none is recorded today.
+- Decision (2026-12-19): parked.
+- Next review: 2027-03-19.
+
+## ENFORCE_CONTRACT_FLAG_GATE
+
+- Merged: 2026-07-16 (#522).
+- State today: off.
+- Needs: the website to emit the `contractFlag` claim, as the comment above
+  `CONTRACT_FLAGGED_TOOLS` in `src/lib/config.ts` says.
+- Decision (2026-12-19): parked.
+- Next review: 2027-03-19.
+
+## Accepted practice
+
+These figures come from an audit run on 2026-12-19 that is not stored in this
+repository.
+
+- 2026-12-19, wave merges: about half of changed lines arrived in 34
+  multi-commit merges, each built within hours and followed by small fixes.
+  Accepted practice.
+- 2026-12-19, later verification sweeps: 169 of 184 source-changing merges
+  carried a test; sweeps add checking on top. Accepted practice.

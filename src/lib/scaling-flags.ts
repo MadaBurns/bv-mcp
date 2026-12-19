@@ -6,9 +6,10 @@
  *
  * These readers exist so later phases can flip behavior behind a flag without
  * re-deriving env-var parsing in multiple call sites. They are intentionally
- * INERT today: nothing in the runtime imports them yet, and with the backing
- * env vars unset every reader returns the OFF / undefined default — behavior is
- * byte-for-byte identical to today.
+ * DEFAULT-OFF: the scheduler dispatcher (`src/scheduler/dispatch.ts`, `rate.ts`)
+ * and the tenant resolver import them, and with the backing env vars unset every
+ * reader returns the OFF / undefined default — behavior is unchanged from before
+ * the flags existed.
  *
  * Phases & decisions: `docs/superpowers/scaling-millions-domains-multitenancy.md`
  * (empirical gates + maintainer §5 decisions in the companion
@@ -58,8 +59,8 @@ export type TenantRoutingMode = 'convention' | 'dispatch';
  * yields `{ enabled: false, ... }`, i.e. no scheduled scanning (today's behavior).
  * The batch size is always clamped so a future caller can read it unconditionally.
  *
- * TODO(phase-2): consult `enabled` before the cron handler claims `scan_schedule`
- * rows, and use `batchSize` as the Form-B `LIMIT ?`. See spec Gate 4.
+ * The cron dispatcher already checks the flag and uses `batchSize` as the claim
+ * limit; see `docs/design/parked-features.md` for what else the scheduler needs.
  */
 export function resolveScanDispatchConfig(env: ScalingFlagEnv): ScanDispatchConfig {
 	return {

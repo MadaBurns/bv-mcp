@@ -379,7 +379,7 @@ type BvMcpEnv = Env & {
 	 * `'true'` will arm the cron dispatcher in a later phase; unset/any other
 	 * value keeps the scheduler dormant (today's behavior). Read via
 	 * `resolveScanDispatchConfig` in `lib/scaling-flags.ts`.
-	 * TODO(phase-2): consult before claiming schedule rows.
+	 * The cron dispatcher already consults it before claiming schedule rows.
 	 */
 	SCAN_DISPATCH_ENABLED?: string;
 	/**
