@@ -7,6 +7,7 @@ import {
 	scanSubdomainForTakeoverInternal,
 	getNoTakeoverFinding,
 } from '../packages/dns-checks/src/checks/subdomain-takeover-analysis';
+import { checkSubdomainTakeover } from '../packages/dns-checks/src/checks/check-subdomain-takeover';
 import type { RawDNSQueryFunction } from '../packages/dns-checks/src/types';
 
 afterEach(() => {
@@ -456,6 +457,89 @@ describe('subdomain-takeover-analysis', () => {
 				expect(f.severity).toBe('medium');
 				expect(f.metadata?.severityRationale).toBe('random_target_id');
 			}
+		});
+	});
+
+	describe('provider rules from the stale-alias hunt', () => {
+		it('reports a Salesforce Sites alias with no answer as medium operational drift', async () => {
+			const target = 'news.example.com.00d000000000000aaa.live.siteforce.com';
+			const dns = makeDNS({ 'news.example.com|CNAME': [`${target}.`], [`${target}|A`]: [] });
+			const findings = await scanSubdomainForTakeover('example.com', 'news.example.com', dns, vi.fn());
+			expect(findings).toHaveLength(1);
+			expect(findings[0].severity).toBe('medium');
+			expect(findings[0].title).toContain('operational drift');
+			expect(findings[0].detail).toContain('Salesforce Sites');
+			expect(findings[0].detail).toContain('whether it can be registered by someone else is not established');
+		});
+
+		it('reports an ARIS cloud alias with no answer as medium operational drift', async () => {
+			const dns = makeDNS({ 'aris.example.com|CNAME': ['acme.ariscloud.com.'], 'acme.ariscloud.com|A': [] });
+			const findings = await scanSubdomainForTakeover('example.com', 'aris.example.com', dns, vi.fn());
+			expect(findings[0].severity).toBe('medium');
+			expect(findings[0].detail).toContain('ARIS cloud');
+		});
+
+		it('uses the agreed wording for a Traffic Manager name that does not answer', async () => {
+			const dns = makeDNS({ 'tm.example.com|CNAME': ['demo.trafficmanager.net.'], 'demo.trafficmanager.net|A': [] });
+			const findings = await scanSubdomainForTakeover('example.com', 'tm.example.com', dns, vi.fn());
+			expect(findings).toHaveLength(1);
+			expect(findings[0].severity).toBe('medium');
+			expect(findings[0].detail).toContain(
+				'Points at an Azure Traffic Manager name that does not answer; whether it can be registered by someone else is not established',
+			);
+			expect(findings[0].detail).not.toMatch(/takeover possible/i);
+		});
+
+		it('downgrades an Azure alias with an asuid record to a low stale record', async () => {
+			const fqdn = 'app-d03.example.test';
+			const target = 'region-as-app-d03.azurewebsites.net';
+			const dns = makeDNS({
+				[`${fqdn}|CNAME`]: [`${target}.`],
+				[`${target}|A`]: [],
+				[`asuid.${fqdn}|TXT`]: ['"0123456789ABCDEF"'],
+			});
+			const findings = await scanSubdomainForTakeover('example.test', fqdn, dns, vi.fn());
+			expect(findings).toHaveLength(1);
+			expect(findings[0].severity).toBe('low');
+			expect(findings[0].title).toContain('Stale DNS record');
+			expect(findings[0].metadata?.severityRationale).toBe('ownership_record_present');
+			expect(findings[0].detail).toContain('asuid');
+		});
+
+		it('keeps high for the same Azure alias when no ownership record is published', async () => {
+			const fqdn = 'old.example.com';
+			const dns = makeDNS({ [`${fqdn}|CNAME`]: ['gone-app.azurewebsites.net.'], 'gone-app.azurewebsites.net|A': [] });
+			const findings = await scanSubdomainForTakeover('example.com', fqdn, dns, vi.fn());
+			expect(findings[0].severity).toBe('high');
+		});
+
+		it('reports a github.io target with no answer as not assessed, not dangling', async () => {
+			const dns = makeDNS({ 'docs.example.com|CNAME': ['acme.github.io.'], 'acme.github.io|A': [] });
+			const outcome = await scanSubdomainForTakeoverInternal('example.com', 'docs.example.com', dns, vi.fn());
+			expect(outcome.findings).toHaveLength(1);
+			expect(outcome.findings[0].severity).toBe('info');
+			expect(outcome.findings[0].title).toContain('Not assessed by DNS');
+			expect(outcome.findings[0].metadata?.inconclusive).toBe(true);
+			expect(outcome.targetResolutionFailed).toBe(true);
+		});
+
+		it.each(['x.zendesk.com', 'abc.unbouncepages.com', 'v.vanity-sites.appiancloud.com', 'spherical-deer-1.herokudns.com'])(
+			'reports %s with no answer as not assessed by DNS',
+			async (target) => {
+				const dns = makeDNS({ 'a.example.com|CNAME': [`${target}.`], [`${target}|A`]: [] });
+				const findings = await scanSubdomainForTakeover('example.com', 'a.example.com', dns, vi.fn());
+				expect(findings).toHaveLength(1);
+				expect(findings[0].severity).toBe('info');
+				expect(findings[0].title).toContain('Not assessed by DNS');
+			},
+		);
+
+		it('names the platform cause, not name resolution, when every target is a wildcard platform', async () => {
+			const dns = makeDNS({ 'docs.example.com|CNAME': ['acme.github.io.'], 'acme.github.io|A': [] });
+			const result = await checkSubdomainTakeover('example.com', dns, { subdomains: ['docs.example.com'] });
+			expect(result.findings).toHaveLength(1);
+			expect(result.findings[0].title).toContain('every target is on a platform DNS cannot assess');
+			expect(result.findings[0].detail).not.toContain('name resolution');
 		});
 	});
 });

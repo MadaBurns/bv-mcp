@@ -123,6 +123,7 @@ const TAKEOVER_SERVICES = [
 	'cloudapp.net',
 	'cloudapp.azure.com',
 	'azurecontainerapps.io',
+	'azure-api.net',
 	// GCP
 	'storage.googleapis.com',
 	'appspot.com',
@@ -158,6 +159,12 @@ const TAKEOVER_SERVICES = [
 	'hs-sites.com',
 	'freshdesk.com',
 	'bitbucket.io',
+	// Suites whose target label is tenant-chosen but whose claimability is not established.
+	'siteforce.com',
+	'ariscloud.com',
+	// Wildcard-answering suffixes (see WILDCARD_ANSWER_SUFFIXES): listed so an absent answer is disclosed, not skipped.
+	'unbouncepages.com',
+	'appiancloud.com',
 ];
 
 /**
@@ -300,6 +307,12 @@ const A_RECORD_UNCLAIMED_FINGERPRINTS: FingerprintEntry[] = [
 ];
 
 const SERVICE_DISPLAY_NAMES: Record<string, string> = {
+	'siteforce.com': 'Salesforce Sites',
+	'ariscloud.com': 'ARIS cloud',
+	'azure-api.net': 'Azure API Management',
+	'unbouncepages.com': 'Unbounce',
+	'appiancloud.com': 'Appian Cloud',
+	'zendesk.com': 'Zendesk',
 	cloudways: 'Cloudways',
 	'cloudfront.net': 'AWS CloudFront',
 	's3.amazonaws.com': 'AWS S3',
@@ -341,6 +354,28 @@ const SERVICE_DISPLAY_NAMES: Record<string, string> = {
 	'bitbucket.io': 'Bitbucket Pages',
 };
 
+/**
+ * When the owner published Azure's `asuid` (or, for API Management, `apimuid`) TXT record at
+ * the source name, the alias was bound by them. Returns the label found, or null. A failed
+ * lookup counts as not found, so the original finding stands rather than being downgraded.
+ */
+async function findAzureOwnershipRecord(
+	fqdn: string,
+	cname: string,
+	queryDNS: DNSQueryFunction,
+	timeout: number | undefined,
+): Promise<string | null> {
+	for (const label of azureOwnershipLabels(cname)) {
+		try {
+			const txt = await queryDNS(`${label}.${fqdn}`, 'TXT', { timeout });
+			if (txt.length > 0) return label;
+		} catch {
+			// not found -> keep the original finding
+		}
+	}
+	return null;
+}
+
 export function createTakeoverFinding(
 	title: string,
 	severity: 'critical' | 'high' | 'info',
@@ -375,7 +410,45 @@ export function isThirdPartyTakeoverService(cname: string): boolean {
  * - `unknown`: pattern not in either bucket — caller should treat as the
  *   conservative default (HIGH severity).
  */
-export type TargetClaimability = 'random' | 'claimable' | 'unknown';
+export type TargetClaimability = 'random' | 'claimable' | 'unclaimed_unestablished' | 'unknown';
+
+/**
+ * Suffixes under which a target hostname's absent DNS answer proves nothing: the provider
+ * either answers made-up names (github.io, zendesk.com, unbouncepages.com, appiancloud.com)
+ * or returns empty answers for live names (herokudns.com). A dangling verdict from DNS alone
+ * would be wrong for these, so they are reported as not assessed by DNS.
+ */
+const WILDCARD_ANSWER_SUFFIXES = ['github.io', 'zendesk.com', 'unbouncepages.com', 'appiancloud.com', 'herokudns.com'];
+
+/** Suffixes where the name is tenant-chosen but whether another party can register it is not established. */
+const UNESTABLISHED_CLAIM_SUFFIXES = ['trafficmanager.net', 'siteforce.com', 'ariscloud.com'];
+
+function hasSuffix(host: string, suffixes: readonly string[]): boolean {
+	return suffixes.some((suffix) => host === suffix || host.endsWith(`.${suffix}`));
+}
+
+/** True when `cname` sits under a suffix whose absent answer is not evidence of a dangling name. */
+export function isWildcardAnswerTarget(cname: string): boolean {
+	return hasSuffix(cname.replace(/\.$/, '').toLowerCase(), WILDCARD_ANSWER_SUFFIXES);
+}
+
+/** Azure suffixes whose owner publishes an `asuid` / `apimuid` TXT record when binding a custom domain. */
+const AZURE_OWNERSHIP_RECORD_SUFFIXES = ['azurewebsites.net', 'azure-api.net', 'azurecontainerapps.io'];
+
+function azureOwnershipLabels(cname: string): string[] {
+	if (!hasSuffix(cname, AZURE_OWNERSHIP_RECORD_SUFFIXES)) return [];
+	return hasSuffix(cname, ['azure-api.net']) ? ['apimuid', 'asuid'] : ['asuid'];
+}
+
+function serviceDisplayName(cname: string): string {
+	const key = TAKEOVER_SERVICES.find((service) => cname.includes(service) && SERVICE_DISPLAY_NAMES[service]);
+	return key ? SERVICE_DISPLAY_NAMES[key] : cname;
+}
+
+/** The service's display name preceded by the right indefinite article ("an Azure ...", "a Zendesk"). */
+function withArticle(name: string): string {
+	return `${/^[aeiou]/i.test(name) ? 'an' : 'a'} ${name}`;
+}
 
 const RANDOM_TARGET_PATTERNS: RegExp[] = [
 	// AWS ELB (classic + ALB + NLB): 32+ hex chars + dash + decimal random
@@ -396,6 +469,7 @@ export function classifyTargetNamespace(cname: string): TargetClaimability {
 	for (const re of RANDOM_TARGET_PATTERNS) {
 		if (re.test(normalized)) return 'random';
 	}
+	if (hasSuffix(normalized, UNESTABLISHED_CLAIM_SUFFIXES)) return 'unclaimed_unestablished';
 	if (isThirdPartyTakeoverService(normalized)) return 'claimable';
 	return 'unknown';
 }
@@ -630,17 +704,56 @@ export async function scanSubdomainForTakeoverInternal(
 			try {
 				const targetAddresses = await queryDNS(cname, 'A', { timeout });
 				if (targetAddresses.length === 0) {
+					if (isWildcardAnswerTarget(cname)) {
+						// The suffix answers made-up names or returns empty answers for live ones, so an
+						// absent answer here is not evidence the name is dangling. Disclose, never score.
+						targetResolutionFailed = true;
+						findings.push(
+							createTakeoverFinding(
+								`Not assessed by DNS: ${fqdn} → ${cname}`,
+								'info',
+								`Subdomain ${fqdn} points to ${cname}, ${withArticle(serviceDisplayName(cname))} name. That provider's suffix answers made-up names or returns empty answers for live ones, so an absent DNS answer does not show the name is dangling. This subdomain was NOT assessed by DNS and is excluded from the verdict rather than penalized; checking it needs a request to the service itself.`,
+								'potential',
+								['cname_target_wildcard_suffix'],
+								{ inconclusive: true, errorKind: 'wildcard_suffix', reason: 'wildcard_suffix_not_assessed_by_dns' },
+							),
+						);
+						continue;
+					}
+					const ownershipLabel = await findAzureOwnershipRecord(fqdn, cname, queryDNS, timeout);
+					if (ownershipLabel) {
+						findings.push(
+							createFinding(
+								'subdomain_takeover',
+								`Stale DNS record (ownership record present): ${fqdn} → ${cname}`,
+								'low',
+								`Subdomain ${fqdn} points to ${cname}, which does not resolve. The owner's Azure ownership record (${ownershipLabel}.${fqdn}) is published, so the name is tied to their subscription. This is a stale record to tidy up, not a takeover risk.`,
+								{
+									verificationStatus: 'not_exploitable',
+									evidence: ['cname_target_unresolved', 'azure_ownership_record_present'],
+									severityRationale: 'ownership_record_present',
+									ownershipRecord: ownershipLabel,
+									...(cnameTtl !== undefined ? { ttl: cnameTtl } : {}),
+								},
+							),
+						);
+						continue;
+					}
 					const claimability = classifyTargetNamespace(cname);
 					const isRandom = claimability === 'random';
-					const severity: 'medium' | 'high' = isRandom ? 'medium' : 'high';
-					const severityRationale = isRandom ? 'random_target_id' : 'claimable_target_name';
-					const detail = isRandom
+					const isUnestablished = claimability === 'unclaimed_unestablished';
+					const isDrift = isRandom || isUnestablished;
+					const severity: 'medium' | 'high' = isDrift ? 'medium' : 'high';
+					const severityRationale = isRandom ? 'random_target_id' : isUnestablished ? 'claimability_not_established' : 'claimable_target_name';
+					const detail = isUnestablished
+						? `Subdomain ${fqdn} points to ${cname}. Points at ${withArticle(serviceDisplayName(cname))} name that does not answer; whether it can be registered by someone else is not established. This is operational drift to tidy up, not a reported takeover. Verify whether the upstream resource should be re-created or the DNS pointer removed.`
+						: isRandom
 						? `Subdomain ${fqdn} points to ${cname}, which does not resolve. The target hostname embeds a provider-assigned random ID (load-balancer / distribution / API-gateway ID), so it is unlikely to be reclaimable by another tenant — this is operational drift rather than an active takeover vector. Verify whether the upstream resource should be re-created or the DNS pointer removed.`
 						: `Subdomain ${fqdn} points to ${cname}, which does not resolve. This is a potential subdomain takeover vector and should be manually validated with authorized claim testing.`;
 					findings.push(
 						createFinding(
 							'subdomain_takeover',
-							isRandom ? `Dangling CNAME (operational drift): ${fqdn} → ${cname}` : `Dangling CNAME: ${fqdn} → ${cname}`,
+							isDrift ? `Dangling CNAME (operational drift): ${fqdn} → ${cname}` : `Dangling CNAME: ${fqdn} → ${cname}`,
 							severity,
 							detail,
 							{

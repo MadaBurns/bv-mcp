@@ -169,20 +169,30 @@ export async function checkSubdomainTakeover(
 	// cache. The finding carries `inconclusive` + `errorKind` and deliberately NOT
 	// `missingControl` — nothing was measured, so nothing can be claimed absent (#638 law).
 	if (answeredCount === 0) {
+		// When no lookup failed and every disclosure is a wildcard-suffix one, the targets sit on
+		// platforms whose DNS answer cannot show a dangling name; "name resolution" is not the cause.
+		const allWildcard =
+			!outcomes.some((o) => o.cnameQueryFailed) &&
+			findings.length > 0 &&
+			findings.every((f) => (f.metadata as { errorKind?: string } | undefined)?.errorKind === 'wildcard_suffix');
 		return buildNotAssessedResult(
 			'subdomain_takeover',
 			createFinding(
 				'subdomain_takeover',
-				'Subdomain takeover not assessed — every subdomain probe failed',
+				allWildcard
+					? 'Subdomain takeover not assessed — every target is on a platform DNS cannot assess'
+					: 'Subdomain takeover not assessed — every subdomain probe failed',
 				'info',
-				`No subdomain in the sweep for ${domain} was examined: all ${outcomes.length} probes failed, either because the CNAME lookup threw or because a third-party CNAME target could not be resolved. This is not evidence that the domain is free of dangling CNAMEs — the category is excluded from scoring rather than passed. Re-run the check once name resolution is working.`,
+				allWildcard
+					? `No subdomain in the sweep for ${domain} could be assessed by DNS: all ${outcomes.length} point at platforms whose suffix answers made-up names or returns empty answers for live ones, so an absent answer shows nothing. This is not evidence that the domain is free of dangling CNAMEs — the category is excluded from scoring rather than passed. Checking these needs a request to each service itself.`
+					: `No subdomain in the sweep for ${domain} was examined: all ${outcomes.length} probes failed, either because the CNAME lookup threw or because a third-party CNAME target could not be resolved. This is not evidence that the domain is free of dangling CNAMEs — the category is excluded from scoring rather than passed. Re-run the check once name resolution is working.`,
 				{
 					// No `verificationStatus`: the TakeoverVerificationStatus union describes
 					// outcomes of a completed probe, and nothing was probed. Matches the Worker
 					// wrapper's cut-probe note, which omits it for the same reason.
-					evidence: ['cname_sweep_failed'],
+					evidence: [allWildcard ? 'cname_targets_wildcard_platforms' : 'cname_sweep_failed'],
 					inconclusive: true,
-					errorKind: 'dns_error',
+					errorKind: allWildcard ? 'wildcard_suffix' : 'dns_error',
 					subdomainsUnmeasured: unmeasured,
 					...sweep,
 				},
