@@ -490,6 +490,25 @@ describe('subdomain-takeover-analysis', () => {
 			expect(findings[0].detail).not.toMatch(/takeover possible/i);
 		});
 
+		it('reports an API Management alias with no answer and no ownership record as high', async () => {
+			const dns = makeDNS({ 'api.example.com|CNAME': ['demo-api.azure-api.net.'], 'demo-api.azure-api.net|A': [] });
+			const findings = await scanSubdomainForTakeover('example.com', 'api.example.com', dns, vi.fn());
+			expect(findings).toHaveLength(1);
+			expect(findings[0].severity).toBe('high');
+		});
+
+		it('downgrades an API Management alias with an apimuid record to a low stale record', async () => {
+			const dns = makeDNS({
+				'api.example.com|CNAME': ['demo-api.azure-api.net.'],
+				'demo-api.azure-api.net|A': [],
+				'apimuid.api.example.com|TXT': ['"0123456789ABCDEF"'],
+			});
+			const findings = await scanSubdomainForTakeover('example.com', 'api.example.com', dns, vi.fn());
+			expect(findings).toHaveLength(1);
+			expect(findings[0].severity).toBe('low');
+			expect(findings[0].metadata?.severityRationale).toBe('ownership_record_present');
+		});
+
 		it('downgrades an Azure alias with an asuid record to a low stale record', async () => {
 			const fqdn = 'app-d03.example.test';
 			const target = 'region-as-app-d03.azurewebsites.net';
