@@ -33,7 +33,7 @@
 import { callReconScan, isReconHit } from '../lib/recon-binding';
 import type { ReconBinding, BindingDegradationSink, ReconScanResult } from '../lib/recon-binding';
 import type { CheckResult, Finding } from '../lib/scoring';
-import { buildCheckResult } from '../lib/scoring';
+import { buildCheckResult, withVerdict } from '../lib/scoring';
 import { attachMxOwnershipPredicateReporting } from '../lib/mx-ownership-predicate';
 import {
 	generateCognitiveLookalikes,
@@ -255,13 +255,13 @@ export async function checkLookalikes(domain: string, reconOptions: CheckLookali
 		// nothing: the prose said "results may be incomplete" while the machine-read
 		// verdict (`passed` is read by four surfaces — #705 #706 #725 #809) certified no
 		// lookalikes. `partial` alone was not enough — it gates the cache, not the verdict.
-		return {
+		return withVerdict({
 			...buildCheckResult('lookalikes', [buildTimeoutFinding()]),
 			score: 0,
 			passed: false,
 			checkStatus: 'timeout' as const,
 			partial: true,
-		};
+		});
 	});
 }
 

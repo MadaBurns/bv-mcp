@@ -18,7 +18,7 @@
  * fail-open, exactly as `scan_domain` does.
  */
 
-import { buildCheckResult, createFinding, type CheckCategory, type CheckResult } from './scoring';
+import { buildCheckResult, createFinding, withVerdict, type CheckCategory, type CheckResult } from './scoring';
 import type { QueryDnsOptions } from './dns-types';
 import { queryDns } from './dns';
 
@@ -84,5 +84,5 @@ export function buildNonResolvingCheckResult(category: CheckCategory, domain: st
 		`${describeNonResolvingDomain(domain)} This control was not assessed.`,
 		{ domainResolves: false, notAssessedReason: 'domain_does_not_resolve' },
 	);
-	return { ...buildCheckResult(category, [finding]), score: 0, passed: false, checkStatus: 'error' as const, partial: true };
+	return withVerdict({ ...buildCheckResult(category, [finding]), score: 0, passed: false, checkStatus: 'error' as const, partial: true });
 }

@@ -898,8 +898,21 @@
  *   lookup when DNSKEY and DS are both empty; that part is score-neutral. The affected population is
  *   UNMEASURED against the corpus. No weight, tier, grade band, `SEVERITY_PENALTIES` entry,
  *   missing-control rule or profile-detection rule changed.
+ * - 2.5.0 — The takeover check covers more provider aliases and sweeps certificate-index names (dns-checks 2.10.0).
+ *   SCORE-BEARING, BOTH directions. UP: an Azure alias whose owner published an `asuid` verification
+ *   record moves high to low (medium to low for a Container Apps name with a provider-assigned
+ *   environment ID; a stale record, not a takeover); a Traffic Manager name that does not
+ *   answer moves high to medium; a target under a suffix that answers made-up names or returns empty
+ *   answers (for example zendesk.com) moves high to info, reported as not assessed by DNS and kept out of
+ *   the verdict. DOWN: aliases under azure-api.net are newly detected (high, or low when the owner
+ *   published an `apimuid` or `asuid` record); Salesforce Sites and ARIS cloud aliases are newly
+ *   detected (medium operational drift); and up to 100 names from the certificate index are swept in
+ *   addition to the built-in names, so an alias only certificates know about can now be found. The
+ *   same release adds a `verdict` field to every check result; it is derived from completion status and findings and moves no score. The affected
+ *   population is UNMEASURED against the corpus. No weight, tier, grade band, `SEVERITY_PENALTIES`
+ *   entry, missing-control rule or profile-detection rule changed.
  */
-export const SCORING_MODEL_VERSION = '2.4.0';
+export const SCORING_MODEL_VERSION = '2.5.0';
 
 /** Marker returned for an unset / default (un-overridden) scoring config. */
 const DEFAULT_CONFIG_MARKER = 'default';

@@ -10,7 +10,7 @@
  */
 
 import type { CheckResult, DNSQueryFunction, Finding, RawDNSQueryFunction, ZoneContext } from '../types';
-import { buildNotAssessedResult, buildCheckResult, createFinding } from '../check-utils';
+import { buildNotAssessedResult, buildCheckResult, createFinding, withVerdict } from '../check-utils';
 import { isInconclusiveRcode, queryWithRcode } from '../dns-rcode';
 import { auditDnskeyAlgorithms, auditDsDigestTypes, auditNsec3Params } from './dnssec-analysis';
 import { isRegistryManagedDnssec } from './registry-managed-dnssec';
@@ -392,7 +392,7 @@ function buildChainUnmeasuredResult(target: string, l: DnssecLookups, findings: 
 			{ inconclusive: true, confidence: 'heuristic', errorKind: 'dns_error' },
 		),
 	);
-	return {
+	return withVerdict({
 		// `recordPresent` is TRUE when material really was observed on the leg that
 		// answered, and `undefined` when no leg published anything (both lookups failed:
 		// nothing was observed either way). `controlPresent` must be `undefined`, not
@@ -403,7 +403,7 @@ function buildChainUnmeasuredResult(target: string, l: DnssecLookups, findings: 
 		score: 0,
 		passed: false,
 		partial: true,
-	};
+	});
 }
 
 function enabledAndValidatedFinding(target: string): Finding {

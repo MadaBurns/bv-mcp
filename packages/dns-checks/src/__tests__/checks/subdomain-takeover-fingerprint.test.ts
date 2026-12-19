@@ -290,7 +290,7 @@ describe('checkSubdomainTakeover sweep descriptor (#1201)', () => {
 		expect(meta.sweptCount).toBe(0);
 		expect(meta.sweepSource).toBe('caller');
 		expect(meta.requestedCount).toBe(3);
-		expect(result.findings.some((f) => f.title === 'No dangling CNAME records found')).toBe(false);
+		expect(result.findings.some((f) => f.title.startsWith('No dangling aliases'))).toBe(false);
 	});
 
 	it('an empty caller array is "no list supplied" and still sweeps the built-in names', async () => {
@@ -342,5 +342,39 @@ describe('checkSubdomainTakeover sweep descriptor (#1201)', () => {
 		const result = await checkSubdomainTakeover('example.com', danglingDns, { subdomains: names(1001) });
 		expect(result.partial).toBe(true);
 		expect((result.findings[0].metadata as Record<string, unknown>).truncatedTo).toBe(1000);
+	});
+
+	it('discovered names join the built-in 15: headline states N and source, www counted once', async () => {
+		const result = await checkSubdomainTakeover('example.com', emptyDns, {
+			discoveredSubdomains: ['www.example.com', 'a.example.com', 'b.example.com', 'a.example.com'],
+		});
+		expect(result.findings[0].title).toBe('No dangling aliases among 17 names (our certificate index plus the built-in list)');
+		const meta = result.findings[0].metadata as Record<string, unknown>;
+		expect(meta.sweptCount).toBe(17);
+		expect(meta.sweepSource).toBe('ct-index');
+		expect(result.verdict).toBe('clean');
+	});
+
+	it('discovered names that add nothing leave the sweep built-in', async () => {
+		const result = await checkSubdomainTakeover('example.com', emptyDns, { discoveredSubdomains: ['www.example.com'] });
+		expect(result.findings[0].title).toBe('No dangling aliases among 15 names (built-in list)');
+	});
+
+	it('the clean headline counts only the names that were assessed', async () => {
+		const oneUnassessed: DNSQueryFunction = async (name, type) =>
+			type === 'CNAME' && name === 'www.example.com' ? ['demo.zendesk.com.'] : [];
+		const result = await checkSubdomainTakeover('example.com', oneUnassessed);
+		expect(result.findings.some((f) => f.title === 'No dangling aliases among 14 of 15 names (built-in list)')).toBe(true);
+		expect(result.findings.some((f) => f.title.startsWith('Not assessed by DNS'))).toBe(true);
+		expect(result.verdict).toBe('clean');
+	});
+
+	it('an explicit caller list wins over discovered names', async () => {
+		const result = await checkSubdomainTakeover('example.com', emptyDns, {
+			subdomains: names(2),
+			discoveredSubdomains: ['a.example.com'],
+		});
+		expect((result.findings[0].metadata as Record<string, unknown>).sweepSource).toBe('caller');
+		expect((result.findings[0].metadata as Record<string, unknown>).sweptCount).toBe(2);
 	});
 });

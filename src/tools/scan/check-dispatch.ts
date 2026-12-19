@@ -149,7 +149,8 @@ export const CHECK_DISPATCH: Record<string, CheckRunner> = {
 	caa: (d, dns, _rt, _sig, zone) => checkCaa(d, dns, zone),
 	bimi: (d, dns) => checkBimi(d, dns),
 	tlsrpt: (d, dns) => checkTlsrpt(d, dns),
-	subdomain_takeover: (d, dns, _rt, _sig, _zone, _robots, budget) => checkSubdomainTakeover(d, dns, { budgetMs: budget }),
+	subdomain_takeover: (d, dns, rt, _sig, _zone, _robots, budget) =>
+		checkSubdomainTakeover(d, dns, { budgetMs: budget, certstream: rt?.certstream, certstreamAuthToken: rt?.certstreamAuthToken }),
 	http_security: (d, _dns, _rt, sig, _zone, robots, budget) => checkHttpSecurity(d, { signal: sig, robotsMemo: robots, budgetMs: budget }),
 	dane: (d, dns) => checkDane(d, dns),
 	mx: (d, dns, rt) => checkMx(d, resolveProviderSignatureOptions(rt), dns),

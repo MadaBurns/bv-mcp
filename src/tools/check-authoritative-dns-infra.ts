@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 
-import { type CheckResult, buildCheckResult, createFinding } from '../lib/scoring';
+import { type CheckResult, buildCheckResult, createFinding, withVerdict } from '../lib/scoring';
 import {
 	type InfraProbeBinding,
 	fetchAuthoritativeDnsEvidence,
@@ -23,7 +23,7 @@ export async function checkAuthoritativeDnsInfra(
 	const hostname = normalizeInfraHostname(domain);
 
 	if (!options.infraProbe) {
-		return {
+		return withVerdict({
 			...buildCheckResult('authoritative_dns_infra', [
 				createFinding(
 					'authoritative_dns_infra',
@@ -44,7 +44,7 @@ export async function checkAuthoritativeDnsInfra(
 			checkStatus: 'error',
 			partial: true,
 			metadata: { evidenceMode: 'worker_only', hostname },
-		};
+		});
 	}
 
 	let evidence: Awaited<ReturnType<typeof fetchAuthoritativeDnsEvidence>>;
@@ -56,7 +56,7 @@ export async function checkAuthoritativeDnsInfra(
 		// checkStatus: 'error') instead of surfacing a hard error to the client —
 		// this mirrors scan_domain's safeCheck() wrapper for the standalone path.
 		const message = err instanceof Error ? err.message : String(err);
-		return {
+		return withVerdict({
 			...buildCheckResult('authoritative_dns_infra', [
 				createFinding(
 					'authoritative_dns_infra',
@@ -75,7 +75,7 @@ export async function checkAuthoritativeDnsInfra(
 			checkStatus: 'error',
 			partial: true,
 			metadata: { evidenceMode: 'probe_unavailable', hostname },
-		};
+		});
 	}
 	const checkedAt = evidence.checkedAt ?? new Date().toISOString();
 	const analysis = analyzeAuthoritativeDnsInfraEvidence({ ...evidence, hostname });
@@ -107,7 +107,7 @@ export async function checkAuthoritativeDnsInfra(
 		},
 	);
 
-	return {
+	return withVerdict({
 		// "evidence received" asserts the probe returned something usable. When it established
 		// nothing, that claim is unearned — drop it rather than let it stand as the sole finding
 		// behind a clean verdict.
@@ -123,5 +123,5 @@ export async function checkAuthoritativeDnsInfra(
 			capabilitySummary: analysis.capabilitySummary,
 			...(measuredNothing ? { inconclusive: true } : {}),
 		},
-	};
+	});
 }

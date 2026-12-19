@@ -23,7 +23,7 @@
  *   impersonation  → high     (low confidence + no infra share — likely typo-squat)
  */
 
-import { buildCheckResult, createFinding, type CheckResult } from '../lib/scoring';
+import { buildCheckResult, createFinding, withVerdict, type CheckResult } from '../lib/scoring';
 import { createRejectedRequestBuilder } from './async-start-error-result';
 import { runBrandAuditPipeline, type BrandAuditPipelineDeps, type BrandAuditPipelineOptions } from '../lib/brand-audit-pipeline';
 
@@ -54,7 +54,7 @@ export interface BrandAuditSingleDeps extends BrandAuditPipelineDeps {
  * deliberately NOT `missingControl` — a probe that never completed cannot claim absence.
  */
 function buildAsyncHandoffResult(target: string, deadlineMs?: number): CheckResult {
-	return {
+	return withVerdict({
 		...buildCheckResult(CATEGORY, [
 			createFinding(
 				CATEGORY,
@@ -77,7 +77,7 @@ function buildAsyncHandoffResult(target: string, deadlineMs?: number): CheckResu
 		passed: false,
 		checkStatus: 'timeout',
 		partial: true,
-	} as CheckResult;
+	} as CheckResult);
 }
 
 /**

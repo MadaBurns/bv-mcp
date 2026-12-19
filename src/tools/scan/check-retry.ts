@@ -7,7 +7,7 @@
  * behaviour change.
  */
 
-import { type CheckCategory, type CheckResult, buildCheckResult, createFinding } from '../../lib/scoring';
+import { type CheckCategory, type CheckResult, buildCheckResult, createFinding, withVerdict } from '../../lib/scoring';
 import { buildScanCheckInflightKey, runWithCache } from '../../lib/cache';
 import type { QueryDnsOptions } from '../../lib/dns-types';
 import { CHECK_DISPATCH } from './check-dispatch';
@@ -55,7 +55,7 @@ export function mergeAuthoritativeDnsInfraResults(results: CheckResult[]): Check
 	const merged = buildCheckResult('authoritative_dns_infra', findings);
 	const evidenceModes = new Set(results.map((result) => result.metadata?.evidenceMode));
 	const checkStatus = results.find((result) => result.checkStatus)?.checkStatus;
-	return {
+	return withVerdict({
 		...merged,
 		...(results.some((result) => result.partial) ? { partial: true } : {}),
 		...(checkStatus ? { checkStatus } : {}),
@@ -64,7 +64,7 @@ export function mergeAuthoritativeDnsInfraResults(results: CheckResult[]): Check
 			rootServers: mergeMetadataArray(results, 'rootServers'),
 			capabilitySummary: mergeCapabilitySummary(results),
 		},
-	};
+	});
 }
 
 /**
@@ -84,7 +84,7 @@ export async function runCheckRetry(
 	const checkPromise = CHECK_DISPATCH[category]?.(domain, retryDns, runtimeOptions);
 	if (!checkPromise) {
 		// Unsupported category (e.g. profile-only authoritative_dns_infra) — synthetic error result.
-		return { ...buildCheckResult(category, []), score: 0, passed: false, checkStatus: 'error' as const, partial: true };
+		return withVerdict({ ...buildCheckResult(category, []), score: 0, passed: false, checkStatus: 'error' as const, partial: true });
 	}
 
 	return Promise.race([checkPromise, timeoutPromise]);
@@ -196,7 +196,7 @@ export async function safeCheck(
 		// single high/low finding's score (75/95), which survived the `score: 0` spread —
 		// the post-processing re-apply masked it in scan output, but the intermediate
 		// result must carry the same not-assessed contract as buildDnsErrorResult.
-		return { ...result, score: 0, passed: false, checkStatus, partial: true };
+		return withVerdict({ ...result, score: 0, passed: false, checkStatus, partial: true });
 	} finally {
 		if (timer !== undefined) clearTimeout(timer);
 	}

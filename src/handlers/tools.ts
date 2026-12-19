@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 
-import type { CheckResult } from '../lib/scoring';
+import { withVerdict, type CheckResult } from '../lib/scoring';
 import { buildNonResolvingCheckResult, isNonResolvingApex } from '../lib/apex-resolution';
 import { buildCheckCacheKey, runWithCacheTracked } from '../lib/cache';
 import { withRequestDedup, withStrongRequestIdempotency } from '../lib/request-dedup';
@@ -315,7 +315,7 @@ export async function handleToolsCall(
 				// `markUnmeasured` stamps `checkStatus`/`verdictWithheld`; it never rewrites the scalars. See
 				// `src/lib/unmeasured-result.ts` for why inverting them would be worse than
 				// leaving them.
-				result = markUnmeasured(result);
+				result = withVerdict(markUnmeasured(result));
 				// An authorization refusal is not a security verdict either, but it is a different
 				// class: the caller was refused, not the capability missing. Surfaced as a failed
 				// tool call, mirroring the `sourceUnavailable` branch of `discover_subdomains`

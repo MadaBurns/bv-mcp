@@ -20,9 +20,10 @@ import type { FetchFunction } from '@blackveil/dns-checks';
 import { makeQueryDNS } from '../lib/dns-query-adapter';
 import type { QueryDnsOptions } from '../lib/dns-types';
 import type { CheckResult } from '../lib/scoring';
-import { buildCheckResult, createFinding } from '../lib/scoring';
+import { buildCheckResult, createFinding, withVerdict } from '../lib/scoring';
 import { HTTPS_TIMEOUT_MS } from '../lib/config';
 import { createFetchBudget, type FetchBudget } from '../lib/fetch-budget';
+import { fetchTakeoverNamesFromCtIndex } from '../lib/takeover-names';
 
 export interface SubdomainTakeoverWrapperOptions {
 	/**
@@ -51,6 +52,14 @@ export interface SubdomainTakeoverWrapperOptions {
 	 * Absent (every direct `check_subdomain_takeover` call) → unchanged behaviour.
 	 */
 	budgetMs?: number;
+	/**
+	 * The BV_CERTSTREAM binding (the owned certificate index). With it, and no explicit
+	 * `subdomains`, the sweep also covers up to 100 names the index holds for the domain, in
+	 * addition to the 15 built-in ones. Unbound or unanswered → the built-in names alone, and the
+	 * headline says so.
+	 */
+	certstream?: { fetch: typeof fetch };
+	certstreamAuthToken?: string;
 }
 
 /** True for the robots.txt fetch the gate issues itself, as opposed to a fingerprint probe. */
@@ -97,7 +106,7 @@ function resolveProbeFetch(budget: FetchBudget, budgeted: boolean): { fetchFn: F
 }
 
 /** The #1201 sweep-descriptor keys the package stamps on every finding it returns. */
-const SWEEP_DESCRIPTOR_KEYS = ['sweptCount', 'sweepSource', 'requestedCount', 'truncatedTo', 'aRecordVectorSampledTo'] as const;
+const SWEEP_DESCRIPTOR_KEYS = ['sweptCount', 'sweepSource', 'requestedCount', 'truncatedTo', 'aRecordVectorSampledTo', 'ctIndexAvailable', 'ctIndexFallback'] as const;
 
 /**
  * Read the sweep descriptor off the package result's first finding (every finding carries
@@ -145,7 +154,7 @@ function markProbeInconclusive(result: CheckResult, domain: string): CheckResult
 	// `partial: true`: a budget cut is transient by definition (the note above tells the
 	// caller to re-run), so the non-answer must not be served from the 5-minute per-check
 	// cache — both cache predicates are `!partial` (#900 class).
-	return { ...buildCheckResult('subdomain_takeover', [note]), score: 0, passed: false, checkStatus: 'error', partial: true };
+	return withVerdict({ ...buildCheckResult('subdomain_takeover', [note]), score: 0, passed: false, checkStatus: 'error', partial: true });
 }
 
 /**
@@ -181,10 +190,16 @@ export async function checkSubdomainTakeover(
 	const budgeted = options?.budgetMs !== undefined;
 	const { fetchFn, wasCut } = resolveProbeFetch(budget, budgeted);
 
+	// An explicit list is the caller's own question; discovery only widens the default sweep.
+	const hasExplicit = (options?.subdomains?.length ?? 0) > 0;
+	const lookup = hasExplicit ? null : await fetchTakeoverNamesFromCtIndex(domain, options?.certstream, options?.certstreamAuthToken);
+
 	const result = (await checkSubdomainTakeoverPkg(domain, makeQueryDNS(dnsOptions), {
 		timeout: dnsOptions?.timeoutMs ?? HTTPS_TIMEOUT_MS,
 		fetchFn,
 		...(options?.subdomains ? { subdomains: options.subdomains } : {}),
+		...(lookup?.sample ? { discoveredSubdomains: lookup.sample.names, discoveredAvailable: lookup.sample.available } : {}),
+		...(lookup?.fallback ? { discoveryFallback: lookup.fallback } : {}),
 		...(budgeted ? { aRecordVectorSampleCap: SCAN_A_RECORD_VECTOR_SAMPLE_CAP } : {}),
 	})) as CheckResult;
 

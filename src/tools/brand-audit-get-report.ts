@@ -27,7 +27,7 @@
  * hasn't landed yet; `format=json` callers never see a pending signal.
  */
 
-import { buildCheckResult, createFinding, type CheckResult } from '../lib/scoring';
+import { buildCheckResult, createFinding, withVerdict, type CheckResult } from '../lib/scoring';
 import type { BrandAuditStatus } from '../lib/db/brand-audit-schema';
 import { BRAND_AUDIT_TARGET_DEADLINE_MS, targetRunningSince } from '../lib/brand-audit-reaper';
 import type { BrandAuditStepStore } from '../lib/brand-audit-step-store';
@@ -206,7 +206,7 @@ function buildDerivedAggregateResult(
 				},
 			),
 		]);
-		return { ...base, score: 0, passed: false, checkStatus: 'error', partial: true };
+		return withVerdict({ ...base, score: 0, passed: false, checkStatus: 'error', partial: true });
 	}
 
 	if (rollup.impersonationSurface === 0) delete (rollup as Partial<typeof rollup>).impersonationSurface;

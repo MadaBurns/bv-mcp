@@ -3,7 +3,7 @@
 // Copyright (c) 2023-2026 BLACKVEIL Security
 
 import type { CheckResult, FetchFunction, Finding } from '../types';
-import { buildCheckResult, createFinding } from '../check-utils';
+import { buildCheckResult, createFinding, withVerdict } from '../check-utils';
 import { analyzeSecurityHeaders } from './http-security-analysis';
 import { GET_FALLBACK_MIN_BUDGET_MS, tryGetFallback } from './probe-fetch';
 import { isBlockedProbeStatus } from './ssl-analysis';
@@ -478,5 +478,5 @@ export async function checkHTTPSecurity(
 	// `partial: true` (transient branches only) keeps the non-answer out of the 5-min cache —
 	// see the `transientUnmeasured` note above.
 	const result = transientUnmeasured ? { ...zeroed, partial: true } : zeroed;
-	return inconclusive ? { ...result, checkStatus: inconclusive } : result;
+	return inconclusive ? withVerdict({ ...result, checkStatus: inconclusive }) : result;
 }

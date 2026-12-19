@@ -22,7 +22,7 @@
 import { queryDnsRecords, queryMxRecords } from '../lib/dns';
 import type { QueryDnsOptions } from '../lib/dns-types';
 import { reverseIPv4, isPrivateIP, isValidIPv4 } from '../lib/ip-utils';
-import { buildCheckResult, createFinding } from '../lib/scoring';
+import { buildCheckResult, createFinding, withVerdict } from '../lib/scoring';
 import { buildDnsErrorResult } from '../lib/dns-error-result';
 import type { CheckResult, CheckCategory } from '../lib/scoring';
 
@@ -297,7 +297,7 @@ export async function checkRbl(domain: string, dnsOptions?: QueryDnsOptions): Pr
 				{ inconclusive: true, errorKind: 'dns_error', zonesChecked: 0, unansweredZones: zoneQueryErrors, quotaLimited: zoneRefusals },
 			),
 		);
-		return { ...buildCheckResult(CATEGORY, findings), score: 0, passed: false, checkStatus: 'error', partial: true } as CheckResult;
+		return withVerdict({ ...buildCheckResult(CATEGORY, findings), score: 0, passed: false, checkStatus: 'error', partial: true } as CheckResult);
 	} else if (totalListings === 0 && !findings.some((f) => f.title.includes('Listed'))) {
 		const unanswered = zoneQueryErrors + zoneRefusals;
 		if (unanswered > 0) {

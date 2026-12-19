@@ -149,7 +149,14 @@ describe('CT service routing through Worker entry points', () => {
 		const response = await worker.fetch(request, bindings, ctx);
 		await waitOnExecutionContext(ctx);
 		expect(response.status).toBe(200);
-		expect(calls).toEqual([{ source: '/cert-meta', authorization: 'Bearer ' + indexKey, caller: 'bv-mcp' }]);
+		// The scan's stale-alias sweep also reads its names from the index (one bounded /enumerate).
+		expect(calls).toHaveLength(2);
+		expect(calls).toEqual(
+			expect.arrayContaining([
+				{ source: '/enumerate', authorization: 'Bearer ' + indexKey, caller: 'bv-mcp' },
+				{ source: '/cert-meta', authorization: 'Bearer ' + indexKey, caller: 'bv-mcp' },
+			]),
+		);
 	});
 
 	it.each(['true', 'false'])('respects WEB_POSTURE_ENABLED=%s on internal scans', async (enabled) => {

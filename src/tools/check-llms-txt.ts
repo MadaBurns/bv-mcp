@@ -35,7 +35,7 @@ import { createFetchBudget } from '../lib/fetch-budget';
 import { disposeUnreadResponseBody, readJsonResponseCapped, readTextResponseCappedDetailed } from '../lib/response-body';
 import { safeFetch } from '../lib/safe-fetch';
 import { validateDomain } from '../lib/sanitize';
-import { buildCheckResult, createFinding } from '../lib/scoring';
+import { buildCheckResult, createFinding, withVerdict } from '../lib/scoring';
 import type { CheckCategory, CheckResult, Finding } from '../lib/scoring';
 import { SUBJECT_TERMS_METADATA_KEY } from '@blackveil/dns-checks/scoring';
 import { isCompletedCheck } from '../lib/ungraded-display';
@@ -775,7 +775,7 @@ export async function checkLlmsTxt(domain: string, dnsOptions?: QueryDnsOptions)
 	// No document was obtained and at least one fetch was not a measured absence: there is no verdict to give.
 	const unmeasured = !anyFound && !allNotFound;
 	const base = unmeasured
-		? { ...buildCheckResult(CATEGORY, findings), score: 0, passed: false, checkStatus: 'error' as const, partial: true }
+		? withVerdict({ ...buildCheckResult(CATEGORY, findings), score: 0, passed: false, checkStatus: 'error' as const, partial: true })
 		: { ...buildCheckResult(CATEGORY, findings), ...(transient ? { partial: true } : {}) };
 
 	return {

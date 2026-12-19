@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 
-import type { CheckResult } from '../lib/scoring';
+import { deriveCheckVerdict } from '../lib/scoring';
+import type { CheckResult, CheckVerdict } from '../lib/scoring';
 import type { OutputFormat } from './tool-args';
 import { sanitizeOutputText } from '../lib/output-sanitize';
 import { isCompletedCheck, UNGRADED_DISPLAY } from '../lib/ungraded-display';
@@ -138,10 +139,16 @@ export interface FormatCheckResultOptions {
 	trailerLines?: string[];
 }
 
+const VERDICT_LABEL: Record<CheckVerdict, string> = { clean: 'Clean', findings: 'Findings', not_assessed: 'Not assessed' };
+
 export function formatCheckResult(result: CheckResult, format: OutputFormat = 'full', options: FormatCheckResultOptions = {}): string {
 	const lines: string[] = [];
 	const listedFindings = options.findings ?? result.findings;
 	lines.push(`## ${result.category.toUpperCase()} Check`);
+	// The verdict leads the headline, ahead of status and score. Plain words, no severity icons:
+	// compact mode is asserted to carry none in its status lines. A result without the field
+	// (re-read from a cache written before it existed) is derived, never assumed clean.
+	lines.push(`**Verdict:** ${VERDICT_LABEL[deriveCheckVerdict(result)]}`);
 	// A check that did not COMPLETE has no verdict to report. `buildCheckResult` derives
 	// `passed`/`score` from finding severities, so a lane that was never measured -- whose only
 	// finding is an `info` "unavailable" note -- renders as "✅ Passed / 100/100": an affirmative
@@ -330,5 +337,7 @@ function appendServedCertificateSection(lines: string[], result: CheckResult): v
 	const remaining = typeof s.daysRemaining === 'number' && Number.isFinite(s.daysRemaining) ? `${s.daysRemaining} days` : 'unknown';
 	lines.push(`- Issuer: ${str(s.issuer)}`);
 	lines.push(`- Expires: ${expires} (${remaining} remaining, band: ${str(s.expiryBand)})`);
-	lines.push('- Source: a direct connection to port 443 from this scanner. Another network location may be served a different certificate.');
+	lines.push(
+		'- Source: a direct connection to port 443 from this scanner. Another network location may be served a different certificate.',
+	);
 }

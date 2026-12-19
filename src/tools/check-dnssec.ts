@@ -11,7 +11,7 @@ import { queryDns, DnsQueryError } from '../lib/dns';
 import { makeQueryDNS } from '../lib/dns-query-adapter';
 import { resolveZoneApex } from '../lib/zone-apex';
 import type { QueryDnsOptions } from '../lib/dns-types';
-import { buildCheckResult, createFinding } from '../lib/scoring';
+import { buildCheckResult, createFinding, withVerdict } from '../lib/scoring';
 import type { CheckResult } from '../lib/scoring';
 import { buildDnsErrorResult } from '../lib/dns-error-result';
 import { readJsonResponseCapped } from '../lib/response-body';
@@ -155,7 +155,7 @@ export async function checkDnssec(domain: string, dnsOptions?: QueryDnsOptions, 
 			// DNS failure (buildNotAssessedResult, #900): score 0 + partial + checkStatus 'error' keeps
 			// the category OUT of the score (renormalized), it does not zero it.
 			if (adConfirmation === 'unavailable') {
-				return {
+				return withVerdict({
 					category: 'dnssec',
 					findings: [
 						createFinding(
@@ -170,7 +170,7 @@ export async function checkDnssec(domain: string, dnsOptions?: QueryDnsOptions, 
 					passed: false,
 					partial: true,
 					checkStatus: 'error' as const,
-				};
+				});
 			}
 
 			if (adConfirmation === 'confirmed') {

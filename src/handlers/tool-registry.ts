@@ -343,7 +343,11 @@ export const TOOL_REGISTRY: Record<string, ToolRegistryEntry> = {
 		},
 		execute: (d, args, ro) => {
 			const subs = Array.isArray(args.subdomains) ? (args.subdomains as string[]) : undefined;
-			return checkSubdomainTakeover(d, buildDnsOptions(ro), subs ? { subdomains: subs } : undefined);
+			return checkSubdomainTakeover(d, buildDnsOptions(ro), {
+				...(subs ? { subdomains: subs } : {}),
+				certstream: ro?.certstream,
+				certstreamAuthToken: ro?.certstreamAuthToken,
+			});
 		},
 	},
 	check_authoritative_dns_infra: {

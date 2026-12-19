@@ -22,6 +22,7 @@ import {
 	createFinding,
 	detectDomainContext,
 	getProfileWeights,
+	withVerdict,
 } from '../lib/scoring';
 import { resolveZoneApex } from '../lib/zone-apex';
 import {
@@ -463,7 +464,7 @@ export async function scanDomain(domain: string, kv?: KVNamespace, runtimeOption
 					),
 				];
 				const result = buildCheckResult(category, findings);
-				checkResults.push({ ...result, score: 0, passed: false, checkStatus: 'timeout' as const });
+				checkResults.push(withVerdict({ ...result, score: 0, passed: false, checkStatus: 'timeout' as const }));
 				degradedStatuses.set(category, 'timeout');
 			}
 		}
@@ -483,7 +484,7 @@ export async function scanDomain(domain: string, kv?: KVNamespace, runtimeOption
 		if (degradedStatuses.size > 0) {
 			checkResults = checkResults.map((r) => {
 				const status = degradedStatuses.get(r.category);
-				return status ? { ...r, score: 0, passed: false, checkStatus: status } : r;
+				return status ? withVerdict({ ...r, score: 0, passed: false, checkStatus: status }) : r;
 			});
 		}
 
@@ -715,7 +716,7 @@ export async function scanDomain(domain: string, kv?: KVNamespace, runtimeOption
 		if (degradedStatuses.size > 0) {
 			checkResults = checkResults.map((r) => {
 				const status = degradedStatuses.get(r.category);
-				return status ? { ...r, score: 0, passed: false, checkStatus: status } : r;
+				return status ? withVerdict({ ...r, score: 0, passed: false, checkStatus: status }) : r;
 			});
 		}
 		// Defense-in-depth: the fallback re-runs the SAME scoring call, so if the

@@ -220,7 +220,7 @@ describe('subdomain_takeover fetch budget — behavioural proof (issue #674)', (
 		const takeover = result.checks.find((c) => c.category === 'subdomain_takeover');
 		expect(takeover).toBeDefined();
 		expect(
-			takeover!.findings.some((f) => f.title.includes('No dangling CNAME')),
+			takeover!.findings.some((f) => f.title.includes('No dangling aliases')),
 			'the clean claim must be withheld',
 		).toBe(false);
 		expect(takeover!.checkStatus, 'unmeasured → excluded, not passed').toBe('error');
@@ -248,7 +248,7 @@ describe('subdomain_takeover fetch budget — behavioural proof (issue #674)', (
 		expect(counts.probe).toBe(1);
 		expect(elapsed, `unbudgeted probe ran ${elapsed}ms; the package's own timeout is 4s`).toBeGreaterThan(REDUCED_PER_CHECK_MS);
 		expect(result.checkStatus).toBeUndefined();
-		expect(result.findings.some((f) => f.title.includes('No dangling CNAME'))).toBe(true);
+		expect(result.findings.some((f) => f.title.includes('No dangling aliases'))).toBe(true);
 		expect(result.findings.some((f) => f.metadata?.inconclusive === true)).toBe(false);
 	}, 20_000);
 });

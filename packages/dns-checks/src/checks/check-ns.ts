@@ -9,7 +9,7 @@
  */
 
 import type { CheckResult, DNSQueryFunction, Finding, RawDNSQueryFunction, ZoneContext } from '../types';
-import { buildNotAssessedResult, buildCheckResult, createFinding } from '../check-utils';
+import { buildNotAssessedResult, buildCheckResult, createFinding, withVerdict } from '../check-utils';
 import { buildRcodeAbstentionResult, isInconclusiveRcode, queryWithRcode } from '../dns-rcode';
 import {
 	MAX_LAME_DELEGATION_PROBES,
@@ -185,7 +185,7 @@ export async function checkNS(
 		if (zone.delegationStatus === 'unknown') {
 			// Resolver could not classify — inconclusive, exclude from scoring, self-heal.
 			const result = buildCheckResult('ns', [getUndelegatedInconclusiveFinding(domain)]);
-			return { ...result, score: 0, passed: false, checkStatus: 'error', partial: true };
+			return withVerdict({ ...result, score: 0, passed: false, checkStatus: 'error', partial: true });
 		}
 		if (zone.delegationStatus === 'inherited') {
 			findings.push(getInheritedNsFinding(zone));
@@ -272,7 +272,7 @@ export async function checkNS(
 			// The partial findings gathered so far are dropped deliberately: a category that
 			// could not be measured must not also ship scored deficiencies.
 			const result = buildCheckResult('ns', [getTotalLameDelegationFinding(domain, assessment)]);
-			return { ...result, score: 0, passed: false, checkStatus: 'error', partial: true };
+			return withVerdict({ ...result, score: 0, passed: false, checkStatus: 'error', partial: true });
 		}
 		if (assessment.verdict === 'partial') {
 			// Claimability is established ONLY here — inside the one verdict whose finding
