@@ -9,7 +9,7 @@
  */
 
 import type { CheckResult, CheckStatus, DNSQueryFunction, FetchFunction, Finding, ZoneContext } from '../types';
-import { buildCheckResult, createFinding } from '../check-utils';
+import { buildCheckResult, createFinding, withVerdict } from '../check-utils';
 import { describeRcode, isInconclusiveRcode, queryWithRcode } from '../dns-rcode';
 import { readResponseTextCapped } from '../response-body';
 import { RobotsDisallowedError, describeRobotsScope, robotsAbstentionMetadata } from '../robots-gate';
@@ -80,13 +80,13 @@ function classifyTransportFailure(err: unknown): CheckStatus {
  */
 function buildNotAssessedResult(findings: Finding[], status: CheckStatus, txtRecordObserved: boolean): CheckResult {
 	const observed = txtRecordObserved ? true : undefined;
-	return {
+	return withVerdict({
 		...buildCheckResult('mta_sts', findings, observed, observed),
 		score: 0,
 		passed: false,
 		checkStatus: status,
 		partial: true,
-	};
+	});
 }
 
 /**

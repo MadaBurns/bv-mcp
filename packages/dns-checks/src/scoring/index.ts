@@ -27,9 +27,11 @@ export {
 	SUBJECT_TERMS_METADATA_KEY,
 	computeCategoryScore,
 	buildCheckResult,
+	deriveCheckVerdict,
+	withVerdict,
 	createFinding,
 } from './model';
-export type { CheckCategory, CategoryTier, Finding, FindingConfidence, CheckResult, CheckStatus, ScanScore, Severity } from './model';
+export type { CheckCategory, CategoryTier, Finding, FindingConfidence, CheckResult, CheckStatus, CheckVerdict, ScanScore, Severity } from './model';
 export type { SpfAllQualifier, MtaStsPolicyMode, DmarcPolicyValue } from './model';
 
 export {

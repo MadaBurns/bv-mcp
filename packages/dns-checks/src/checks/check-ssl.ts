@@ -10,7 +10,7 @@
  */
 
 import type { CheckResult, FetchFunction, Finding } from '../types';
-import { buildCheckResult, createFinding } from '../check-utils';
+import { buildCheckResult, createFinding, withVerdict } from '../check-utils';
 import {
 	getHttpRedirectFindings,
 	getHttpsErrorFinding,
@@ -90,7 +90,8 @@ export async function checkSSL(domain: string, fetchFn: FetchFunction, options?:
 			throw err;
 		}
 	};
-	const stamp = (result: CheckResult): CheckResult => ({ ...result, metadata: { ...result.metadata, httpsOperations: operations } });
+	const stamp = (result: CheckResult): CheckResult =>
+		withVerdict({ ...result, metadata: { ...result.metadata, httpsOperations: operations } });
 
 	const {
 		findings: httpsFindings,

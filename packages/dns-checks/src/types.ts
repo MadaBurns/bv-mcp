@@ -220,11 +220,25 @@ export interface Finding {
 
 export type CheckStatus = 'completed' | 'timeout' | 'error';
 
+/**
+ * What a check result says, in one word, ahead of any score or finding list.
+ *
+ * - `clean`        - the check ran and found nothing to report.
+ * - `findings`     - the check ran and found something (a failed result, or any finding above `info`).
+ * - `not_assessed` - the check could not run or did not finish; there is no verdict about the target.
+ *
+ * `not_assessed` is never a pass and never a failure. It is derived from the check's completion
+ * status, never from its score. Display-only: `passed` and the score rule do not read it.
+ */
+export type CheckVerdict = 'clean' | 'findings' | 'not_assessed';
+
 export interface CheckResult {
 	category: CheckCategory;
 	passed: boolean;
 	score: number;
 	findings: Finding[];
+	/** One-word outcome that leads the result's headline. See {@link CheckVerdict}. Absent only on results re-read from a store written before this field existed; derive it with `deriveCheckVerdict`. */
+	verdict?: CheckVerdict;
 	/** Execution status of the check. Absent or 'completed' means the check ran normally. 'timeout'/'error' indicate failed execution — findings are unreliable and category score is forced to 0. */
 	checkStatus?: CheckStatus;
 	/** When true, the result is incomplete (e.g. timeout) and should not be cached long-term. */

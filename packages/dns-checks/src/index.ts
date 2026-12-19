@@ -16,6 +16,7 @@ export type {
 	RawDNSResponse,
 	FetchFunction,
 	CheckResult,
+	CheckVerdict,
 	CheckCategory,
 	Finding,
 	Severity,
@@ -35,7 +36,15 @@ export { SEVERITY_PENALTIES, CATEGORY_TIERS, CATEGORY_DISPLAY_WEIGHTS, NON_SCORI
 export { isGraded } from './scoring/engine';
 
 // Check utilities
-export { createFinding, buildCheckResult, computeCategoryScore, inferFindingConfidence, sanitizeDnsData } from './check-utils';
+export {
+	createFinding,
+	buildCheckResult,
+	computeCategoryScore,
+	deriveCheckVerdict,
+	inferFindingConfidence,
+	sanitizeDnsData,
+	withVerdict,
+} from './check-utils';
 
 // DNS response-code classification — the single answer to "was this empty answer set a
 // measurement, or did the resolver never conclude?" (see ./dns-rcode).

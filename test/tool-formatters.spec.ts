@@ -1,11 +1,29 @@
 import { describe, expect, it } from 'vitest';
 import { formatCheckResult, mcpError, mcpText } from '../src/handlers/tool-formatters';
+import { buildCheckResult } from '../src/lib/scoring';
+import { buildRcodeAbstentionResult } from '@blackveil/dns-checks';
 import type { CheckCategory, CheckResult } from '../src/lib/scoring';
 
 describe('tool-formatters', () => {
 	it('mcpError and mcpText return MCP text content', () => {
 		expect(mcpError('Bad input')).toEqual({ type: 'text', text: 'Error: Bad input' });
 		expect(mcpText('All good')).toEqual({ type: 'text', text: 'All good' });
+	});
+
+	it('formatCheckResult leads the headline with the verdict, directly under the title', () => {
+		const high = (title: string) => ({ category: 'spf' as CheckCategory, title, severity: 'high' as const, detail: 'd' });
+		const withFindings = buildCheckResult('spf', [high('one'), high('two')]);
+		const notAssessed = buildRcodeAbstentionResult('dmarc', 'DMARC', 'example.com', 'TXT', 2);
+		const clean = buildCheckResult('spf', [{ category: 'spf', title: 'SPF valid', severity: 'info', detail: 'ok' }]);
+
+		for (const format of ['full', 'compact'] as const) {
+			expect(formatCheckResult(withFindings, format).split('\n').slice(0, 2)).toEqual(['## SPF Check', '**Verdict:** Findings']);
+			expect(formatCheckResult(notAssessed, format).split('\n').slice(0, 2)).toEqual(['## DMARC Check', '**Verdict:** Not assessed']);
+			expect(formatCheckResult(clean, format).split('\n').slice(0, 2)).toEqual(['## SPF Check', '**Verdict:** Clean']);
+		}
+		// A result re-read from a store that predates the field is derived, never assumed clean.
+		const { verdict: _legacy, ...legacy } = withFindings;
+		expect(formatCheckResult(legacy)).toContain('**Verdict:** Findings');
 	});
 
 	it('formatCheckResult renders findings, confidence, and impact sections', () => {
@@ -264,9 +282,7 @@ describe('formatCheckResult — certificate metadata narration', () => {
 	});
 
 	it('renders an unmeasured field as "unknown" rather than omitting or guessing it', () => {
-		const text = formatCheckResult(
-			sslResult({ ...CERT, issuer: null, notAfter: null, daysRemaining: null })
-		);
+		const text = formatCheckResult(sslResult({ ...CERT, issuer: null, notAfter: null, daysRemaining: null }));
 		expect(text).toContain('Issuer: unknown');
 		expect(text).toContain('Expires: unknown');
 	});

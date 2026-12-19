@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: BUSL-1.1
 
-import type { CheckCategory, CheckResult, CheckStatus, Finding, Severity } from '../types';
+import type { CheckCategory, CheckResult, CheckStatus, CheckVerdict, Finding, Severity } from '../types';
 import { CATEGORY_DISPLAY_WEIGHTS, CATEGORY_PENALTY_CAPS, SEVERITY_PENALTIES } from '../types';
+import { isCheckMeasured } from './evidence';
 import { sanitizeFindingMetadata, sanitizeStructuredString } from './metadata-sanitize';
 
-export type { CheckCategory, CheckResult, CheckStatus, Finding, Severity };
+export type { CheckCategory, CheckResult, CheckStatus, CheckVerdict, Finding, Severity };
 export { CATEGORY_DISPLAY_WEIGHTS, CATEGORY_PENALTY_CAPS, SEVERITY_PENALTIES };
 
 export type { CategoryTier } from '../types';
@@ -536,6 +537,26 @@ export function dmarcRecordInheritedFromParent(result: CheckResult): boolean | u
 	return typeof value === 'boolean' ? value : undefined;
 }
 
+/**
+ * Derive the one-word verdict for a check result. Reads completion status and findings only,
+ * never the score. `not_assessed` wins over everything: an unmeasured check has no verdict
+ * about the target, whatever findings it carries.
+ */
+export function deriveCheckVerdict(result: CheckResult): CheckVerdict {
+	if (!isCheckMeasured(result.checkStatus) || result.verdictWithheld === true) return 'not_assessed';
+	const { findings } = result;
+	if (findings.length > 0 && findings.every((f) => f.metadata?.assessment === 'not_assessed' || f.metadata?.inconclusive === true)) {
+		return 'not_assessed';
+	}
+	if (!result.passed || findings.some((f) => f.severity !== 'info') || findingsIndicateMissingControl(findings)) return 'findings';
+	return 'clean';
+}
+
+/** Return the result with its `verdict` (re)derived from its current state. Call after any override of `checkStatus`, `passed` or `findings`. */
+export function withVerdict<T extends CheckResult>(result: T): T {
+	return { ...result, verdict: deriveCheckVerdict(result) };
+}
+
 export function buildCheckResult(
 	category: CheckCategory,
 	findings: Finding[],
@@ -547,7 +568,7 @@ export function buildCheckResult(
 	const score = computeCategoryScore(normalizedFindings, category);
 	const hasMissingControl = findingsIndicateMissingControl(normalizedFindings);
 	const passed = score >= 50 && !hasMissingControl;
-	return {
+	return withVerdict({
 		category,
 		passed,
 		score: hasMissingControl ? 0 : score,
@@ -557,7 +578,7 @@ export function buildCheckResult(
 		...(controlPresent === undefined ? {} : { controlPresent }),
 		...(recordPresent === undefined ? {} : { recordPresent }),
 		...(metadata === undefined ? {} : { metadata }),
-	};
+	});
 }
 
 /**
