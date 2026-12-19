@@ -4,6 +4,15 @@ All notable changes to `@blackveil/dns-checks` are documented here. The format i
 
 ## [Unreleased]
 
+## [2.10.0]
+
+### Added
+
+- Every `CheckResult` carries a `verdict` of `clean`, `findings` or `not_assessed`, derived from the completion status and the findings only. `passed` and the score rule are unchanged. The `check_*` headline opens with the verdict.
+- The subdomain takeover check accepts names found in the certificate index in addition to its built-in names, and a clean result says how many names were checked and where they came from.
+- The takeover check covers Salesforce Sites and ARIS cloud aliases, Traffic Manager names that do not answer, and Azure aliases whose owner published a verification record. Targets under suffixes that answer made-up names or return empty answers are reported as not assessed by DNS instead of dangling.
+- The package and parity corpus versions advance to `2.10.0`. No `*_PARITY_FIXTURES` expected score changed.
+
 ### Changed
 
 - Emit declarations with TypeScript 7. The package and parity corpus versions advance to `2.9.1`. Scoring behavior and fixture expectations are unchanged.

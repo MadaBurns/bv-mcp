@@ -8,6 +8,13 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+### Added
+
+- Every check result carries a `verdict` (`clean`, `findings` or `not_assessed`) that leads its headline. It is derived from completion status and findings, and `passed` and the score rule are unchanged.
+- `check_subdomain_takeover` and the scan's takeover leg sweep up to 100 names from the certificate index in addition to the built-in names. A clean headline says how many names were checked and from where; an unbound or unanswered index falls back to the built-in names and says so.
+- The takeover check covers Salesforce Sites, ARIS cloud and Traffic Manager aliases and Azure aliases with a verification record, and reports targets under suffixes that answer made-up names as not assessed by DNS.
+- `@blackveil/dns-checks` 2.9.1 → 2.10.0 with `PARITY_CORPUS_VERSION` 2.10.0, and scoring model 2.4.0 → 2.5.0. bv-web-prod re-vendor required.
+
 ## [3.129.13] - 2026-12-18
 
 ### Changed
