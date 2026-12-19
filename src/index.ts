@@ -376,10 +376,9 @@ type BvMcpEnv = Env & {
 	BV_SCANNER_SLOW_QUEUE?: Queue;
 	/**
 	 * Phase 2 (scheduler) — master default-OFF flag. Only the exact string
-	 * `'true'` will arm the cron dispatcher in a later phase; unset/any other
-	 * value keeps the scheduler dormant (today's behavior). Read via
+	 * `'true'` arms the cron dispatcher (`src/scheduler/dispatch.ts`); unset/any
+	 * other value keeps the scheduler dormant. Read via
 	 * `resolveScanDispatchConfig` in `lib/scaling-flags.ts`.
-	 * The cron dispatcher already consults it before claiming schedule rows.
 	 */
 	SCAN_DISPATCH_ENABLED?: string;
 	/**

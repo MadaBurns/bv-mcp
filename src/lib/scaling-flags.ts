@@ -6,7 +6,7 @@
  *
  * These readers exist so later phases can flip behavior behind a flag without
  * re-deriving env-var parsing in multiple call sites. They are intentionally
- * DEFAULT-OFF: the scheduler dispatcher (`src/scheduler/dispatch.ts`, `rate.ts`)
+ * DEFAULT-OFF: the scheduler (`src/scheduler/dispatch.ts`, `src/scheduler/rate.ts`)
  * and the tenant resolver import them, and with the backing env vars unset every
  * reader returns the OFF / undefined default — behavior is unchanged from before
  * the flags existed.
@@ -59,8 +59,9 @@ export type TenantRoutingMode = 'convention' | 'dispatch';
  * yields `{ enabled: false, ... }`, i.e. no scheduled scanning (today's behavior).
  * The batch size is always clamped so a future caller can read it unconditionally.
  *
- * The cron dispatcher already checks the flag and uses `batchSize` as the claim
- * limit; see `docs/design/parked-features.md` for what else the scheduler needs.
+ * The cron dispatcher already checks the flag and uses `batchSize` as the
+ * per-lane cap on rows claimed per tick; see `docs/design/parked-features.md`
+ * for what else the scheduler needs.
  */
 export function resolveScanDispatchConfig(env: ScalingFlagEnv): ScanDispatchConfig {
 	return {
