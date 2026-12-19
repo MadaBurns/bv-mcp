@@ -933,6 +933,11 @@ export async function scanSubdomainForTakeover(
 	return findings;
 }
 
+/** "N names", or "A of N names" when some swept names could not be assessed, so the headline counts only names that were checked. */
+function namesCheckedLabel(swept: number, assessed: number | undefined): string {
+	return assessed !== undefined && assessed < swept ? `${assessed} of ${swept} names` : `${swept} names`;
+}
+
 /**
  * @param options.aRecordVectorSampled - True when the #973 A/AAAA vector was only
  * checked on a capped subset of the swept subdomains (the `scan_domain` orchestration,
@@ -940,7 +945,7 @@ export async function scanSubdomainForTakeover(
  * text from a coverage claim to a sampling disclosure — the CNAME vector is always
  * swept in full regardless.
  */
-export function getNoTakeoverFinding(domain: string, options?: { aRecordVectorSampled?: boolean; sweep?: SweepDescriptor }): Finding {
+export function getNoTakeoverFinding(domain: string, options?: { aRecordVectorSampled?: boolean; sweep?: SweepDescriptor; assessedCount?: number }): Finding {
 	const aRecordCoverage = options?.aRecordVectorSampled ? 'checked on a sampled subset of them' : 'checked on every one of them';
 	const sweep = options?.sweep;
 	// #1201: state the denominator — how many names the all-clear is a claim about, and
@@ -955,7 +960,9 @@ export function getNoTakeoverFinding(domain: string, options?: { aRecordVectorSa
 	return createTakeoverFinding(
 		// The headline states its own denominator: how many names, and whose list. Without a
 		// sweep descriptor there is no N to state, so the bare form stays.
-		sweep ? `No dangling aliases among ${sweep.sweptCount} names (${sweepSourceLabel(sweep.sweepSource)})` : 'No dangling CNAME records found',
+		sweep
+			? `No dangling aliases among ${namesCheckedLabel(sweep.sweptCount, options?.assessedCount)} (${sweepSourceLabel(sweep.sweepSource)})`
+			: 'No dangling CNAME records found',
 		'info',
 		// #973: this must not read as "no takeover exposure" — it is a claim about the
 		// specific vectors this check models, not every way a subdomain can be hijacked.
@@ -1000,7 +1007,8 @@ export interface SweepDescriptor {
 	aRecordVectorSampledTo?: number;
 	/**
 	 * How many distinct eligible names the certificate index held before the sample cap. Present
-	 * only for a `ct-index` sweep, so a capped sample is not read as the full list.
+	 * whenever the index answered, including a sweep that stayed on the built-in names because every
+	 * name it returned was a built-in one, so a capped sample is not read as the full list.
 	 */
 	ctIndexAvailable?: number;
 	/**

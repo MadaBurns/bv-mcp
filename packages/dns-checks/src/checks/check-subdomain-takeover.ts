@@ -228,7 +228,7 @@ export async function checkSubdomainTakeover(
 	// through `subdomainsUnmeasured` exactly like a subdomain whose CNAME query threw, and
 	// without this the result would carry only an "it failed" note and no verdict at all.
 	if (findings.every((f) => (f.metadata as { inconclusive?: boolean } | undefined)?.inconclusive === true)) {
-		const clean = getNoTakeoverFinding(domain, { aRecordVectorSampled, sweep });
+		const clean = getNoTakeoverFinding(domain, { aRecordVectorSampled, sweep, assessedCount: answeredCount });
 		findings.push(
 			unmeasured.length > 0
 				? { ...clean, metadata: { ...(clean.metadata ?? {}), subdomainsUnmeasured: unmeasured } }

@@ -360,6 +360,15 @@ describe('checkSubdomainTakeover sweep descriptor (#1201)', () => {
 		expect(result.findings[0].title).toBe('No dangling aliases among 15 names (built-in list)');
 	});
 
+	it('the clean headline counts only the names that were assessed', async () => {
+		const oneUnassessed: DNSQueryFunction = async (name, type) =>
+			type === 'CNAME' && name === 'www.example.com' ? ['demo.zendesk.com.'] : [];
+		const result = await checkSubdomainTakeover('example.com', oneUnassessed);
+		expect(result.findings.some((f) => f.title === 'No dangling aliases among 14 of 15 names (built-in list)')).toBe(true);
+		expect(result.findings.some((f) => f.title.startsWith('Not assessed by DNS'))).toBe(true);
+		expect(result.verdict).toBe('clean');
+	});
+
 	it('an explicit caller list wins over discovered names', async () => {
 		const result = await checkSubdomainTakeover('example.com', emptyDns, {
 			subdomains: names(2),

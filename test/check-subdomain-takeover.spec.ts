@@ -818,4 +818,71 @@ describe('checkSubdomainTakeover wrapper sweep descriptor (#1201)', () => {
 		expect(note!.metadata?.requestedCount).toBe(2);
 		expect(result.findings.some((f) => f.title.includes('No dangling aliases'))).toBe(false);
 	}, 15_000);
+
+	it('a budget-cut probe note keeps the certificate-index counts', async () => {
+		globalThis.fetch = vi.fn().mockImplementation((input: string | URL | Request, init?: RequestInit) => {
+			const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+			if (url.includes('cloudflare-dns.com')) {
+				if (url.includes('type=CNAME') || url.includes('type=5')) {
+					return Promise.resolve(
+						url.includes('name=app.example.com') ? cnameResponse('app.example.com', 'live-app.herokuapp.com') : emptyResponse('unknown', 5),
+					);
+				}
+				return Promise.resolve(
+					url.includes('live-app.herokuapp.com') ? aResponse('live-app.herokuapp.com', ['203.0.113.10']) : emptyResponse('unknown', 1),
+				);
+			}
+			if (url.endsWith('/robots.txt')) return Promise.resolve(new Response('User-agent: *\nDisallow:\n', { status: 200 }));
+			return new Promise<Response>((_resolve, reject) => {
+				const signal = init?.signal;
+				const fail = () => reject(Object.assign(new Error('aborted (timeout)'), { name: 'AbortError' }));
+				if (!signal) return;
+				if (signal.aborted) return fail();
+				signal.addEventListener('abort', fail, { once: true });
+			});
+		});
+		const certstream = {
+			fetch: vi.fn().mockResolvedValue(
+				new Response(JSON.stringify({ subdomains: ['a.example.com', 'b.example.com'] }), {
+					status: 200,
+					headers: { 'content-type': 'application/json' },
+				}),
+			),
+		};
+		const { checkSubdomainTakeover } = await import('../src/tools/check-subdomain-takeover');
+		const result = await checkSubdomainTakeover('example.com', undefined, { certstream: certstream as never, budgetMs: 1_000 });
+		const note = result.findings.find((f) => f.metadata?.inconclusive === true);
+		expect(note, 'the cut probe must be reported').toBeDefined();
+		expect(note!.metadata?.sweepSource).toBe('ct-index');
+		expect(note!.metadata?.ctIndexAvailable).toBe(2);
+	}, 15_000);
+
+	it('a budget-cut probe note keeps the fallback reason when the index is unbound', async () => {
+		globalThis.fetch = vi.fn().mockImplementation((input: string | URL | Request, init?: RequestInit) => {
+			const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+			if (url.includes('cloudflare-dns.com')) {
+				if (url.includes('type=CNAME') || url.includes('type=5')) {
+					return Promise.resolve(
+						url.includes('name=app.example.com') ? cnameResponse('app.example.com', 'live-app.herokuapp.com') : emptyResponse('unknown', 5),
+					);
+				}
+				return Promise.resolve(
+					url.includes('live-app.herokuapp.com') ? aResponse('live-app.herokuapp.com', ['203.0.113.10']) : emptyResponse('unknown', 1),
+				);
+			}
+			if (url.endsWith('/robots.txt')) return Promise.resolve(new Response('User-agent: *\nDisallow:\n', { status: 200 }));
+			return new Promise<Response>((_resolve, reject) => {
+				const signal = init?.signal;
+				const fail = () => reject(Object.assign(new Error('aborted (timeout)'), { name: 'AbortError' }));
+				if (!signal) return;
+				if (signal.aborted) return fail();
+				signal.addEventListener('abort', fail, { once: true });
+			});
+		});
+		const { checkSubdomainTakeover } = await import('../src/tools/check-subdomain-takeover');
+		const result = await checkSubdomainTakeover('example.com', undefined, { budgetMs: 1_000 });
+		const note = result.findings.find((f) => f.metadata?.inconclusive === true);
+		expect(note, 'the cut probe must be reported').toBeDefined();
+		expect(note!.metadata?.ctIndexFallback).toBe('unbound');
+	}, 15_000);
 });

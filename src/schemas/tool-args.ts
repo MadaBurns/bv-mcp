@@ -409,7 +409,8 @@ export const CheckAgentDiscoveryArgs = z
 
 /**
  * check_subdomain_takeover — sweep an explicit subdomain list (or fall back to
- * a 15-name built-in list of common labels) for dangling CNAMEs and
+ * a 15-name built-in list of common labels plus up to 100 names from the
+ * certificate index when it is bound) for dangling CNAMEs and
  * provider-deprovisioned takeover fingerprints.
  */
 export const CheckSubdomainTakeoverArgs = z
@@ -419,7 +420,7 @@ export const CheckSubdomainTakeoverArgs = z
 			.array(z.string().min(1).max(253))
 			.max(1000)
 			.optional()
-			.describe('Explicit subdomains to sweep (FQDNs or short labels; max 1000). Default: a 15-name built-in list.'),
+			.describe('Subdomains to sweep (FQDNs or short labels; max 1000). Default: 15 built-in plus index names.'),
 		force_refresh: SHARED_FORCE_REFRESH,
 		format: SHARED_FORMAT,
 	})

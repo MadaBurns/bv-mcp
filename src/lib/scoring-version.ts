@@ -899,13 +899,13 @@
  *   UNMEASURED against the corpus. No weight, tier, grade band, `SEVERITY_PENALTIES` entry,
  *   missing-control rule or profile-detection rule changed.
  * - 2.5.0 — The takeover check covers more provider aliases and sweeps certificate-index names (dns-checks 2.10.0).
- *   SCORE-BEARING, direction DOWN only for domains with a newly detected dangling alias. Dangling aliases
- *   under Salesforce Sites and ARIS cloud suffixes, and Traffic Manager names that do not answer, are
- *   reported as medium operational drift; an Azure alias whose owner published a verification record is a
- *   low stale record. Up to 100 names from the certificate index are swept in addition to the built-in
- *   names, so an alias only certificates know about can now be found. Targets under suffixes that answer
- *   made-up names or return empty answers are reported as not assessed by DNS and kept out of the
- *   verdict, so they stop being called dangling. The same release adds a `verdict` field to every check
+ *   SCORE-BEARING, BOTH directions. UP: an Azure alias whose owner published an `asuid` verification
+ *   record moves high to low (a stale record, not a takeover); a Traffic Manager name that does not
+ *   answer moves high to medium; a target under a suffix that answers made-up names or returns empty
+ *   answers (for example zendesk.com) moves high to info, reported as not assessed by DNS and kept out of
+ *   the verdict. DOWN: aliases under azure-api.net, Salesforce Sites and ARIS cloud suffixes are newly
+ *   detected (medium operational drift), and up to 100 names from the certificate index are swept in
+ *   addition to the built-in names, so an alias only certificates know about can now be found. The same release adds a `verdict` field to every check
  *   result; it is derived from completion status and findings and moves no score. The affected
  *   population is UNMEASURED against the corpus. No weight, tier, grade band, `SEVERITY_PENALTIES`
  *   entry, missing-control rule or profile-detection rule changed.

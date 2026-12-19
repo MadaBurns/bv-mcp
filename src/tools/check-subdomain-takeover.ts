@@ -106,7 +106,7 @@ function resolveProbeFetch(budget: FetchBudget, budgeted: boolean): { fetchFn: F
 }
 
 /** The #1201 sweep-descriptor keys the package stamps on every finding it returns. */
-const SWEEP_DESCRIPTOR_KEYS = ['sweptCount', 'sweepSource', 'requestedCount', 'truncatedTo', 'aRecordVectorSampledTo'] as const;
+const SWEEP_DESCRIPTOR_KEYS = ['sweptCount', 'sweepSource', 'requestedCount', 'truncatedTo', 'aRecordVectorSampledTo', 'ctIndexAvailable', 'ctIndexFallback'] as const;
 
 /**
  * Read the sweep descriptor off the package result's first finding (every finding carries

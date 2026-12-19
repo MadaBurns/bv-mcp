@@ -13,6 +13,8 @@ All notable changes to `@blackveil/dns-checks` are documented here. The format i
 - The takeover check covers Salesforce Sites and ARIS cloud aliases, Traffic Manager names that do not answer, and Azure aliases whose owner published a verification record. Targets under suffixes that answer made-up names or return empty answers are reported as not assessed by DNS instead of dangling.
 - The package and parity corpus versions advance to `2.10.0`. No `*_PARITY_FIXTURES` expected score changed.
 
+## [2.9.1] - 2026-12-04
+
 ### Changed
 
 - Emit declarations with TypeScript 7. The package and parity corpus versions advance to `2.9.1`. Scoring behavior and fixture expectations are unchanged.
