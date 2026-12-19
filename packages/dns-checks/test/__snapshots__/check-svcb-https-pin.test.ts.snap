@@ -27,6 +27,7 @@ exports[`checkSVCBHTTPS output pin > custom timeout is passed to the single HTTP
     "passed": true,
     "recordPresent": true,
     "score": 100,
+    "verdict": "clean",
   },
 }
 `;
@@ -52,6 +53,7 @@ exports[`checkSVCBHTTPS output pin > no HTTPS record 1`] = `
     "passed": true,
     "recordPresent": false,
     "score": 95,
+    "verdict": "findings",
   },
 }
 `;
@@ -92,6 +94,7 @@ exports[`checkSVCBHTTPS output pin > presentation format > alias first then serv
     "passed": true,
     "recordPresent": true,
     "score": 100,
+    "verdict": "clean",
   },
 }
 `;
@@ -119,6 +122,7 @@ exports[`checkSVCBHTTPS output pin > presentation format > alias mode only 1`] =
     "passed": true,
     "recordPresent": true,
     "score": 100,
+    "verdict": "clean",
   },
 }
 `;
@@ -183,6 +187,7 @@ exports[`checkSVCBHTTPS output pin > presentation format > multiple service reco
     "passed": true,
     "recordPresent": true,
     "score": 100,
+    "verdict": "clean",
   },
 }
 `;
@@ -224,6 +229,7 @@ exports[`checkSVCBHTTPS output pin > presentation format > quoted alpn list with
     "passed": true,
     "recordPresent": true,
     "score": 100,
+    "verdict": "clean",
   },
 }
 `;
@@ -255,6 +261,7 @@ exports[`checkSVCBHTTPS output pin > presentation format > service mode h2 only 
     "passed": true,
     "recordPresent": true,
     "score": 100,
+    "verdict": "clean",
   },
 }
 `;
@@ -295,6 +302,7 @@ exports[`checkSVCBHTTPS output pin > presentation format > service mode with ALP
     "passed": true,
     "recordPresent": true,
     "score": 95,
+    "verdict": "findings",
   },
 }
 `;
@@ -345,6 +353,7 @@ exports[`checkSVCBHTTPS output pin > presentation format > service mode with h2,
     "passed": true,
     "recordPresent": true,
     "score": 100,
+    "verdict": "clean",
   },
 }
 `;
@@ -393,6 +402,7 @@ exports[`checkSVCBHTTPS output pin > presentation format > service mode without 
     "passed": true,
     "recordPresent": true,
     "score": 90,
+    "verdict": "findings",
   },
 }
 `;
@@ -443,6 +453,7 @@ exports[`checkSVCBHTTPS output pin > presentation format > service without ALPN 
     "passed": true,
     "recordPresent": true,
     "score": 95,
+    "verdict": "findings",
   },
 }
 `;
@@ -491,6 +502,7 @@ exports[`checkSVCBHTTPS output pin > presentation format > unparseable priority 
     "passed": true,
     "recordPresent": true,
     "score": 90,
+    "verdict": "findings",
   },
 }
 `;
@@ -518,6 +530,7 @@ exports[`checkSVCBHTTPS output pin > query throws: not assessed 1`] = `
     "partial": true,
     "passed": false,
     "score": 0,
+    "verdict": "not_assessed",
   },
 }
 `;
@@ -566,6 +579,7 @@ exports[`checkSVCBHTTPS output pin > wire format (RFC 3597) > # without a follow
     "passed": true,
     "recordPresent": true,
     "score": 90,
+    "verdict": "findings",
   },
 }
 `;
@@ -614,6 +628,7 @@ exports[`checkSVCBHTTPS output pin > wire format (RFC 3597) > TargetName label o
     "passed": true,
     "recordPresent": true,
     "score": 90,
+    "verdict": "findings",
   },
 }
 `;
@@ -641,6 +656,7 @@ exports[`checkSVCBHTTPS output pin > wire format (RFC 3597) > alias mode (priori
     "passed": true,
     "recordPresent": true,
     "score": 100,
+    "verdict": "clean",
   },
 }
 `;
@@ -672,6 +688,7 @@ exports[`checkSVCBHTTPS output pin > wire format (RFC 3597) > bare \`#\` prefix 
     "passed": true,
     "recordPresent": true,
     "score": 100,
+    "verdict": "clean",
   },
 }
 `;
@@ -720,6 +737,7 @@ exports[`checkSVCBHTTPS output pin > wire format (RFC 3597) > compression pointe
     "passed": true,
     "recordPresent": true,
     "score": 90,
+    "verdict": "findings",
   },
 }
 `;
@@ -768,6 +786,7 @@ exports[`checkSVCBHTTPS output pin > wire format (RFC 3597) > declared length be
     "passed": true,
     "recordPresent": true,
     "score": 90,
+    "verdict": "findings",
   },
 }
 `;
@@ -816,6 +835,7 @@ exports[`checkSVCBHTTPS output pin > wire format (RFC 3597) > declared length mi
     "passed": true,
     "recordPresent": true,
     "score": 90,
+    "verdict": "findings",
   },
 }
 `;
@@ -864,6 +884,7 @@ exports[`checkSVCBHTTPS output pin > wire format (RFC 3597) > hex split across w
     "passed": true,
     "recordPresent": true,
     "score": 90,
+    "verdict": "findings",
   },
 }
 `;
@@ -912,6 +933,7 @@ exports[`checkSVCBHTTPS output pin > wire format (RFC 3597) > non-hex byte falls
     "passed": true,
     "recordPresent": true,
     "score": 90,
+    "verdict": "findings",
   },
 }
 `;
@@ -960,6 +982,7 @@ exports[`checkSVCBHTTPS output pin > wire format (RFC 3597) > non-numeric declar
     "passed": true,
     "recordPresent": true,
     "score": 90,
+    "verdict": "findings",
   },
 }
 `;
@@ -991,6 +1014,7 @@ exports[`checkSVCBHTTPS output pin > wire format (RFC 3597) > non-root TargetNam
     "passed": true,
     "recordPresent": true,
     "score": 100,
+    "verdict": "clean",
   },
 }
 `;
@@ -1022,6 +1046,7 @@ exports[`checkSVCBHTTPS output pin > wire format (RFC 3597) > service mode h2 on
     "passed": true,
     "recordPresent": true,
     "score": 100,
+    "verdict": "clean",
   },
 }
 `;
@@ -1072,6 +1097,7 @@ exports[`checkSVCBHTTPS output pin > wire format (RFC 3597) > service mode h2,h3
     "passed": true,
     "recordPresent": true,
     "score": 100,
+    "verdict": "clean",
   },
 }
 `;
@@ -1120,6 +1146,7 @@ exports[`checkSVCBHTTPS output pin > wire format (RFC 3597) > service mode with 
     "passed": true,
     "recordPresent": true,
     "score": 90,
+    "verdict": "findings",
   },
 }
 `;
@@ -1168,6 +1195,7 @@ exports[`checkSVCBHTTPS output pin > wire format (RFC 3597) > truncated ALPN ent
     "passed": true,
     "recordPresent": true,
     "score": 90,
+    "verdict": "findings",
   },
 }
 `;
@@ -1199,6 +1227,7 @@ exports[`checkSVCBHTTPS output pin > wire format (RFC 3597) > truncated trailing
     "passed": true,
     "recordPresent": true,
     "score": 100,
+    "verdict": "clean",
   },
 }
 `;
@@ -1239,6 +1268,7 @@ exports[`checkSVCBHTTPS output pin > wire format (RFC 3597) > unknown param keys
     "passed": true,
     "recordPresent": true,
     "score": 100,
+    "verdict": "clean",
   },
 }
 `;

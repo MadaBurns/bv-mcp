@@ -12,6 +12,7 @@ export {
 	SEVERITY_PENALTIES,
 	buildCheckResult,
 	deriveCheckVerdict,
+	withVerdict,
 	computeCategoryScore,
 	createFinding,
 	inferFindingConfidence,

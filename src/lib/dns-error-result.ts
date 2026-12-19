@@ -29,7 +29,7 @@
  * generate-records). An errored check did not pass.
  */
 
-import { buildCheckResult, createFinding, type CheckCategory, type CheckResult, type Finding } from './scoring';
+import { buildCheckResult, createFinding, withVerdict, type CheckCategory, type CheckResult, type Finding } from './scoring';
 import { SUBJECT_TERMS_METADATA_KEY } from '@blackveil/dns-checks/scoring';
 
 // Mirrors safeCheck()'s allowlist so the surfaced detail stays bounded/safe.
@@ -62,5 +62,5 @@ export function buildDnsErrorResult(category: CheckCategory, label: string, err:
 			[SUBJECT_TERMS_METADATA_KEY]: [label, safeMessage],
 		}),
 	];
-	return { ...buildCheckResult(category, findings), score: 0, passed: false, checkStatus: 'error' as const, partial: true };
+	return withVerdict({ ...buildCheckResult(category, findings), score: 0, passed: false, checkStatus: 'error' as const, partial: true });
 }

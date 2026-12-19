@@ -6,7 +6,7 @@
  * result flagged unprovisioned. Distinct from DNSBL checks (check_rbl)
  * — returns curated intel-gateway threat-feed signal.
  */
-import { buildCheckResult, createFinding } from '../lib/scoring';
+import { buildCheckResult, createFinding, withVerdict } from '../lib/scoring';
 import type { CheckResult, CheckCategory } from '../lib/scoring';
 import { callReconScan, isReconHit, type ReconBinding, type BindingDegradationSink } from '../lib/recon-binding';
 
@@ -81,12 +81,12 @@ export async function checkRealtimeThreatFeed(domain: string, options: RealtimeT
 		// its 100 sits on the same scale as a measured clean result — the two are
 		// indistinguishable to any consumer. Here, and only here, zeroing is the honest
 		// correction rather than an inversion. Same shape as `buildDnsErrorResult`.
-		return {
+		return withVerdict({
 			...(buildCheckResult(CATEGORY, findings) as CheckResult),
 			score: 0,
 			passed: false,
 			checkStatus: 'error',
-		};
+		});
 	}
 
 	if (isReconHit(scan.status)) {

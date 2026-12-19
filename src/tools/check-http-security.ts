@@ -21,7 +21,7 @@ import {
 import type { FetchFunction } from '@blackveil/dns-checks';
 import { createRobotsProvenance, type RobotsProvenance } from '../lib/robots-provenance';
 import type { CheckResult } from '../lib/scoring';
-import { buildCheckResult, createFinding } from '../lib/scoring';
+import { buildCheckResult, createFinding, withVerdict } from '../lib/scoring';
 import { HTTPS_TIMEOUT_MS } from '../lib/config';
 import { safeFetch } from '../lib/safe-fetch';
 import { composeSignal, withAbortSignal } from '../lib/abort-signal';
@@ -600,7 +600,7 @@ export async function checkHttpSecurity(
 			const base = buildCheckResult('http_security', [finding]);
 			// `partial: true` — a budget cut is transient, so the abstention must not be served
 			// from the 5-minute per-check cache (#900 class; both cache predicates are `!partial`).
-			return provenance.stamp({ ...base, score: 0, passed: false, checkStatus: 'timeout', partial: true });
+			return provenance.stamp(withVerdict({ ...base, score: 0, passed: false, checkStatus: 'timeout', partial: true }));
 		}
 		return provenance.stamp(raced);
 	} finally {
@@ -642,7 +642,7 @@ async function checkHttpSecurityInner(domain: string, gates: GatedFetchers, call
 			}
 			const finding = buildWafFinding('http_security', event, dualResult.status, { title, detail });
 			const base = buildCheckResult('http_security', [finding]);
-			return { ...base, score: 0, passed: false, checkStatus: 'error' };
+			return withVerdict({ ...base, score: 0, passed: false, checkStatus: 'error' });
 		}
 	}
 

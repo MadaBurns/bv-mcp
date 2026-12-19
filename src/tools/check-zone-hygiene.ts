@@ -8,7 +8,7 @@
  * Workers-compatible: uses fetch API only (DNS-over-HTTPS).
  */
 
-import { type CheckResult, type Finding, buildCheckResult, createFinding } from '../lib/scoring';
+import { type CheckResult, type Finding, buildCheckResult, createFinding, withVerdict } from '../lib/scoring';
 import { DNS_RCODE, isInconclusiveRcode } from '@blackveil/dns-checks';
 import { queryDns, queryDnsRecordsWithRcode } from '../lib/dns';
 import { RecordType } from '../lib/dns-types';
@@ -155,7 +155,7 @@ export async function checkZoneHygiene(domain: string, dnsOptions?: QueryDnsOpti
 						`${domain} is ${isAlias ? 'a DNS alias' : 'a name below an enclosing DNS zone'}. Provide the zone apex to assess its nameservers, SOA and subdomains.`,
 						{ notAssessedReason: 'not_zone_apex' },
 					);
-					return { ...buildCheckResult('zone_hygiene', [finding]), score: 0, passed: false, checkStatus: 'error', partial: true };
+					return withVerdict({ ...buildCheckResult('zone_hygiene', [finding]), score: 0, passed: false, checkStatus: 'error', partial: true });
 				}
 				findings.push(
 					createFinding('zone_hygiene', 'No NS records found', 'medium', `No nameserver records were returned for ${domain}. Unable to perform zone consistency analysis.`, { missingControl: true }),
@@ -254,9 +254,9 @@ export async function checkZoneHygiene(domain: string, dnsOptions?: QueryDnsOpti
 		// markProbeInconclusive: if the SOA half produced scored evidence the category
 		// stands on that; if every finding is `info` the only thing an unflagged result
 		// would assert is a clean 100 the withheld sweep cannot support, so EXCLUDE it.
-		const result = { ...buildCheckResult('zone_hygiene', findings), partial: true };
+		const result = withVerdict({ ...buildCheckResult('zone_hygiene', findings), partial: true });
 		if (findings.some((f) => f.severity !== 'info')) return result;
-		return { ...result, score: 0, passed: false, checkStatus: 'error' };
+		return withVerdict({ ...result, score: 0, passed: false, checkStatus: 'error' });
 	}
 
 	const PROBE_BATCH_SIZE = 5;
@@ -344,8 +344,8 @@ export async function checkZoneHygiene(domain: string, dnsOptions?: QueryDnsOpti
 	// every sweep name failed and the NS/SOA half is info-only — the only thing an unflagged
 	// result could assert is a clean 100 nobody measured, so EXCLUDE it (same split as the
 	// inconclusive-canary path above).
-	const partialResult = { ...result, partial: true };
+	const partialResult = withVerdict({ ...result, partial: true });
 	const nothingMeasured = failedProbes.length === SENSITIVE_SUBDOMAINS.length && findings.every((f) => f.severity === 'info');
 	if (!nothingMeasured) return partialResult;
-	return { ...partialResult, score: 0, passed: false, checkStatus: 'error' as const };
+	return withVerdict({ ...partialResult, score: 0, passed: false, checkStatus: 'error' as const });
 }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 
-import { buildCheckResult, createFinding, type CheckResult, type Finding, type Severity } from './scoring';
+import { buildCheckResult, createFinding, withVerdict, type CheckResult, type Finding, type Severity } from './scoring';
 import { buildBrandAuditDepthSummary, type BrandAuditDepthInput, type CandidateUniverseDepth } from './brand-audit-depth';
 import { summarizeBrandAuditMetrics, type BrandAuditStepTiming } from './brand-audit-metrics';
 import { mapConcurrent } from './map-concurrent';
@@ -879,7 +879,7 @@ export async function runBrandAuditPipeline(
 			),
 		]);
 		const zeroCandidateResult = discoveryNeverRan
-			? { ...result, score: 0, passed: false, checkStatus: 'error' as const, partial: true }
+			? withVerdict({ ...result, score: 0, passed: false, checkStatus: 'error' as const, partial: true })
 			: result;
 		await stepStore?.put({
 			auditId,

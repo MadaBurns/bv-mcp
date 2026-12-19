@@ -148,7 +148,7 @@ export function formatCheckResult(result: CheckResult, format: OutputFormat = 'f
 	// The verdict leads the headline, ahead of status and score. Plain words, no severity icons:
 	// compact mode is asserted to carry none in its status lines. A result without the field
 	// (re-read from a cache written before it existed) is derived, never assumed clean.
-	lines.push(`**Verdict:** ${VERDICT_LABEL[result.verdict ?? deriveCheckVerdict(result)]}`);
+	lines.push(`**Verdict:** ${VERDICT_LABEL[deriveCheckVerdict(result)]}`);
 	// A check that did not COMPLETE has no verdict to report. `buildCheckResult` derives
 	// `passed`/`score` from finding severities, so a lane that was never measured -- whose only
 	// finding is an `info` "unavailable" note -- renders as "✅ Passed / 100/100": an affirmative

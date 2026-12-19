@@ -19,6 +19,7 @@ exports[`checkDNSSEC output pin > AD probe throws: not assessed, no further quer
     "partial": true,
     "passed": false,
     "score": 0,
+    "verdict": "not_assessed",
   },
 }
 `;
@@ -49,6 +50,7 @@ exports[`checkDNSSEC output pin > DNSKEY SERVFAIL with an empty answer is an unm
     "partial": true,
     "passed": false,
     "score": 0,
+    "verdict": "not_assessed",
   },
 }
 `;
@@ -81,6 +83,7 @@ exports[`checkDNSSEC output pin > DNSKEY lookup throws while DS answered: chain 
     "passed": false,
     "recordPresent": true,
     "score": 0,
+    "verdict": "not_assessed",
   },
 }
 `;
@@ -122,6 +125,7 @@ exports[`checkDNSSEC output pin > DS REFUSED with an empty answer beside a DNSKE
     "passed": false,
     "recordPresent": true,
     "score": 0,
+    "verdict": "not_assessed",
   },
 }
 `;
@@ -163,6 +167,7 @@ exports[`checkDNSSEC output pin > DS lookup throws while DNSKEY answered: chain 
     "passed": false,
     "recordPresent": true,
     "score": 0,
+    "verdict": "not_assessed",
   },
 }
 `;
@@ -192,6 +197,7 @@ exports[`checkDNSSEC output pin > DS references a different algorithm than the p
     "passed": true,
     "recordPresent": true,
     "score": 95,
+    "verdict": "findings",
   },
 }
 `;
@@ -221,6 +227,7 @@ exports[`checkDNSSEC output pin > NSEC3PARAM lookup throwing is swallowed 1`] = 
     "passed": true,
     "recordPresent": true,
     "score": 100,
+    "verdict": "clean",
   },
 }
 `;
@@ -251,6 +258,7 @@ exports[`checkDNSSEC output pin > NXDOMAIN on both legs is a conclusive absence 
     "passed": true,
     "recordPresent": false,
     "score": 60,
+    "verdict": "findings",
   },
 }
 `;
@@ -307,6 +315,7 @@ exports[`checkDNSSEC output pin > algorithm tiers: RSA/SHA-256, RSA/SHA-512 and 
     "passed": true,
     "recordPresent": true,
     "score": 75,
+    "verdict": "findings",
   },
 }
 `;
@@ -337,6 +346,7 @@ exports[`checkDNSSEC output pin > both DS and DNSKEY lookups throw 1`] = `
     "partial": true,
     "passed": false,
     "score": 0,
+    "verdict": "not_assessed",
   },
 }
 `;
@@ -367,6 +377,7 @@ exports[`checkDNSSEC output pin > broken chain: parent DS without child DNSKEY 1
     "passed": false,
     "recordPresent": true,
     "score": 0,
+    "verdict": "findings",
   },
 }
 `;
@@ -396,6 +407,7 @@ exports[`checkDNSSEC output pin > custom timeout is passed through without extra
     "passed": true,
     "recordPresent": true,
     "score": 100,
+    "verdict": "clean",
   },
 }
 `;
@@ -436,6 +448,7 @@ exports[`checkDNSSEC output pin > island of trust: DNSKEY without parent DS 1`] 
     "passed": true,
     "recordPresent": true,
     "score": 60,
+    "verdict": "findings",
   },
 }
 `;
@@ -464,6 +477,7 @@ exports[`checkDNSSEC output pin > no rawQueryDNS on an unsigned zone 1`] = `
     "passed": true,
     "recordPresent": false,
     "score": 60,
+    "verdict": "findings",
   },
 }
 `;
@@ -501,6 +515,7 @@ exports[`checkDNSSEC output pin > no rawQueryDNS: AD cannot be measured, control
     "passed": false,
     "recordPresent": true,
     "score": 0,
+    "verdict": "findings",
   },
 }
 `;
@@ -532,6 +547,7 @@ exports[`checkDNSSEC output pin > not registry-managed: NS sets do not overlap 1
     "passed": true,
     "recordPresent": true,
     "score": 100,
+    "verdict": "clean",
   },
 }
 `;
@@ -571,6 +587,7 @@ exports[`checkDNSSEC output pin > registry detection not consulted when AD is un
     "passed": false,
     "recordPresent": true,
     "score": 0,
+    "verdict": "findings",
   },
 }
 `;
@@ -609,6 +626,7 @@ exports[`checkDNSSEC output pin > registry-managed ccTLD: validated chain gets t
     "passed": true,
     "recordPresent": true,
     "score": 85,
+    "verdict": "findings",
   },
 }
 `;
@@ -649,6 +667,7 @@ exports[`checkDNSSEC output pin > registry-managed via NS overlap with the paren
     "passed": true,
     "recordPresent": true,
     "score": 85,
+    "verdict": "findings",
   },
 }
 `;
@@ -678,6 +697,7 @@ exports[`checkDNSSEC output pin > signed zone with AD set and modern algorithm 1
     "passed": true,
     "recordPresent": true,
     "score": 100,
+    "verdict": "clean",
   },
 }
 `;
@@ -725,6 +745,7 @@ exports[`checkDNSSEC output pin > signed zone with NSEC3PARAM audits (excessive 
     "passed": true,
     "recordPresent": true,
     "score": 70,
+    "verdict": "findings",
   },
 }
 `;
@@ -763,6 +784,7 @@ exports[`checkDNSSEC output pin > signed zone with NSEC3PARAM non-zero iteration
     "passed": true,
     "recordPresent": true,
     "score": 85,
+    "verdict": "findings",
   },
 }
 `;
@@ -793,6 +815,7 @@ exports[`checkDNSSEC output pin > unsigned zone with a transient AD=true is stil
     "passed": true,
     "recordPresent": false,
     "score": 60,
+    "verdict": "findings",
   },
 }
 `;
@@ -823,6 +846,7 @@ exports[`checkDNSSEC output pin > unsigned zone: DNSSEC not enabled with penalty
     "passed": true,
     "recordPresent": false,
     "score": 60,
+    "verdict": "findings",
   },
 }
 `;
@@ -852,6 +876,7 @@ exports[`checkDNSSEC output pin > validated chain with no auditable material fal
     "passed": true,
     "recordPresent": true,
     "score": 100,
+    "verdict": "clean",
   },
 }
 `;
@@ -891,6 +916,7 @@ exports[`checkDNSSEC output pin > validation failing: DNSKEY + DS but AD not set
     "passed": false,
     "recordPresent": true,
     "score": 0,
+    "verdict": "findings",
   },
 }
 `;
@@ -929,6 +955,7 @@ exports[`checkDNSSEC output pin > weak algorithm: deprecated RSA/SHA-1 DNSKEY wi
     "passed": true,
     "recordPresent": true,
     "score": 60,
+    "verdict": "findings",
   },
 }
 `;
@@ -958,6 +985,7 @@ exports[`checkDNSSEC output pin > zone context > apex zone context behaves like 
     "passed": true,
     "recordPresent": true,
     "score": 100,
+    "verdict": "clean",
   },
 }
 `;
@@ -997,6 +1025,7 @@ exports[`checkDNSSEC output pin > zone context > inherited label evaluates the a
     "passed": true,
     "recordPresent": true,
     "score": 100,
+    "verdict": "clean",
   },
 }
 `;
@@ -1037,6 +1066,7 @@ exports[`checkDNSSEC output pin > zone context > inherited label on an unsigned 
     "passed": true,
     "recordPresent": false,
     "score": 60,
+    "verdict": "findings",
   },
 }
 `;
@@ -1088,6 +1118,7 @@ exports[`checkDNSSEC output pin > zone context > inherited label whose chain is 
     "passed": false,
     "recordPresent": true,
     "score": 0,
+    "verdict": "not_assessed",
   },
 }
 `;
@@ -1119,6 +1150,7 @@ exports[`checkDNSSEC output pin > zone context > non-apex label with a non-inher
     "passed": true,
     "recordPresent": true,
     "score": 100,
+    "verdict": "clean",
   },
 }
 `;
@@ -1140,6 +1172,7 @@ exports[`checkDNSSEC output pin > zone context > unknown delegation on a non-ape
     "partial": true,
     "passed": false,
     "score": 0,
+    "verdict": "not_assessed",
   },
 }
 `;

@@ -45,7 +45,7 @@
  * enforced rather than merely documented.
  */
 
-import type { CheckResult, Finding } from './scoring';
+import { withVerdict, type CheckResult, type Finding } from './scoring';
 
 /**
  * Markers meaning "nothing was read" — availability, not authorization.
@@ -103,7 +103,7 @@ export function isAccessRefusal(result: Pick<CheckResult, 'findings'>): boolean 
 export function markUnmeasured(result: CheckResult): CheckResult {
 	if (!isUnmeasuredResult(result)) return result;
 	if (result.checkStatus && result.verdictWithheld === true) return result;
-	return { ...result, checkStatus: result.checkStatus ?? 'error', verdictWithheld: true };
+	return withVerdict({ ...result, checkStatus: result.checkStatus ?? 'error', verdictWithheld: true });
 }
 
 /**

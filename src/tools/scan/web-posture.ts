@@ -43,7 +43,7 @@ import {
 	type CertMetadata,
 	type FetchFunction,
 } from '@blackveil/dns-checks';
-import { createFinding, type CheckCategory, type CheckResult } from '../../lib/scoring';
+import { createFinding, withVerdict, type CheckCategory, type CheckResult } from '../../lib/scoring';
 import { safeFetch } from '../../lib/safe-fetch';
 import { withAbortSignal } from '../../lib/abort-signal';
 import { withRobotsFetchMemo, type RobotsFetchMemo } from '../../lib/robots-memo';
@@ -346,7 +346,7 @@ function notAssessedResult(
 		confidence: 'heuristic',
 		...extraMetadata,
 	});
-	return { category, findings: [finding], score: 0, passed: false, partial: true, checkStatus: status };
+	return withVerdict({ category, findings: [finding], score: 0, passed: false, partial: true, checkStatus: status });
 }
 
 /** Resolves (with null) once the signal aborts: the deadline, or the scan itself being cancelled. */

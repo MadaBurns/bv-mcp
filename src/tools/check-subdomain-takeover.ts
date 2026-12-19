@@ -20,7 +20,7 @@ import type { FetchFunction } from '@blackveil/dns-checks';
 import { makeQueryDNS } from '../lib/dns-query-adapter';
 import type { QueryDnsOptions } from '../lib/dns-types';
 import type { CheckResult } from '../lib/scoring';
-import { buildCheckResult, createFinding } from '../lib/scoring';
+import { buildCheckResult, createFinding, withVerdict } from '../lib/scoring';
 import { HTTPS_TIMEOUT_MS } from '../lib/config';
 import { createFetchBudget, type FetchBudget } from '../lib/fetch-budget';
 
@@ -145,7 +145,7 @@ function markProbeInconclusive(result: CheckResult, domain: string): CheckResult
 	// `partial: true`: a budget cut is transient by definition (the note above tells the
 	// caller to re-run), so the non-answer must not be served from the 5-minute per-check
 	// cache — both cache predicates are `!partial` (#900 class).
-	return { ...buildCheckResult('subdomain_takeover', [note]), score: 0, passed: false, checkStatus: 'error', partial: true };
+	return withVerdict({ ...buildCheckResult('subdomain_takeover', [note]), score: 0, passed: false, checkStatus: 'error', partial: true });
 }
 
 /**

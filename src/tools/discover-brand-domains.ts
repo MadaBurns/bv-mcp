@@ -59,7 +59,7 @@ import type { SanCertificateProvenance } from '../tenants/discovery/san-provenan
 import { summarizeSanCandidateProvenance } from '../tenants/discovery/san-provenance-comparison';
 import { createDiscoveryDnsContext, type DiscoveryDnsContext } from '../tenants/discovery/dns-context';
 import type { OutputFormat } from '../handlers/tool-args';
-import { buildCheckResult, createFinding, type CheckResult, type Finding, type Severity } from '../lib/scoring';
+import { buildCheckResult, createFinding, withVerdict, type CheckResult, type Finding, type Severity } from '../lib/scoring';
 import type { CtCoverage } from '../lib/ct-coverage';
 import { sanitizeOutputText } from '../lib/output-sanitize';
 import { isSubdomainOf } from '../lib/sanitize';
@@ -1729,7 +1729,7 @@ export async function discoverBrandDomains(
 				},
 			),
 		]);
-		return { ...unmeasured, score: 0, passed: false, checkStatus: 'error' as const, partial: true };
+		return withVerdict({ ...unmeasured, score: 0, passed: false, checkStatus: 'error' as const, partial: true });
 	}
 
 	// Build candidate findings.
@@ -1918,7 +1918,7 @@ export async function discoverBrandDomains(
 	// outage (crt.sh was returning 502/404 for hours when this was found) out of
 	// the 5-minute cache so the next call re-measures instead of replaying it.
 	if (degradedPrimarySignals.length > 0) {
-		return { ...result, score: 0, passed: false, checkStatus: 'error' as const, partial: true };
+		return withVerdict({ ...result, score: 0, passed: false, checkStatus: 'error' as const, partial: true });
 	}
 
 	return result;

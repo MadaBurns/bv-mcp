@@ -36,7 +36,7 @@ import { makeQueryDNS } from '../lib/dns-query-adapter';
 import { resolveZoneApex } from '../lib/zone-apex';
 import type { QueryDnsOptions } from '../lib/dns-types';
 import type { CheckResult, Finding } from '../lib/scoring';
-import { buildCheckResult, createFinding } from '../lib/scoring';
+import { buildCheckResult, createFinding, withVerdict } from '../lib/scoring';
 import { HTTPS_TIMEOUT_MS } from '../lib/config';
 import { type WafEvent, looksLikeWaf, detectWafEvent, buildWafFinding } from '../lib/waf-detection';
 import { readBoundedText } from '../lib/response-body';
@@ -175,7 +175,7 @@ function excludeForWaf(result: CheckResult, domain: string, event: WafEvent, sta
 
 	// controlPresent is preserved from the original result — the _mta-sts TXT record
 	// was still observed; only the policy file fetch was inconclusive.
-	return { ...buildCheckResult('mta_sts', [...kept, inconclusive], result.controlPresent), score: 0, passed: false, checkStatus: 'error' };
+	return withVerdict({ ...buildCheckResult('mta_sts', [...kept, inconclusive], result.controlPresent), score: 0, passed: false, checkStatus: 'error' });
 }
 
 /**
@@ -231,13 +231,13 @@ function excludeForPolicyThrow(result: CheckResult, domain: string, err: unknown
 	);
 	// `partial: true` mirrors the package: a transient outcome must not be cached for the
 	// 5-min TTL on the direct registry path (handlers/tools.ts caches only `!r.partial`).
-	return {
+	return withVerdict({
 		...buildCheckResult('mta_sts', [...kept, inconclusive], result.controlPresent, result.recordPresent),
 		score: 0,
 		passed: false,
 		checkStatus: 'error',
 		partial: true,
-	};
+	});
 }
 
 /**

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 
-import { type CheckResult, buildCheckResult, createFinding } from '../lib/scoring';
+import { type CheckResult, buildCheckResult, createFinding, withVerdict } from '../lib/scoring';
 import { ROOT_SERVER_NAMES } from '../lib/authoritative-dns-infra/root-hints';
 import {
 	type InfraProbeBinding,
@@ -16,7 +16,7 @@ export async function checkRootServerSet(
 	options: RootServerSetCheckOptions = {},
 ): Promise<CheckResult> {
 	if (!options.infraProbe) {
-		return {
+		return withVerdict({
 			...buildCheckResult('authoritative_dns_infra', [
 				createFinding(
 					'authoritative_dns_infra',
@@ -51,7 +51,7 @@ export async function checkRootServerSet(
 					],
 				},
 			},
-		};
+		});
 	}
 
 	let evidence: Awaited<ReturnType<typeof fetchRootServerSetEvidence>>;
@@ -62,7 +62,7 @@ export async function checkRootServerSet(
 		// gracefully to an INCONCLUSIVE result (checkStatus: 'error') instead of
 		// surfacing a hard error — mirrors scan_domain's safeCheck() wrapper.
 		const message = err instanceof Error ? err.message : String(err);
-		return {
+		return withVerdict({
 			...buildCheckResult('authoritative_dns_infra', [
 				createFinding(
 					'authoritative_dns_infra',
@@ -84,7 +84,7 @@ export async function checkRootServerSet(
 				evidenceMode: 'probe_unavailable',
 				rootServers: ROOT_SERVER_NAMES,
 			},
-		};
+		});
 	}
 	const analysis = analyzeRootServerSetEvidence(evidence);
 	const checkedAt = evidence.checkedAt ?? new Date().toISOString();
@@ -105,7 +105,7 @@ export async function checkRootServerSet(
 		{ evidenceMode: 'infra_probe', checkedAt },
 	);
 
-	return {
+	return withVerdict({
 		// "evidence received" is unearned when nothing was established — drop it rather than
 		// let it stand beside a withheld verdict.
 		...buildCheckResult(
@@ -121,5 +121,5 @@ export async function checkRootServerSet(
 			capabilitySummary: analysis.capabilitySummary,
 			...(measuredNothing ? { inconclusive: true } : {}),
 		},
-	};
+	});
 }
