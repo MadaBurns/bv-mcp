@@ -24,7 +24,9 @@ changing its Decision line, not deleting the entry.
 ## TENANT_ROUTING_MODE
 
 - Merged: 2026-06-29 (#460).
-- State today: off.
+- State today: off. Setting it would change little by itself: a tenant's own
+  `routing_mode` column wins, that column defaults to `convention`, and the
+  variable is only the fallback for a row with no recognised value.
 - Needs: a Workers for Platforms dispatch namespace, which is not provisioned.
 - Decision (2026-12-19): parked.
 - Next review: 2027-03-19.
@@ -39,10 +41,16 @@ changing its Decision line, not deleting the entry.
 ## ANALYTICS_ARCHIVE_ENABLED
 
 - Merged: 2026-06-29 (#460).
-- State today: off; the operator's production switch-on is in progress.
+- State today: off.
 - Needs: a storage bucket bound as `MCP_ACCESS_LOG_ARCHIVE`, with a 12-month
-  expiry rule.
-- Decision (2026-12-19): switch on.
+  expiry rule, and two changes first.
+  1. Erasure has to reach the archive. Archived rows keep the hashed and
+     masked address, the key hash, the session hash and the scanned domain,
+     and the erase route removes rows from `mcp_access_log` only.
+  2. The archive loop needs a limit on pages per run. It has none, and the
+     size of the first run's backlog has not been measured.
+- Decision (2026-12-19): fix those two, then switch on.
+- Next review: when both fixes have landed.
 
 ## PROFILE_ACCUMULATOR_SHARDING
 
@@ -58,7 +66,10 @@ changing its Decision line, not deleting the entry.
 - Merged: 2026-07-16 (#522).
 - State today: off.
 - Needs: the website to emit the `contractFlag` claim, as the comment above
-  `CONTRACT_FLAGGED_TOOLS` in `src/lib/config.ts` says.
+  `CONTRACT_FLAGGED_TOOLS` in `src/lib/config.ts` says. Nothing in this
+  repository issues a token carrying that claim, and the internal door always
+  passes it as false, so switching the gate on first would refuse every caller
+  outside the owner tier on the flagged tools.
 - Decision (2026-12-19): parked.
 - Next review: 2027-03-19.
 
