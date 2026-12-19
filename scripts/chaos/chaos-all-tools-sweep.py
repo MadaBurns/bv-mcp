@@ -210,6 +210,16 @@ def is_domains_prop(name):
     return n in ('domains', 'targets', 'hostnames') or n.endswith('_domains')
 
 
+# Tools whose valid call needs more than the JSON Schema can say: a rule that lives in the
+# description (one of two optional dates, a candidate that is not the subject) or a `pattern`.
+# Merged over the schema-derived arguments for every case of that tool.
+CONTROL_OVERRIDES = {
+    'list_certificates_issued': {'since': '2026-11-01'},
+    'correlate_certificates': {'candidate_domains': ['nic.cz']},
+    'count_cohort_fields': {'job_ids': ['bs_' + '0' * 40]},
+}
+
+
 def valid_value(name, schema):
     t = schema.get('type')
     if isinstance(t, list):
@@ -243,6 +253,7 @@ def build_cases(tool):
     required = schema.get('required') or []
     read_only = bool((tool.get('annotations') or {}).get('readOnlyHint'))
     base = {p: valid_value(p, props.get(p, {})) for p in required}
+    base.update(CONTROL_OVERRIDES.get(name, {}))
     cases = []
 
     def add(label, args, must_reject, kind='chaos'):
@@ -313,7 +324,9 @@ def build_cases(tool):
 
 
 def is_placeholder_id(name, schema):
-    """True when valid_value() can only invent this value: a free string that is not a domain."""
+    """True when valid_value() can only invent this value: a free string, or a list of them, that is not a domain."""
+    if schema.get('type') == 'array':
+        return not is_domains_prop(name) and is_placeholder_id(name, schema.get('items') or {})
     return schema.get('type') == 'string' and 'enum' not in schema and 'default' not in schema and not is_domain_prop(name)
 
 

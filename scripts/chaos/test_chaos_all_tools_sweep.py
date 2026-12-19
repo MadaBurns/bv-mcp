@@ -257,6 +257,23 @@ class BuildCasesTest(unittest.TestCase):
         self.assertEqual(M.valid_value("domains", {"type": "array"}), ["isc.org", "nic.cz"])
         self.assertEqual(M.valid_value("when", {"type": ["null", "integer"], "minimum": 3}), 3)
 
+    def control_of(self, name, properties, required):
+        tool = {"name": name, "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object", "properties": properties, "required": required}}
+        return [c for c in M.build_cases(tool) if c["kind"] == "control"][0]
+
+    def test_controls_follow_rules_the_schema_cannot_say(self):
+        # Live sweep 2026-12-18: each of these controls was refused by the server, three REVIEW rows.
+        domains = {"type": "array", "items": {"type": "string"}}
+        correlate = self.control_of("correlate_certificates", {"domain": {"type": "string"}, "candidate_domains": domains}, ["domain", "candidate_domains"])
+        self.assertNotIn(correlate["args"]["domain"], correlate["args"]["candidate_domains"])
+        issued = self.control_of("list_certificates_issued", {"domain": {"type": "string"}, "since": {"type": "string"}, "until": {"type": "string"}}, ["domain"])
+        self.assertIn("since", issued["args"])
+        cohort = self.control_of("count_cohort_fields", {"job_ids": domains}, ["job_ids"])
+        self.assertRegex(cohort["args"]["job_ids"][0], r"^bs_[a-f0-9]{40}$")
+        # A well-formed job ID the server has never issued is a placeholder, so "not found" reads NOID, not REVIEW.
+        self.assertTrue(cohort["placeholder_id"])
+        self.assertFalse(correlate["placeholder_id"])
+
 
 class RunnerHelpersTest(unittest.TestCase):
     def test_exit_code_is_nonzero_only_on_fail(self):
