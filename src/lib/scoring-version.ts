@@ -911,8 +911,16 @@
  *   same release adds a `verdict` field to every check result; it is derived from completion status and findings and moves no score. The affected
  *   population is UNMEASURED against the corpus. No weight, tier, grade band, `SEVERITY_PENALTIES`
  *   entry, missing-control rule or profile-detection rule changed.
+ * - 2.6.0 — DMARC policy selection follows the version grammar in RFC 9989 §§4.7–4.10 (dns-checks 2.11.0).
+ *   The tag name allows either case and horizontal whitespace around the equals sign. The value must
+ *   be exactly DMARC1. The same selector governs DMARC, SPF context, the BIMI prerequisite and
+ *   organizational-domain discovery. Synthetic DMARC category scores move in both directions.
+ *   A spaced version with p=quarantine rises from 0 to 65, while a lowercase value or DMARC10 with
+ *   p=reject falls from 75 to 0 when no parent policy applies. Ignored records no longer mask a
+ *   valid version or prevent parent lookup. Population impact is UNMEASURED against the corpus.
+ *   No scoring weights, severity penalties, thresholds or profile rules changed.
  */
-export const SCORING_MODEL_VERSION = '2.5.0';
+export const SCORING_MODEL_VERSION = '2.6.0';
 
 /** Marker returned for an unset / default (un-overridden) scoring config. */
 const DEFAULT_CONFIG_MARKER = 'default';

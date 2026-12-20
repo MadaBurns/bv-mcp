@@ -4,6 +4,17 @@ All notable changes to `@blackveil/dns-checks` are documented here. The format i
 
 ## [Unreleased]
 
+## [2.11.0]
+
+### Added
+
+- The SDK exports `isDmarcRecord` to identify DNS TXT records that begin with a supported DMARC version tag.
+
+### Fixed
+
+- DMARC discovery accepts spaces and tabs around `=` and either case for the tag name. It requires the exact value `DMARC1` under [RFC 9989 §4.8](https://www.rfc-editor.org/rfc/rfc9989.html#section-4.8). Records containing `v=dmarc1` or `v=DMARC10` no longer mask a valid policy at the same name or stop a parent lookup.
+- SPF context, the BIMI prerequisite and organizational-domain discovery use the same version check. Scoring model 2.6.0 can raise or lower scores for affected domains. The population impact has not been measured.
+
 ## [2.10.1]
 
 ### Changed

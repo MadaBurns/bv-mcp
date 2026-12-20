@@ -14,6 +14,7 @@ import { buildCheckResult, createFinding } from '../check-utils';
 import { buildRcodeAbstentionResult, isInconclusiveRcode, queryWithRcode } from '../dns-rcode';
 import { RobotsDisallowedError, describeRobotsScope, robotsAbstentionMetadata } from '../robots-gate';
 import { readResponseTextCapped } from '../response-body';
+import { isDmarcRecord } from './dmarc-utils';
 import { isNoSendPolicy } from './spf-analysis';
 
 /** BIMI logo fetch timeout (ms). */
@@ -243,7 +244,7 @@ const ENFORCING_POLICY = /\bp=(?:reject|quarantine)\b/i;
  */
 async function probeDmarcEnforcement(domain: string, queryDNS: DNSQueryFunction, timeout: number): Promise<DmarcEnforcement> {
 	const outcome = await queryWithRcode(queryDNS, `_dmarc.${domain}`, 'TXT', timeout);
-	const record = outcome.records.find((r) => r.toLowerCase().startsWith('v=dmarc1'));
+	const record = outcome.records.find(isDmarcRecord);
 	if (!record && isInconclusiveRcode(outcome.rcode)) return 'unknown';
 	return record && ENFORCING_POLICY.test(record) ? 'enforcing' : 'not-enforcing';
 }

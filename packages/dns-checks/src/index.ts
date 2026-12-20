@@ -105,6 +105,7 @@ export {
 	parseSecurityTxt,
 	HTTP_SECURITY_MAX_REDIRECT_HOPS,
 	// Analysis utilities
+	isDmarcRecord,
 	parseDmarcTags,
 	parseDnskeyAlgorithm,
 	parseDsRecord,

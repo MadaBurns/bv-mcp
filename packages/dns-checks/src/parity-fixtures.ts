@@ -40,7 +40,7 @@ export interface DmarcParityFixture {
 }
 
 /** Must equal the package version (asserted by both repos' version-lock). */
-export const PARITY_CORPUS_VERSION = '2.10.1';
+export const PARITY_CORPUS_VERSION = '2.11.0';
 
 /**
  * MX parity fixture. No-MX scoring is SPF-context (NIST SP 800-177r1 §4.4.2):
@@ -364,6 +364,22 @@ export const DMARC_PARITY_FIXTURES: DmarcParityFixture[] = [
 		records: { '_dmarc.example.com': ['v=DMARC1; p=reject; np=none; rua=mailto:d@example.com'] },
 		expectedScore: 75,
 		expectedMissingControl: false,
+	},
+	{
+		check: 'dmarc',
+		name: 'spaced version tag beside an unrelated version',
+		query: '_dmarc.example.com',
+		records: { '_dmarc.example.com': ['v=DMARC10; p=none', 'V = DMARC1; p=quarantine'] },
+		expectedScore: 65,
+		expectedMissingControl: false,
+	},
+	{
+		check: 'dmarc',
+		name: 'incorrectly cased version value',
+		query: '_dmarc.example.com',
+		records: { '_dmarc.example.com': ['v=dmarc1; p=reject'] },
+		expectedScore: 0,
+		expectedMissingControl: true,
 	},
 	{
 		// RFC 9989: multiple DMARC records = no valid policy → unprotected (0,

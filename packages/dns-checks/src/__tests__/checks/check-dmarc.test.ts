@@ -153,7 +153,7 @@ describe('checkDMARC', () => {
 		});
 	});
 
-	describe('record selection (RFC 7489 section 6.6.3, multi-record)', () => {
+	describe('record selection (RFC 9989 §4.10, multi-record)', () => {
 		it('discards non-DMARC TXT records instead of concatenating them into the policy', async () => {
 			const queryDNS = createMockDNS({ '_dmarc.example.com': ['v=DMARC1; p=reject', 'other'] });
 			const result = await checkDMARC('example.com', queryDNS);

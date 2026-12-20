@@ -50,6 +50,17 @@ function claimsDmarcMissing(findings: Finding[]): boolean {
 }
 
 describe('checkSPF trust-surface DMARC context — subdomain inheritance (RFC 9989 §4.10)', () => {
+	it('ignores an unsupported child version and accepts a spaced parent version', async () => {
+		const queryDNS = resolver({
+			'TXT news.example.com': { records: [SHARED_SPF] },
+			'TXT _dmarc.news.example.com': { records: ['v=DMARC10; p=none'] },
+			'TXT _dmarc.example.com': { records: ['V = DMARC1; p=reject'] },
+		});
+
+		const result = await checkSPF('news.example.com', queryDNS);
+		expect(aggregate(result.findings).metadata?.dmarcPolicy).toBe('reject');
+	});
+
 	it('reads an inherited organisational-domain p=reject on a subdomain, not "missing", and does not escalate', async () => {
 		const queryDNS = resolver({
 			'TXT news.example.com': { records: [SHARED_SPF] },
