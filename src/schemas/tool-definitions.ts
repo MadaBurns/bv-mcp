@@ -280,7 +280,7 @@ const TOOL_DEFS = {
 	},
 	check_lookalikes: {
 		description:
-			'Find registered lookalike domains (typosquats and homoglyphs). Check DNS and mail activity and assess ownership. Similarity alone does not establish impersonation. Distinct from check_shadow_domains (TLD variants with auth gaps) and discover_brand_domains (legitimate brand portfolio).',
+			'Find active typosquat, lookalike and homoglyph domains that could be used for phishing against your brand. Check DNS and mail activity and assess ownership. Similarity alone does not establish impersonation. Distinct from check_shadow_domains (TLD variants with auth gaps) and discover_brand_domains (legitimate brand portfolio).',
 		group: 'brand_threats',
 		tier: 'protective',
 		scanIncluded: false,
