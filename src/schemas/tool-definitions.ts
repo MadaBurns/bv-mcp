@@ -280,7 +280,7 @@ const TOOL_DEFS = {
 	},
 	check_lookalikes: {
 		description:
-			'Detect active typosquat and lookalike/homoglyph domains that impersonate your brand and could be used in phishing. Identifies character-substitution and visual-confusion domains registered by attackers. Distinct from check_shadow_domains (TLD variants with auth gaps) and discover_brand_domains (legitimate brand portfolio).',
+			'Find active typosquat, lookalike and homoglyph domains that could be used for phishing against your brand. Check DNS and mail activity and assess ownership. Similarity alone does not establish impersonation. Distinct from check_shadow_domains (TLD variants with auth gaps) and discover_brand_domains (legitimate brand portfolio).',
 		group: 'brand_threats',
 		tier: 'protective',
 		scanIncluded: false,
@@ -349,7 +349,7 @@ const TOOL_DEFS = {
 	},
 	check_shadow_domains: {
 		description:
-			'Find alternate TLD variants of a domain (e.g. example.net, example.co) that have weak or missing email authentication and could be used to spoof email. Use when asked about TLD variants with email auth gaps — distinct from check_lookalikes which detects typosquat/homoglyph impersonation domains.',
+			'Find alternate TLD variants of a domain (e.g. example.net, example.co) that have weak or missing email authentication and could be used to spoof email. Use when asked about TLD variants with email auth gaps — distinct from check_lookalikes which checks typosquats and homoglyphs.',
 		group: 'brand_threats',
 		tier: 'protective',
 		scanIncluded: false,

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 
+import { dmarcPolicyTag, dmarcRecordInheritedFromParent, dmarcSubdomainPolicy } from '@blackveil/dns-checks/scoring';
 import { deriveCheckVerdict } from '../lib/scoring';
 import type { CheckResult, CheckVerdict } from '../lib/scoring';
 import type { OutputFormat } from './tool-args';
@@ -141,6 +142,25 @@ export interface FormatCheckResultOptions {
 
 const VERDICT_LABEL: Record<CheckVerdict, string> = { clean: 'Clean', findings: 'Findings', not_assessed: 'Not assessed' };
 
+// Text-only clients cannot see the structured tags when a finding replaces the clean
+// summary. Report the configured tag without claiming enforcement or echoing record text.
+function appendDmarcPolicy(lines: string[], result: CheckResult): void {
+	if (result.category !== 'dmarc' || result.recordPresent !== true || result.verdictWithheld) return;
+	const p = dmarcPolicyTag(result);
+	const inherited = dmarcRecordInheritedFromParent(result);
+	if (!p || p === 'invalid' || p === 'not-specified' || inherited === undefined) return;
+	if (!inherited) {
+		lines.push(`**DMARC policy:** p=${p}`);
+		return;
+	}
+
+	// Only an explicitly absent sp tag permits fallback to the parent's p tag.
+	const sp = dmarcSubdomainPolicy(result);
+	if (!sp || sp === 'invalid') return;
+	const tag = sp === 'not-specified' ? `p=${p}` : `sp=${sp}`;
+	lines.push(`**DMARC policy:** ${tag} (inherited from parent)`);
+}
+
 export function formatCheckResult(result: CheckResult, format: OutputFormat = 'full', options: FormatCheckResultOptions = {}): string {
 	const lines: string[] = [];
 	const listedFindings = options.findings ?? result.findings;
@@ -178,6 +198,7 @@ export function formatCheckResult(result: CheckResult, format: OutputFormat = 'f
 		const statusLabel = result.passed ? (isSatisfiedControl(result) ? '✅ Passed' : '🟡 Passed with findings') : '❌ Failed';
 		lines.push(`**Status:** ${statusLabel}`);
 		lines.push(`**Score:** ${result.score}/100`);
+		appendDmarcPolicy(lines, result);
 	} else {
 		lines.push(`**Status:** ${UNGRADED_DISPLAY}`);
 	}

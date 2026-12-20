@@ -898,6 +898,11 @@ export function queryHealthCounts(days: string, dataset?: string): string {
   SUM(if(index1 = 'mcp_http_error' AND (blob1 IN ('GET', 'DELETE') OR blob3 IN (${preExecutionReasons})), _sample_interval, 0)) AS pre_execution,
   SUM(if(index1 = 'mcp_http_error', _sample_interval, 0)) AS http_errors,
   SUM(if(index1 = 'mcp_http_error' AND double1 >= 500, _sample_interval, 0)) AS http_server_errors,
+  SUM(if(index1 = 'mcp_http_error' AND blob1 = 'server/discover' AND blob3 = 'protocol_unsupported', _sample_interval, 0)) AS discovery_rejections,
+  SUM(if(index1 = 'mcp_http_error' AND blob3 = 'session_invalid', _sample_interval, 0)) AS invalid_sessions,
+  SUM(if(index1 = 'mcp_request' AND blob1 = 'initialize' AND blob13 = 'rpc_ok', _sample_interval, 0)) AS initialized,
+  SUM(if(index1 = 'mcp_request' AND blob1 = 'tools/list' AND blob13 = 'rpc_ok', _sample_interval, 0)) AS listed,
+  SUM(if(index1 = 'mcp_request' AND blob1 = 'tools/call' AND blob13 = 'auth_required', _sample_interval, 0)) AS auth_challenges,
   SUM(if(index1 = 'mcp_request' AND blob13 IN ('tool_ok', 'tool_error'), _sample_interval, 0)) AS tool_calls,
   SUM(if(index1 = 'mcp_request' AND blob13 = 'tool_error', _sample_interval, 0)) AS tool_errors
 FROM ${resolveAnalyticsDataset(dataset)}
@@ -953,6 +958,17 @@ export interface HealthWindow extends HealthFigures {
 	errorPct: number;
 	/** The same figures for `claude_connector` traffic alone: the one to hold against the directory's badge. */
 	directory: HealthFigures;
+	/** Weighted connector request counts. Discovery rejections remain in requestErrors. These events
+	 * are not joined to sessions and cannot establish recovery, unique users or listing attribution. */
+	directoryDiagnostics: {
+		unsupportedDiscoveryRequests: number;
+		invalidSessionRequests: number;
+		successfulInitializations: number;
+		successfulToolListings: number;
+		toolAuthChallenges: number;
+		successfulToolCalls: number;
+		toolErrors: number;
+	};
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -960,7 +976,19 @@ const num = (v: unknown) => Number(v ?? 0) || 0;
 
 /** Sum count rows over the clients that pass `keep`. */
 function sumRows(rows: Array<Record<string, unknown>>, keep: (client: string) => boolean) {
-	const t = { executed: 0, pre_execution: 0, http_errors: 0, http_server_errors: 0, tool_calls: 0, tool_errors: 0 };
+	const t = {
+		executed: 0,
+		pre_execution: 0,
+		http_errors: 0,
+		http_server_errors: 0,
+		tool_calls: 0,
+		tool_errors: 0,
+		discovery_rejections: 0,
+		invalid_sessions: 0,
+		initialized: 0,
+		listed: 0,
+		auth_challenges: 0,
+	};
 	for (const r of rows) {
 		if (!keep(String(r.client ?? ''))) continue;
 		for (const k of Object.keys(t) as Array<keyof typeof t>) t[k] += num(r[k]);
@@ -1015,6 +1043,15 @@ export function buildHealthWindow(
 		errorPct: round2(errorPct),
 		band: total.band,
 		topErrorReasons: total.topErrorReasons,
+		directoryDiagnostics: {
+			unsupportedDiscoveryRequests: conn.discovery_rejections,
+			invalidSessionRequests: conn.invalid_sessions,
+			successfulInitializations: conn.initialized,
+			successfulToolListings: conn.listed,
+			toolAuthChallenges: conn.auth_challenges,
+			successfulToolCalls: conn.tool_calls - conn.tool_errors,
+			toolErrors: conn.tool_errors,
+		},
 		directory: {
 			requests: dir.requests,
 			requestErrors: dir.requestErrors,

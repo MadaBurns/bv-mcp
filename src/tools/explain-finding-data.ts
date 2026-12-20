@@ -1457,17 +1457,17 @@ export const DETAIL_SIGNATURES: DetailSignatureRule[] = [
 	{
 		id: 'DMARC_SUBDOMAIN_POLICY',
 		checkType: 'DMARC',
-		pattern: /\bsp=|subdomain polic|non-existent subdomains|\bnp=/i,
+		pattern: /\bsp=|subdomain polic|subdomains inherit|non-existent subdomains|\bnp=/i,
 		template: {
-			title: 'DMARC Subdomain Coverage Gap',
+			title: 'DMARC Subdomain Policy',
 			explanation:
-				'The subdomain policy is absent or weaker than the organisational policy (sp=, or np= for non-existent subdomains under DMARCbis). Subdomains inherit whatever sp= specifies, so a weak or unset value leaves them less protected than the parent domain — including subdomains that do not exist and are therefore free for an attacker to invent.',
-			impact: 'Mail forged from subdomains is subject to a weaker policy than the parent domain.',
+				'When the organisational domain’s DMARC record applies, existing subdomains use sp= if present and otherwise inherit p=. Non-existent subdomains use np= first, then sp=, then p=. Omitting sp= alone does not weaken the policy.',
+			impact: 'Existing subdomains covered by the parent record inherit p= unless sp= overrides it. A weaker override can reduce protection.',
 			adverseConsequences:
-				"Attackers pick a plausible subdomain (e.g. payroll or billing) precisely because it escapes the parent policy, and the mail still carries the organisation's domain.",
+				'If the effective policy is none, DMARC requests no enforcement against spoofed mail. A reject policy requests rejection on DMARC failure, but the receiving system decides how to handle the message.',
 			recommendation:
-				'Set sp= explicitly to at least the strictness of p= (sp=reject alongside p=reject), and set np=reject to cover non-existent subdomains.',
-			references: ['https://datatracker.ietf.org/doc/html/rfc7489#section-6.3'],
+				'Check the effective policy and any subdomain-specific records. Use sp= or np= when an explicit override is needed. Verify legitimate senders before tightening enforcement.',
+			references: ['https://www.rfc-editor.org/rfc/rfc9989.html'],
 		},
 	},
 	{

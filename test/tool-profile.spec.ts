@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 
 import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { createDohResponse } from './helpers/dns-mock';
 import worker from '../src';
 import { handleToolsList } from '../src/handlers/tools';
 import { SERVER_INSTRUCTIONS } from '../src/mcp/server-instructions';
@@ -39,6 +40,47 @@ describe('Streamable HTTP discovery profiles', () => {
 		expect(bytes(core)).toBeLessThan(bytes(full) / 4);
 	});
 
+	// Replay expected choices, without pretending the Worker performs model selection.
+	it('keeps NXDOMAIN unassessed across shared and specialist checks in both discovery profiles', async () => {
+		const checks = ['check_spf', 'check_dmarc', 'check_mx', 'check_dnssec', 'check_mta_sts', 'check_bimi'];
+		const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+			createDohResponse([{ name: 'example.com', type: 1 }], [], { status: 3 }),
+		);
+		try {
+			for (const suffix of ['', query]) {
+				const session = (await post(suffix, initialize)).headers.get('Mcp-Session-Id')!;
+				expect(session).toBeTruthy();
+				const catalog = await (await post(suffix, list, session)).json<{ result: { tools: { name: string }[] } }>();
+				const visible = new Set(catalog.result.tools.map((tool) => tool.name));
+				const selected = checks.filter((name) => visible.has(name));
+				expect(selected).toEqual(suffix ? checks.slice(0, 4) : checks);
+				const elapsed: number[] = [];
+				// Natural and explicit requests target each check once apiece.
+				for (const name of [...selected, ...selected]) {
+					const call = { ...list, id: elapsed.length + 3, method: 'tools/call', params: { name, arguments: { domain: 'example.com' } } };
+					const start = Date.now();
+					const reply = await (await post(suffix, call, session)).json<{ result: { isError?: boolean; content: { text: string }[] } }>();
+					elapsed.push(Date.now() - start);
+					expect(reply.result.isError).not.toBe(true);
+					expect(reply.result.content[0].text).toMatch(/not assessed/i);
+					expect(reply.result.content[0].text).toMatch(/NXDOMAIN/i);
+				}
+				console.log('Profile replay', JSON.stringify({ tools: visible.size, elapsedMs: elapsed }));
+			}
+			expect(fetchMock).toHaveBeenCalled();
+		} finally {
+			fetchMock.mockRestore();
+		}
+	});
+
+	it.each(['', query])('explains first use, SPF limits and authenticated refreshes at initialization (%s)', async (suffix) => {
+		const { result } = await (await post(suffix, initialize)).json<{ result: { instructions: string } }>();
+		expect(result.instructions).toContain('ask for the domain');
+		expect(result.instructions).toContain('receiver decides');
+		expect(result.instructions).toContain('Only anonymous callers');
+		expect(result.instructions).toContain('Do not infer account tier or quota use');
+	});
+
 	it('returns consistent core guidance and discovery for single and batch requests', async () => {
 		const response = await post(query, initialize);
 		const session = response.headers.get('Mcp-Session-Id');
@@ -51,6 +93,19 @@ describe('Streamable HTTP discovery profiles', () => {
 		expect(await (await post(query, [list], session!)).json()).toMatchObject([{ result: { tools: core } }]);
 		// A request with no profile always gets the complete catalog, even after core initialization.
 		expect(await (await post('', list, session!)).json()).toMatchObject({ result: { tools: full } });
+	});
+
+	it('advertises only workflows supported by core and keeps direct prompt requests compatible', async () => {
+		const session = (await post(query, initialize)).headers.get('Mcp-Session-Id')!;
+		const prompts = { ...list, method: 'prompts/list' };
+		const names = async (suffix: string) => {
+			const data = await (await post(suffix, prompts, session)).json<{ result: { prompts: { name: string }[] } }>();
+			return data.result.prompts.map((p) => p.name);
+		};
+		expect(await names(query)).toEqual(['full-security-audit', 'policy-compliance-check', 'remediation-workflow', 'email-hardening-guide']);
+		expect(await names('')).toHaveLength(7);
+		const get = { ...list, method: 'prompts/get', params: { name: 'email-auth-check', arguments: { domain: 'example.test' } } };
+		expect(await (await post(query, get, session)).json()).toMatchObject({ result: { messages: expect.any(Array) } });
 	});
 
 	it('preserves paid-tool refusal for a direct call outside the core list', async () => {
