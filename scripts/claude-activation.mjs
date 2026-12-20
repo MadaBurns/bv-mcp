@@ -17,11 +17,39 @@ export function statements(start, end, allClients = false) {
 	const from = `FROM bv_dns_security_mcp WHERE timestamp >= toDateTime('${timestamps[0]}') AND timestamp < toDateTime('${timestamps[1]}')`;
 	// Keep data-plane calls even when the User-Agent changes. No key, IP, arguments or raw client names.
 	return [
-		`SELECT blob8 AS sid, if(blob7 IN ('anthropic/claudeai','claude-code'),blob7,'other') AS client, _sample_interval AS weight
+		`SELECT blob8 AS sid, if(blob7 IN ('anthropic/claudeai','claude-code'),blob7,'other') AS client,
+		if(blob3='claude_connector','claude_connector','other') AS init_ua, _sample_interval AS weight
 		${from} AND index1='session' AND blob1='created'${allClients ? '' : " AND blob3='claude_connector'"} LIMIT ${limit}`,
 		`SELECT blob9 AS sid, blob1 AS method, blob4 AS auth, blob5 AS rpc, blob13 AS outcome, _sample_interval AS weight
 		${from} AND index1='mcp_request' AND blob1 IN ('tools/list','prompts/list','resources/list','tools/call','prompts/get','resources/read') LIMIT ${limit}`,
 	];
+}
+
+function stageTotals() {
+	return { listed: 0, listedAll: 0, attempted: 0, succeeded: 0, challenged: 0, callRows: 0, successRows: 0, challengeRows: 0 };
+}
+
+function sessionTotals() {
+	return {
+		...stageTotals(),
+		created: 0,
+		linked: 0, // Unique session hash, even when no request was observed.
+		withRequest: 0,
+		listedAllWithoutCallOrRead: 0,
+		authenticatedSuccess: 0,
+		unknownOutcome: 0,
+		sampledSessionRows: false,
+		sampledLinkedRequests: false,
+		sampledCallRows: false,
+	};
+}
+
+function countStages(total, flags) {
+	if (flags.has('listed') && flags.has('prompts/list') && flags.has('resources/list')) {
+		flags.add('listedAll');
+		if (!flags.has('attempted') && !flags.has('read')) flags.add('listedAllWithoutCallOrRead');
+	}
+	for (const flag of flags) if (Object.hasOwn(total, flag)) total[flag]++;
 }
 
 export function summarize(sessions, requests) {
@@ -33,33 +61,27 @@ export function summarize(sessions, requests) {
 	if (!sessions.length || !requests.length) throw new Error('Missing session or request evidence');
 	const totals = clients.map((client) => ({
 		client,
-		created: 0,
-		linked: 0, // Unique session hash, even when no request was observed.
-		withRequest: 0,
-		listedAll: 0,
-		listedAllWithoutCallOrRead: 0,
-		callRows: 0,
-		successRows: 0,
-		challengeRows: 0,
-		listed: 0,
-		attempted: 0,
-		succeeded: 0,
-		challenged: 0,
-		authenticatedSuccess: 0,
-		unknownOutcome: 0,
+		...sessionTotals(),
+		byInitUa: { claude_connector: sessionTotals(), other: sessionTotals() },
+		// Authentication can change during a session. Count each stage once per request authentication state.
+		byRequestAuth: { auth: stageTotals(), anon: stageTotals() },
 	}));
 	// These are request rows across the entire dataset, not inferred Claude activity.
 	const unmatched = { missingId: 0, ambiguousId: 0, outsideCohort: 0 };
 	const unmatchedCalls = { ...unmatched };
-	let sampledLinkedRequests = false;
 	const byId = new Map();
-	for (const { sid, client } of sessions) {
+	for (const { sid, client, weight, init_ua: initUa } of sessions) {
 		const total = totals.find((t) => t.client === client);
 		if (!total) throw new Error('Unexpected client bucket');
-		total.created++;
+		if (initUa !== 'claude_connector' && initUa !== 'other') throw new Error('Unexpected initialization UA bucket');
+		const groups = [total, total.byInitUa[initUa]];
+		for (const group of groups) {
+			group.created++;
+			if (Number(weight) > 1) group.sampledSessionRows = true;
+		}
 		if (!sid || sid === 'none') continue;
 		// Drop every occurrence of ambiguous identifiers, including cross-client collisions.
-		byId.set(sid, byId.has(sid) ? null : { total, flags: new Set() });
+		byId.set(sid, byId.has(sid) ? null : { total, groups, flags: new Set(), byAuth: new Map() });
 	}
 	for (const { sid, method, auth, rpc, outcome, weight } of requests) {
 		const session = byId.get(sid);
@@ -71,47 +93,57 @@ export function summarize(sessions, requests) {
 		}
 		if (!['auth', 'anon'].includes(auth) || !['jsonrpc_ok', 'jsonrpc_error'].includes(rpc) || typeof outcome !== 'string')
 			throw new Error('Invalid request dimensions');
-		if (Number(weight) > 1) sampledLinkedRequests = true;
-		const { flags, total } = session;
+		const { flags, total, byAuth, groups } = session;
+		const rowGroups = [...groups, total.byRequestAuth[auth]];
+		if (!byAuth.has(auth)) byAuth.set(auth, new Set());
+		const mark = (stage) => {
+			flags.add(stage);
+			byAuth.get(auth).add(stage);
+		};
+		if (Number(weight) > 1) {
+			for (const group of groups) {
+				group.sampledLinkedRequests = true;
+				if (method === 'tools/call') group.sampledCallRows = true;
+			}
+		}
 		flags.add('withRequest');
-		if (rpc === 'jsonrpc_ok' && (method === 'prompts/list' || method === 'resources/list')) flags.add(method);
+		if (rpc === 'jsonrpc_ok' && (method === 'prompts/list' || method === 'resources/list')) mark(method);
 		if (method === 'prompts/get' || method === 'resources/read') flags.add('read');
 		if (method !== 'tools/list' && method !== 'tools/call') {
 			if (!['prompts/get', 'resources/read', 'prompts/list', 'resources/list'].includes(method)) throw new Error('Unexpected method');
 			continue;
 		}
 		if (method === 'tools/list') {
-			if (rpc === 'jsonrpc_ok') flags.add('listed');
+			if (rpc === 'jsonrpc_ok') mark('listed');
 		} else {
-			total.callRows++;
-			flags.add('attempted');
+			for (const group of rowGroups) group.callRows++;
+			mark('attempted');
 			if (outcome === 'tool_ok') {
-				total.successRows++;
-				flags.add('succeeded');
+				for (const group of rowGroups) group.successRows++;
+				mark('succeeded');
 				if (auth === 'auth') flags.add('authenticatedSuccess');
 			} else if (outcome === 'auth_required') {
-				total.challengeRows++;
-				flags.add('challenged');
+				for (const group of rowGroups) group.challengeRows++;
+				mark('challenged');
 			} else if (!outcome || outcome === 'unknown') flags.add('unknownOutcome');
 		}
 	}
 	for (const session of byId.values()) {
 		if (!session) continue;
-		session.total.linked++;
-		const { flags, total } = session;
-		if (flags.has('listed') && flags.has('prompts/list') && flags.has('resources/list')) {
-			total.listedAll++;
-			if (!flags.has('attempted') && !flags.has('read')) total.listedAllWithoutCallOrRead++;
-		}
-		for (const flag of flags) if (Object.hasOwn(total, flag)) total[flag]++;
+		const { flags, total, byAuth, groups } = session;
+		flags.add('linked');
+		for (const group of groups) countStages(group, flags);
+		for (const [auth, stages] of byAuth) countStages(total.byRequestAuth[auth], stages);
 	}
 	if (!totals.some((t) => t.client !== 'other' && (t.listed || t.attempted))) throw new Error('No session correlation positive control');
 	return {
 		scope: 'Observed MCP request rows only. Access receipts bypass request telemetry. List traffic does not establish human intent.',
+		productScope: 'Client names and initialization User-Agent buckets cannot identify the product. Claude.ai can declare claude-code.',
+		authScope: 'Request authentication only. Mixed sessions can appear in both groups. Row counts are unweighted.',
 		unmatched,
 		unmatchedCalls,
 		sampledSessionRows: sessions.some((r) => Number(r.weight) > 1),
-		sampledLinkedRequests,
+		sampledLinkedRequests: totals.some((t) => t.sampledLinkedRequests),
 		sampledRequestStream: requests.some((r) => Number(r.weight) > 1),
 		totals,
 	};
