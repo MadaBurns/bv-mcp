@@ -1,6 +1,8 @@
-# @blackveil/dns-checks
+# BlackVeil Security — DNS & Email Security SDK
 
-DNS and email security check implementations for [BlackVeil Security](https://blackveilsecurity.com).
+Use `@blackveil/dns-checks` to check DNS and email security in your application. Supply a DNS resolver or HTTP client, run individual checks and use the scoring engine to turn results into a grade.
+
+For a local MCP server or the `blackveil` CLI, install [`blackveil-dns`](https://www.npmjs.com/package/blackveil-dns). It includes this SDK as a dependency.
 
 > **License:** [BUSL-1.1](./LICENSE) — Copyright (c) 2023-2026 BLACKVEIL Security
 
@@ -59,7 +61,9 @@ The scoring registry includes the `authoritative_dns_infra` category used by the
 | HTTP Security | `checkHTTPSecurity` | — |
 | Subdomailing | `checkSubdomailing` | — |
 
-The table lists 17 checks. BIMI carries zero weight in every scoring profile; each of the other 16 is weighted in at least one profile (the mail profiles weight all 16). Version 1.62.0 added six non-scoring checks (`checkWebContent`, `checkCspQuality`, `checkHstsPreload`, `checkHttpRedirect`, `checkSecurityTxt`, `checkCertPosture`). They carry zero weight and are filtered out of `computeScanScore`, so they never change a score or grade.
+Of the 17 checks above, 16 contribute to at least one scoring profile. The mail profiles use all 16. BIMI carries zero weight in every profile.
+
+Six additional checks (`checkWebContent`, `checkCspQuality`, `checkHstsPreload`, `checkHttpRedirect`, `checkSecurityTxt`, `checkCertPosture`) carry zero weight. `computeScanScore` excludes them, so they never change a score or grade.
 
 The MCP server package layers additional worker-only tools on top of this library, including `check_authoritative_dns_infra` and `check_root_server_set`.
 

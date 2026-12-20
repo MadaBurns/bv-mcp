@@ -2,7 +2,7 @@
 
 <img src="https://raw.githubusercontent.com/MadaBurns/bv-mcp/main/assets/bv-logo-mark.png" width="64" height="64" alt="BlackVeil" />
 
-# BlackVeil DNS
+# BlackVeil Security — MCP Server & CLI
 
 **Find the gaps in your domain’s security. See the evidence. Verify the fix.**
 
@@ -15,6 +15,10 @@ Source-available DNS & email security scanner for Claude, Cursor, VS Code and ot
 [**Connect**](#try-it-in-30-seconds) · [Example](#a-dmarc-finding) · [Prompts](#example-prompts) · [Tools](#tools) · [Scoring](#quality--reliability) · [Pricing](#pricing)
 
 </div>
+
+Use [`blackveil-dns`](https://www.npmjs.com/package/blackveil-dns) to run the local MCP server (`blackveil-dns-mcp`) or the CLI (`blackveil`). npm installs the SDK automatically. The hosted connector requires no npm installation.
+
+Building DNS checks into your own application? Use the [`@blackveil/dns-checks` SDK](https://www.npmjs.com/package/@blackveil/dns-checks) for individual checks, findings and scoring.
 
 ## Try it in 30 seconds
 
