@@ -5,6 +5,12 @@ import brandReportSource from '../../src/tools/brand-audit-get-report.ts?raw';
 import { TOOLS } from '../../src/schemas/tool-definitions';
 
 describe('tool description accuracy audit', () => {
+	it('keeps lookalike similarity distinct from attacker attribution', () => {
+		const tool = TOOLS.find((candidate) => candidate.name === 'check_lookalikes');
+		expect(tool?.description).toContain('assess ownership');
+		expect(tool?.description).not.toMatch(/registered by attackers|domains that impersonate/i);
+	});
+
 	it('describes current brand_audit_get_report PDF behavior', () => {
 		const tool = TOOLS.find((candidate) => candidate.name === 'brand_audit_get_report');
 

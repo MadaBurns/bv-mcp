@@ -53,6 +53,15 @@ describe('handlePromptsGet', () => {
 		expect(text).toContain('unmeasured');
 	});
 
+	it('uses matching benchmark cohorts and withholds unmeasured comparisons', () => {
+		const result = handlePromptsGet({ name: 'provider-benchmark', arguments: { domain: 'example.test' } });
+		const text = result.messages[0].content.text;
+		expect(text).toContain('score or scoring profile is missing');
+		expect(text).toContain('profile to get_benchmark');
+		expect(text).toContain('get_provider_insights with provider and the same profile');
+		expect(text).toContain('percentile rank only if measured');
+	});
+
 	it('returns messages for full-security-audit', () => {
 		const result = handlePromptsGet({ name: 'full-security-audit', arguments: { domain: 'example.com' } });
 		expect(result).toHaveProperty('description');

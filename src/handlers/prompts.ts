@@ -192,8 +192,9 @@ Summarize: score, grade, exact DNS records to publish, verification steps.`,
 					role: 'user',
 					content: {
 						type: 'text',
-						text: `Use scan_domain on ${domain}, then get_benchmark for score distribution. If a provider is detected, use get_provider_insights.
-Compare: percentile rank, provider cohort standing, top failing categories, improvements to rank higher.`,
+						text: `Use scan_domain on ${domain}. If the score or scoring profile is missing, report the comparison as unavailable and stop.
+Pass the scan’s scoring profile as profile to get_benchmark for score distribution and common failures. If a provider is detected, call get_provider_insights with provider and the same profile.
+Report the scan’s percentile rank only if measured. Keep profile and provider cohorts separate, flag missing data and suggest improvements.`,
 					},
 				},
 			];
