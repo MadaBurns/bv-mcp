@@ -321,6 +321,35 @@ describe('GET /internal/analytics/health', () => {
 		expect(w).toMatchObject({ requests: 100, requestErrors: 10, requestErrorPct: 10, partial: false, since: null });
 	});
 
+	it('isolates connector negotiation and tool outcomes without discounting any request errors', async () => {
+		const conn = 'claude_connector';
+		stub([
+			...httpError(3, 'server/discover', 'protocol_unsupported', 400, conn),
+			...httpError(1, 'tools/list', 'protocol_unsupported', 400, conn),
+			...httpError(1, 'server/discover', 'protocol_unsupported', 400, 'cursor'),
+			...executed(2, 'rpc_ok', 'initialize', conn),
+			...executed(1, 'rpc_ok', 'tools/list', conn),
+			...executed(1, 'session_invalid', 'tools/list', conn),
+			...httpError(1, 'tools/list', 'session_invalid', 404, conn),
+			...executed(1, 'auth_required', 'tools/call', conn),
+			...httpError(1, 'tools/call', 'auth_required', 401, conn),
+			...executed(2, 'tool_ok', 'tools/call', conn),
+			...executed(1, 'tool_error', 'tools/call', conn),
+			...executed(1, 'tool_ok', 'tools/call', 'cursor'),
+		]);
+		const w = window30((await health()).body);
+		expect(w.directory).toMatchObject({ requests: 12, requestErrors: 6, requestErrorPct: 50, band: 'degraded' });
+		expect(w.directoryDiagnostics).toEqual({
+			unsupportedDiscoveryRequests: 3,
+			invalidSessionRequests: 1,
+			successfulInitializations: 2,
+			successfulToolListings: 1,
+			toolAuthChallenges: 1,
+			successfulToolCalls: 2,
+			toolErrors: 1,
+		});
+	});
+
 	it('no connector traffic gives zero figures for the slice', async () => {
 		stub([...executed(50), ...httpError(2, 'initialize', 'auth_missing', 401)]);
 		const w = window30((await health()).body);
