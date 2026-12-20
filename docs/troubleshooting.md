@@ -6,22 +6,23 @@ Operational runbook for common MCP integration and request failures.
 
 ### Claude Desktop Not Discovering Tools
 
-If Claude Desktop doesn't automatically use the MCP server when you make requests like "scan blackveilsecurity.com", check:
+**1. Check the active chat**
 
-**1. Prefer a direct custom connector**
+Open [BlackVeil DNS Security](https://claude.ai/directory/blackveil-dns). Choose **Connect** or **Install** if needed and review permissions. Open a new chat, choose **+ → Connectors** and enable BlackVeil. An owner may need to enable it for your workspace. For a custom connector or a different authentication method, use the [hosted setup guide](client-setup.md#claude-desktop).
 
-For Claude Desktop, the recommended setup is the hosted remote connector:
+Ask for a specific action. Replace `example.com` with a domain you are authorised to check.
 
-1. Open `claude.ai`
-2. Go to **Settings → Connectors → Add custom connector**
-3. Paste `https://dns-mcp.blackveilsecurity.com/mcp`
+> Use BlackVeil’s check_dmarc on example.com. Show the published policy or explain why the lookup was inconclusive.
 
-This avoids local bridge-process issues entirely.
+A tool list confirms discovery. Check for a tool call and its result before relying on the answer. Steps 2 and 3 apply only to a local Desktop configuration.
 
 **2. If using the config file fallback, verify it exists and is valid**
 
-**Mac/Linux:** `~/Library/Application Support/Claude/claude_desktop_config.json`  
-**Windows:** `%APPDATA%\Claude\claude_desktop_config.json`
+Use **Settings → Developer → Edit Config** to find the active file. The [default paths](https://modelcontextprotocol.io/docs/2026-07-28/develop/connect-local-servers) are
+
+- **macOS** `~/Library/Application Support/Claude/claude_desktop_config.json`
+- **Linux** `~/.config/Claude/claude_desktop_config.json`
+- **Windows** `%APPDATA%\Claude\claude_desktop_config.json`
 
 Fallback config (native stdio — no bridge required):
 
@@ -58,7 +59,7 @@ Fallback config (native stdio — no bridge required):
 - ❌ Omitting `-y` and getting stuck on the first `npx` install prompt
 - ❌ Invalid JSON syntax (trailing commas, missing quotes)
 
-If Homebrew is installed elsewhere (macOS), replace `/opt/homebrew/bin/npx` with your actual `npx` path.
+On macOS and Linux, run `command -v npx` and replace the example Homebrew path with the absolute path on your machine.
 
 If the client reports that `blackveil-dns` is "taking longer than expected to connect", prefer the hosted HTTP connector first. A cold `npx --package blackveil-dns blackveil-dns-mcp` launch can spend tens of seconds resolving and installing the package before the MCP server starts, even when the hosted endpoint is healthy.
 
@@ -71,12 +72,9 @@ After adding/editing the config:
 
 **4. Use explicit phrasing**
 
-Instead of: "scan blackveilsecurity.com"
+Ask for the tool by name. Replace `example.com` with a domain you are authorised to check.
 
-Try more explicit requests:
-- "Use the scan_domain tool to scan blackveilsecurity.com"
-- "Run a DNS security scan on blackveilsecurity.com"
-- "Check DNS security for blackveilsecurity.com using the MCP tools"
+> Use the BlackVeil scan_domain tool to scan example.com. Which checks completed and which need another attempt?
 
 **5. Verify server connectivity**
 
@@ -87,35 +85,17 @@ curl https://dns-mcp.blackveilsecurity.com/health
 
 Should return JSON containing `"status":"ok"` (plus `service` and `timestamp`).
 
-Test that tools are available. An anonymous `tools/list` needs a session, so call `initialize` first and send back the
-`Mcp-Session-Id` response header (only Bearer-authenticated callers may call `tools/list` without one):
-```bash
-curl -si -X POST https://dns-mcp.blackveilsecurity.com/mcp \
-  -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" \
-  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"1"}}}' \
-  | grep -i '^mcp-session-id'
+Next, [verify the session and tool list](#2-minimal-mcp-request). A successful health response alone cannot confirm that the session can call BlackVeil.
 
-curl -X POST https://dns-mcp.blackveilsecurity.com/mcp \
-  -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" \
-  -H "Mcp-Session-Id: <id from above>" \
-  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
-```
-
-Should return JSON with a tools array including `scan_domain`. Without the session header an anonymous call returns
-`400 Bad Request: missing session`.
-
-If this returns `401 Unauthorized`, remove any configured API key to use the free tier, or replace it with a valid Bearer key. Hosted production rejects `?api_key=` URL credentials (they are ignored and the request proceeds as free tier); use OAuth or an `Authorization: Bearer` header bridge such as `mcp-remote` for static-key auth.
+For `401 Unauthorized`, check the configured account and sign in again or replace an invalid credential. Hosted production rejects `?api_key=` URL credentials. Use OAuth or an `Authorization: Bearer` header for static-key access. Verify the effective tier with `get_access_context` before continuing.
 
 **6. If tools still don't connect, check Claude Desktop logs**
 
-Look for MCP connection errors in:
-```bash
-~/Library/Logs/Claude/
-```
+Look for MCP connection errors in `~/Library/Logs/Claude/` on macOS or `~/.config/Claude/logs` on Linux. Remove credentials and personal details before sharing diagnostics.
 
 ### Claude Code Not Auto-Routing Scan Prompts
 
-If Claude Code is connected but prompts like `scan blackveilsecurity.com` do not route to this MCP server automatically:
+If Claude Code is connected but prompts like `scan example.com` do not route to this MCP server automatically:
 
 **1. Verify the server is registered** with `claude mcp list`. If it is missing, add it as in
 [client-setup.md](client-setup.md) (`claude mcp add --transport http blackveil-dns https://dns-mcp.blackveilsecurity.com/mcp`,
@@ -132,25 +112,12 @@ Claude Code may cache mappings per session. Restarting/reopening a session force
 
 **5. Use explicit phrasing as fallback**
 
-- `Use scan_domain to scan blackveilsecurity.com`
-- `Run check_dmarc for blackveilsecurity.com`
+- `Use scan_domain to scan example.com`
+- `Run check_dmarc for example.com`
 
 ### VS Code / GitHub Copilot Configuration
 
-Add to `.vscode/mcp.json` in your workspace root:
-
-```json
-{
-  "servers": {
-    "blackveil-dns": {
-      "type": "http",
-      "url": "https://dns-mcp.blackveilsecurity.com/mcp"
-    }
-  }
-}
-```
-
-**Note:** VS Code requires `"type": "http"` field (unlike Claude Desktop).
+Check which session is active. Native Copilot uses `mcpServers` in Copilot Global or the configured workspace-root file. Editor-managed Local sessions use `servers` in `.vscode/mcp.json`. Follow the [VS Code setup guide](client-setup.md#vs-code--github-copilot) for your session and verify a tool call.
 
 ### Cursor Configuration
 
@@ -166,7 +133,7 @@ Add to `.cursor/mcp.json` in your workspace root:
 }
 ```
 
-Restart Cursor after adding the configuration.
+Restart the editor after adding the configuration. See [Grok Build (Cursor)](client-setup.md#cursor) for per-user configuration and authentication.
 
 ## 1. Health Check
 
@@ -176,31 +143,34 @@ curl https://dns-mcp.blackveilsecurity.com/health
 
 ## 2. Minimal MCP Request
 
-```bash
-curl -X POST https://dns-mcp.blackveilsecurity.com/mcp \
-  -H 'Content-Type: application/json' \
-  --data '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
-```
-
-Then call the scan tool with the returned `mcp-session-id` header:
+To check discovery without scanning anything, use this [initialization sequence](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle) in a private terminal. The example uses a client that supports protocol `2025-11-25`. For a protected connection, supply the same credential on **every** request through your HTTP client's secure header settings. Keep credentials and session IDs out of shared logs.
 
 ```bash
-curl -X POST https://dns-mcp.blackveilsecurity.com/mcp \
-  -H 'Content-Type: application/json' \
-  -H 'Mcp-Session-Id: <session-id>' \
-  --data '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"scan","arguments":{"domain":"example.com"}}}'
+endpoint='https://dns-mcp.blackveilsecurity.com/mcp'
+curl -isS "$endpoint" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  --data '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"setup-check","version":"1"}}}'
 ```
 
-`scan` is an alias for `scan_domain`.
-
-If auth is enabled:
+Check for HTTP 200 and a successful JSON-RPC result. Copy the response header `Mcp-Session-Id` into `session` below and set `protocol` to the negotiated `result.protocolVersion`. Stop if the ID is missing or the version is unsupported. Run the following in the same terminal.
 
 ```bash
-curl -X POST https://dns-mcp.blackveilsecurity.com/mcp \
-  -H 'Content-Type: application/json' \
-  -H 'Authorization: Bearer <your-api-key>' \
-  --data '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
+session='<returned session ID>'
+protocol='2025-11-25'
+curl -isS "$endpoint" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -H "Mcp-Session-Id: $session" -H "MCP-Protocol-Version: $protocol" \
+  --data '{"jsonrpc":"2.0","method":"notifications/initialized"}'
 ```
+
+After the server accepts the notification with HTTP 202, request the tools.
+
+```bash
+curl -isS "$endpoint" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -H "Mcp-Session-Id: $session" -H "MCP-Protocol-Version: $protocol" \
+  --data '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
+unset session protocol endpoint
+```
+
+Look for `scan_domain` and `check_dmarc` in `result.tools`. A JSON-RPC error is a failed check even if the HTTP status is 200. Return to the [client setup guide](client-setup.md) to verify an actual tool call.
 
 ## 3. Windows: `'C:\Program' is not recognized`
 
@@ -223,10 +193,7 @@ Most MCP clients resolve `npx` from `PATH` automatically:
     "blackveil-dns": {
       "command": "npx",
       "args": [
-        "-y", "mcp-remote",
-        "https://dns-mcp.blackveilsecurity.com/mcp",
-        "--header",
-        "Authorization: Bearer YOUR_API_KEY"
+        "-y", "--package", "blackveil-dns", "blackveil-dns-mcp"
       ]
     }
   }
@@ -245,10 +212,7 @@ If you must specify the full path, wrap it in escaped quotes:
       "args": [
         "/C",
         "\"C:\\Program Files\\nodejs\\npx.cmd\"",
-        "-y", "mcp-remote",
-        "https://dns-mcp.blackveilsecurity.com/mcp",
-        "--header",
-        "Authorization: Bearer YOUR_API_KEY"
+        "-y", "--package", "blackveil-dns", "blackveil-dns-mcp"
       ]
     }
   }
@@ -274,10 +238,7 @@ If bare `npx` still fails (some Windows environments don't resolve it from `PATH
     "blackveil-dns": {
       "command": "C:\\scripts\\npx-wrapper.bat",
       "args": [
-        "-y", "mcp-remote",
-        "https://dns-mcp.blackveilsecurity.com/mcp",
-        "--header",
-        "Authorization: Bearer YOUR_API_KEY"
+        "-y", "--package", "blackveil-dns", "blackveil-dns-mcp"
       ]
     }
   }
@@ -288,21 +249,7 @@ The wrapper quotes the path internally, so `cmd.exe` never sees the space in `Pr
 
 **Option D — Use native HTTP transport (no bridge process)**
 
-Avoid `mcp-remote` entirely. VS Code and Cursor support `"type": "http"` natively:
-
-```json
-{
-  "servers": {
-    "blackveil-dns": {
-      "type": "http",
-      "url": "https://dns-mcp.blackveilsecurity.com/mcp",
-      "headers": {
-        "Authorization": "Bearer YOUR_API_KEY"
-      }
-    }
-  }
-}
-```
+Configure native HTTP in [VS Code](client-setup.md#vs-code--github-copilot), [Grok Build (Cursor)](client-setup.md#cursor) or [Claude](client-setup.md#claude-desktop). The clients use different configuration formats.
 
 ## 4. Common Errors
 
@@ -347,45 +294,6 @@ Typical contributors:
 - `tools/list` round-trip
 - `tools/call` execution (`scan_domain`)
 
-Measure each phase separately:
+Use the [session sequence](#2-minimal-mcp-request) above. Add `-w 'elapsed=%{time_total}s\n'` to each curl request to measure the handshake and discovery separately. Verify each response before comparing times.
 
-```bash
-ENDPOINT="https://dns-mcp.blackveilsecurity.com/mcp"
-TMP_HDR=$(mktemp)
-
-# 1) Initialize and capture session id
-curl -s -o /dev/null -D "$TMP_HDR" -w 'initialize=%{time_total}\n' \
-  -X POST "$ENDPOINT" \
-  -H 'Content-Type: application/json' \
-  --data '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
-
-SESSION_ID=$(grep -i '^mcp-session-id:' "$TMP_HDR" | head -1 | sed 's/^[^:]*: *//;s/\r//g' | tr -d '[:space:]')
-
-# 2) tools/list
-curl -s -o /dev/null -w 'tools_list=%{time_total}\n' \
-  -X POST "$ENDPOINT" \
-  -H 'Content-Type: application/json' \
-  -H "Mcp-Session-Id: $SESSION_ID" \
-  --data '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
-
-# 3) first scan (uncached) and second scan (cached)
-curl -s -o /dev/null -w 'scan_first=%{time_total}\n' \
-  -X POST "$ENDPOINT" \
-  -H 'Content-Type: application/json' \
-  -H "Mcp-Session-Id: $SESSION_ID" \
-  --data '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"scan_domain","arguments":{"domain":"example.com"}}}'
-
-curl -s -o /dev/null -w 'scan_cached=%{time_total}\n' \
-  -X POST "$ENDPOINT" \
-  -H 'Content-Type: application/json' \
-  -H "Mcp-Session-Id: $SESSION_ID" \
-  --data '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"scan_domain","arguments":{"domain":"example.com"}}}'
-
-rm -f "$TMP_HDR"
-```
-
-Operational tips:
-
-- Reuse the same MCP session where possible to avoid repeated initialization overhead.
-- Prefer warmed-cache measurements (`scan_cached`) when validating interactive UX.
-- Use `scripts/benchmark.sh` for repeatable per-tool timing comparisons across domains.
+For an end-to-end test, ask your client to run `scan_domain` on a domain you are authorised to assess. Record the client wait and the tool duration separately if available. Repeat in the same session within your allowance. Record whether the response itself indicates a cached result. A faster repeat alone cannot establish a cache hit.
