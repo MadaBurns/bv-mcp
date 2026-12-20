@@ -113,7 +113,7 @@ describe('Claude connector activation report', () => {
 			{ ...call, sid: proxied.sid, auth: 'auth', outcome: 'tool_ok' },
 			{ ...call, sid: proxied.sid, auth: 'auth', outcome: 'tool_ok' },
 			{ ...call, sid: other.sid, outcome: 'auth_required', rpc: 'jsonrpc_error', weight: 2 },
-		]);
+		], true);
 		expect(data.productScope).toContain('Claude.ai can declare claude-code');
 		expect(data.totals[0].byInitUa.claude_connector).toMatchObject({ created: 1, listed: 1, attempted: 0 });
 		expect(data.totals[1]).toMatchObject({
@@ -126,6 +126,47 @@ describe('Claude connector activation report', () => {
 		});
 		expect(JSON.stringify(data)).not.toContain(proxied.sid);
 		expect(() => summarize([{ ...session, init_ua: 'raw-client' }], [list])).toThrow(/UA bucket/);
+	});
+	it('excludes notifications before stages, unmatched counts and positive controls', () => {
+		const ignored = ['tools/list', 'prompts/list', 'resources/list', 'tools/call'].map((method) => ({
+			...list, method, outcome: 'notification', weight: 3,
+		}));
+		expect(() => summarize([session], ignored)).toThrow();
+		const control = { ...session, sid: 'control' };
+		const data = summarize([session, control], [
+			...ignored,
+			{ ...call, sid: 'none', outcome: 'notification' },
+			...['tools/list', 'prompts/list', 'resources/list'].map((method) => ({ ...list, sid: control.sid, method })),
+			{ ...list, sid: control.sid, method: 'resources/read', outcome: 'notification' },
+		]);
+		expect(data.totals[0]).toMatchObject({
+			withRequest: 1, listed: 1, listedAll: 1, listedAllWithoutCallOrRead: 1, attempted: 0, callRows: 0,
+		});
+		expect(data.unmatchedCalls.missingId).toBe(0);
+		expect(data.sampledRequestStream).toBe(false);
+	});
+	it('keeps a sampled direct session outside the connector cohort even when both declare claude-code', () => {
+		const proxy = { ...session, client: 'claude-code' };
+		const direct = { ...proxy, sid: 'direct', init_ua: 'other', weight: 2 };
+		const rows = [list, { ...call, sid: direct.sid, outcome: 'tool_ok' }];
+		const scoped = summarize([proxy, direct], rows);
+		expect(scoped.totals[1]).toMatchObject({ created: 1, listed: 1, succeeded: 0 });
+		expect(scoped.unmatchedCalls.outsideCohort).toBe(1);
+		expect(scoped.sampledSessionRows).toBe(false);
+		const broad = summarize([proxy, direct], rows, true);
+		expect(broad.totals[1]).toMatchObject({ created: 2, listed: 1, succeeded: 1 });
+		expect(broad.unmatchedCalls.outsideCohort).toBe(0);
+		expect(broad.sampledSessionRows).toBe(true);
+	});
+	it('checks collisions across initialization buckets before limiting the default report to connectors', () => {
+		const other = { ...session, init_ua: 'other', client: 'other' };
+		const control = { ...session, sid: 'control' };
+		for (const pair of [[session, other], [other, session]]) {
+			const data = summarize([...pair, control], [{ ...list, sid: control.sid }, { ...call, outcome: 'tool_ok' }]);
+			expect(data.totals[0]).toMatchObject({ created: 2, linked: 1, succeeded: 0, attempted: 0 });
+			expect(data.totals[2].created).toBe(0);
+			expect(data.unmatchedCalls.ambiguousId).toBe(1);
+		}
 	});
 	it('does not use unrelated client activity as a Claude positive control', () => {
 		expect(() => summarize([{ ...session, client: 'other' }], [list])).toThrow(/positive control/);
@@ -142,11 +183,9 @@ describe('Claude connector activation report', () => {
 			end = '2026-12-08T00:00:00Z';
 		const [sessions, requests] = statements(start, end);
 		expect(sessions).toContain("blob3='claude_connector'");
-		const [allSessions, allRequests] = statements(start, end, true);
-		expect(allSessions).not.toContain("AND blob3=");
-		expect(allSessions).toContain("if(blob3='claude_connector','claude_connector','other') AS init_ua");
-		expect(allSessions).toContain("blob7 IN ('anthropic/claudeai','claude-code')");
-		expect(allRequests).toBe(requests);
+		expect(sessions).not.toContain('AND blob3=');
+		expect(sessions).toContain("if(blob3='claude_connector','claude_connector','other') AS init_ua");
+		expect(sessions).toContain("blob7 IN ('anthropic/claudeai','claude-code')");
 		expect(requests).not.toContain('claude_connector');
 		expect(requests).not.toContain('blob9 NOT IN');
 		for (const method of ['prompts/list', 'resources/list', 'prompts/get', 'resources/read']) expect(requests).toContain(method);

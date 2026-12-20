@@ -5,9 +5,8 @@
 const limit = 50000;
 const clients = ['anthropic/claudeai', 'claude-code', 'other'];
 
-// Keep the historical connector cohort comparable. Use --all-clients to check
-// declared client names across every initialization User-Agent bucket.
-export function statements(start, end, allClients = false) {
+// Both report modes need all initialization buckets to detect ambiguous hashes.
+export function statements(start, end) {
 	const timestamps = [start, end].map((value) => {
 		if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(value) || new Date(value).toISOString() !== value.slice(0, -1) + '.000Z')
 			throw new Error('Use UTC timestamps with second precision');
@@ -19,7 +18,7 @@ export function statements(start, end, allClients = false) {
 	return [
 		`SELECT blob8 AS sid, if(blob7 IN ('anthropic/claudeai','claude-code'),blob7,'other') AS client,
 		if(blob3='claude_connector','claude_connector','other') AS init_ua, _sample_interval AS weight
-		${from} AND index1='session' AND blob1='created'${allClients ? '' : " AND blob3='claude_connector'"} LIMIT ${limit}`,
+		${from} AND index1='session' AND blob1='created' LIMIT ${limit}`,
 		`SELECT blob9 AS sid, blob1 AS method, blob4 AS auth, blob5 AS rpc, blob13 AS outcome, _sample_interval AS weight
 		${from} AND index1='mcp_request' AND blob1 IN ('tools/list','prompts/list','resources/list','tools/call','prompts/get','resources/read') LIMIT ${limit}`,
 	];
@@ -52,12 +51,14 @@ function countStages(total, flags) {
 	for (const flag of flags) if (Object.hasOwn(total, flag)) total[flag]++;
 }
 
-export function summarize(sessions, requests) {
+export function summarize(sessions, requests, allClients = false) {
 	for (const rows of [sessions, requests]) {
 		if (!Array.isArray(rows) || rows.length >= limit) throw new Error('Incomplete data. Use a shorter window');
 		if (rows.some((r) => typeof r.sid !== 'string' || !Number.isSafeInteger(Number(r.weight)) || Number(r.weight) < 1))
 			throw new Error('Invalid analytics row');
 	}
+	// Notifications are acknowledged without executing, even for list and call methods.
+	requests = requests.filter((row) => row.outcome !== 'notification');
 	if (!sessions.length || !requests.length) throw new Error('Missing session or request evidence');
 	const totals = clients.map((client) => ({
 		client,
@@ -70,10 +71,20 @@ export function summarize(sessions, requests) {
 	const unmatched = { missingId: 0, ambiguousId: 0, outsideCohort: 0 };
 	const unmatchedCalls = { ...unmatched };
 	const byId = new Map();
+	// Requests can arrive with a different User-Agent. Check for collisions across
+	// the whole observed stream before filtering the initialization cohort.
+	const observedIds = new Set();
+	const ambiguousIds = new Set();
+	for (const { sid } of sessions) {
+		if (!sid || sid === 'none') continue;
+		if (observedIds.has(sid)) ambiguousIds.add(sid);
+		observedIds.add(sid);
+	}
 	for (const { sid, client, weight, init_ua: initUa } of sessions) {
 		const total = totals.find((t) => t.client === client);
 		if (!total) throw new Error('Unexpected client bucket');
 		if (initUa !== 'claude_connector' && initUa !== 'other') throw new Error('Unexpected initialization UA bucket');
+		if (!allClients && initUa !== 'claude_connector') continue;
 		const groups = [total, total.byInitUa[initUa]];
 		for (const group of groups) {
 			group.created++;
@@ -81,7 +92,7 @@ export function summarize(sessions, requests) {
 		}
 		if (!sid || sid === 'none') continue;
 		// Drop every occurrence of ambiguous identifiers, including cross-client collisions.
-		byId.set(sid, byId.has(sid) ? null : { total, groups, flags: new Set(), byAuth: new Map() });
+		byId.set(sid, ambiguousIds.has(sid) ? null : { total, groups, flags: new Set(), byAuth: new Map() });
 	}
 	for (const { sid, method, auth, rpc, outcome, weight } of requests) {
 		const session = byId.get(sid);
@@ -142,7 +153,7 @@ export function summarize(sessions, requests) {
 		authScope: 'Request authentication only. Mixed sessions can appear in both groups. Row counts are unweighted.',
 		unmatched,
 		unmatchedCalls,
-		sampledSessionRows: sessions.some((r) => Number(r.weight) > 1),
+		sampledSessionRows: totals.some((t) => t.sampledSessionRows),
 		sampledLinkedRequests: totals.some((t) => t.sampledLinkedRequests),
 		sampledRequestStream: requests.some((r) => Number(r.weight) > 1),
 		totals,
@@ -153,7 +164,7 @@ if (import.meta.main) {
 	const [start, end, flag] = process.argv.slice(2);
 	if (process.argv.length > 5 || (flag !== undefined && flag !== '--all-clients')) throw new Error('Unexpected activation report option');
 	const allClients = flag === '--all-clients';
-	const sql = statements(start, end, allClients);
+	const sql = statements(start, end);
 	const { CF_ACCOUNT_ID: account, CF_ANALYTICS_KEY: token } = process.env;
 	if (!/^[a-f0-9]{32}$/i.test(account ?? '') || !token) throw new Error('Missing Cloudflare account or analytics credential');
 	const rows = await Promise.all(
@@ -175,5 +186,5 @@ if (import.meta.main) {
 	);
 	const cohort = allClients ? 'all_clients' : 'claude_connector';
 	const unit = 'observed sessions, not installs or users';
-	console.log(JSON.stringify({ start, end, cohort, unit, ...summarize(...rows) }, null, 2));
+	console.log(JSON.stringify({ start, end, cohort, unit, ...summarize(rows[0], rows[1], allClients) }, null, 2));
 }
