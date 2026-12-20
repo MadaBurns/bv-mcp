@@ -151,7 +151,7 @@ curl -isS "$endpoint" -H 'Content-Type: application/json' -H 'Accept: applicatio
   --data '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"setup-check","version":"1"}}}'
 ```
 
-Check for HTTP 200 and a successful JSON-RPC result. Copy the response header `Mcp-Session-Id` into `session` below and set `protocol` to the negotiated `result.protocolVersion`. Stop if the ID is missing or the version is unsupported. Run the following in the same terminal.
+Check for HTTP 200 and a successful JSON-RPC result. If the response is `text/event-stream`, read the JSON after `data:` in the event with the matching request ID. The same applies to the tool list below. Copy the response header `Mcp-Session-Id` into `session` below and set `protocol` to the negotiated `result.protocolVersion`. Stop if the ID is missing or the version is unsupported. Run the following in the same terminal.
 
 ```bash
 session='<returned session ID>'

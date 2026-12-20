@@ -6,7 +6,7 @@
 
 **Could someone send a fake invoice in your name?**
 
-Source-available DNS & email security scanner for Claude, Cursor, VS Code and other MCP clients. Check what SPF authorises and what DMARC asks receivers to do. See the evidence, plan a change and recheck it from your assistant or the CLI.
+Source-available DNS & email security scanner for Claude, VS Code, Grok Build (formerly Cursor) and other MCP clients. Check what SPF authorises and what DMARC asks receivers to do. See the evidence, plan a change and recheck it from your assistant or the CLI.
 
 [**Try the interactive example**](https://www.blackveilsecurity.com/proof) · [Scan a domain](https://www.blackveilsecurity.com/scanner) · [Connect an assistant](#run-your-first-check)
 

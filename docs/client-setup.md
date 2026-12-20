@@ -527,17 +527,6 @@ Self-hosted (BUSL-1.1) deployments control all of this via `ANALYTICS_PII_LEVEL`
 
 ## Production Key Registration (Operators)
 
-This section is for operators of their own Worker deployments. Hosted customers can skip it. For a deployment configured to use a static owner key, the operator registers that key on the Worker as `BV_API_KEY`.
+Hosted customers can skip this section. If you operate your own Worker with a static owner key, register `BV_API_KEY` using the [operator’s secret rotation procedure](operator-runbook.md#8-secret-rotation-quick-reference). Follow your deployment and rollback process before switching traffic.
 
-```bash
-# Set/rotate the secret (creates a new version)
-npx wrangler versions secret put BV_API_KEY -c .dev/wrangler.deploy.jsonc
-
-# Route traffic to the new version
-npx wrangler versions deploy -c .dev/wrangler.deploy.jsonc --yes
-
-# Confirm the secret is present on deployed versions
-npx wrangler versions secret list -c .dev/wrangler.deploy.jsonc
-```
-
-If the client key is valid but not registered in production, requests fail with `401 Unauthorized: missing or invalid bearer token`.
+After rotation, check the target endpoint and the effective tier using `get_access_context`. A `401` can indicate an unregistered or outdated credential. Keep the key out of URLs, logs and support requests.
