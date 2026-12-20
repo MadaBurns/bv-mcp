@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 
 import { GATED_PAID_ONLY_TOOLS, isInternalOnlyTool } from '../lib/config';
+import { CHECK_GUIDANCE } from './tool-profile';
 
 // Some clients omit _meta when presenting tools to the model. Mirror the public
 // gate here without changing the reviewed catalog or naming internal tools.
@@ -30,6 +31,8 @@ export const SERVER_INSTRUCTIONS =
 	'For explicitly requested paid work, one call can start sign-in. On HTTP 401, wait for sign-in and let the connector retry. Never request credentials in chat. On HTTP 403, explain the access restriction and stop retrying. ' +
 	'format: "compact" returns shorter text and is the default for interactive clients; "full" returns everything. ' +
 	'The server also offers guides as resources (URIs start with dns-security://guides/) and prompts. ' +
-	'Most results are cached for a few minutes and some slower lookups for up to six hours; set force_refresh to rescan, which is limited per day on the free tier. ' +
+	'Most results are cached for a few minutes and some slower lookups for up to six hours. ' +
+	CHECK_GUIDANCE +
+	' ' +
 	'Tools marked _meta.paidOnly require at least the developer tier. Some require enterprise. ' +
 	`The paid tools are ${publicPaidTools}.`;

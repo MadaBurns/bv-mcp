@@ -73,6 +73,14 @@ describe('Streamable HTTP discovery profiles', () => {
 		}
 	});
 
+	it.each(['', query])('explains first use, SPF limits and authenticated refreshes at initialization (%s)', async (suffix) => {
+		const { result } = await (await post(suffix, initialize)).json<{ result: { instructions: string } }>();
+		expect(result.instructions).toContain('ask for the domain');
+		expect(result.instructions).toContain('receiver decides');
+		expect(result.instructions).toContain('Only anonymous callers');
+		expect(result.instructions).toContain('Do not infer account tier or quota use');
+	});
+
 	it('returns consistent core guidance and discovery for single and batch requests', async () => {
 		const response = await post(query, initialize);
 		const session = response.headers.get('Mcp-Session-Id');
