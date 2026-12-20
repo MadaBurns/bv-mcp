@@ -53,6 +53,19 @@ describe('Streamable HTTP discovery profiles', () => {
 		expect(await (await post('', list, session!)).json()).toMatchObject({ result: { tools: full } });
 	});
 
+	it('advertises only workflows supported by core and keeps direct prompt requests compatible', async () => {
+		const session = (await post(query, initialize)).headers.get('Mcp-Session-Id')!;
+		const prompts = { ...list, method: 'prompts/list' };
+		const names = async (suffix: string) => {
+			const data = await (await post(suffix, prompts, session)).json<{ result: { prompts: { name: string }[] } }>();
+			return data.result.prompts.map((p) => p.name);
+		};
+		expect(await names(query)).toEqual(['full-security-audit', 'policy-compliance-check', 'remediation-workflow', 'email-hardening-guide']);
+		expect(await names('')).toHaveLength(7);
+		const get = { ...list, method: 'prompts/get', params: { name: 'email-auth-check', arguments: { domain: 'example.test' } } };
+		expect(await (await post(query, get, session)).json()).toMatchObject({ result: { messages: expect.any(Array) } });
+	});
+
 	it('preserves paid-tool refusal for a direct call outside the core list', async () => {
 		const call = {
 			jsonrpc: '2.0', id: 3, method: 'tools/call',

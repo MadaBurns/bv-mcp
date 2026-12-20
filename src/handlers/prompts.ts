@@ -235,8 +235,11 @@ Include verification steps and DMARC report monitoring timeline.`,
  * Handle the MCP prompts/list method.
  * Returns all available prompt definitions.
  */
-export function handlePromptsList(): { prompts: McpPrompt[] } {
-	return { prompts: PROMPTS };
+export function handlePromptsList(profile?: import('../mcp/tool-profile').ToolProfile): { prompts: McpPrompt[] } {
+	// Discovery only. Existing clients can still request any prompt by name.
+	if (profile !== 'core') return { prompts: PROMPTS };
+	const core = new Set(['full-security-audit', 'policy-compliance-check', 'remediation-workflow', 'email-hardening-guide']);
+	return { prompts: PROMPTS.filter((prompt) => core.has(prompt.name)) };
 }
 
 /**
