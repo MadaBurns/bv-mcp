@@ -2,7 +2,7 @@ import { env, createExecutionContext, waitOnExecutionContext } from 'cloudflare:
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from '../../src/index';
 import { verifyJwt } from '../../src/oauth/jwt';
-import { putClient } from '../../src/oauth/storage';
+import { putClient, raiseMinimumEntitlementGeneration } from '../../src/oauth/storage';
 import { OAUTH_KV_PREFIX } from '../../src/lib/config';
 import { mockTxtRecords } from '../helpers/dns-mock';
 import { clearKvPrefix } from '../helpers/kv';
@@ -89,6 +89,7 @@ async function postGrant(body: unknown, customEnv: TestEnv, headers: HeadersInit
 }
 
 beforeEach(async () => {
+	vi.mocked((await import('../../src/tools/batch-scan')).batchScan).mockClear();
 	await clearKvPrefix(env.SESSION_STORE, OAUTH_KV_PREFIX);
 });
 
@@ -203,11 +204,11 @@ describe('POST /internal/oauth/grants', () => {
 			expect((await post('notifications/initialized', {}, headers)).status).toBe(202);
 			return headers;
 		};
-		const authorize = async (tier: 'developer' | 'enterprise') => {
+		const authorize = async (tier: 'developer' | 'enterprise', entitlementGeneration = 1) => {
 			const { verifier, challenge } = await pkcePair();
 
 			const grant = makeGrantBody(clientId, challenge, { redirectUri });
-			grant.entitlement.tier = tier;
+			Object.assign(grant.entitlement, { tier, entitlementGeneration });
 			const grantResponse = await postGrant(grant, customEnv);
 			expect(grantResponse.status).toBe(200);
 			const code = new URL(((await grantResponse.json()) as { redirectTo: string }).redirectTo).searchParams.get('code') ?? '';
@@ -319,6 +320,54 @@ describe('POST /internal/oauth/grants', () => {
 		vi.mocked(fetch).mockClear();
 		await checkSpf(next);
 		expect(fetch).toHaveBeenCalled();
+	});
+
+	it('rechecks customer credentials after upgrades, downgrades and cancellation on an open session', async () => {
+		const { batchScan } = await import('../../src/tools/batch-scan');
+		const { initialize, authorize, post, customEnv } = cimdCustomer();
+		const developer = await authorize('developer');
+		const session = await initialize(developer);
+		const batch = { name: 'batch_scan', arguments: { domains: ['one.example.test', 'two.example.test'] } };
+		const call = (auth: typeof developer) => post('tools/call', batch, { ...session, ...auth });
+		const expectTier = async (auth: typeof developer, tier: string) => {
+			const response = await call(auth);
+			expect(response.status).toBe(200);
+			expect(response.headers.get('x-quota-tier')).toBe(tier);
+			const payload = await response.json<{ result: { isError?: boolean } }>();
+			expect(payload).toMatchObject({ result: { content: [{ type: 'text' }] } });
+			expect(payload.result.isError).not.toBe(true);
+		};
+		const invalidate = async (generation: number, auth: typeof developer) => {
+			await raiseMinimumEntitlementGeneration(customEnv.SESSION_STORE, 'user_123', generation, customEnv.QUOTA_COORDINATOR);
+			const stale = await call(auth);
+			expect(stale.status).toBe(401);
+			expect(stale.headers.get('www-authenticate')).toContain('resource_metadata');
+		};
+		await expectTier(developer, 'developer');
+		await invalidate(2, developer);
+		const upgraded = await authorize('enterprise', 2);
+		await expectTier(upgraded, 'enterprise');
+		await invalidate(3, upgraded);
+		const downgraded = await authorize('developer', 3);
+		await expectTier(downgraded, 'developer');
+		await invalidate(4, downgraded);
+		expect(batchScan).toHaveBeenCalledTimes(3);
+	});
+
+	it.each([
+		{ tier: 'free', subscriptionStatus: 'active' },
+		{ tier: 'enterprise', subscriptionStatus: 'canceled' },
+		{ tier: 'developer', subscriptionStatus: 'paused' },
+	])('refuses a customer grant for $tier with subscription $subscriptionStatus', async (entitlement) => {
+		const { customEnv } = cimdCustomer();
+		const { challenge } = await pkcePair();
+		const grant = makeGrantBody('https://claude.ai/oauth/mcp-oauth-client-metadata', challenge, {
+			redirectUri: 'https://claude.ai/api/mcp/auth_callback',
+		});
+		Object.assign(grant.entitlement, entitlement);
+		const response = await postGrant(grant, customEnv);
+		expect(response.status).toBe(400);
+		expect(await response.json()).not.toHaveProperty('redirectTo');
 	});
 
 	it('matches a CIMD loopback redirect with the port ignored, as /oauth/authorize does', async () => {
