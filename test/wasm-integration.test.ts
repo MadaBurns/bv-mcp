@@ -29,9 +29,11 @@ import { describe, it, expect, beforeAll } from 'vitest';
  * raw-modules.d.ts, which is outside this ticket's declared scope (test/wasm-integration.test.ts,
  * test/tsconfig.json only).
  */
-// eslint-disable-next-line @typescript-eslint/ban-ts-comment -- see file-level comment: @ts-ignore (not @ts-expect-error) is required here so the directive doesn't itself flip pass/fail depending on whether crates/bv-wasm-core/pkg has been built
-// @ts-ignore WASM module import: only resolvable after `npm run build:wasm`
-import wasm from '../crates/bv-wasm-core/pkg/bv_wasm_core_bg.wasm';
+// The Workers pool resolves CompiledWasm from the project root, before Vite
+// resolves the JS import below. A ../ prefix escapes the current worktree.
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment -- see file-level comment about generated WASM imports
+// @ts-ignore Workers resolves this project-root path after `npm run build:wasm`
+import wasm from '/crates/bv-wasm-core/pkg/bv_wasm_core_bg.wasm';
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment -- see file-level comment: @ts-ignore (not @ts-expect-error) is required here so the directive doesn't itself flip pass/fail depending on whether crates/bv-wasm-core/pkg has been built
 // @ts-ignore WASM module import: only resolvable after `npm run build:wasm`
 import { initSync, estimateTokens, checkPermission } from '../crates/bv-wasm-core/pkg/bv_wasm_core.js';
