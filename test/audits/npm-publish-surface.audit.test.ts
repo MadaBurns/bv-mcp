@@ -3,10 +3,14 @@
 // files, private config examples, or build caches.
 
 import packageJsonText from '../../package.json?raw';
+import readme from '../../README.md?raw';
+import sdkReadme from '../../packages/dns-checks/README.md?raw';
+import sdkJsonText from '../../packages/dns-checks/package.json?raw';
 import serverJsonText from '../../server.json?raw';
 import { describe, expect, it } from 'vitest';
 
-const pkg = JSON.parse(packageJsonText) as { files?: unknown; description?: unknown };
+const sdk = JSON.parse(sdkJsonText) as { name: string; description: string };
+const pkg = JSON.parse(packageJsonText) as { name: string; files?: unknown; description?: unknown };
 const serverJson = JSON.parse(serverJsonText) as { description?: unknown };
 
 describe('npm publish surface audit', () => {
@@ -16,6 +20,15 @@ describe('npm publish surface audit', () => {
 		expect(description.length).toBeGreaterThan(0);
 		expect(description.startsWith('<')).toBe(false);
 		expect(description).not.toMatch(/open[- ]source/i);
+	});
+
+	it('identifies the two npm packages and links readers to the companion package', () => {
+		expect(pkg.description).toMatch(/MCP server/i);
+		expect(pkg.description).toMatch(/\bCLI\b/);
+		expect(sdk.description).toMatch(/\bSDK\b/);
+		expect(sdk.description).toMatch(/scoring/i);
+		expect(readme).toContain(`(https://www.npmjs.com/package/${sdk.name})`);
+		expect(sdkReadme).toContain(`(https://www.npmjs.com/package/${pkg.name})`);
 	});
 
 	it('root package has an explicit files allowlist', () => {

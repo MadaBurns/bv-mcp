@@ -4,6 +4,12 @@ All notable changes to `@blackveil/dns-checks` are documented here. The format i
 
 ## [Unreleased]
 
+## [2.10.1]
+
+### Changed
+
+- Clarified when to install the SDK or the MCP server and CLI. The README now explains which checks affect grades. Check behavior and scoring are unchanged.
+
 ## [2.10.0]
 
 ### Added
