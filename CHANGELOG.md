@@ -8,6 +8,13 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.130.1] - 2026-12-20
+
+### Changed
+
+- The npm descriptions and READMEs explain when to install `blackveil-dns` for the MCP server and CLI and when to use `@blackveil/dns-checks` for application development. Each README links to the other package.
+- The DNS checks SDK 2.10.1 documentation explains which checks affect grades. Scoring, checks and connector behavior are unchanged.
+
 ## [3.130.0] - 2026-12-20
 
 ### Added
