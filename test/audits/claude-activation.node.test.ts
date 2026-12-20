@@ -56,6 +56,10 @@ describe('Claude connector activation report', () => {
 			end = '2026-12-08T00:00:00Z';
 		const [sessions, requests] = statements(start, end);
 		expect(sessions).toContain("blob3='claude_connector'");
+		const [allSessions, allRequests] = statements(start, end, true);
+		expect(allSessions).not.toContain('blob3=');
+		expect(allSessions).toContain("blob7 IN ('anthropic/claudeai','claude-code')");
+		expect(allRequests).toBe(requests);
 		expect(requests).not.toContain('claude_connector');
 		expect(requests).toContain("timestamp < toDateTime('2026-12-08 00:00:00')");
 		for (const invalid of [end, '2026-11-01T00:00:00Z', '2026-11-31T00:00:00Z', start + "'"])

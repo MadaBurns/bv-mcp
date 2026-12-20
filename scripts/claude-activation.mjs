@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: BUSL-1.1
 // Run with CF_ACCOUNT_ID and CF_ANALYTICS_KEY in the environment:
-// node scripts/claude-activation.mjs <inclusive UTC ISO start> <exclusive UTC ISO end>
+// node scripts/claude-activation.mjs <inclusive UTC ISO start> <exclusive UTC ISO end> [--all-clients]
 // Only aggregate output leaves the process. Session hashes are lossy, not user identifiers.
 const limit = 50000;
 const clients = ['anthropic/claudeai', 'claude-code', 'other'];
 
-export function statements(start, end) {
+// Keep the historical connector cohort comparable. Use --all-clients to check
+// declared client names across every initialization User-Agent bucket.
+export function statements(start, end, allClients = false) {
 	const timestamps = [start, end].map((value) => {
 		if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(value) || new Date(value).toISOString() !== value.slice(0, -1) + '.000Z')
 			throw new Error('Use UTC timestamps with second precision');
@@ -16,7 +18,7 @@ export function statements(start, end) {
 	// Keep data-plane calls even when the User-Agent changes. No key, IP, arguments or raw client names.
 	return [
 		`SELECT blob8 AS sid, if(blob7 IN ('anthropic/claudeai','claude-code'),blob7,'other') AS client, _sample_interval AS weight
-		${from} AND index1='session' AND blob1='created' AND blob3='claude_connector' LIMIT ${limit}`,
+		${from} AND index1='session' AND blob1='created'${allClients ? '' : " AND blob3='claude_connector'"} LIMIT ${limit}`,
 		`SELECT blob9 AS sid, blob1 AS method, blob4 AS auth, blob5 AS rpc, blob13 AS outcome, _sample_interval AS weight
 		${from} AND index1='mcp_request' AND blob1 IN ('tools/list','tools/call') AND blob9 NOT IN ('','none') LIMIT ${limit}`,
 	];
@@ -83,8 +85,10 @@ export function summarize(sessions, requests) {
 }
 
 if (import.meta.main) {
-	const [start, end] = process.argv.slice(2);
-	const sql = statements(start, end);
+	const [start, end, flag] = process.argv.slice(2);
+	if (process.argv.length > 5 || (flag !== undefined && flag !== '--all-clients')) throw new Error('Unexpected activation report option');
+	const allClients = flag === '--all-clients';
+	const sql = statements(start, end, allClients);
 	const { CF_ACCOUNT_ID: account, CF_ANALYTICS_KEY: token } = process.env;
 	if (!/^[a-f0-9]{32}$/i.test(account ?? '') || !token) throw new Error('Missing Cloudflare account or analytics credential');
 	const rows = await Promise.all(
@@ -104,5 +108,7 @@ if (import.meta.main) {
 			return payload.data;
 		}),
 	);
-	console.log(JSON.stringify({ start, end, unit: 'observed sessions, not installs or users', ...summarize(...rows) }, null, 2));
+	const cohort = allClients ? 'all_clients' : 'claude_connector';
+	const unit = 'observed sessions, not installs or users';
+	console.log(JSON.stringify({ start, end, cohort, unit, ...summarize(...rows) }, null, 2));
 }
