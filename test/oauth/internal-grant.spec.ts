@@ -6,6 +6,12 @@ import { putClient } from '../../src/oauth/storage';
 import { OAUTH_KV_PREFIX } from '../../src/lib/config';
 import { clearKvPrefix } from '../helpers/kv';
 
+// Exercise the paid dispatch path without contacting any DNS servers.
+vi.mock('../../src/tools/batch-scan', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../src/tools/batch-scan')>()),
+	batchScan: vi.fn(async () => []),
+}));
+
 const TEST_INTERNAL_KEY = 'mint-capability-test-key-32-bytes-minimum';
 const TEST_SIGNING_SECRET = 'a'.repeat(32);
 
@@ -155,7 +161,7 @@ describe('POST /internal/oauth/grants', () => {
 		expect(claims?.tier).toBe('developer');
 	});
 
-	it('mints a paid grant for a Client ID Metadata Document client (no DCR registration)', async () => {
+	it('replays a challenged batch with a paid CIMD grant in the original session', async () => {
 		const clientId = 'https://claude.ai/oauth/mcp-oauth-client-metadata';
 		const redirectUri = 'https://claude.ai/api/mcp/auth_callback';
 		stubCimdDocument(clientId, [redirectUri]);
@@ -165,6 +171,38 @@ describe('POST /internal/oauth/grants', () => {
 			OAUTH_SIGNING_SECRET: TEST_SIGNING_SECRET,
 			OAUTH_ISSUER: 'https://example.com',
 		} as TestEnv;
+		const { batchScan } = await import('../../src/tools/batch-scan');
+		const post = async (method: string, params: Record<string, unknown>, headers: Record<string, string> = {}) => {
+			const ctx = createExecutionContext();
+			const response = await worker.fetch(
+				new Request('https://example.com/mcp', {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json', 'User-Agent': 'Claude-User', ...headers },
+					body: JSON.stringify({ jsonrpc: '2.0', ...(method === 'notifications/initialized' ? {} : { id: 1 }), method, params }),
+				}),
+				customEnv,
+				ctx,
+			);
+			await waitOnExecutionContext(ctx);
+			return response;
+		};
+		const init = await post('initialize', {
+			clientInfo: { name: 'anthropic/claudeai', version: '1' },
+			capabilities: {},
+			protocolVersion: '2025-11-25',
+		});
+		expect(init.status).toBe(200);
+		const session = init.headers.get('Mcp-Session-Id');
+		if (!session) throw new Error('Missing MCP session');
+		const headers = { 'Mcp-Session-Id': session, 'MCP-Protocol-Version': '2025-11-25' };
+		expect((await post('notifications/initialized', {}, headers)).status).toBe(202);
+		const domains = Array.from({ length: 10 }, (_, i) => `domain-${i}.example.test`);
+		const batch = { name: 'batch_scan', arguments: { domains } };
+		const denied = await post('tools/call', batch, headers);
+		expect(denied.status).toBe(401);
+		expect(denied.headers.get('www-authenticate')).toContain('resource_metadata="https://example.com/.well-known/oauth-protected-resource"');
+		expect(batchScan).not.toHaveBeenCalled();
+
 		const { verifier, challenge } = await pkcePair();
 
 		const grantResponse = await postGrant(makeGrantBody(clientId, challenge, { redirectUri }), customEnv);
@@ -199,17 +237,16 @@ describe('POST /internal/oauth/grants', () => {
 		expect(claims?.tier).toBe('developer');
 
 		// The connector's newly issued token must also pass the actual MCP verifier.
-		const mcpCtx = createExecutionContext();
-		const receipt = await worker.fetch(
-			new Request('https://example.com/mcp', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token.access_token}` },
-				body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_access_context', arguments: {} } }),
-			}),
-			customEnv,
-			mcpCtx,
-		);
-		await waitOnExecutionContext(mcpCtx);
+		const authenticated = { ...headers, Authorization: `Bearer ${token.access_token}` };
+		const replay = await post('tools/call', batch, authenticated);
+		expect(replay.status).toBe(200);
+		expect(replay.headers.get('x-quota-tier')).toBe('developer');
+		const payload = await replay.json<{ result: { isError?: boolean } }>();
+		expect(payload).toMatchObject({ result: { content: [{ type: 'text' }] } });
+		expect(payload.result.isError).not.toBe(true);
+		expect(batchScan).toHaveBeenCalledExactlyOnceWith(domains, expect.anything());
+
+		const receipt = await post('tools/call', { name: 'get_access_context', arguments: {} }, authenticated);
 		expect(receipt.status).toBe(200);
 		expect(await receipt.json()).toMatchObject({
 			result: { structuredContent: { available: true, authenticated: true, effectiveTier: 'developer', ownerVerified: false } },
