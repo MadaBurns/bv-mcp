@@ -8,6 +8,12 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.131.0] - 2026-12-20
+
+### Changed
+
+- The [setup guide](docs/client-setup.md) takes readers from connecting a client through their first domain check. The [troubleshooting guide](docs/troubleshooting.md) explains streamed responses and separates client setup from operator key rotation.
+
 ### Fixed
 
 - DMARC explanations separate published policy from report receipt and delivery outcomes. Rollout plans replace obsolete percentage steps with checks on legitimate senders and restore the saved state on rollback. The `generate` tool withholds DMARC drafts and rollout steps when evidence is incomplete, inherited or conflicting. See the [integrator guide](docs/integrator-guide.md#review-a-dmarc-draft).
