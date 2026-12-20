@@ -4,6 +4,7 @@ import worker from '../../src/index';
 import { verifyJwt } from '../../src/oauth/jwt';
 import { putClient } from '../../src/oauth/storage';
 import { OAUTH_KV_PREFIX } from '../../src/lib/config';
+import { mockTxtRecords } from '../helpers/dns-mock';
 import { clearKvPrefix } from '../helpers/kv';
 
 // Exercise the paid dispatch path without contacting any DNS servers.
@@ -161,7 +162,7 @@ describe('POST /internal/oauth/grants', () => {
 		expect(claims?.tier).toBe('developer');
 	});
 
-	it('replays a challenged batch with a paid CIMD grant in the original session', async () => {
+	function cimdCustomer(clientName = 'anthropic/claudeai') {
 		const clientId = 'https://claude.ai/oauth/mcp-oauth-client-metadata';
 		const redirectUri = 'https://claude.ai/api/mcp/auth_callback';
 		stubCimdDocument(clientId, [redirectUri]);
@@ -171,7 +172,6 @@ describe('POST /internal/oauth/grants', () => {
 			OAUTH_SIGNING_SECRET: TEST_SIGNING_SECRET,
 			OAUTH_ISSUER: 'https://example.com',
 		} as TestEnv;
-		const { batchScan } = await import('../../src/tools/batch-scan');
 		const post = async (method: string, params: Record<string, unknown>, headers: Record<string, string> = {}) => {
 			const ctx = createExecutionContext();
 			const response = await worker.fetch(
@@ -186,16 +186,67 @@ describe('POST /internal/oauth/grants', () => {
 			await waitOnExecutionContext(ctx);
 			return response;
 		};
-		const init = await post('initialize', {
-			clientInfo: { name: 'anthropic/claudeai', version: '1' },
-			capabilities: {},
-			protocolVersion: '2025-11-25',
-		});
-		expect(init.status).toBe(200);
-		const session = init.headers.get('Mcp-Session-Id');
-		if (!session) throw new Error('Missing MCP session');
-		const headers = { 'Mcp-Session-Id': session, 'MCP-Protocol-Version': '2025-11-25' };
-		expect((await post('notifications/initialized', {}, headers)).status).toBe(202);
+		const initialize = async (auth: Record<string, string> = {}) => {
+			const init = await post(
+				'initialize',
+				{
+					clientInfo: { name: clientName, version: '1' },
+					capabilities: {},
+					protocolVersion: '2025-11-25',
+				},
+				auth,
+			);
+			expect(init.status).toBe(200);
+			const session = init.headers.get('Mcp-Session-Id');
+			if (!session) throw new Error('Missing MCP session');
+			const headers = { ...auth, 'Mcp-Session-Id': session, 'MCP-Protocol-Version': '2025-11-25' };
+			expect((await post('notifications/initialized', {}, headers)).status).toBe(202);
+			return headers;
+		};
+		const authorize = async (tier: 'developer' | 'enterprise') => {
+			const { verifier, challenge } = await pkcePair();
+
+			const grant = makeGrantBody(clientId, challenge, { redirectUri });
+			grant.entitlement.tier = tier;
+			const grantResponse = await postGrant(grant, customEnv);
+			expect(grantResponse.status).toBe(200);
+			const code = new URL(((await grantResponse.json()) as { redirectTo: string }).redirectTo).searchParams.get('code') ?? '';
+
+			const tokenCtx = createExecutionContext();
+			const tokenResponse = await worker.fetch(
+				new Request<unknown, IncomingRequestCfProperties>('https://example.com/oauth/token', {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+					body: new URLSearchParams({
+						grant_type: 'authorization_code',
+						code,
+						client_id: clientId,
+						redirect_uri: redirectUri,
+						code_verifier: verifier,
+					}).toString(),
+				}),
+				customEnv,
+				tokenCtx,
+			);
+			await waitOnExecutionContext(tokenCtx);
+			expect(tokenResponse.status).toBe(200);
+			const token = (await tokenResponse.json()) as { access_token: string };
+			const claims = await verifyJwt(token.access_token, {
+				secret: TEST_SIGNING_SECRET,
+				issuer: 'https://example.com',
+				audience: 'https://example.com/mcp',
+			});
+			expect(claims?.client_id).toBe(clientId);
+			expect(claims?.tier).toBe(tier);
+			return { Authorization: `Bearer ${token.access_token}` };
+		};
+		return { initialize, authorize, post, customEnv };
+	}
+
+	it('replays a challenged batch with a paid CIMD grant in the original session', async () => {
+		const { batchScan } = await import('../../src/tools/batch-scan');
+		const { initialize, authorize, post } = cimdCustomer();
+		const headers = await initialize();
 		const domains = Array.from({ length: 10 }, (_, i) => `domain-${i}.example.test`);
 		const batch = { name: 'batch_scan', arguments: { domains } };
 		const denied = await post('tools/call', batch, headers);
@@ -203,41 +254,8 @@ describe('POST /internal/oauth/grants', () => {
 		expect(denied.headers.get('www-authenticate')).toContain('resource_metadata="https://example.com/.well-known/oauth-protected-resource"');
 		expect(batchScan).not.toHaveBeenCalled();
 
-		const { verifier, challenge } = await pkcePair();
-
-		const grantResponse = await postGrant(makeGrantBody(clientId, challenge, { redirectUri }), customEnv);
-		expect(grantResponse.status).toBe(200);
-		const code = new URL(((await grantResponse.json()) as { redirectTo: string }).redirectTo).searchParams.get('code') ?? '';
-
-		const tokenCtx = createExecutionContext();
-		const tokenResponse = await worker.fetch(
-			new Request<unknown, IncomingRequestCfProperties>('https://example.com/oauth/token', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-				body: new URLSearchParams({
-					grant_type: 'authorization_code',
-					code,
-					client_id: clientId,
-					redirect_uri: redirectUri,
-					code_verifier: verifier,
-				}).toString(),
-			}),
-			customEnv,
-			tokenCtx,
-		);
-		await waitOnExecutionContext(tokenCtx);
-		expect(tokenResponse.status).toBe(200);
-		const token = (await tokenResponse.json()) as { access_token: string };
-		const claims = await verifyJwt(token.access_token, {
-			secret: TEST_SIGNING_SECRET,
-			issuer: 'https://example.com',
-			audience: 'https://example.com/mcp',
-		});
-		expect(claims?.client_id).toBe(clientId);
-		expect(claims?.tier).toBe('developer');
-
 		// The connector's newly issued token must also pass the actual MCP verifier.
-		const authenticated = { ...headers, Authorization: `Bearer ${token.access_token}` };
+		const authenticated = { ...headers, ...(await authorize('developer')) };
 		const replay = await post('tools/call', batch, authenticated);
 		expect(replay.status).toBe(200);
 		expect(replay.headers.get('x-quota-tier')).toBe('developer');
@@ -251,6 +269,56 @@ describe('POST /internal/oauth/grants', () => {
 		expect(await receipt.json()).toMatchObject({
 			result: { structuredContent: { available: true, authenticated: true, effectiveTier: 'developer', ownerVerified: false } },
 		});
+	});
+
+	it('returns a measured policy in compact text for a connector session declaring claude-code', async () => {
+		const { initialize, authorize, post } = cimdCustomer('claude-code');
+		const headers = await initialize(await authorize('enterprise'));
+		mockTxtRecords(['v=DMARC1; p=reject; sp=reject'], '_dmarc.example.com');
+		const response = await post('tools/call', {
+			name: 'check_dmarc',
+			arguments: { domain: 'example.com', format: 'compact', force_refresh: true },
+		}, headers);
+		expect(response.status).toBe(200);
+		expect(response.headers.get('x-quota-tier')).toBe('enterprise');
+		const { result } = await response.json<{ result: { content: { text: string }[] } }>();
+		expect(result.content[0].text).toContain('**DMARC policy:** p=reject');
+		expect(result.content[0].text).toContain('No aggregate reporting');
+	});
+
+	it('retains Enterprise CIMD authorization when a terminated MCP session is replaced', async () => {
+		const { initialize, authorize, post, customEnv } = cimdCustomer();
+		const auth = await authorize('enterprise');
+		const first = await initialize(auth);
+		mockTxtRecords(['v=spf1 -all']);
+		const spf = { name: 'check_spf', arguments: { domain: 'example.com', force_refresh: true } };
+		const checkSpf = async (headers: Record<string, string>) => {
+			const response = await post('tools/call', spf, headers);
+			expect(response.status).toBe(200);
+			expect(response.headers.get('x-quota-tier')).toBe('enterprise');
+			expect(await response.json()).toMatchObject({
+				result: { structuredContent: { passed: true, score: 100 } },
+			});
+		};
+		await checkSpf(first);
+		expect(fetch).toHaveBeenCalled();
+
+		const ctx = createExecutionContext();
+		const terminated = await worker.fetch(new Request('https://example.com/mcp', { method: 'DELETE', headers: first }), customEnv, ctx);
+		await waitOnExecutionContext(ctx);
+		expect(terminated.status).toBe(204);
+
+		vi.mocked(fetch).mockClear();
+		const stale = await post('tools/call', spf, first);
+		expect(stale.status).toBe(404);
+		expect(stale.headers.has('www-authenticate')).toBe(false);
+		expect(fetch).not.toHaveBeenCalled();
+
+		const next = await initialize(auth);
+		expect(next['Mcp-Session-Id']).not.toBe(first['Mcp-Session-Id']);
+		vi.mocked(fetch).mockClear();
+		await checkSpf(next);
+		expect(fetch).toHaveBeenCalled();
 	});
 
 	it('matches a CIMD loopback redirect with the port ignored, as /oauth/authorize does', async () => {
