@@ -43,6 +43,12 @@ describe('npm publish surface audit', () => {
 		expect(offenders, `Root package.json files allowlist exposes internal paths: ${offenders.join(', ')}`).toEqual([]);
 	});
 
+	it('describes the DNS checks SDK without advertising the MCP server or CLI', () => {
+		const { keywords } = JSON.parse(sdkJsonText) as { keywords: string[] };
+		expect(keywords).toEqual(expect.arrayContaining(['dns', 'email-security', 'spf', 'dkim', 'dmarc', 'sdk']));
+		for (const term of ['mcp', 'mcp-server', 'cli']) expect(keywords).not.toContain(term);
+	});
+
 	it('MCP Registry description fits the published schema limit', () => {
 		expect(typeof serverJson.description).toBe('string');
 		expect(

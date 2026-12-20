@@ -32,6 +32,16 @@ Rules to build in:
 - **`score: null` (and `grade: null`) means ungraded.** It is not zero and it is not an `F`. Never render it as a failing grade, never coerce it to a number, and exclude it from rankings, comparisons and policy checks.
 - **Treat a result with any inconclusive category as provisional.** Before reporting a regression or opening an alert off such a result, rescan and confirm the movement survives a scan in which the category is measured.
 
+### Verify a published SPF or DMARC change
+
+After an administrator changes a record, allow for DNS caching and call `validate_fix` for the affected domain. For `check=spf` or `check=dmarc`, the optional `expected` argument is the **complete decoded TXT value**. Leave out presentation quotes and include every tag. Case, whitespace and tag order matter. Omit the argument if you only need a policy assessment.
+
+- `expectedMatch: true` means the unique local record matches the supplied text. The separate `verdict` can still be `partial` or `not_fixed`. Review the remaining findings.
+- `expectedMatch: false` means the published text differs. The difference can be as small as whitespace. Inspect the evidence before editing DNS again.
+- `expectedMatch: null` means there was no comparison. Examples include missing or blank input, multiple records, an inherited DMARC policy and a failed lookup. If the verdict is `not_assessed`, retry when the evidence is available.
+
+For example, a record of `v=DMARC1; p=quarantine` can match the intended text while the policy still warrants review. The DMARC result omits the raw record to avoid repeating reporting addresses. A publication check cannot prove how an individual message was handled.
+
 ## 3. Batch and asynchronous scanning
 
 Two ways to scan several domains:
