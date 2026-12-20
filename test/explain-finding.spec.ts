@@ -246,7 +246,7 @@ describe('explainFinding', () => {
 		const { explainFinding } = await getModule();
 		const result = explainFinding('DMARC', 'low', 'No subdomain policy (sp=) specified');
 		expect(result.matchedSignature).toBe('DMARC_SUBDOMAIN_POLICY');
-		expect(result.title).toBe('DMARC Subdomain Coverage Gap');
+		expect(result.title).toBe('DMARC Subdomain Policy');
 	});
 
 	it('returns DMARC_LOW for relaxed DKIM alignment', async () => {
@@ -580,7 +580,8 @@ describe('explainFinding', () => {
 		const { explainFinding } = await getModule();
 		const result = explainFinding('DMARC', 'medium', 'Subdomain policy is weaker than organization policy');
 		expect(result.matchedSignature).toBe('DMARC_SUBDOMAIN_POLICY');
-		expect(result.title).toBe('DMARC Subdomain Coverage Gap');
+		expect(result.title).toBe('DMARC Subdomain Policy');
+		expect(result.impact).toContain('weaker override');
 	});
 
 	it('returns the partial-coverage signature for pct< 100', async () => {
@@ -903,7 +904,7 @@ describe('resolveImpactNarrative', () => {
 		expect(narrative.adverseConsequences).toContain('goes unnoticed');
 	});
 
-	it('resolves DMARC_LOW narrative for DMARC no subdomain policy', async () => {
+	it('explains inherited DMARC policy without claiming an alignment problem', async () => {
 		const { resolveImpactNarrative } = await getModule();
 		const narrative = resolveImpactNarrative({
 			category: 'dmarc',
@@ -911,9 +912,8 @@ describe('resolveImpactNarrative', () => {
 			title: 'No subdomain policy (sp=) specified',
 			detail: 'Subdomains inherit the parent domain policy',
 		});
-		// Resolves the specific DMARC_LOW severity entry (more precise than the category fallback).
-		expect(narrative.impact).toContain('Alignment is looser');
-		expect(narrative.adverseConsequences).toContain('Borderline spoofing');
+		expect(narrative.impact).toContain('inherit p=');
+		expect(narrative.adverseConsequences).not.toMatch(/alignment|escapes the parent/i);
 	});
 
 	it('resolves DMARC_LOW narrative for DMARC no forensic reporting', async () => {

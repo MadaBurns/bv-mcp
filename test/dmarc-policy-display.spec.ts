@@ -26,6 +26,21 @@ describe.each(['compact', 'full'] as const)('DMARC policy display (%s)', (format
 		expect(result).toEqual(before);
 	});
 
+	it('does not contradict reject inheritance when the optional sp tag is absent', async () => {
+		const result = await observe(['v=DMARC1; p=reject; rua=mailto:private@example.com']);
+		const text = formatCheckResult(result, format);
+		expect(text).toContain('Subdomains inherit the main policy ("reject")');
+		expect(text).not.toMatch(/is subject to a weaker policy|escapes the parent policy|less protected than the parent/i);
+	});
+
+	it('keeps np=none separate from inherited reject for existing subdomains', async () => {
+		const result = await observe(['v=DMARC1; p=reject; np=none; rua=mailto:private@example.com']);
+		const text = formatCheckResult(result, format);
+		expect(text).toContain('**DMARC policy:** p=reject');
+		expect(text).toContain('Non-existent subdomains spoofable (np=none)');
+		expect(text).not.toContain('is subject to a weaker policy than the parent domain');
+	});
+
 	it.each(['none', 'quarantine', 'reject'])('reports p=%s without copying raw metadata', async (policy) => {
 		const result = await observe([`v=DMARC1; p=${policy}; rua=mailto:private@example.com`]);
 		const text = formatCheckResult(result, format);
