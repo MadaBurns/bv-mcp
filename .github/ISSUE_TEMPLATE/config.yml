@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
-  - name: 💬 Community Discussion / Q&A
-    url: https://github.com/MadaBurns/bv-mcp/discussions
-    about: Questions, ideas, or general discussion — not a bug report.
+  - name: Setup and troubleshooting
+    url: https://github.com/MadaBurns/bv-mcp/blob/main/docs/troubleshooting.md
+    about: Connect a client, check the active session or resolve a request error.
   - name: 🔒 Security vulnerability
     url: https://github.com/MadaBurns/bv-mcp/security/advisories/new
     about: Report a security vulnerability privately. Do NOT open a public issue for security bugs.

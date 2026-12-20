@@ -7,7 +7,7 @@ Important: you do not need to install an npm package to use the hosted MCP servi
 npm packages:
 
 - `blackveil-dns` (the root package) is bin-only. In this repository it ships the `blackveil-dns-mcp` stdio bin and the `blackveil` CLI bin; npm can be behind this repository: check the registry (`npm view blackveil-dns version bin`) for the published version and the bins it carries. It has no `main` or `exports`, so there is no library import from it.
-- The reusable library (check functions, scoring, schemas) is the separate `@blackveil/dns-checks` package. the published version is whatever the registry reports (`npm view @blackveil/dns-checks version`), and `packages/dns-checks` in this repository may be ahead of it.
+- The reusable library (check functions, scoring, schemas) is the separate `@blackveil/dns-checks` package. The published version is whatever the registry reports (`npm view @blackveil/dns-checks version`), and `packages/dns-checks` in this repository may be ahead of it.
 
 The npm packages can lag this repository; compare the registry version with `packages/dns-checks/package.json`, and build from this repository if you need current behavior. For CI, use [blackveil-dns-action](https://github.com/MadaBurns/blackveil-dns-action), which calls the hosted endpoint and needs no npm package.
 
@@ -17,7 +17,13 @@ Default hosted Streamable HTTP endpoint:
 
 `https://dns-mcp.blackveilsecurity.com/mcp`
 
-For MCP clients, configure this endpoint directly.
+For MCP clients, configure this endpoint directly. To limit discovery to the single-domain workflow, use `https://dns-mcp.blackveilsecurity.com/mcp?tool_profile=core` on every Streamable HTTP request. Reconnect to the default URL for the complete catalogue. The profile preserves permissions, limits and authentication requirements.
+
+After connecting, start a new chat. Substitute a domain you own or have permission to assess for `example.com`.
+
+> Use BlackVeil to check DMARC on example.com. Show me the policy, whether it is inherited, and any evidence gaps.
+
+Confirm the client calls `check_dmarc`. A tool list on its own only confirms discovery. If the assistant answers from general knowledge, [troubleshoot the connection](troubleshooting.md).
 
 Building the service into a product or a scheduled pipeline (storing scores, handling partial scans, batch jobs, retries, and authority to scan) is covered in the [integrator guide](integrator-guide.md).
 
@@ -50,11 +56,37 @@ Modern MCP clients should prefer Streamable HTTP. Use stdio for local-only clien
 
 If a request with a session ID returns HTTP `404`, the session has expired or was terminated. Discard that ID and send a new `initialize` request without a session header. A notification is fire-and-forget at the JSON-RPC layer, but it is still an HTTP request and must carry the active session ID.
 
+## Codex CLI
+
+Check the existing servers with `/mcp` in Codex. If BlackVeil is absent, add it once from your terminal.
+
+```bash
+codex mcp add blackveil-dns --url https://dns-mcp.blackveilsecurity.com/mcp
+```
+
+If you have a key, set `BV_API_KEY` in the environment where you start Codex and append `--bearer-token-env-var BV_API_KEY` to the command. Supply the variable name only. Start a new session and use the first prompt above. See the [Codex MCP guide](https://learn.chatgpt.com/docs/extend/mcp#streamable-http-servers).
+
 ## VS Code / GitHub Copilot
 
-No npm install required.
+**Native Copilot** · Select Copilot in chat. Run **Chat: Open Customizations → MCP Servers → Add Server**. Enter the hosted URL and choose **Global → Copilot Global** for personal use. Check the tool list in the session and approve only the calls you expect.
 
-Add to `.vscode/mcp.json`:
+For manual setup, use `$COPILOT_HOME/mcp-config.json` (default `~/.copilot/mcp-config.json`). Merge the entry into any existing `mcpServers` object.
+
+```json
+{
+  "mcpServers": {
+    "blackveil-dns": {
+      "type": "http",
+      "url": "https://dns-mcp.blackveilsecurity.com/mcp",
+      "tools": ["*"]
+    }
+  }
+}
+```
+
+For key access, set `BV_API_KEY` in the runtime environment and add `"headers": {"Authorization": "Bearer ${BV_API_KEY}"}` to the server entry. See the [VS Code MCP configuration reference](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) for supported destinations and how to verify a call.
+
+**Editor-managed Local sessions** · Only use the following `servers` format if your session reads `.vscode/mcp.json`.
 
 ```json
 {
@@ -67,7 +99,7 @@ Add to `.vscode/mcp.json`:
 }
 ```
 
-**With API key** — VS Code supports `inputs` for secrets:
+**Local sessions with an API key** · Use the editor’s password prompt.
 
 ```json
 {
@@ -95,78 +127,19 @@ Add to `.vscode/mcp.json`:
 
 No npm install required.
 
-**Recommended (free tier):** Open [claude.ai](https://claude.ai) → **Settings → Connectors → Add custom connector** → paste `https://dns-mcp.blackveilsecurity.com/mcp`.
+1. Open [BlackVeil DNS Security in Claude](https://claude.ai/directory/blackveil-dns). If needed, choose **Connect** or **Install** and review the permissions. In a managed workspace, an owner may need to enable the connector first.
+2. In a new chat, choose **+ → Connectors** and turn on BlackVeil. Approve only the calls you expect.
+3. Try the first prompt above. Look for the tool call and the policy or a clear explanation of what could not be checked.
 
-This uses native Streamable HTTP with no bridge process. Prefer this for free-tier usage.
+**Manual setup** · If you need a different authentication method or profile, use [Claude’s connectors page](https://claude.ai/customize/connectors). Choose **+ Add → Add custom connector** (or **Custom → Web**), name it `BlackVeil DNS` and enter the hosted URL above. Avoid adding duplicate servers.
 
-**With API key** — open **Settings → Developer → Edit Config** (`claude_desktop_config.json`) and add:
+Select the sign-in method for your account. For an individual API key, select **API key → Send as → Authorization: Bearer** if available. Enter only the key in the secret field. Claude adds the prefix. An organisation-wide key can give other members its privileges. Prefer individual OAuth where available and never put an operator key in shared settings. See [Anthropic’s custom connector guide](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp).
 
-**macOS / Linux:**
+### Local stdio on Desktop
 
-```json
-{
-  "mcpServers": {
-    "blackveil-dns": {
-      "command": "/opt/homebrew/bin/npx",
-      "args": [
-        "-y",
-        "mcp-remote",
-        "https://dns-mcp.blackveilsecurity.com/mcp",
-        "--header",
-        "Authorization: Bearer YOUR_API_KEY"
-      ]
-    }
-  }
-}
-```
+For a local process, open **Settings → Developer → Edit Config** and add the server below to `claude_desktop_config.json`. This option requires Node.js 22.13.0 or newer and npm.
 
-> On macOS, if Homebrew is installed elsewhere replace `/opt/homebrew/bin/npx` with your actual `npx` path (run `which npx` to find it).
-
-**Windows** (`%APPDATA%\Claude\claude_desktop_config.json`):
-
-```json
-{
-  "mcpServers": {
-    "blackveil-dns": {
-      "command": "npx",
-      "args": [
-        "-y",
-        "mcp-remote",
-        "https://dns-mcp.blackveilsecurity.com/mcp",
-        "--header",
-        "Authorization: Bearer YOUR_API_KEY"
-      ]
-    }
-  }
-}
-```
-
-> Use bare `"command": "npx"` — do **not** use the full `C:\Program Files\nodejs\npx.cmd` path. The space in `Program Files` breaks `cmd.exe` argument parsing. If bare `npx` still fails, create a wrapper `.bat` file — see [Troubleshooting § Windows](troubleshooting.md#3-windows-cprogram-is-not-recognized) for the fix and other options.
-
-Fully restart Claude Desktop after editing the config. Replace `YOUR_API_KEY` with your actual key.
-
-Important: do not commit `claude_desktop_config.json` if it contains live bearer tokens.
-
-### Production Key Registration (Operators)
-
-If your production Worker enforces bearer auth, the same key must be registered on the Worker as `BV_API_KEY`.
-
-```bash
-# Set/rotate the secret (creates a new version)
-npx wrangler versions secret put BV_API_KEY -c .dev/wrangler.deploy.jsonc
-
-# Route traffic to the new version
-npx wrangler versions deploy -c .dev/wrangler.deploy.jsonc --yes
-
-# Confirm the secret is present on deployed versions
-npx wrangler versions secret list -c .dev/wrangler.deploy.jsonc
-```
-
-If the client key is valid but not registered in production, requests fail with `401 Unauthorized: missing or invalid bearer token`.
-
-**Without API key (local stdio):** If you want first-party local stdio instead of the hosted HTTP connector:
-
-**macOS / Linux:**
+**macOS and Linux** · Run `command -v npx` to find the executable. Replace the example Homebrew path with the absolute path it returns.
 
 ```json
 {
@@ -179,8 +152,6 @@ If the client key is valid but not registered in production, requests fail with 
   }
 }
 ```
-
-> If Homebrew is installed elsewhere, replace `/opt/homebrew/bin/npx` with your actual `npx` path.
 
 **Windows:**
 
@@ -202,31 +173,15 @@ After editing the config, fully restart Claude Desktop. If you already have othe
 
 ## Claude Mobile (iOS / Android)
 
-No npm install required. MCP connectors are configured on the web and auto-sync to mobile.
-
-**Setup:**
-
-1. Open [claude.ai](https://claude.ai) → **Settings** → **Connectors** → **Add custom connector**
-2. Enter:
-   - **Name**: `BlackVeil DNS`
-   - **URL**: `https://dns-mcp.blackveilsecurity.com/mcp`
-3. Save — the connector syncs automatically to Claude iOS and Android apps
-
-**With API key** — use OAuth from the hosted connector flow, or provide the API key as a Bearer token if the connector UI supports an authentication field. Hosted production rejects `?api_key=` URL credentials (they are ignored and the request proceeds as free tier).
-
-**Limitations:**
-
-- Only MCP **tools** are available on mobile (prompts and resources are not supported)
-- Connectors must be added via the claude.ai web interface — the mobile app cannot add them directly
-- Requests are routed through Anthropic's servers; the MCP server sees Anthropic's IP, not the user's device IP
-
-**Output format:** The server auto-detects Claude Mobile clients and returns compact output (shorter findings, no emoji icons, no structured JSON blocks) optimized for mobile screen size.
+Open the [directory listing](https://claude.ai/directory/blackveil-dns) in Claude and follow **Connect** or **Install** if offered. [Mobile installation is in beta](https://support.claude.com/en/articles/11176164-use-connectors-to-extend-claude-s-capabilities). For custom connections, use [web or Desktop](#claude-desktop) with the same account and workspace. Start a new mobile chat and check **+ → Connectors**. Try the first prompt above. If the reply is long, ask for a short summary with the policy and any evidence gaps.
 
 ## Claude Code
 
-No npm install required.
+Check `/mcp` first. A connector enabled in Claude may already be available in your session. An explicitly configured server at the same URL can take precedence. See [Claude Code MCP configuration](https://code.claude.com/docs/en/mcp).
 
-**Free tier** — project-level (`.mcp.json` in repo root):
+**Free tier** · Choose one of the following options.
+
+For project-level sharing, add this to `.mcp.json` in the repository root.
 
 ```json
 {
@@ -239,19 +194,13 @@ No npm install required.
 }
 ```
 
-Or via CLI:
+Or add a personal entry for the current project from the CLI.
 
 ```bash
 claude mcp add --transport http blackveil-dns https://dns-mcp.blackveilsecurity.com/mcp
 ```
 
-**With API key** — Claude Code's native HTTP transport can send custom headers. Use the native command with `--header`, with the key already set in your environment as `BV_API_KEY`:
-
-```bash
-claude mcp add --transport http blackveil-dns https://dns-mcp.blackveilsecurity.com/mcp --header "Authorization: Bearer $BV_API_KEY"
-```
-
-Your shell expands `$BV_API_KEY` before the command runs, so the saved server entry holds the key itself. To keep the key out of the saved config, use the JSON form with a `headers` field instead: Claude Code expands `${BV_API_KEY}` from your environment each time it reads the config.
+**With an API key** · Set `BV_API_KEY` before starting Claude Code. The client expands the variable when it reads the file. Keep only the variable reference in `.mcp.json`.
 
 ```json
 {
@@ -283,9 +232,7 @@ Replace the old proxy URL with the direct Streamable HTTP endpoint
 
 ## Cursor
 
-No npm install required.
-
-Add to `.cursor/mcp.json`:
+For the [Grok Build Agents Window](https://docs.grok.com/build/agents-window/mcp) (formerly Cursor), use `.cursor/mcp.json` in a project or `~/.cursor/mcp.json` for your own editor across projects. Hosted cloud agents use separate settings.
 
 ```json
 {
@@ -297,7 +244,7 @@ Add to `.cursor/mcp.json`:
 }
 ```
 
-**With API key:**
+**With an API key** · Set `BV_API_KEY` in the editor environment.
 
 ```json
 {
@@ -305,7 +252,7 @@ Add to `.cursor/mcp.json`:
     "blackveil-dns": {
       "url": "https://dns-mcp.blackveilsecurity.com/mcp",
       "headers": {
-        "Authorization": "Bearer YOUR_API_KEY"
+        "Authorization": "Bearer ${env:BV_API_KEY}"
       }
     }
   }
@@ -314,30 +261,14 @@ Add to `.cursor/mcp.json`:
 
 ## Windsurf
 
-No npm install required.
-
-Add to `~/.codeium/windsurf/mcp_config.json`:
+For [Devin Desktop](https://devin.ai/desktop) (formerly Windsurf), use the [Devin Local configuration](https://docs.devin.ai/desktop/devin-local/customizations#mcp-servers). Choose `.devin/mcp_config.local.json` for a private project override or `~/.config/devin/mcp_config.json` for your user account. Check the [version-specific instructions](https://docs.devin.ai/cli/extensibility/mcp/configuration) if your client predates the separate MCP config file.
 
 ```json
 {
   "mcpServers": {
     "blackveil-dns": {
-      "serverUrl": "https://dns-mcp.blackveilsecurity.com/mcp"
-    }
-  }
-}
-```
-
-**With API key:**
-
-```json
-{
-  "mcpServers": {
-    "blackveil-dns": {
-      "serverUrl": "https://dns-mcp.blackveilsecurity.com/mcp",
-      "headers": {
-        "Authorization": "Bearer YOUR_API_KEY"
-      }
+      "url": "https://dns-mcp.blackveilsecurity.com/mcp",
+      "transport": "http"
     }
   }
 }
@@ -345,12 +276,12 @@ Add to `~/.codeium/windsurf/mcp_config.json`:
 
 ## Prompting Tips
 
-If your client does not auto-route tool calls from short prompts, use explicit phrasing:
+If your client does not route short prompts, name the tool and replace `example.com` with a domain you have permission to assess.
 
-- `Use scan_domain to scan blackveilsecurity.com`
-- `scan blackveilsecurity.com` (server alias for `scan_domain`)
-- `Run check_dmarc for blackveilsecurity.com`
-- `Run check_dkim for blackveilsecurity.com`
+- `Use scan_domain to scan example.com`
+- `scan example.com` (server alias for `scan_domain`)
+- `Run check_dmarc for example.com`
+- `Run check_dkim for example.com`
 
 For chat-style clients, shorthand `scan <domain>` is supported.
 
@@ -379,7 +310,7 @@ The `?api_key=<YOUR_API_KEY>` fallback is legacy/self-host compatibility only. H
 
 Clients that cannot set `Authorization` can send `X-API-Key` instead. Bearer credentials take precedence when both are present.
 
-**Important:** if your client has a `headers` field or a `--header` option, use it; Claude Code has both (see its section above). Use OAuth-capable hosted connectors where available. Keep the `mcp-remote` bridge shown in the per-client sections only as a fallback for a client that cannot set headers.
+**Important:** if your client has a `headers` field or a `--header` option, use it; Claude Code has both (see its section above). Use OAuth-capable hosted connectors where available. Use a local bridge only if the client requires one.
 
 Do not configure both legacy `?api_key=` and `Authorization` for the same server. A stale placeholder in either location can make startup fail with `401 Unauthorized` or silently drop to the free tier, depending on deployment flags.
 
@@ -410,25 +341,8 @@ Free hosted usage keeps core DNS and email checks open for trial traffic, while 
 - **Internal tools**: Monitoring scripts, periodic compliance audits
 - **Development**: Testing MCP integration before purchasing a paid plan
 
-**Configuration**:
+Load `BV_API_KEY` from your automation platform’s secret store. Send the value in `Authorization: Bearer <token>` using the configuration format for your client.
 
-```bash
-# .env (local) or CI/CD secrets
-BV_API_KEY="bv_Kx8eZ2rdtUPfdzR8e_..."
-
-# In MCP config that supports headers
-{
-  "server": "https://dns-mcp.blackveilsecurity.com/mcp",
-  "headers": {
-    "Authorization": "Bearer ${BV_API_KEY}"
-  }
-}
-
-# Or as a raw HTTP header
-Authorization: Bearer bv_Kx8eZ2rdtUPfdzR8e_...
-```
-
-**Important**: 
 - Agent keys are static and long-lived. Treat them like passwords.
 - Do not commit keys to version control. Use environment variables or secret managers.
 - Rotate regularly (no built-in rotation; delete old key and generate new one).
@@ -444,11 +358,12 @@ If your connector asks you to sign in, use the account linked to your MCP worksp
 | Client | Recommended Auth Method | Notes |
 |--------|-------------------------|-------|
 | Claude Mobile | Hosted connector OAuth | Customer OAuth is enabled on the hosted endpoint |
-| Claude Code | `claude mcp add --transport http ... --header` | Native HTTP with a header; `mcp-remote` only as a fallback |
-| VS Code / Copilot | `headers` field | Supports secret prompt |
-| Cursor | `headers` field | Direct header support |
-| Windsurf | `headers` field | Direct header support |
-| Claude Desktop | `mcp-remote --header` | Hosted connector (free) or bridge |
+| Claude Code | HTTP headers in `.mcp.json` | Reference `${BV_API_KEY}` |
+| Codex CLI | `--bearer-token-env-var BV_API_KEY` | Provide the name only |
+| VS Code / Copilot | `headers` field | Environment variable for native Copilot, secret prompt for editor-managed Local sessions |
+| Grok Build (Cursor) | `headers` field | Reference `${env:BV_API_KEY}` in the Agents Window |
+| Devin Desktop (Windsurf) | Devin Local HTTP configuration | Use the authentication options for your client version |
+| Claude Desktop | Custom connector with OAuth or API key | Select Bearer in the secret field for a static key |
 | curl / scripts | `-H "Authorization: Bearer ..."` | Standard HTTP header |
 
 ### OAuth 2.1
@@ -609,3 +524,9 @@ Requests to the hosted endpoint (`dns-mcp.blackveilsecurity.com`) generate opera
 - **Erasure/export:** to request the data held for your API key or IP, or its deletion, contact the operator. An operator-side erase path deletes access-log rows by credential hash and/or IP hash. It covers the access-log table only, not the rate-limit counters (which expire on their own) or any optional archive. Response times and outcomes for such requests are set by the commercial agreement or the operator's policy, not by this repository.
 
 Self-hosted (BUSL-1.1) deployments control all of this via `ANALYTICS_PII_LEVEL` and `ANALYTICS_RETENTION_DAYS`.
+
+## Production Key Registration (Operators)
+
+Hosted customers can skip this section. If you operate your own Worker with a static owner key, register `BV_API_KEY` using the [operator’s secret rotation procedure](operator-runbook.md#8-secret-rotation-quick-reference). Follow your deployment and rollback process before switching traffic.
+
+After rotation, check the target endpoint and the effective tier using `get_access_context`. A `401` can indicate an unregistered or outdated credential. Keep the key out of URLs, logs and support requests.
