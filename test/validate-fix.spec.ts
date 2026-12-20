@@ -180,6 +180,16 @@ describe('validateFix — compare the published TXT record independently of cont
 		expect(JSON.stringify(result)).not.toContain('reports@');
 	});
 
+	it('distinguishes publication of a record with repeated policy tags from a valid fix', async () => {
+		const { validateFix } = await import('../src/tools/validate-fix');
+		const repeated = 'v=DMARC1; p=none; P = reject; sp=reject; adkim=s; aspf=s; rua=mailto:one@example.test';
+		mockTxtRecords([repeated], '_dmarc.example.test');
+		const result = await validateFix(domain, 'dmarc', repeated);
+		expect(result).toMatchObject({ liveRecord: null, expectedMatch: true, verdict: 'not_fixed' });
+		expect(result.hint).toMatch(/repeated policy/i);
+		expect(JSON.stringify(result)).not.toContain('one@');
+	});
+
 	it('does not pick one of two DMARC policies', async () => {
 		const { validateFix } = await import('../src/tools/validate-fix');
 		mockTxtRecords([policy, 'v=DMARC1; p=reject'], '_dmarc.example.test');

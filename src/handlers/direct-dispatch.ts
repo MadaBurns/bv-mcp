@@ -373,7 +373,14 @@ const DIRECT_HANDLERS = Object.freeze(
 					const policy = typeof validatedArgs.policy === 'string' ? (validatedArgs.policy as 'none' | 'quarantine' | 'reject') : undefined;
 					const ruaEmail = typeof validatedArgs.rua_email === 'string' ? validatedArgs.rua_email : undefined;
 					const record = await generateDmarcRecord(validDomain, policy, ruaEmail, buildDnsOptions(runtimeOptions));
-					logToolSuccess({ ...ctx(), status: 'pass', logResult: 'generated', logDetails: record, severity: 'info' });
+					const generated = record.value.length > 0;
+					logToolSuccess({
+						...ctx(),
+						status: generated ? 'pass' : 'inconclusive',
+						logResult: generated ? 'generated' : 'withheld',
+						logDetails: { artifact, warningCount: record.warnings.length },
+						severity: 'info',
+					});
 					return buildToolResult(formatGeneratedRecord(record, effectiveFormat), record, effectiveFormat);
 				}
 				case 'dkim_config': {
@@ -396,9 +403,14 @@ const DIRECT_HANDLERS = Object.freeze(
 							? (validatedArgs.timeline as 'aggressive' | 'standard' | 'conservative')
 							: 'standard';
 					const result = await generateRolloutPlan(validDomain, targetPolicy, timeline, buildDnsOptions(runtimeOptions));
-					const logResult = result.atTarget ? 'at_target' : `${result.phases.length} phases`;
-					const logDetails = result;
-					logToolSuccess({ ...ctx(), status: 'pass', logResult, logDetails, severity: 'info' });
+					const held = !result.atTarget && result.phases.length === 0;
+					logToolSuccess({
+						...ctx(),
+						status: held ? 'inconclusive' : 'pass',
+						logResult: result.atTarget ? 'at_target' : held ? 'withheld' : `${result.phases.length} phases`,
+						logDetails: { artifact, currentPolicy: result.currentPolicy, targetPolicy: result.targetPolicy },
+						severity: 'info',
+					});
 					return buildToolResult(formatRolloutPlan(result, effectiveFormat), result, effectiveFormat);
 				}
 				default:

@@ -3,6 +3,8 @@
 import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { afterEach, expect, it, vi } from 'vitest';
 import worker from '../src';
+import { handleToolsCall } from '../src/handlers/tools';
+import { createAnalyticsClient } from '../src/lib/analytics';
 import { resetSessions } from '../src/lib/session';
 import { createDohResponse } from './helpers/dns-mock';
 
@@ -19,7 +21,7 @@ afterEach(() => {
 });
 
 it.each(['application/json', 'application/json, text/event-stream'])(
-	'discovers validate_fix and rechecks a change in one session (%s)',
+	'checks, explains, drafts and rechecks a DMARC change in one session (%s)',
 	async (accept) => {
 		const key = 'x'.repeat(48);
 		let seq = 0;
@@ -51,7 +53,7 @@ it.each(['application/json', 'application/json, text/event-stream'])(
 		let current: string | null = expected.replace('quarantine', 'none');
 		const dns = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
 			const name = new URL(input instanceof Request ? input.url : String(input)).searchParams.get('name') ?? '';
-			expect(name).toBe('_dmarc.' + domain);
+			if (name !== '_dmarc.' + domain) return createDohResponse([], []);
 			if (current === null) return createDohResponse([{ name, type: 16 }], [], { status: 2 });
 			return createDohResponse([{ name, type: 16 }], [{ name, type: 16, TTL: 60, data: '"' + current + '"' }]);
 		});
@@ -67,8 +69,39 @@ it.each(['application/json', 'application/json, text/event-stream'])(
 		await post('notifications/initialized');
 		const listing = await post('tools/list');
 		expect(await resultBody(listing)).toMatchObject({
-			result: { tools: expect.arrayContaining([expect.objectContaining({ name: 'validate_fix' })]) },
+			result: {
+				tools: expect.arrayContaining(
+					['check_dmarc', 'explain_finding', 'generate', 'validate_fix'].map((name) => expect.objectContaining({ name })),
+				),
+			},
 		});
+		const check = await resultBody(await post('tools/call', { name: 'check_dmarc', arguments: { domain, format: 'full' } }));
+		expect(check).toMatchObject({
+			result: { structuredContent: { findings: expect.arrayContaining([expect.objectContaining({ title: 'DMARC policy set to none' })]) } },
+		});
+		const explanation = await resultBody(
+			await post('tools/call', {
+				name: 'explain_finding',
+				arguments: { checkType: 'DMARC', status: 'high', details: 'DMARC policy set to none (p=none)', format: 'compact' },
+			}),
+		);
+		expect(explanation).toMatchObject({
+			result: { content: expect.arrayContaining([expect.objectContaining({ text: expect.stringContaining('DNS cannot confirm') })]) },
+		});
+		const plan = await resultBody(
+			await post('tools/call', { name: 'generate', arguments: { domain, artifact: 'rollout_plan', format: 'full' } }),
+		);
+		expect(plan).toMatchObject({
+			result: {
+				structuredContent: {
+					currentPolicy: 'none',
+					atTarget: false,
+					phases: [{ name: 'Monitor' }, { name: 'Quarantine' }, { name: 'Reject' }],
+				},
+			},
+		});
+		expect(JSON.stringify([explanation, plan])).not.toMatch(/pct=|remove _dmarc/i);
+		dns.mockClear();
 		for (const [match, verdict] of [
 			[false, 'not_fixed'],
 			[true, 'partial'],
@@ -97,5 +130,26 @@ it.each(['application/json', 'application/json, text/event-stream'])(
 			},
 		});
 		expect(JSON.stringify(inconclusive)).not.toContain('reports@');
+		const held = await resultBody(
+			await post('tools/call', { name: 'generate', arguments: { domain, artifact: 'dmarc_record', format: 'full' } }),
+		);
+		expect(held).toMatchObject({
+			result: { structuredContent: { value: '', instructions: [], warnings: [expect.stringContaining('incomplete')] } },
+		});
 	},
 );
+
+it.each(['dmarc_record', 'rollout_plan'])('distinguishes a withheld %s from a successful draft in analytics', async (artifact) => {
+	const analytics = createAnalyticsClient();
+	const event = vi.spyOn(analytics, 'emitToolEvent');
+	const domain = 'example.com';
+	let failed = true;
+	vi.spyOn(globalThis, 'fetch').mockImplementation(async () => createDohResponse([], [], { status: failed ? 2 : 0 }));
+	for (const status of ['inconclusive', 'pass']) {
+		const result = await handleToolsCall({ name: 'generate', arguments: { domain, artifact } }, undefined, { analytics });
+		expect(result.isError).toBeUndefined();
+		expect(event).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ toolName: 'generate', status, isError: false }));
+		event.mockClear();
+		failed = false;
+	}
+});

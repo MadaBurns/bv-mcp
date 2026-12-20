@@ -17,7 +17,7 @@ import { dmarcPolicyTag, dmarcRecordInheritedFromParent, sanitizeMetadataString 
 import { queryTxtRecordsWithRcode, type DohResponse, type QueryDnsOptions } from '../lib/dns';
 import { sanitizeOutputText } from '../lib/output-sanitize';
 import { checkSpf } from './check-spf';
-import { checkDmarc } from './check-dmarc';
+import { checkDmarc, hasRepeatedDmarcPolicy } from './check-dmarc';
 import { checkDkim } from './check-dkim';
 import { checkDnssec } from './check-dnssec';
 import { checkSsl } from './check-ssl';
@@ -94,7 +94,7 @@ function extractLiveRecord(findings: Finding[]): string | null {
 	return nonCritical ? sanitizeOutputText(nonCritical.detail, 500) : null;
 }
 
-type RecordEvidence = Pick<ValidateFixResult, 'liveRecord' | 'expectedMatch'> & { observation: string };
+type RecordEvidence = Pick<ValidateFixResult, 'liveRecord' | 'expectedMatch'> & { observation: string; repeatedPolicy?: boolean };
 
 /**
  * Reuse the same per-call TXT answer as the check. Finding details are prose
@@ -127,6 +127,14 @@ async function readTxtEvidence(
 
 	// Neither the expected value nor the published DMARC string belongs in
 	// output or logs. Reporting addresses can appear inside malformed tags.
+	if (hasRepeatedDmarcPolicy(observed)) {
+		return {
+			liveRecord: null,
+			expectedMatch,
+			repeatedPolicy: true,
+			observation: 'Repeated policy tags. Review the record and keep one p= tag.',
+		};
+	}
 	const policy = dmarcPolicyTag(result);
 	const observation = policy === 'reject' || policy === 'quarantine' || policy === 'none' ? `Observed DMARC policy p=${policy}.` : '';
 	return { liveRecord: null, expectedMatch, observation };
@@ -198,7 +206,9 @@ export async function validateFix(
 	let expectedMatch: boolean | null = null;
 	let observation = '';
 	if (txtCheck && options) {
-		({ liveRecord, expectedMatch, observation } = await readTxtEvidence(domain, check, result, expected, options));
+		const evidence = await readTxtEvidence(domain, check, result, expected, options);
+		({ liveRecord, expectedMatch, observation } = evidence);
+		if (evidence.repeatedPolicy) verdict = 'not_fixed';
 		if (expectedMatch === false) {
 			observation += ' The published record differs from the expected value.';
 			verdict = 'not_fixed';

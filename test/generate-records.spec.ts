@@ -209,10 +209,62 @@ describe('generateDmarcRecord', () => {
 		expect(warnings).not.toMatch(/requires every authorized sender/i);
 	});
 
-	it('warns when policy is none', async () => {
+	it('does not infer active monitoring or guarantee delivery from p=none', async () => {
 		mockTxtRecords([]);
 		const record = await run('example.com', 'none');
-		expect(record.warnings.some((w) => w.includes('monitoring only'))).toBe(true);
+		expect(record.warnings.join(' ')).toMatch(/no enforcement/i);
+		expect(record.warnings.join(' ')).toMatch(/receiv.*aggregate reports/i);
+		expect(record.warnings.join(' ')).not.toMatch(/monitoring only|will not be rejected/i);
+	});
+
+	it.each(['none', 'quarantine', 'reject'] as const)('creates a reviewed %s draft without obsolete percentage tags', async (policy) => {
+		mockTxtRecords(['v=DMARC1; p=none; rua=mailto:internal@example.com']);
+		const record = await run('example.com', policy);
+		expect(record.value).toContain('p=' + policy);
+		expect(JSON.stringify(record)).not.toMatch(/pct=|internal@example\.com|sends suspicious emails/i);
+		expect(record.warnings.join(' ')).toMatch(/preserve/i);
+		expect(record.warnings.join(' ')).toMatch(/legitimate sender/i);
+	});
+
+	it.each([
+		['ambiguous', ['v=DMARC1; p=none', 'v=DMARC1; p=reject'], 'example.com'],
+		['inherited', ['v=DMARC1; p=reject; sp=none'], 'child.example.com'],
+		['internally conflicting', ['v=DMARC1; p=reject; p=none'], 'example.com'],
+		['identically repeated', ['v=DMARC1; p=reject; P = reject'], 'example.com'],
+		['unmeasured', [], 'example.com'],
+	] as const)('withholds a replacement for an %s DMARC policy', async (label, records, domain) => {
+		if (label === 'unmeasured') {
+			globalThis.fetch = vi.fn().mockImplementation(() => Promise.resolve(createDohResponse([], [], { status: 2 })));
+		} else mockTxtRecords([...records]);
+		const { formatGeneratedRecord } = await import('../src/tools/generate-records');
+		const record = await run(domain);
+		expect(record.value).toBe('');
+		expect(record.instructions).toEqual([]);
+		for (const mode of ['compact', 'full'] as const) {
+			const text = formatGeneratedRecord(record, mode);
+			expect(text).toMatch(/before.*change/i);
+			expect(text).not.toMatch(/v=DMARC1|Publish the following|Value:/i);
+		}
+	});
+
+	it('withholds a draft for partial DMARC evidence despite a recognised local policy', async () => {
+		const { readDmarcForDraft } = await import('../src/tools/generate-records');
+		const outcome = readDmarcForDraft({
+			category: 'dmarc',
+			recordPresent: true,
+			passed: true,
+			score: 100,
+			findings: [],
+			metadata: { dmarcPolicy: 'reject', dmarcInheritedFromParent: false },
+			partial: true,
+		});
+		expect(outcome).toMatchObject({ policy: 'unknown', hold: expect.stringMatching(/retry/i) });
+	});
+
+	it('uses the complete local answer once, without treating sp, np or p= inside a value as a second policy', async () => {
+		mockTxtRecords(['v=DMARC1; p=none; sp=reject; np=reject; x=' + 'a'.repeat(520) + 'p=none']);
+		expect((await run()).value).toContain('p=reject');
+		expect(globalThis.fetch).toHaveBeenCalledTimes(1);
 	});
 
 	it('includes subdomain policy', async () => {
