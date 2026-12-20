@@ -18,9 +18,9 @@ import { buildCheckResult } from '../check-utils';
 import { sanitizeMetadataString } from '../scoring/metadata-sanitize';
 import { buildRcodeAbstentionResult, isInconclusiveRcode, queryWithRcode } from '../dns-rcode';
 import { classifyDmarc, appendDmarcCleanInfo, type DmarcFacts } from '../scoring/classifiers/dmarc';
-import { checkRuaAuthorization, detectThirdPartyAggregators, isValidDmarcUri, parseDmarcTags } from './dmarc-utils';
+import { checkRuaAuthorization, detectThirdPartyAggregators, isDmarcRecord, isValidDmarcUri, parseDmarcTags } from './dmarc-utils';
 
-export { parseDmarcTags } from './dmarc-utils';
+export { isDmarcRecord, parseDmarcTags } from './dmarc-utils';
 
 const TREE_WALK_LABEL_LIMIT = 8;
 
@@ -89,14 +89,6 @@ export async function dmarcTreeWalk(
 	return { txtRecords: [], foundAt: null };
 }
 
-/**
- * RFC 7489 section 6.6.3: only TXT records that START with the version tag are DMARC
- * records; anything else at `_dmarc.<name>` is discarded, never merged into a record.
- */
-export function isDmarcRecord(record: string): boolean {
-	return /^\s*v=dmarc1/i.test(record);
-}
-
 /** Caps for the observational evidence fields: record text, URI count, and one URI's length. */
 const MAX_RECORD_EVIDENCE_CHARS = 512;
 const MAX_REPORT_URIS = 10;
@@ -157,7 +149,7 @@ export async function checkDMARC(domain: string, queryDNS: DNSQueryFunction, opt
 	// A record found above the queried domain is inherited via the org domain.
 	const inheritedFromParent = walk.foundAt !== domain;
 
-	// Select DMARC records individually (RFC 7489 section 6.6.3). Joining every TXT record at the
+	// Select DMARC records individually (RFC 9989 §4.10). Joining every TXT record at the
 	// name fused unrelated records into one policy value and could count two records as one.
 	// More than one DMARC record is "no valid policy" — classifyDmarc emits that finding.
 	const dmarcRecords = walk.txtRecords.filter(isDmarcRecord);

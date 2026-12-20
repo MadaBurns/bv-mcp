@@ -40,7 +40,7 @@ export interface DmarcParityFixture {
 }
 
 /** Must equal the package version (asserted by both repos' version-lock). */
-export const PARITY_CORPUS_VERSION = '2.10.1';
+export const PARITY_CORPUS_VERSION = '2.11.0';
 
 /**
  * MX parity fixture. No-MX scoring is SPF-context (NIST SP 800-177r1 §4.4.2):
@@ -366,6 +366,22 @@ export const DMARC_PARITY_FIXTURES: DmarcParityFixture[] = [
 		expectedMissingControl: false,
 	},
 	{
+		check: 'dmarc',
+		name: 'spaced version tag beside an unrelated version',
+		query: '_dmarc.example.com',
+		records: { '_dmarc.example.com': ['v=DMARC10; p=none', 'V = DMARC1; p=quarantine'] },
+		expectedScore: 65,
+		expectedMissingControl: false,
+	},
+	{
+		check: 'dmarc',
+		name: 'incorrectly cased version value',
+		query: '_dmarc.example.com',
+		records: { '_dmarc.example.com': ['v=dmarc1; p=reject'] },
+		expectedScore: 0,
+		expectedMissingControl: true,
+	},
+	{
 		// RFC 9989: multiple DMARC records = no valid policy → unprotected (0,
 		// missingControl), same as no record. Closes the prior bv-web divergence
 		// (dns-worker-v2 used to parse-first → 35; now both score 0 via the classifier).
@@ -544,6 +560,14 @@ export const SPF_PARITY_FIXTURES: SpfParityFixture[] = [
 	{ check: 'spf', name: 'soft fail ~all', domain: 'example.com', txtByName: { 'example.com': ['v=spf1 ~all'] }, expectedScore: 95, expectedMissingControl: false },
 	{ check: 'spf', name: 'soft fail during DMARC monitoring', domain: 'example.com', txtByName: { 'example.com': ['v=spf1 ~all'], '_dmarc.example.com': ['v=DMARC1; p=none'] }, expectedScore: 100, expectedMissingControl: false },
 	{ check: 'spf', name: 'soft fail during DMARC enforcement', domain: 'example.com', txtByName: { 'example.com': ['v=spf1 ~all'], '_dmarc.example.com': ['v=DMARC1; p=reject'] }, expectedScore: 95, expectedMissingControl: false },
+	{
+		check: 'spf',
+		name: 'soft fail with multiple DMARC policies',
+		domain: 'example.com',
+		txtByName: { 'example.com': ['v=spf1 ~all'], '_dmarc.example.com': ['V = DMARC1; p=none', 'v=DMARC1; p=reject'] },
+		expectedScore: 95,
+		expectedMissingControl: false,
+	},
 	{ check: 'spf', name: 'permissive +all', domain: 'example.com', txtByName: { 'example.com': ['v=spf1 +all'] }, expectedScore: 60, expectedMissingControl: false },
 	{ check: 'spf', name: 'ptr mechanism (deprecated)', domain: 'example.com', txtByName: { 'example.com': ['v=spf1 ptr -all'] }, expectedScore: 85, expectedMissingControl: false },
 	{ check: 'spf', name: '>10 DNS lookups (RFC 7208 §4.6.4)', domain: 'example.com', txtByName: SPF_OVERLIMIT_TXT, expectedScore: 75, expectedMissingControl: false },
@@ -569,6 +593,24 @@ export const BIMI_PARITY_FIXTURES: BimiParityFixture[] = [
 	{ check: 'bimi', name: 'no BIMI, DMARC enforcing (advisory absence)', domain: 'example.com', bimi: [], dmarc: ['v=DMARC1; p=reject'], expectedScore: 95, expectedMissingControl: false },
 	{ check: 'bimi', name: 'BIMI + DMARC enforcing (no logo fetch)', domain: 'example.com', bimi: ['v=BIMI1; l=https://x/logo.svg;'], dmarc: ['v=DMARC1; p=reject'], expectedScore: 95, expectedMissingControl: false },
 	{ check: 'bimi', name: 'BIMI but DMARC p=none (ineffective)', domain: 'example.com', bimi: ['v=BIMI1; l=https://x/logo.svg;'], dmarc: ['v=DMARC1; p=none'], expectedScore: 0, expectedMissingControl: true },
+	{
+		check: 'bimi',
+		name: 'BIMI with multiple DMARC policies',
+		domain: 'example.com',
+		bimi: ['v=BIMI1; l=https://logo.example.com/logo.svg; a='],
+		dmarc: ['v=DMARC1; p=reject', 'V = DMARC1; p=none'],
+		expectedScore: 0,
+		expectedMissingControl: true,
+	},
+	{
+		check: 'bimi',
+		name: 'BIMI with whitespace around the DMARC policy equals sign',
+		domain: 'example.com',
+		bimi: ['v=BIMI1; l=https://logo.example.com/logo.svg; a='],
+		dmarc: ['v = DMARC1; p = reject'],
+		expectedScore: 95,
+		expectedMissingControl: false,
+	},
 	{ check: 'bimi', name: 'no BIMI, no DMARC', domain: 'example.com', bimi: [], dmarc: [], expectedScore: 95, expectedMissingControl: false },
 ];
 

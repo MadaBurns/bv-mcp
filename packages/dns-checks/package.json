@@ -1,7 +1,19 @@
 {
 	"name": "@blackveil/dns-checks",
-	"version": "2.10.1",
+	"version": "2.11.0",
 	"description": "BlackVeil Security SDK for DNS and email security checks. Use your own resolver or HTTP client to assess SPF, DKIM, DMARC and more with built-in scoring.",
+	"keywords": [
+		"blackveil",
+		"dns",
+		"dns-security",
+		"email-security",
+		"dmarc",
+		"dkim",
+		"spf",
+		"dnssec",
+		"typescript",
+		"sdk"
+	],
 	"license": "BUSL-1.1",
 	"type": "module",
 	"main": "dist/index.js",

@@ -33,7 +33,7 @@ export interface DmarcFacts {
 	adkim?: string;
 	/** Raw `aspf=` token. `undefined` when absent. */
 	aspf?: string;
-	/** Raw t= tag (DMARCbis test mode). 'y' = policy not enforced. */
+	/** Raw t= tag. RFC 9989 §4.7 describes the requested test handling. */
 	t?: string;
 	/** True when this is a subdomain scan whose policy was inherited from an ancestor (caller-resolved tree-walk). Default false = organizational-domain scan. */
 	inheritedFromParent?: boolean;
@@ -133,8 +133,8 @@ export function classifyDmarc(facts: DmarcFacts): Finding[] {
 			),
 		);
 	} else if (policy === 'none') {
-		// Scoring model 1.19.0: p=none is a missing ENFORCEMENT control. A receiver applying
-		// p=none takes no action on failing mail (RFC 9989 §5.1.4, "Monitoring Mode"), so for
+		// Scoring model 1.19.0: p=none is a missing ENFORCEMENT control. It states no handling
+		// preference for failures. Monitoring also depends on report receipt (RFC 9989 §3.2.12). For
 		// enforcement the posture is equivalent to publishing nothing — BitSight grades the two
 		// identically, dimension-scoped. Declared structurally (`missingControl: true`) like the
 		// no-record / multiple-record / missing-p= siblings above: zeroes the category and arms
@@ -162,8 +162,8 @@ export function classifyDmarc(facts: DmarcFacts): Finding[] {
 				'DMARC policy set to none',
 				'high',
 				parentEnforcing
-					? `This subdomain has no DMARC enforcement: it publishes no DMARC record of its own and inherits sp=none from ${org}, whose own policy is "p=${facts.orgPolicy}". The enforcement is asymmetric — mail claiming to be from ${org} is rejected or quarantined, while mail claiming to be from ${self} is not, which is exactly why an attacker would pick the subdomain. Set sp=quarantine or sp=reject on ${org}, or publish a dedicated DMARC record at _dmarc.${self}. (Escalated to critical by scan_domain when active lookalike/impersonation domains are detected.)`
-					: `DMARC policy is "none": receivers monitor but take no action on messages that fail authentication, so spoofed email is delivered exactly as if no DMARC record existed. Monitoring is a rollout stage, not a protection — upgrade to "quarantine" or "reject" once aggregate reports confirm legitimate mail aligns. (Escalated to critical by scan_domain when active lookalike/impersonation domains are detected.)`,
+					? `The DMARC policy is asymmetric. ${self} inherits sp=none from ${org}, whose own policy is "p=${facts.orgPolicy}". For mail from ${self} that fails DMARC, the domain requests neither quarantine nor rejection. Receivers decide how to handle each message. After checking legitimate senders, set sp=quarantine or sp=reject on ${org}, or publish a dedicated DMARC record at _dmarc.${self}. (Escalated to critical by scan_domain when active lookalike/impersonation domains are detected.)`
+					: `DMARC policy is "none" (p=none). The domain requests neither quarantine nor rejection for mail that fails DMARC. Receivers still apply their own filters. DNS cannot confirm whether reports arrive or anyone reviews them. Check report delivery and verify that legitimate senders pass DMARC before moving to quarantine or reject. (Escalated to critical by scan_domain when active lookalike/impersonation domains are detected.)`,
 				{ missingControl: true },
 			),
 		);
@@ -203,21 +203,21 @@ export function classifyDmarc(facts: DmarcFacts): Finding[] {
 				'dmarc',
 				'DMARC policy set to quarantine',
 				'medium',
-				`DMARC policy is "quarantine": receivers deliver messages that fail authentication to spam or junk folders, where a recipient can still open and act on them. A "reject" policy bounces those messages at the SMTP gate before they reach any mailbox. Move to "reject" once reporting confirms every legitimate sender aligns — it is needed for the top grade and is the mandated end state (NZ Secure Government Email, US BOD 18-01).`,
+				`DMARC policy is "quarantine". This asks receivers to treat messages that fail DMARC as suspicious. A receiver may send them to junk or take another action under its own rules. Check legitimate senders and forwarding paths before considering "reject", which asks receivers to refuse failing mail.`,
 				{ partialEnforcement: true },
 			),
 		);
 	}
 	// "reject" is the strongest setting - no finding needed
 
-	// DMARCbis (RFC 9989) test mode — t=y disables policy enforcement regardless of p=
+	// RFC 9989 §4.7: t=y requests one level less enforcement and leaves reporting unchanged.
 	if (facts.t === 'y') {
 		findings.push(
 			createFinding(
 				'dmarc',
 				'DMARC in test mode (t=y)',
 				'medium',
-				'DMARC t=y (RFC 9989 DMARCbis test mode) disables policy enforcement — receivers honoring DMARCbis will not quarantine or reject. Remove t=y to activate the configured policy.',
+				'DMARC t=y requests one level less enforcement for mail that fails DMARC. Reject steps down to quarantine, quarantine to none, and none stays unchanged. Test mode does not change reporting. Remove t=y when testing is complete.',
 			),
 		);
 	}
@@ -337,13 +337,13 @@ export function classifyDmarc(facts: DmarcFacts): Finding[] {
 					'dmarc',
 					'Invalid DMARC percentage value',
 					'medium',
-					`DMARC pct value "${pct}" is invalid. Allowed range is 0-100.`,
+					`DMARC pct value "${pct}" is invalid under the legacy percentage rule (0-100). RFC 9989 removed the pct tag. Check legitimate sending paths before removing it because older receivers may still use it.`,
 				),
 			);
 		} else if (pctValue < 100) {
-			// Scoring model 1.26.0: a staged pct= is PARTIAL enforcement whatever the p= says —
-			// receivers apply the policy to only that fraction of failing mail and hand the rest
-			// the next-weaker action (RFC 7489 §6.6.4), so `p=reject; pct=50` is not full reject.
+			// Scoring model 1.26.0 retains the legacy partial-enforcement signal for pct below 100.
+			// It describes a published RFC 7489 preference. Actual receiver behavior cannot be
+			// inferred from the percentage, and RFC 9989 Appendix A.6 removes the tag.
 			// Same structural declaration as the quarantine finding above, same ceiling (94),
 			// same critical-category gating. Severity is UNCHANGED (medium) — the category-level
 			// penalty already discriminated; only the top-letter gate is new.
@@ -352,7 +352,7 @@ export function classifyDmarc(facts: DmarcFacts): Finding[] {
 					'dmarc',
 					'DMARC not applied to all emails',
 					'medium',
-					`DMARC pct=${pctValue} means the policy only applies to ${pctValue}% of emails. Set pct=100 for full coverage.`,
+					`DMARC pct=${pctValue} is a legacy request to apply the policy to ${pctValue}% of messages that fail DMARC. RFC 9989 removed this tag. Receivers may ignore it, so the value cannot predict actual coverage. Verify legitimate sending paths before removing pct.`,
 					{ partialEnforcement: true },
 				),
 			);

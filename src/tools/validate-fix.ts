@@ -3,19 +3,21 @@
 /**
  * Validate Fix tool.
  * Re-checks a specific DNS control after a user applies a fix.
- * Runs the single check function (always live, no cache), evaluates the result,
- * and returns a verdict: fixed, partial, not_fixed — or not_assessed when the check
+ * Bypasses the scan result cache, runs the single check and evaluates the result. DNS caches still apply.
+ * Returns a verdict: fixed, partial, not_fixed — or not_assessed when the check
  * itself did not complete (`checkStatus` 'error' | 'timeout'), because `passed` is
  * "did not penalize", NOT a verdict, and a transient scanner-side failure returns
  * `passed: false, score: 0` (issue #889; the `passed`-as-verdict class of #705/#706/#725/#809).
  */
 
 import type { OutputFormat } from '../handlers/tool-args';
+import { isDmarcRecord } from '@blackveil/dns-checks';
 import type { CheckResult, Finding, Severity } from '@blackveil/dns-checks/scoring';
-import type { QueryDnsOptions } from '../lib/dns-types';
+import { dmarcPolicyTag, dmarcRecordInheritedFromParent, sanitizeMetadataString } from '@blackveil/dns-checks/scoring';
+import { queryTxtRecordsWithRcode, type DohResponse, type QueryDnsOptions } from '../lib/dns';
 import { sanitizeOutputText } from '../lib/output-sanitize';
 import { checkSpf } from './check-spf';
-import { checkDmarc } from './check-dmarc';
+import { checkDmarc, hasRepeatedDmarcPolicy } from './check-dmarc';
 import { checkDkim } from './check-dkim';
 import { checkDnssec } from './check-dnssec';
 import { checkSsl } from './check-ssl';
@@ -80,13 +82,7 @@ function extractLiveRecord(findings: Finding[]): string | null {
 	for (const f of findings) {
 		// Look for common DNS record patterns in finding detail text
 		if (f.detail && f.severity !== 'critical') {
-			const recordPatterns = [
-				/v=spf1[^"']*/i,
-				/v=DMARC1[^"']*/i,
-				/v=DKIM1[^"']*/i,
-				/v=STSv1[^"']*/i,
-				/v=TLSRPTv1[^"']*/i,
-			];
+			const recordPatterns = [/v=spf1[^"']*/i, /v=DMARC1[^"']*/i, /v=DKIM1[^"']*/i, /v=STSv1[^"']*/i, /v=TLSRPTv1[^"']*/i];
 			for (const pattern of recordPatterns) {
 				const match = f.detail.match(pattern);
 				if (match) return match[0].trim();
@@ -96,6 +92,52 @@ function extractLiveRecord(findings: Finding[]): string | null {
 	// Fallback: use first non-critical finding detail as the live record indicator
 	const nonCritical = findings.find((f) => f.severity !== 'critical' && f.detail.length > 0);
 	return nonCritical ? sanitizeOutputText(nonCritical.detail, 500) : null;
+}
+
+type RecordEvidence = Pick<ValidateFixResult, 'liveRecord' | 'expectedMatch'> & { observation: string; repeatedPolicy?: boolean };
+
+/**
+ * Reuse the same per-call TXT answer as the check. Finding details are prose
+ * and display metadata is sanitized and truncated. Neither proves publication.
+ */
+async function readTxtEvidence(
+	domain: string,
+	check: 'spf' | 'dmarc',
+	result: CheckResult,
+	expected: string | undefined,
+	options: QueryDnsOptions,
+): Promise<RecordEvidence> {
+	const unknown = { liveRecord: null, expectedMatch: null };
+	if (check === 'dmarc' && dmarcRecordInheritedFromParent(result)) {
+		return { ...unknown, observation: 'Inherited DMARC policy. No local record to compare.' };
+	}
+
+	const name = check === 'dmarc' ? `_dmarc.${domain}` : domain;
+	const answer = await queryTxtRecordsWithRcode(name, options);
+	const records = answer.records.filter(check === 'dmarc' ? isDmarcRecord : (text) => /^v=spf1(?:\s|$)/i.test(text.trim()));
+	if (answer.rcode !== 0 || records.length !== 1) {
+		return { ...unknown, observation: 'No unique local TXT record to compare.' };
+	}
+
+	const observed = records[0];
+	const expectedMatch = expected?.trim() ? observed === expected : null;
+	if (check === 'spf') {
+		return { liveRecord: sanitizeOutputText(sanitizeMetadataString(observed), 512), expectedMatch, observation: '' };
+	}
+
+	// Neither the expected value nor the published DMARC string belongs in
+	// output or logs. Reporting addresses can appear inside malformed tags.
+	if (hasRepeatedDmarcPolicy(observed)) {
+		return {
+			liveRecord: null,
+			expectedMatch,
+			repeatedPolicy: true,
+			observation: 'Repeated policy tags. Review the record and keep one p= tag.',
+		};
+	}
+	const policy = dmarcPolicyTag(result);
+	const observation = policy === 'reject' || policy === 'quarantine' || policy === 'none' ? `Observed DMARC policy p=${policy}.` : '';
+	return { liveRecord: null, expectedMatch, observation };
 }
 
 /**
@@ -118,7 +160,11 @@ export async function validateFix(
 		throw new Error(`Invalid check name: ${check}`);
 	}
 
-	const result = await checkFn(domain, dnsOptions);
+	// Share a per-verification cache so the comparison sees the very same TXT
+	// answer as the check. A new request still starts with a fresh measurement.
+	const txtCheck = check === 'dmarc' || check === 'spf';
+	const options = txtCheck ? { ...dnsOptions, queryCache: dnsOptions?.queryCache ?? new Map<string, Promise<DohResponse>>() } : dnsOptions;
+	const result = await checkFn(domain, options);
 
 	// The check did not COMPLETE (transient DNS/fetch failure, robots abstention, WAF stall →
 	// `checkStatus` 'error' | 'timeout'). Its `passed: false` / `score: 0` describe the
@@ -135,9 +181,10 @@ export async function validateFix(
 			resolvedFindings: [],
 			remainingFindings: [],
 			newFindings: [],
-			hint: abstention
-				? `NOT ASSESSED: ${sanitizeOutputText(abstention.title, 200)} — ${sanitizeOutputText(abstention.detail, 300)} Retry to re-measure.`
-				: 'NOT ASSESSED: the live re-check did not complete. Retry to re-measure.',
+			hint:
+				abstention && check !== 'dmarc'
+					? `NOT ASSESSED: ${sanitizeOutputText(abstention.title, 200)} — ${sanitizeOutputText(abstention.detail, 300)} Retry to re-measure.`
+					: 'NOT ASSESSED: the live re-check did not complete. Retry to re-measure.',
 		};
 	}
 
@@ -150,22 +197,31 @@ export async function validateFix(
 	// Determine verdict
 	let verdict: ValidateFixVerdict;
 	if (blockingFindings.length === 0 && result.passed) {
-		verdict = partialFindings.length > 0 ? 'partial' : 'fixed';
+		verdict = partialFindings.length > 0 || (txtCheck && result.partial) ? 'partial' : 'fixed';
 	} else {
 		verdict = 'not_fixed';
 	}
 
-	// Extract live record from findings
-	const liveRecord = extractLiveRecord(result.findings);
-
-	// Check expected record match if provided
+	let liveRecord: string | null;
 	let expectedMatch: boolean | null = null;
-	if (expected !== undefined) {
-		if (liveRecord) {
-			expectedMatch = liveRecord.includes(expected) || expected.includes(liveRecord);
-		} else {
-			// Check if any finding detail contains the expected value
-			expectedMatch = result.findings.some((f: Finding) => f.detail.includes(expected));
+	let observation = '';
+	if (txtCheck && options) {
+		const evidence = await readTxtEvidence(domain, check, result, expected, options);
+		({ liveRecord, expectedMatch, observation } = evidence);
+		if (evidence.repeatedPolicy) verdict = 'not_fixed';
+		if (expectedMatch === false) {
+			observation += ' The published record differs from the expected value.';
+			verdict = 'not_fixed';
+		} else if (expected?.trim() && expectedMatch === null && verdict === 'fixed') {
+			verdict = 'not_assessed';
+		}
+		if (result.partial) observation += ' Some checks could not complete. Retry to verify them.';
+	} else {
+		liveRecord = extractLiveRecord(result.findings);
+		if (expected?.trim()) {
+			expectedMatch = liveRecord
+				? liveRecord.includes(expected) || expected.includes(liveRecord)
+				: result.findings.some((f: Finding) => f.detail.includes(expected));
 		}
 	}
 
@@ -173,8 +229,11 @@ export async function validateFix(
 	let hint: string | null = null;
 	if (verdict === 'not_fixed' && blockingFindings.length > 0) {
 		const topFinding = blockingFindings[0];
-		hint = `${topFinding.severity.toUpperCase()}: ${sanitizeOutputText(topFinding.title, 200)} — ${sanitizeOutputText(topFinding.detail, 300)}`;
+		hint = `${topFinding.severity.toUpperCase()}: ${sanitizeOutputText(topFinding.title, 200)}`;
+		if (check !== 'dmarc') hint += ` — ${sanitizeOutputText(topFinding.detail, 300)}`;
 	}
+
+	if (observation) hint = [observation.trim(), hint].filter(Boolean).join(' ');
 
 	return {
 		domain,

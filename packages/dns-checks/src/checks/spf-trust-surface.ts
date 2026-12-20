@@ -134,7 +134,7 @@ function extractIncludeAndRedirectDomains(spfRecord: string): string[] {
  * its scoring signals, and `p=quarantine` is this product's own BIMI eligibility bar, so
  * enforcement-based wording made one report contradict itself. When the policy enforces,
  * the corroborating signal is the RELAXED ALIGNMENT (or a partial `pct=`) — say that.
- * Enforcement wording is reserved for `p=none` and for an absent DMARC record.
+ * Multiple records leave no policy to apply. Never describe that conflict as an absent record or monitoring mode.
  *
  * ⚠️ DUPLICATED FILE: this module exists twice — core
  * `packages/dns-checks/src/checks/spf-trust-surface.ts` and worker
@@ -151,6 +151,8 @@ function describeCorroboration(context: TrustSurfaceContext): string {
 	const signals: string[] = [];
 	if (basePolicy === '' || basePolicy === 'missing') {
 		signals.push('No DMARC record is published');
+	} else if (basePolicy === 'multiple' && context.dmarcAlignmentMode === 'unknown') {
+		signals.push('Multiple DMARC records leave no valid policy');
 	} else if (!enforcingPolicy) {
 		signals.push(`DMARC is monitor-only (p=${basePolicy}) and is not enforcing`);
 	} else if (pct !== undefined && pct !== '100') {

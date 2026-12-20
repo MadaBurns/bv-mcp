@@ -39,7 +39,7 @@ export { checkCspQuality, CSP_QUALITY_MAX_FINDINGS } from './check-csp-quality';
 export type { CheckCspQualityOptions } from './check-csp-quality';
 
 // ── Analysis utilities (re-exported for consumers) ───────────────────────────
-export { parseDmarcTags } from './dmarc-utils';
+export { isDmarcRecord, parseDmarcTags } from './dmarc-utils';
 export { parseDnskeyAlgorithm, parseDsRecord, parseDnssecAlgorithmToken } from './dnssec-analysis';
 export {
 	parseTlsaRecord,

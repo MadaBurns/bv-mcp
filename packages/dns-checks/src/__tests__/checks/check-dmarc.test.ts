@@ -19,13 +19,19 @@ describe('checkDMARC', () => {
 		expect(result.findings[0].title).toBe('No DMARC record found');
 	});
 
-	it('flags p=none (monitoring-only)', async () => {
-		const queryDNS = createMockDNS({
-			'_dmarc.example.com': ['v=DMARC1; p=none; rua=mailto:dmarc@example.com'],
-		});
-		const result = await checkDMARC('example.com', queryDNS);
-		expect(result.findings.some((f) => f.title === 'DMARC policy set to none')).toBe(true);
-	});
+	it.each(['v=DMARC1; p=none', 'v=DMARC1; p=none; rua=mailto:dmarc@example.com'])(
+		'does not infer delivery or report receipt from %s',
+		async (record) => {
+			const result = await checkDMARC('example.com', createMockDNS({ '_dmarc.example.com': [record] }));
+			const none = result.findings.find((f) => f.title === 'DMARC policy set to none');
+			expect(none).toMatchObject({ severity: 'high', metadata: { missingControl: true } });
+			expect(none?.detail).toContain('p=none');
+			expect(none?.detail).toMatch(/neither quarantine nor rejection/i);
+			expect(none?.detail).toMatch(/cannot confirm whether reports arrive/i);
+			expect(none?.detail).not.toMatch(/receivers monitor|take no action|is delivered/i);
+			expect(result.score).toBe(0);
+		},
+	);
 
 	it('flags p=quarantine as medium partial enforcement (scoring model 1.26.0), passing, not a missing control', async () => {
 		const queryDNS = createMockDNS({
@@ -36,7 +42,10 @@ describe('checkDMARC', () => {
 		expect(quarantine).toBeDefined();
 		expect(quarantine?.severity).toBe('medium');
 		expect(quarantine?.metadata?.partialEnforcement).toBe(true);
-		// Enforcing → still an active control and a passing category (75 on this record).
+		expect(quarantine?.detail).toContain('DMARC policy is "quarantine"');
+		expect(quarantine?.detail).toMatch(/asks receivers to treat .* as suspicious/i);
+		expect(quarantine?.detail).not.toMatch(/receivers deliver|bounces|rua=|aggregate report|pct=|sp=|p=none/i);
+		// The category still passes with an active control.
 		expect(result.passed).toBe(true);
 		expect(result.controlPresent).toBe(true);
 	});
@@ -71,7 +80,33 @@ describe('checkDMARC', () => {
 			'_dmarc.example.com': ['v=DMARC1; p=reject; pct=abc'],
 		});
 		const result = await checkDMARC('example.com', queryDNS);
-		expect(result.findings.some((f) => f.title === 'Invalid DMARC percentage value')).toBe(true);
+		const invalid = result.findings.find((f) => f.title === 'Invalid DMARC percentage value');
+		expect(invalid?.severity).toBe('medium');
+		expect(invalid?.detail).toContain('DMARC pct value "abc" is invalid');
+		expect(invalid?.detail).toMatch(/legacy percentage.*RFC 9989 removed/i);
+		expect(result.score).toBe(60);
+	});
+
+	it.each(['0', '50'])('describes pct=%s as a legacy request without claiming measured coverage', async (pct) => {
+		const record = 'v=DMARC1; p=reject; pct=' + pct;
+		const result = await checkDMARC('example.com', createMockDNS({ '_dmarc.example.com': [record] }));
+		const partial = result.findings.find((f) => f.title === 'DMARC not applied to all emails');
+		expect(partial).toMatchObject({ severity: 'medium', metadata: { partialEnforcement: true } });
+		expect(partial?.detail).toContain('DMARC pct=' + pct);
+		expect(partial?.detail).toMatch(/RFC 9989 removed.*may ignore/i);
+		expect(partial?.detail).not.toMatch(/only applies|set pct=100|full coverage/i);
+		expect(result.score).toBe(60);
+	});
+
+	it.each(['reject', 'quarantine', 'none'])('describes t=y without promising an outcome for p=%s', async (policy) => {
+		const record = 'v=DMARC1; p=' + policy + '; t=y';
+		const result = await checkDMARC('example.com', createMockDNS({ '_dmarc.example.com': [record] }));
+		const test = result.findings.find((f) => f.title === 'DMARC in test mode (t=y)');
+		expect(test?.severity).toBe('medium');
+		expect(test?.detail).toContain('t=y');
+		expect(test?.detail).toMatch(/reject.*quarantine.*none.*none stays unchanged/i);
+		expect(test?.detail).toMatch(/does not change reporting/i);
+		expect(test?.detail).not.toMatch(/disables policy enforcement|p=none|p=quarantine|pct=|aggregate report/i);
 	});
 
 	it('does not flag subdomain RUA as unauthorized (e.g. dmarc.example.com for example.com)', async () => {
@@ -131,6 +166,8 @@ describe('checkDMARC', () => {
 			expect(none?.detail).toContain('p=reject');
 			expect(none?.detail).toContain('example.com');
 			expect(none?.detail).toContain('billing.example.com');
+			expect(none?.detail).toMatch(/neither quarantine nor rejection/i);
+			expect(none?.detail).not.toMatch(/is rejected or quarantined/i);
 		});
 
 		it('still reports the subdomain as not enforcing (controlPresent unchanged)', async () => {
@@ -149,11 +186,11 @@ describe('checkDMARC', () => {
 		it('keeps the generic wording when the parent is itself p=none', async () => {
 			const queryDNS = createMockDNS({ '_dmarc.example.com': ['v=DMARC1; p=none; sp=none; rua=mailto:dmarc@example.com'] });
 			const result = await checkDMARC('billing.example.com', queryDNS);
-			expect(result.findings.find((f) => f.title === 'DMARC policy set to none')?.detail).toContain('take no action');
+			expect(result.findings.find((f) => f.title === 'DMARC policy set to none')?.detail).toMatch(/neither quarantine nor rejection/i);
 		});
 	});
 
-	describe('record selection (RFC 7489 section 6.6.3, multi-record)', () => {
+	describe('record selection (RFC 9989 §4.10, multi-record)', () => {
 		it('discards non-DMARC TXT records instead of concatenating them into the policy', async () => {
 			const queryDNS = createMockDNS({ '_dmarc.example.com': ['v=DMARC1; p=reject', 'other'] });
 			const result = await checkDMARC('example.com', queryDNS);

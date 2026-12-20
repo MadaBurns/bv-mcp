@@ -15,7 +15,8 @@ afterEach(() => restore());
  */
 function mockEmailAuth(options: {
 	spf?: string | null;
-	dmarc?: string | null;
+	dmarc?: string | string[] | null;
+	dmarcRcode?: number;
 	dkim?: boolean;
 }) {
 	const { spf, dmarc, dkim = false } = options;
@@ -36,11 +37,9 @@ function mockEmailAuth(options: {
 				return Promise.resolve(createDohResponse([{ name, type: 16 }], records));
 			}
 			if (name === '_dmarc.example.com') {
-				const records: Array<{ name: string; type: number; TTL: number; data: string }> = [];
-				if (dmarc !== null && dmarc !== undefined) {
-					records.push({ name, type: 16, TTL: 300, data: `"${dmarc}"` });
-				}
-				return Promise.resolve(createDohResponse([{ name, type: 16 }], records));
+				const values = Array.isArray(dmarc) ? dmarc : dmarc ? [dmarc] : [];
+				const records = values.map((value) => ({ name, type: 16, TTL: 300, data: `"${value}"` }));
+				return Promise.resolve(createDohResponse([{ name, type: 16 }], records, { status: options.dmarcRcode ?? 0 }));
 			}
 			if (name.includes('_domainkey')) {
 				const records: Array<{ name: string; type: number; TTL: number; data: string }> = [];
@@ -68,7 +67,7 @@ describe('generateRolloutPlan', () => {
 
 		expect(result.domain).toBe('example.com');
 		expect(result.atTarget).toBe(false);
-		expect(result.currentPolicy).toBe('none');
+		expect(result.currentPolicy).toBe('absent');
 		expect(result.targetPolicy).toBe('reject');
 		expect(result.phases.length).toBeGreaterThanOrEqual(3);
 		// First phase should be Monitor with p=none
@@ -79,19 +78,62 @@ describe('generateRolloutPlan', () => {
 		expect(result.phases[result.phases.length - 1].record).toContain('p=reject');
 	});
 
-	it('skips monitor phase when starting from p=none', async () => {
+	it('reviews report receipt and sender alignment before moving from p=none', async () => {
 		mockEmailAuth({ spf: 'v=spf1 include:_spf.google.com -all', dmarc: 'v=DMARC1; p=none; rua=mailto:d@example.com', dkim: true });
 		const { generateRolloutPlan } = await import('../src/tools/generate-rollout-plan');
 		const result = await generateRolloutPlan('example.com');
 
 		expect(result.atTarget).toBe(false);
 		expect(result.currentPolicy).toBe('none');
-		// Since current is already p=none, first phase after monitor is quarantine ramp
-		// The monitor phase IS included because p=none still needs monitoring
-		// But the first "action" phase should be quarantine ramp
-		const phaseNames = result.phases.map((p) => p.name);
-		expect(phaseNames).toContain('Quarantine 10%');
-		expect(phaseNames).toContain('Reject');
+		expect(result.phases.map((p) => p.name)).toEqual(['Monitor', 'Quarantine', 'Reject']);
+		expect(result.phases[0].successCriteria).toMatch(/receiv.*aggregate reports/i);
+		expect(result.phases[0].successCriteria).toMatch(/aligned SPF or DKIM/i);
+		expect(result.prerequisites.join(' ')).toMatch(/legitimate sender/i);
+		expect(result.prerequisites.join(' ')).toMatch(/preserve/i);
+		expect(result.prerequisites.join(' ')).toMatch(/aligned SPF or DKIM/i);
+		expect(result.prerequisites.join(' ')).not.toMatch(/verify the SPF record/i);
+		expect(JSON.stringify(result)).not.toMatch(/pct=|10%|100%|remove _dmarc|d@example\.com/i);
+		for (const phase of result.phases) expect(phase.rollback).toMatch(/saved/i);
+	});
+
+	it.each([
+		['lookup error', null, 2],
+		['multiple local records', ['v=DMARC1; p=reject', 'v=DMARC1; p=none'], 0],
+		['invalid policy', 'v=DMARC1; p=invalid; sp=reject', 0],
+		['missing policy', 'v=DMARC1; sp=quarantine', 0],
+		['conflicting policies in one record', 'v=DMARC1; p=none; p=reject', 0],
+		['conflict beyond the display limit', 'v=DMARC1; p=reject; x=' + 'a'.repeat(520) + '; P = none', 0],
+	] as const)('withholds DNS phases for %s', async (_, value, dmarcRcode) => {
+		mockEmailAuth({ dmarc: value && typeof value !== 'string' ? [...value] : value, dmarcRcode });
+		const { generateRolloutPlan, formatRolloutPlan } = await import('../src/tools/generate-rollout-plan');
+		const result = await generateRolloutPlan('example.com', 'reject', 'standard', { skipSecondaryConfirmation: true });
+		expect(result).toMatchObject({ currentPolicy: 'unknown', atTarget: false, phases: [], estimatedDuration: 'unknown' });
+		for (const mode of ['compact', 'full'] as const) {
+			const text = formatRolloutPlan(result, mode);
+			expect(text).toMatch(/before.*change/i);
+			expect(text).not.toMatch(/already at|v=DMARC1|DNS Record:/);
+		}
+	});
+
+	it('does not turn a parent policy into a local rollout or claim the target was achieved', async () => {
+		mockEmailAuth({ dmarc: 'v=DMARC1; p=reject; sp=none' });
+		const { generateRolloutPlan } = await import('../src/tools/generate-rollout-plan');
+		const result = await generateRolloutPlan('child.example.com', 'reject', 'standard', { skipSecondaryConfirmation: true });
+		expect(result).toMatchObject({ currentPolicy: 'inherited', atTarget: false, phases: [] });
+		expect(result.prerequisites.join(' ')).toMatch(/parent/i);
+	});
+
+	it('distinguishes reaching the published policy tag from actual delivery behaviour', async () => {
+		mockEmailAuth({ dmarc: 'v=DMARC1; p=reject; t=y; sp=none' });
+		const { generateRolloutPlan, formatRolloutPlan } = await import('../src/tools/generate-rollout-plan');
+		const result = await generateRolloutPlan('example.com');
+		expect(result).toMatchObject({ currentPolicy: 'reject', atTarget: true, phases: [] });
+		for (const mode of ['compact', 'full'] as const) {
+			const text = formatRolloutPlan(result, mode);
+			expect(text).toMatch(/published/i);
+			expect(text).toMatch(/testing/i);
+			expect(text).not.toMatch(/no changes needed|no rollout needed/i);
+		}
 	});
 
 	it('returns atTarget=true when already at p=reject', async () => {
@@ -115,10 +157,10 @@ describe('generateRolloutPlan', () => {
 		const monitorPhase = result.phases.find((p) => p.name === 'Monitor');
 		expect(monitorPhase).toBeDefined();
 		expect(monitorPhase!.duration).toBe('1 week');
-		// Ramp phases should be 3 days
-		const rampPhase = result.phases.find((p) => p.name === 'Quarantine 10%');
-		expect(rampPhase).toBeDefined();
-		expect(rampPhase!.duration).toBe('3 days');
+		// Review quarantine for 3 days.
+		const quarantinePhase = result.phases.find((p) => p.name === 'Quarantine');
+		expect(quarantinePhase).toBeDefined();
+		expect(quarantinePhase!.duration).toBe('3 days');
 	});
 
 	it('uses longer durations with conservative timeline', async () => {
@@ -131,10 +173,10 @@ describe('generateRolloutPlan', () => {
 		const monitorPhase = result.phases.find((p) => p.name === 'Monitor');
 		expect(monitorPhase).toBeDefined();
 		expect(monitorPhase!.duration).toBe('3 weeks');
-		// Ramp10 phase should be 2 weeks
-		const rampPhase = result.phases.find((p) => p.name === 'Quarantine 10%');
-		expect(rampPhase).toBeDefined();
-		expect(rampPhase!.duration).toBe('2 weeks');
+		// Review quarantine for 2 weeks.
+		const quarantinePhase = result.phases.find((p) => p.name === 'Quarantine');
+		expect(quarantinePhase).toBeDefined();
+		expect(quarantinePhase!.duration).toBe('2 weeks');
 	});
 
 	it('last phase is quarantine when target is quarantine', async () => {
@@ -158,7 +200,7 @@ describe('generateRolloutPlan', () => {
 		const { generateRolloutPlan } = await import('../src/tools/generate-rollout-plan');
 		const result = await generateRolloutPlan('example.com');
 
-		expect(result.prerequisites.some((p) => p.toLowerCase().includes('spf'))).toBe(true);
+		expect(result.prerequisites).toContain('Verify the SPF record and authorised senders with the mail provider.');
 	});
 
 	it('identifies missing DKIM as prerequisite', async () => {
@@ -166,7 +208,7 @@ describe('generateRolloutPlan', () => {
 		const { generateRolloutPlan } = await import('../src/tools/generate-rollout-plan');
 		const result = await generateRolloutPlan('example.com');
 
-		expect(result.prerequisites.some((p) => p.toLowerCase().includes('dkim'))).toBe(true);
+		expect(result.prerequisites).toContain('Confirm DKIM signing and active selectors with the mail provider.');
 	});
 
 	it('from p=quarantine to reject generates a single phase', async () => {
@@ -225,7 +267,7 @@ describe('generateRolloutPlan', () => {
 		expect(result.estimatedDuration).toBe('already at target');
 	});
 
-	it('phases include rollback records', async () => {
+	it('phases include a rollback instruction', async () => {
 		mockEmailAuth({ spf: 'v=spf1 include:_spf.google.com -all', dmarc: null, dkim: true });
 		const { generateRolloutPlan } = await import('../src/tools/generate-rollout-plan');
 		const result = await generateRolloutPlan('example.com');

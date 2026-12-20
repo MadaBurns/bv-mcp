@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: BUSL-1.1
 import { describe, it, expect } from 'vitest';
 
 describe('explainFinding', () => {
@@ -269,11 +270,42 @@ describe('explainFinding', () => {
 		expect(result.matchedSignature).toBeUndefined();
 	});
 
-	it('returns the p=none signature for a monitoring-only policy', async () => {
+	it('explains that a p=none record cannot establish monitoring', async () => {
 		const { explainFinding } = await getModule();
 		const result = explainFinding('DMARC', 'high', 'DMARC policy set to none — monitoring only');
 		expect(result.matchedSignature).toBe('DMARC_POLICY_NONE');
-		expect(result.title).toBe('DMARC Policy Is Monitoring-Only (p=none)');
+		expect(result.title).toBe('DMARC Policy Requests No Enforcement (p=none)');
+		expect(result.explanation).toContain('DNS cannot confirm');
+		expect(result.explanation).toMatch(/receivers decide/i);
+		expect(result.recommendation).toMatch(/legitimate senders/i);
+		expect(result.references).toContain('https://www.rfc-editor.org/rfc/rfc9989.html#section-3.2.12');
+	});
+
+	it.each([
+		['high', 'DMARC policy set to none (p=none)', 'DMARC_POLICY_NONE'],
+		['medium', 'DMARC policy set to quarantine', 'DMARC_POLICY_QUARANTINE'],
+		['medium', 'Legacy percentage pct=10', 'DMARC_PARTIAL_COVERAGE'],
+		['medium', 'DMARC in test mode (t=y)', 'DMARC_TEST_MODE'],
+		['warning', undefined, undefined],
+		['high', undefined, undefined],
+		['medium', undefined, undefined],
+		['medium', 'Unrecognised finding', undefined],
+	] as const)('gives current DMARC advice in compact and full output (%s, %s)', async (severity, detail, id) => {
+		const { explainFinding, formatExplanation } = await getModule();
+		const result = explainFinding('DMARC', severity, detail);
+		expect(result.matchedSignature).toBe(id);
+		for (const format of ['compact', 'full'] as const) {
+			const text = formatExplanation(result, format);
+			expect(text).not.toMatch(
+				/pct=100|set pct|delivered normally|asks receivers only to report|will not quarantine or reject|is still delivered/i,
+			);
+			if (id === 'DMARC_TEST_MODE') {
+				expect(text).toContain('reject becomes quarantine');
+				expect(text).toContain('quarantine becomes none');
+			}
+			if (id === 'DMARC_POLICY_QUARANTINE') expect(text).toMatch(/receiver decides/i);
+			if (id) expect(text).not.toContain('...');
+		}
 	});
 
 	it('returns the aggregate-reporting signature for a missing rua=', async () => {
@@ -295,7 +327,7 @@ describe('explainFinding', () => {
 		expect(quarantine?.severity).toBe('medium');
 		const result = explainFinding('DMARC', quarantine!.severity, quarantine!.detail);
 		expect(result.matchedSignature).toBe('DMARC_POLICY_QUARANTINE');
-		expect(result.title).toBe('DMARC Policy Is Quarantine, Not Reject (p=quarantine)');
+		expect(result.title).toBe('DMARC Policy Requests Quarantine (p=quarantine)');
 		expect(result.severity).toBe('medium');
 		expect(result.recommendation).toContain('p=reject');
 	});
@@ -588,7 +620,10 @@ describe('explainFinding', () => {
 		const { explainFinding } = await getModule();
 		const result = explainFinding('DMARC', 'medium', 'DMARC percentage tag pct= is less than 100');
 		expect(result.matchedSignature).toBe('DMARC_PARTIAL_COVERAGE');
-		expect(result.title).toBe('DMARC Policy Applies to Only Part of the Mail Stream');
+		expect(result.title).toBe('Legacy DMARC Percentage Tag (pct)');
+		expect(result.explanation).toContain('RFC 9989 removed');
+		expect(result.recommendation).toContain('legitimate senders');
+		expect(result.references).toContain('https://www.rfc-editor.org/rfc/rfc9989.html#appendix-A.6');
 	});
 
 	it('returns the invalid-policy signature for an invalid p= value', async () => {

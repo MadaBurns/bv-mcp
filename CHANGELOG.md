@@ -8,6 +8,18 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.131.0] - 2026-12-20
+
+### Changed
+
+- The [setup guide](docs/client-setup.md) takes readers from connecting a client through their first domain check. The [troubleshooting guide](docs/troubleshooting.md) explains streamed responses and separates client setup from operator key rotation.
+
+### Fixed
+
+- DMARC explanations separate published policy from report receipt and delivery outcomes. Rollout plans replace obsolete percentage steps with checks on legitimate senders and restore the saved state on rollback. The `generate` tool withholds DMARC drafts and rollout steps when evidence is incomplete, inherited or conflicting. See the [integrator guide](docs/integrator-guide.md#review-a-dmarc-draft).
+- `validate_fix` compares complete decoded SPF and DMARC records with the requested value. It distinguishes a match from a passing control and leaves the match unknown when the local record is ambiguous, inherited or unmeasured. DMARC output omits raw records and reporting addresses.
+- `@blackveil/dns-checks` 2.11.0 applies the DMARC version rule in [RFC 9989 §4.8](https://www.rfc-editor.org/rfc/rfc9989.html#section-4.8). Scoring model 2.6.0 can change results for affected records. The population impact is unmeasured. Web consumers need the matching package.
+
 ## [3.130.1] - 2026-12-20
 
 ### Changed

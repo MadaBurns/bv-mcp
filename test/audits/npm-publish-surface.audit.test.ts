@@ -10,7 +10,7 @@ import serverJsonText from '../../server.json?raw';
 import { describe, expect, it } from 'vitest';
 
 const sdk = JSON.parse(sdkJsonText) as { name: string; description: string };
-const pkg = JSON.parse(packageJsonText) as { name: string; files?: unknown; description?: unknown };
+const pkg = JSON.parse(packageJsonText) as { name: string; keywords: string[]; files?: unknown; description?: unknown };
 const serverJson = JSON.parse(serverJsonText) as { description?: unknown };
 
 describe('npm publish surface audit', () => {
@@ -31,6 +31,10 @@ describe('npm publish surface audit', () => {
 		expect(sdkReadme).toContain(`(https://www.npmjs.com/package/${pkg.name})`);
 	});
 
+	it('includes DNS, mail and transport terms in the CLI package keywords', () => {
+		expect(pkg.keywords).toEqual(expect.arrayContaining(['dns', 'email-security', 'spf', 'dkim', 'dmarc', 'mcp', 'mcp-server', 'cli']));
+	});
+
 	it('root package has an explicit files allowlist', () => {
 		expect(pkg.files).toEqual(['dist', 'LICENSE', 'README.md']);
 	});
@@ -41,6 +45,12 @@ describe('npm publish surface audit', () => {
 		const offenders = files.filter((entry) => forbidden.some((prefix) => entry === prefix || entry.startsWith(`${prefix}/`)));
 
 		expect(offenders, `Root package.json files allowlist exposes internal paths: ${offenders.join(', ')}`).toEqual([]);
+	});
+
+	it('describes the DNS checks SDK without advertising the MCP server or CLI', () => {
+		const { keywords } = JSON.parse(sdkJsonText) as { keywords: string[] };
+		expect(keywords).toEqual(expect.arrayContaining(['dns', 'email-security', 'spf', 'dkim', 'dmarc', 'sdk']));
+		for (const term of ['mcp', 'mcp-server', 'cli']) expect(keywords).not.toContain(term);
 	});
 
 	it('MCP Registry description fits the published schema limit', () => {

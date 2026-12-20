@@ -12,6 +12,14 @@
 import type { DNSQueryFunction, Finding } from '../types';
 import { createFinding } from '../check-utils';
 
+/**
+ * RFC 9989 §§4.7–4.10 require the version tag first. Its name permits either case,
+ * but the value must be exactly DMARC1. WSP is limited to space and horizontal tab.
+ */
+export function isDmarcRecord(record: string): boolean {
+	return /^[vV][ \t]*=[ \t]*DMARC1(?:[ \t]*;|$)/.test(record);
+}
+
 /** Parse DMARC tag-value pairs from a DMARC record string. */
 export function parseDmarcTags(record: string): Map<string, string> {
 	const tags = new Map<string, string>();
@@ -104,7 +112,7 @@ export async function discoverDmarcOrganizationalDomain(domain: string, queryDNS
 	let selected = original;
 	while (current.length > 0) {
 		const name = current.join('.');
-		const records = (await queryDNS(`_dmarc.${name}`, 'TXT', { timeout })).filter((record) => /^v=DMARC1(?:\s*;|\s*$)/i.test(record));
+		const records = (await queryDNS(`_dmarc.${name}`, 'TXT', { timeout })).filter(isDmarcRecord);
 		if (records.length === 1) {
 			const tags = parseDmarcTags(records[0]);
 			if (['none', 'quarantine', 'reject'].includes(tags.get('p') ?? '')) {

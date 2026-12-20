@@ -11,10 +11,10 @@
  */
 
 import type { OutputFormat } from '../handlers/tool-args';
-import type { CheckResult, Finding } from '@blackveil/dns-checks/scoring';
-import type { QueryDnsOptions } from '../lib/dns-types';
-import { queryMxRecords, queryTxtRecords } from '../lib/dns';
-import { checkDmarc } from './check-dmarc';
+import { deriveCheckVerdict, dmarcPolicyTag, dmarcRecordInheritedFromParent, type CheckResult } from '@blackveil/dns-checks/scoring';
+import { isDmarcRecord } from '@blackveil/dns-checks';
+import { queryMxRecords, queryTxtRecords, queryTxtRecordsWithRcode, type DohResponse, type QueryDnsOptions } from '../lib/dns';
+import { checkDmarc, hasRepeatedDmarcPolicy } from './check-dmarc';
 import { checkMtaSts } from './check-mta-sts';
 import { RUA_EMAIL_PATTERN } from '../schemas/tool-args';
 
@@ -226,6 +226,42 @@ async function detectExistingSpfMechanisms(
 // ─── DMARC Record Generator ──────────────────────────────────────────
 
 /**
+ * Both generators need an unambiguous policy at the requested name. A parent
+ * record, an inconclusive lookup and an absent local policy require different
+ * actions. Finding prose and the pass flag cannot distinguish these outcomes.
+ */
+export function readDmarcForDraft(result: CheckResult):
+	| { policy: 'absent' | 'none' | 'quarantine' | 'reject'; hold?: undefined }
+	| { policy: 'inherited' | 'unknown'; hold: string } {
+	if (deriveCheckVerdict(result) === 'not_assessed' || result.partial || result.recordPresent === undefined) {
+		return { policy: 'unknown', hold: 'DMARC evidence is incomplete. Retry the check before making a DNS change.' };
+	}
+	if (!result.recordPresent) return { policy: 'absent' };
+	const inherited = dmarcRecordInheritedFromParent(result);
+	if (inherited) {
+		return { policy: 'inherited', hold: 'Review the parent policy and subdomain overrides before making a local change.' };
+	}
+	const policy = dmarcPolicyTag(result);
+	if (inherited === false && (policy === 'none' || policy === 'quarantine' || policy === 'reject')) return { policy };
+	return { policy: 'unknown', hold: 'Check for a single local DMARC record with a valid policy before making a change.' };
+}
+
+// The policy map cannot distinguish repeated tags. Reuse the same TXT response
+// for this decision, with no additional request or dependence on display text.
+export async function checkDmarcForDraft(domain: string, dnsOptions?: QueryDnsOptions): Promise<ReturnType<typeof readDmarcForDraft>> {
+	const options = { ...dnsOptions, queryCache: dnsOptions?.queryCache ?? new Map<string, Promise<DohResponse>>() };
+	const state = readDmarcForDraft(await checkDmarc(domain, options));
+	if (state.hold || state.policy === 'absent') return state;
+
+	const answer = await queryTxtRecordsWithRcode(`_dmarc.${domain}`, options);
+	const records = answer.records.filter(isDmarcRecord);
+	if (answer.rcode !== 0 || records.length !== 1 || hasRepeatedDmarcPolicy(records[0])) {
+		return { policy: 'unknown', hold: 'Confirm a single local record with exactly one p= tag before making a DNS change.' };
+	}
+	return state;
+}
+
+/**
  * Generate a DMARC record for a domain.
  *
  * @param domain - Validated, sanitized domain
@@ -239,7 +275,10 @@ export async function generateDmarcRecord(
 	ruaEmail?: string,
 	dnsOptions?: QueryDnsOptions,
 ): Promise<GeneratedRecord> {
-	const checkResult = await checkDmarc(domain, dnsOptions);
+	const { hold } = await checkDmarcForDraft(domain, dnsOptions);
+	if (hold) {
+		return { recordType: 'TXT', name: `_dmarc.${domain}`, value: '', warnings: [hold], instructions: [] };
+	}
 	const warnings: string[] = [];
 	const instructions: string[] = [];
 
@@ -266,7 +305,7 @@ export async function generateDmarcRecord(
 
 	// Build DMARC record.
 	//
-	// Alignment is RELAXED, not strict (#842). This tool emits a paste-ready record
+	// Alignment is RELAXED, not strict (#842). This tool emits a draft record
 	// while knowing nothing about who sends for the domain.
 	//
 	// ⚠️ Precise mechanics, because the loose version of this claim is wrong: DMARC
@@ -287,7 +326,6 @@ export async function generateDmarcRecord(
 		`rua=mailto:${reportEmail}`,
 		`adkim=r`,
 		`aspf=r`,
-		`pct=100`,
 	];
 
 	// Add subdomain policy
@@ -296,37 +334,21 @@ export async function generateDmarcRecord(
 	const dmarcValue = tags.join('; ');
 
 	warnings.push(
-		'Alignment is relaxed (adkim=r, aspf=r) — the RFC 7489 default, and the safe choice when the sending topology is unknown. ' +
-			'Strict alignment (adkim=s, aspf=s) narrows each mechanism to an exact domain match independently; DMARC still passes if either SPF or DKIM passes and aligns, ' +
-			'so the cost is lost redundancy rather than outright failure: a sender whose return-path sits on a subdomain (most ESP-relayed mail) loses its SPF leg, ' +
-			'and a later DKIM hiccup then becomes a rejection instead of a survivable one. Adopt it only after aggregate reports confirm which senders still align.',
+		'Draft only. Preserve existing reporting, alignment and subdomain settings unless you intend to change them.',
+		'Confirm every legitimate sender passes with either SPF or DKIM aligned. Review aggregate reports before enforcement.',
+		'Relaxed alignment is the default. Strict alignment requires an exact domain match for each mechanism independently. ' +
+			'A sender using a subdomain for its return path can lose SPF alignment and depend entirely on DKIM.',
 	);
 
 	if (effectivePolicy === 'none') {
-		warnings.push('Policy "none" provides monitoring only — emails will not be rejected or quarantined.');
-		warnings.push('Start with "none" for monitoring, then move to "quarantine" and finally "reject".');
+		warnings.push('p=none requests no enforcement. Confirm that you receive aggregate reports before relying on monitoring.');
+	} else {
+		warnings.push(`p=${effectivePolicy} requests a response to DMARC failures. Each receiving service decides how to handle the message.`);
 	}
 
-	if (effectivePolicy === 'quarantine') {
-		warnings.push('Policy "quarantine" sends suspicious emails to spam. Consider "reject" for full enforcement.');
-	}
-
-	// Check if existing DMARC has reporting
-	const hasExistingReporting = checkResult.findings.some(
-		(f: Finding) => f.detail.toLowerCase().includes('rua') || f.detail.toLowerCase().includes('aggregate'),
-	);
-
-	instructions.push(`Publish the following TXT record at _dmarc.${domain}:`);
-	instructions.push(`  Type: TXT`);
-	instructions.push(`  Name: _dmarc.${domain}`);
-	instructions.push(`  Value: ${dmarcValue}`);
-	instructions.push('');
-	instructions.push(`Ensure "${reportEmail}" can receive reports. Many providers offer free DMARC report processing.`);
-
-	if (!hasExistingReporting) {
-		instructions.push('');
-		instructions.push('Tip: Set up a DMARC report processor (e.g., Report URI, Valimail, EasyDMARC) to analyze aggregate reports.');
-	}
+	instructions.push(`Verify that "${reportEmail}" can receive reports. Confirm authorisation for an external destination.`);
+	instructions.push(`Save the current DNS state and review this draft for _dmarc.${domain}. Keep a single DMARC record.`);
+	instructions.push('After an administrator publishes an approved change, recheck the record and review mail delivery.');
 
 	return {
 		recordType: 'TXT',
@@ -535,6 +557,10 @@ function extractMxHostsFromFindings(result: CheckResult): string[] {
 /** Format a generated record as a human-readable text block. */
 export function formatGeneratedRecord(record: GeneratedRecord, format: OutputFormat = 'full'): string {
 	const lines: string[] = [];
+
+	if (record.name.startsWith('_dmarc.') && !record.value) {
+		return [`No draft for ${record.name}.`, ...record.warnings].join('\n');
+	}
 
 	if (format === 'compact') {
 		lines.push(`${record.recordType}: ${record.name}`);

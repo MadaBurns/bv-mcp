@@ -2,39 +2,37 @@
 
 <img src="https://raw.githubusercontent.com/MadaBurns/bv-mcp/main/assets/bv-logo-mark.png" width="64" height="64" alt="BlackVeil" />
 
-# BlackVeil Security — MCP Server & CLI
+# BlackVeil — DNS and email security
 
-**Find the gaps in your domain’s security. See the evidence. Verify the fix.**
+**Could someone send a fake invoice in your name?**
 
-Source-available DNS & email security scanner for Claude, Cursor, VS Code and other MCP clients.
+Source-available DNS & email security scanner for Claude, VS Code, Grok Build (formerly Cursor) and other MCP clients. Check what SPF authorises and what DMARC asks receivers to do. See the evidence, plan a change and recheck it from your assistant or the CLI.
+
+[**Try the interactive example**](https://www.blackveilsecurity.com/proof) · [Scan a domain](https://www.blackveilsecurity.com/scanner) · [Connect an assistant](#run-your-first-check)
 
 [![Public MCP tool count](https://img.shields.io/badge/MCP%20tools-84-brightgreen)](#tools)
 [![MCP protocol 2025-11-25](https://img.shields.io/badge/MCP-2025--11--25-blue)](#client-setup)
 [![BUSL-1.1 License](https://img.shields.io/badge/License-BUSL--1.1-blue.svg)](LICENSE)
 
-[**Connect**](#try-it-in-30-seconds) · [Example](#a-dmarc-finding) · [Prompts](#example-prompts) · [Tools](#tools) · [Scoring](#quality--reliability) · [Pricing](#pricing)
+[Worked example](#a-dmarc-finding) · [CLI](#cli) · [Prompts](#example-prompts) · [Tools](#tools) · [Scoring](#quality--reliability) · [Pricing](#pricing)
 
 </div>
 
-Use [`blackveil-dns`](https://www.npmjs.com/package/blackveil-dns) to run the local MCP server (`blackveil-dns-mcp`) or the CLI (`blackveil`). npm installs the SDK automatically. The hosted connector requires no npm installation.
+<a id="try-it-in-30-seconds"></a>
 
-Building DNS checks into your own application? Use the [`@blackveil/dns-checks` SDK](https://www.npmjs.com/package/@blackveil/dns-checks) for individual checks, findings and scoring.
+## Run your first check
 
-## Try it in 30 seconds
-
-**Claude web or Desktop** · In Settings → Connectors, add a [custom connector](docs/client-setup.md#claude-desktop) with this URL.
+**Claude web or Desktop** · Open [BlackVeil DNS Security](https://claude.ai/directory/blackveil-dns) and choose **Connect** or **Install** if needed. In a new chat, open **+ → Connectors** and enable BlackVeil. Review any permissions. If the listing is unavailable, [add a custom connector](docs/client-setup.md#claude-desktop) with this URL.
 
 `https://dns-mcp.blackveilsecurity.com/mcp`
 
-**Desktop extension** · Alternatively, download the [BlackVeil DNS extension](https://github.com/MadaBurns/bv-claude-dns/releases/latest/download/bv-claude-dns.mcpb), compare its SHA-256 checksum with [the release checksums](https://github.com/MadaBurns/bv-claude-dns/releases/latest/download/SHA256SUMS.txt) and open it.
-
-**Claude Code** · Add the hosted server.
+**Claude Code** · Check `/mcp` first. If BlackVeil is missing, add the hosted server for the current project.
 
 ```bash
 claude mcp add --transport http blackveil-dns https://dns-mcp.blackveilsecurity.com/mcp
 ```
 
-**[Other clients](#client-setup)** · Choose Streamable HTTP and paste the same URL.
+**[Other clients](#client-setup)** · Use Streamable HTTP with the same URL. For a smaller tool list, use the [optional core profile](#optional-core-profile-v31280).
 
 Try this with a domain you own or have permission to assess. Replace `example.com` with that domain.
 
@@ -43,6 +41,8 @@ Try this with a domain you own or have permission to assess. Replace `example.co
 Look for a `scan_domain` call and a report with findings or coverage limits. [No tool call?](docs/troubleshooting.md)
 
 A single-domain scan works without a key. [Daily limits](#pricing) apply. Multi-domain comparisons, supplier mapping and brand audits require a paid plan.
+
+**Prefer a terminal?** [Use the CLI](#cli) without configuring an AI client.
 
 ## A DMARC finding
 
@@ -53,16 +53,29 @@ Suppose a mail administrator asks why a domain’s DMARC record requests no enfo
 | Published policy | `v=DMARC1; p=none; …` |
 | Finding | DMARC policy set to none |
 | Severity | High |
-| Meaning | The domain asks receivers to monitor failures without requesting quarantine or rejection. |
+| Meaning | The domain requests no specific handling of messages that fail DMARC. Each receiver decides what to deliver. |
 
 1. **Assess.** Run `scan_domain` for context, then `check_dmarc` to inspect the current policy.
-2. **Explain.** Ask `explain_finding` what the policy means for unauthenticated mail. A monitor-only policy can be intentional during rollout.
+2. **Explain.** Ask `explain_finding` what the policy means for unauthenticated mail. A team may choose this policy while it collects reports during rollout.
 3. **Plan.** Ask `generate` for a `rollout_plan`. Review reports and confirm legitimate senders pass aligned SPF or DKIM before increasing enforcement.
 4. **Verify.** After an administrator publishes the change and DNS caches expire, run `validate_fix` with `check=dmarc`. If the result is `not_assessed`, verification is still pending.
 
-BlackVeil drafts changes. The administrator controls publication.
+BlackVeil drafts changes. The administrator controls publication. DNS alone cannot authenticate a specific invoice or identify every legitimate sender.
+
+<details>
+<summary>Watch the 17-second example with a fictional invoice</summary>
+
+![A fictional invoice uses example.test. The published DMARC record has p=none, so it asks for no enforcement.](https://raw.githubusercontent.com/MadaBurns/bv-mcp/main/assets/dmarc-invoice.gif)
+
+</details>
 
 ## Example prompts
+
+Replace `example.com` with a domain you own or have permission to assess.
+
+- **Check impersonation risk.** “Use BlackVeil to check SPF and DMARC for example.com. Which senders does SPF authorise? What does DMARC ask receivers to do if authentication fails? Distinguish published policy from actual delivery.”
+- **Prioritise fixes.** “Scan example.com with BlackVeil. Rank up to three issues, show the evidence for each and identify any checks that could not finish.”
+- **Verify a change.** “I changed DMARC for example.com. Use BlackVeil to recheck it. Tell me the observed policy, any remaining findings and whether the evidence is conclusive.”
 
 | Ask your client | Access |
 | --- | --- |
@@ -98,15 +111,26 @@ BlackVeil drafts changes. The administrator controls publication.
 
 ## Client setup
 
+[Full client setup guide on GitHub](https://github.com/MadaBurns/bv-mcp/blob/main/docs/client-setup.md) · [Troubleshooting on GitHub](https://github.com/MadaBurns/bv-mcp/blob/main/docs/troubleshooting.md)
+
+Use [`blackveil-dns`](https://www.npmjs.com/package/blackveil-dns) to run the local MCP server (`blackveil-dns-mcp`) or the CLI (`blackveil`). npm installs the SDK automatically. The hosted connector requires no npm installation.
+
+Building DNS checks into your own application? Use the [`@blackveil/dns-checks` SDK](https://www.npmjs.com/package/@blackveil/dns-checks) for individual checks, findings and scoring.
+
+**Desktop extension** · Download the [BlackVeil DNS extension](https://github.com/MadaBurns/bv-claude-dns/releases/latest/download/bv-claude-dns.mcpb), compare its SHA-256 checksum with the [release checksums](https://github.com/MadaBurns/bv-claude-dns/releases/latest/download/SHA256SUMS.txt) and open it.
+
 | Client | Connection |
 | --- | --- |
 | [Claude Desktop](docs/client-setup.md#claude-desktop) · [Claude Mobile](docs/client-setup.md#claude-mobile-ios--android) | Hosted connector, or extension on Desktop |
 | [Claude Code](docs/client-setup.md#claude-code) | Native HTTP command above |
-| [VS Code and GitHub Copilot](docs/client-setup.md#vs-code--github-copilot) | MCP configuration with optional secret prompt |
-| [Cursor](docs/client-setup.md#cursor) · [Windsurf](docs/client-setup.md#windsurf) | Remote server URL |
+| [Codex CLI](docs/client-setup.md#codex-cli) | Streamable HTTP with an optional bearer token environment variable |
+| [VS Code and GitHub Copilot](docs/client-setup.md#vs-code--github-copilot) | Copilot Global or editor-managed Local configuration |
+| [Grok Build (Cursor)](docs/client-setup.md#cursor) · [Devin Desktop (Windsurf)](docs/client-setup.md#windsurf) | Remote server URL |
 | [Local stdio](docs/client-setup.md#transport-options) | `blackveil-dns-mcp` from the `blackveil-dns` npm package |
 
 [Migrating from Smithery?](docs/client-setup.md#smithery)
+
+### Authentication
 
 Use OAuth where supported or send `Authorization: Bearer <KEY>`. Clients that cannot set that header can use `X-API-Key`. Bearer credentials take precedence. BlackVeil hosted production sets `REJECT_QUERY_API_KEY=true`. Keep keys out of URLs.
 
@@ -189,6 +213,8 @@ Record `scoringConfigHash` with a score. It identifies the effective configurati
 
 For single-domain work, servers running v3.128.0 or later support `/mcp?tool_profile=core` over Streamable HTTP. Keep the query parameter on every request, including initialization and `tools/list`. Reconnect after switching URLs if the client caches tools.
 
+`https://dns-mcp.blackveilsecurity.com/mcp?tool_profile=core`
+
 The core profile lists 12 tools for checking access, scanning a domain, inspecting individual controls and verifying fixes. See the [complete core list](src/mcp/tool-profile.ts). Use the default `/mcp` for the full public catalog, including batch jobs and monitoring.
 
 The profile changes discovery and initialization guidance only. Direct calls to unlisted tools still follow the same schemas, permissions and quotas.
@@ -266,7 +292,7 @@ Self-hosted discovery uses `classic`. The `tiered` mode depends on private Black
 
 ## CLI
 
-The `blackveil` command uses the hosted endpoint. The `blackveil-dns-mcp` command runs the local stdio server. Check the [published package](https://www.npmjs.com/package/blackveil-dns) for the available version. Releases can lag this repository.
+Install Node.js 22.13.0 or newer for the CLI or local stdio server. The `blackveil` command uses the hosted endpoint. The `blackveil-dns-mcp` command runs the local stdio server. Check the [published package](https://www.npmjs.com/package/blackveil-dns) for the available version. Releases can lag this repository.
 
 ```bash
 npm install -g blackveil-dns
@@ -312,5 +338,7 @@ The supported self-hosted option is the stdio server for non-commercial use. The
 ## Support
 
 [Issues](https://github.com/MadaBurns/bv-mcp/issues) · [Report a vulnerability privately](SECURITY.md) · [Support on Ko-fi](https://ko-fi.com/madaburns)
+
+[BlackVeil in the media](https://www.blackveilsecurity.com/press) · [Email and DNS discussion on Modern Cyber](https://www.firetail.ai/modern-cyber-podcast/soren-brandbyge-adam-burns-on-email-and-dns)
 
 Maintained by [BlackVeil](https://blackveilsecurity.com) in New Zealand. [Privacy](https://www.blackveilsecurity.com/privacy) · [Terms](https://www.blackveilsecurity.com/terms)

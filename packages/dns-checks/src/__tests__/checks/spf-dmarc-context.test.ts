@@ -50,6 +50,17 @@ function claimsDmarcMissing(findings: Finding[]): boolean {
 }
 
 describe('checkSPF trust-surface DMARC context — subdomain inheritance (RFC 9989 §4.10)', () => {
+	it('ignores an unsupported child version and accepts a spaced parent version', async () => {
+		const queryDNS = resolver({
+			'TXT news.example.com': { records: [SHARED_SPF] },
+			'TXT _dmarc.news.example.com': { records: ['v=DMARC10; p=none'] },
+			'TXT _dmarc.example.com': { records: ['V = DMARC1; p=reject'] },
+		});
+
+		const result = await checkSPF('news.example.com', queryDNS);
+		expect(aggregate(result.findings).metadata?.dmarcPolicy).toBe('reject');
+	});
+
 	it('reads an inherited organisational-domain p=reject on a subdomain, not "missing", and does not escalate', async () => {
 		const queryDNS = resolver({
 			'TXT news.example.com': { records: [SHARED_SPF] },
@@ -83,6 +94,27 @@ describe('checkSPF trust-surface DMARC context — subdomain inheritance (RFC 99
 		const member = result.findings.find((f) => f.title.startsWith('SPF delegates to shared platform:'));
 		expect(member?.detail).toMatch(/monitor-only \(p=none\)/);
 		expect(claimsDmarcMissing(result.findings)).toBe(false);
+	});
+});
+
+describe('checkSPF trust-surface DMARC context — multiple applicable records', () => {
+	it.each([
+		{ first: 'v=DMARC1; p=reject', second: 'V = DMARC1; p=none' },
+		{ first: 'V = DMARC1; p=none', second: 'v=DMARC1; p=reject' },
+	])('reports the conflict without inventing a policy when $first comes first', async ({ first, second }) => {
+		const queryDNS = resolver({
+			'TXT news.example.com': { records: [SHARED_SPF] },
+			'TXT _dmarc.example.com': { records: [first, second] },
+		});
+
+		const result = await checkSPF('news.example.com', queryDNS);
+		const summary = aggregate(result.findings);
+		expect(summary.severity).toBe('high');
+		expect(summary.metadata).toMatchObject({ dmarcPolicy: 'multiple', dmarcAlignmentMode: 'unknown', dmarcCorroborated: true });
+		expect(result.findings.some((f) => f.detail.includes('Multiple DMARC records leave no valid policy'))).toBe(true);
+		expect(claimsDmarcMissing(result.findings)).toBe(false);
+		const falseClaim = /monitor-only|p=multiple|during DMARC monitoring|with DMARC enforcement/i;
+		expect(result.findings.some((f) => falseClaim.test(f.title) || falseClaim.test(f.detail))).toBe(false);
 	});
 });
 

@@ -131,11 +131,12 @@ async function getTrustSurfaceDmarcContext(domain: string, queryDNS: DNSQueryFun
 	}
 	if (walk.inconclusive) return UNMEASURED_DMARC_CONTEXT;
 
-	// The walk returns records only from the name it stopped at (`foundAt`), so no record means
-	// the walk concluded with nothing published anywhere up the tree.
-	const record = walk.txtRecords.find(isDmarcRecord);
-	if (!record) return MISSING_DMARC_CONTEXT;
-	return contextFromDmarcRecord(record, walk.foundAt !== domain.toLowerCase());
+	// As in checkDMARC, multiple records at the selected name leave no valid policy.
+	// Neither a missing record nor a failed lookup describes this measured conflict.
+	const records = walk.txtRecords.filter(isDmarcRecord);
+	if (records.length === 0) return MISSING_DMARC_CONTEXT;
+	if (records.length > 1) return { corroboratedByWeakDmarc: true, dmarcPolicy: 'multiple', dmarcAlignmentMode: 'unknown' };
+	return contextFromDmarcRecord(records[0], walk.foundAt !== domain.toLowerCase());
 }
 
 /**

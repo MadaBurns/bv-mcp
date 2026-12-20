@@ -226,17 +226,19 @@ export const EXPLANATIONS: Record<string, ExplanationTemplate> = {
 			'DMARC builds on SPF and DKIM to provide email authentication policy. Without DMARC, receivers have no policy guidance for handling authentication failures.',
 		impact: 'Receiving systems cannot consistently quarantine or reject forged messages that fail authentication.',
 		adverseConsequences: 'Domain spoofing can reach inboxes more often, increasing phishing exposure and reputational damage.',
-		recommendation: 'Add a TXT record at _dmarc.<domain> with at minimum: v=DMARC1; p=quarantine; rua=mailto:dmarc@<domain>',
-		references: ['https://datatracker.ietf.org/doc/html/rfc7489', 'https://www.cloudflare.com/learning/dns/dns-records/dns-dmarc-record/'],
+		recommendation:
+			'Confirm the effective policy, including any parent policy. Review aggregate reporting and legitimate mail sources before requesting enforcement.',
+		references: ['https://www.rfc-editor.org/rfc/rfc9989.html#section-4.7'],
 	},
 	DMARC_WARNING: {
-		title: 'DMARC Policy Not Enforcing',
+		title: 'Review the DMARC Policy',
 		severity: 'warning',
-		explanation: "DMARC policy is set to 'none' (monitoring only) or 'quarantine'. This provides limited protection against spoofing.",
+		explanation:
+			'Check the published policy. A value of none requests no specific handling. Quarantine asks receivers to treat mail that fails DMARC as suspicious.',
 		impact: 'Authentication failures may not be fully blocked, allowing some malicious mail to be delivered.',
 		adverseConsequences: 'Attackers can still impersonate the domain in recipient inboxes, leading to fraud and support overhead.',
-		recommendation: "After reviewing DMARC reports, upgrade the policy to 'reject' to actively protect against email spoofing.",
-		references: ['https://datatracker.ietf.org/doc/html/rfc7489#section-6.3'],
+		recommendation: 'Review DMARC reports and verify legitimate senders before considering a stronger policy.',
+		references: ['https://www.rfc-editor.org/rfc/rfc9989.html#section-4.7'],
 	},
 	DKIM_PASS: {
 		title: 'DKIM Validated',
@@ -741,7 +743,7 @@ export const EXPLANATIONS: Record<string, ExplanationTemplate> = {
 		title: 'DMARC Not Enforcing or Invalid',
 		severity: 'high',
 		explanation:
-			'A high-severity DMARC issue was detected — for example p=none (monitoring only), multiple DMARC records, a missing p= tag, or an invalid policy value. In each case the domain is not actively protected against spoofing.',
+			'A high-severity DMARC issue was detected. Examples include a policy of none, multiple records or an invalid policy value. Check which issue applies before making a change.',
 		impact: 'Receiving systems are not instructed to reject or quarantine forged messages that fail authentication.',
 		adverseConsequences: 'Domain spoofing reaches inboxes more often, increasing phishing exposure and reputational damage.',
 		recommendation:
@@ -749,22 +751,23 @@ export const EXPLANATIONS: Record<string, ExplanationTemplate> = {
 		genericExplanation:
 			'A high-severity DMARC issue was reported. The finding detail supplied with this request is the authoritative description of what was observed — it does not match a defect this library recognises, so no specific cause is asserted here.',
 		genericRecommendation:
-			'Remediate the specific issue named in the finding detail. General DMARC guidance: publish exactly one valid record at _dmarc.<domain> with an explicit enforcing p= tag and an rua= address, and review aggregate reports before tightening further.',
-		references: ['https://datatracker.ietf.org/doc/html/rfc7489', 'https://www.cloudflare.com/learning/dns/dns-records/dns-dmarc-record/'],
+			'Address the reported issue. Check that one valid DMARC record applies, that aggregate reports arrive and that legitimate senders pass DMARC before you tighten policy.',
+		references: ['https://www.rfc-editor.org/rfc/rfc9989.html#section-4.7'],
 	},
 	DMARC_MEDIUM: {
 		title: 'DMARC Coverage Gap',
 		severity: 'medium',
 		explanation:
-			'A medium-severity DMARC gap was detected — for example no aggregate report URI (rua=), pct< 100 (partial enforcement), or a subdomain policy (sp=) weaker than the organizational policy.',
+			'Review the specific finding. It may concern aggregate reports, legacy percentage settings, quarantine or a weaker subdomain policy.',
 		impact: 'DMARC enforcement or visibility is incomplete, leaving observable or exploitable gaps.',
 		adverseConsequences: 'Spoofing activity is harder to detect or only partially blocked, and subdomains may remain exposed.',
-		recommendation: 'Add a rua= aggregate-reporting address, set pct=100, and ensure sp= is at least as strict as the parent policy.',
+		recommendation:
+			'Review reporting and the effective subdomain policy. Verify legitimate senders before tightening enforcement. RFC 9989 removed the percentage tag.',
 		genericExplanation:
 			'A medium-severity DMARC gap was reported. The finding detail supplied with this request is the authoritative description of what was observed — it does not match a gap this library recognises, so no specific cause is asserted here.',
 		genericRecommendation:
-			'Close the specific gap named in the finding detail. General DMARC guidance: keep a single valid record with an enforcing p=, full coverage (pct=100), an explicit sp= no weaker than the parent policy, and an rua= address for visibility.',
-		references: ['https://datatracker.ietf.org/doc/html/rfc7489#section-6.3'],
+			'Address the reported issue. Review the applicable DMARC policy and aggregate reports. Check legitimate senders before changing enforcement.',
+		references: ['https://www.rfc-editor.org/rfc/rfc9989.html#section-4.7'],
 	},
 	DMARC_LOW: {
 		title: 'DMARC Alignment / Reporting Refinement',
@@ -1462,7 +1465,8 @@ export const DETAIL_SIGNATURES: DetailSignatureRule[] = [
 			title: 'DMARC Subdomain Policy',
 			explanation:
 				'When the organisational domain’s DMARC record applies, existing subdomains use sp= if present and otherwise inherit p=. Non-existent subdomains use np= first, then sp=, then p=. Omitting sp= alone does not weaken the policy.',
-			impact: 'Existing subdomains covered by the parent record inherit p= unless sp= overrides it. A weaker override can reduce protection.',
+			impact:
+				'Existing subdomains covered by the parent record inherit p= unless sp= overrides it. A weaker override can reduce protection.',
 			adverseConsequences:
 				'If the effective policy is none, DMARC requests no enforcement against spoofed mail. A reject policy requests rejection on DMARC failure, but the receiving system decides how to handle the message.',
 			recommendation:
@@ -1475,15 +1479,15 @@ export const DETAIL_SIGNATURES: DetailSignatureRule[] = [
 		checkType: 'DMARC',
 		pattern: /p=none|policy (?:is |set to )?["']?none/i,
 		template: {
-			title: 'DMARC Policy Is Monitoring-Only (p=none)',
+			title: 'DMARC Policy Requests No Enforcement (p=none)',
 			explanation:
-				'A valid DMARC record is published but the policy is p=none, which asks receivers only to report — never to quarantine or reject. Authentication is being measured, not enforced.',
-			impact: 'Mail that fails DMARC alignment is still delivered normally.',
+				'With p=none, the domain requests no specific handling for mail that fails DMARC. Receivers decide how to handle it. DNS cannot confirm that anyone receives or reviews aggregate reports.',
+			impact: 'A message that fails DMARC may reach an inbox. Receivers can still filter or reject it independently.',
 			adverseConsequences:
-				'Spoofed mail reaches inboxes despite SPF and DKIM being in place, so the anti-impersonation benefit is not realised.',
+				'A forged invoice could reach a recipient. The policy alone cannot establish whether a particular message was genuine.',
 			recommendation:
-				'Use the aggregate (rua=) reports to confirm every legitimate sender aligns, then move to p=quarantine and finally p=reject. Keep pct= at 100 so the policy applies to all mail once enforced.',
-			references: ['https://datatracker.ietf.org/doc/html/rfc7489#section-6.3'],
+				'Confirm aggregate reports arrive. Check that legitimate senders pass DMARC through aligned SPF or DKIM. Review subdomain policies before considering p=quarantine or p=reject.',
+			references: ['https://www.rfc-editor.org/rfc/rfc9989.html#section-3.2.12'],
 		},
 	},
 	{
@@ -1497,15 +1501,14 @@ export const DETAIL_SIGNATURES: DetailSignatureRule[] = [
 		checkType: 'DMARC',
 		pattern: /p=quarantine|policy (?:is |set to )?["']?quarantine/i,
 		template: {
-			title: 'DMARC Policy Is Quarantine, Not Reject (p=quarantine)',
+			title: 'DMARC Policy Requests Quarantine (p=quarantine)',
 			explanation:
-				'A valid DMARC record is published and enforcing, but at p=quarantine: receivers divert messages that fail authentication to spam or junk, where a recipient can still open and act on them. A p=reject policy refuses those messages at the SMTP gate before they reach any mailbox. Quarantine is real enforcement one step short of the end state.',
-			impact: 'Spoofed mail is diverted rather than refused, so a share of it is still opened.',
-			adverseConsequences:
-				'Impersonation attempts that land in junk folders continue to succeed at the rate recipients rescue them, and the domain cannot reach the top grade or satisfy p=reject mandates (NZ SGE, US BOD 18-01, BSI TR-03182).',
+				'The domain asks that mail failing DMARC be treated as suspicious. The receiver decides how to handle it. Some services may place it in a junk folder.',
+			impact: 'A recipient may still be able to open a message that fails authentication.',
+			adverseConsequences: 'Legitimate mail can also be affected if a sender is incorrectly configured.',
 			recommendation:
-				'Confirm from DMARC reporting that every legitimate sender aligns, then move p=quarantine to p=reject (keeping pct=100). Tighten sp= to match so subdomains are covered.',
-			references: ['https://datatracker.ietf.org/doc/html/rfc7489#section-6.3'],
+				'Check aggregate reports and delivery issues. Verify all legitimate senders pass with aligned SPF or DKIM and review subdomain overrides before considering p=reject.',
+			references: ['https://www.rfc-editor.org/rfc/rfc9989.html#section-4.7'],
 		},
 	},
 	{
@@ -1529,13 +1532,14 @@ export const DETAIL_SIGNATURES: DetailSignatureRule[] = [
 		checkType: 'DMARC',
 		pattern: /pct=|percentage/i,
 		template: {
-			title: 'DMARC Policy Applies to Only Part of the Mail Stream',
+			title: 'Legacy DMARC Percentage Tag (pct)',
 			explanation:
-				'The pct= tag is below 100, so receivers apply the policy to only that percentage of failing messages and treat the rest at the next-weaker policy. This is a rollout mechanism, not an end state.',
-			impact: 'A proportion of forged mail is exempt from the policy.',
-			adverseConsequences: 'Spoofing succeeds at the exempt fraction, and reporting understates the true enforcement gap.',
-			recommendation: 'Set pct=100 once aggregate reports show legitimate senders aligning; use lower values only as a temporary ramp.',
-			references: ['https://datatracker.ietf.org/doc/html/rfc7489#section-6.3'],
+				'RFC 9989 removed the pct tag. Older implementations may still interpret it. The published percentage cannot tell you how much mail will receive the requested treatment.',
+			impact: 'A receiver that ignores pct may apply the requested policy to more messages than expected.',
+			adverseConsequences: 'An attempted gradual rollout can affect legitimate senders immediately.',
+			recommendation:
+				'Review the intended policy and verify legitimate senders before relying on enforcement. Check older receivers before removing pct. Do not use a percentage to limit a rollout.',
+			references: ['https://www.rfc-editor.org/rfc/rfc9989.html#appendix-A.6'],
 		},
 	},
 	{
@@ -1543,13 +1547,14 @@ export const DETAIL_SIGNATURES: DetailSignatureRule[] = [
 		checkType: 'DMARC',
 		pattern: /\bt=y\b|test mode/i,
 		template: {
-			title: 'DMARC Test Mode Disables Enforcement (t=y)',
+			title: 'DMARC Policy Test Mode (t=y)',
 			explanation:
-				'The record carries t=y, the DMARCbis test-mode flag. Receivers honouring DMARCbis will report on failures but will not quarantine or reject them, so the configured policy is not actually applied.',
-			impact: 'The published policy is advertised but not enforced by conforming receivers.',
-			adverseConsequences: 'The domain appears to enforce DMARC while spoofed mail continues to be delivered.',
-			recommendation: 'Remove the t=y tag once you have verified legitimate senders align, so the configured p= takes effect.',
-			references: ['https://datatracker.ietf.org/doc/html/rfc7489'],
+				'For receivers applying RFC 9989 test mode, reject becomes quarantine and quarantine becomes none. A policy of none is unchanged. This tag does not control reporting.',
+			impact: 'The requested handling for failing mail may be weaker than the published policy suggests.',
+			adverseConsequences: 'Assuming full enforcement can lead to an incorrect assessment of spoofing risk.',
+			recommendation:
+				'Check the applicable policy and review legitimate mail sources before ending the test. Verify the updated record and delivery evidence afterwards.',
+			references: ['https://www.rfc-editor.org/rfc/rfc9989.html#section-4.7'],
 		},
 	},
 

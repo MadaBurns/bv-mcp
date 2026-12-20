@@ -4,15 +4,15 @@
  * Phased DMARC enforcement rollout plan generator.
  *
  * Checks current DMARC/SPF/DKIM state, identifies prerequisites,
- * and produces time-boxed phases with exact DNS records.
+ * and produces time-boxed review phases with example DNS records.
  */
 
 import type { OutputFormat } from '../handlers/tool-args';
-import type { CheckResult, Finding } from '@blackveil/dns-checks/scoring';
+import { deriveCheckVerdict, spfAllQualifier, type CheckResult } from '@blackveil/dns-checks/scoring';
 import type { QueryDnsOptions } from '../lib/dns-types';
-import { checkDmarc } from './check-dmarc';
 import { checkSpf } from './check-spf';
 import { checkDkim } from './check-dkim';
+import { checkDmarcForDraft } from './generate-records';
 
 /** A single phase in the DMARC rollout plan. */
 export interface RolloutPhase {
@@ -39,166 +39,59 @@ type Timeline = 'aggressive' | 'standard' | 'conservative';
 type TargetPolicy = 'quarantine' | 'reject';
 
 /** Duration table keyed by timeline and phase stage. */
-const DURATIONS: Record<Timeline, Record<string, string>> = {
-	aggressive: {
-		monitor: '1 week',
-		ramp10: '3 days',
-		ramp100: '3 days',
-		final: 'ongoing',
-	},
-	standard: {
-		monitor: '2 weeks',
-		ramp10: '1 week',
-		ramp100: '1 week',
-		final: 'ongoing',
-	},
-	conservative: {
-		monitor: '3 weeks',
-		ramp10: '2 weeks',
-		ramp100: '1 week',
-		final: 'ongoing',
-	},
-};
+const DURATIONS = {
+	aggressive: { monitor: '1 week', quarantine: '3 days' },
+	standard: { monitor: '2 weeks', quarantine: '1 week' },
+	conservative: { monitor: '3 weeks', quarantine: '2 weeks' },
+} satisfies Record<Timeline, { monitor: string; quarantine: string }>;
 
-/** Extract the current DMARC policy from check results. */
-function extractCurrentPolicy(dmarcResult: CheckResult): string {
-	const findings = dmarcResult.findings;
-
-	// Check if there's no DMARC record at all
-	const noRecord = findings.some((f: Finding) =>
-		f.title.toLowerCase().includes('no dmarc') || f.title.toLowerCase().includes('missing'),
-	);
-	if (noRecord) return 'none';
-
-	// Check finding titles for explicit policy indicators
-	// checkDMARC produces titles like "DMARC policy set to none/quarantine"
-	const allTitles = findings.map((f: Finding) => f.title.toLowerCase()).join(' ');
-	if (allTitles.includes('policy set to quarantine')) return 'quarantine';
-	if (allTitles.includes('policy set to none')) return 'none';
-
-	// Check all text for policy references (detail text uses 'policy "reject"' etc.)
-	const allText = findings
-		.map((f: Finding) => `${f.title.toLowerCase()} ${f.detail.toLowerCase()}`)
-		.join(' ');
-
-	if (allText.includes('p=reject') || /policy\s*"reject"/i.test(allText) || /policy\s*is\s*"reject"/i.test(allText)) return 'reject';
-	if (allText.includes('p=quarantine') || /policy\s*"quarantine"/i.test(allText)) return 'quarantine';
-	if (allText.includes('p=none') || /policy\s*"none"/i.test(allText)) return 'none';
-
-	// "DMARC properly configured" without explicit none/quarantine title implies reject
-	if (allTitles.includes('properly configured')) return 'reject';
-
-	// If a DMARC record exists but we can't determine policy, assume none
-	return 'none';
-}
-
-/** Identify missing prerequisites from SPF and DKIM results. */
 function identifyPrerequisites(spfResult: CheckResult, dkimResult: CheckResult): string[] {
-	const prerequisites: string[] = [];
-
-	const spfMissing = spfResult.findings.some((f: Finding) =>
-		f.title.toLowerCase().includes('no spf') || f.title.toLowerCase().includes('missing'),
-	);
-	if (spfMissing) {
-		prerequisites.push('Add an SPF record (e.g., v=spf1 include:_spf.google.com -all)');
+	const prerequisites = [
+		'Treat records as drafts. Save the DNS state before each change and preserve existing reporting, alignment and subdomain settings.',
+		'Confirm receipt of aggregate reports and aligned SPF or DKIM for every legitimate sender before tightening policy.',
+		'Review testing and subdomain overrides. Receivers can apply a stricter policy immediately.',
+	];
+	if (deriveCheckVerdict(spfResult) === 'not_assessed' || spfResult.partial || spfAllQualifier(spfResult) === undefined) {
+		prerequisites.push('Verify the SPF record and authorised senders with the mail provider.');
 	}
-
-	const dkimMissing = dkimResult.findings.some((f: Finding) =>
-		f.title.toLowerCase().includes('no dkim') || f.title.toLowerCase().includes('not found'),
-	);
-	if (dkimMissing) {
-		prerequisites.push('Enable DKIM signing with your email provider');
+	if (deriveCheckVerdict(dkimResult) === 'not_assessed' || dkimResult.partial || !dkimResult.controlPresent) {
+		prerequisites.push('Confirm DKIM signing and active selectors with the mail provider.');
 	}
-
 	return prerequisites;
 }
 
-/** Build the base RUA tag for DMARC records. */
-function ruaTag(domain: string): string {
-	return `rua=mailto:dmarc-reports@${domain}`;
-}
-
-/** Build phases from current policy to target policy. */
-function buildPhases(
-	domain: string,
-	currentPolicy: string,
-	targetPolicy: TargetPolicy,
-	timeline: Timeline,
-): RolloutPhase[] {
+/** RFC 9989 Appendix A.6 removed percentage ramps. A receiver can apply the new policy immediately. */
+function buildPhases(domain: string, currentPolicy: string, targetPolicy: TargetPolicy, timeline: Timeline): RolloutPhase[] {
 	const phases: RolloutPhase[] = [];
 	const durations = DURATIONS[timeline];
-	const rua = ruaTag(domain);
+	const rua = `rua=mailto:dmarc-reports@${domain}`;
+	const rollback = 'Restore the saved DNS state from before this phase and verify the result.';
 
-	// Phase progression depends on where we start and where we're going.
-	// Full path (no DMARC): Monitor → Quarantine 10% → Quarantine 100% → Reject
-	// From p=none: Quarantine 10% → Quarantine 100% → Reject
-	// From p=quarantine: Reject
-	// From p=reject: already at target (handled before this function)
-
-	const isNoDmarc = currentPolicy === 'none';
-
-	// Check if we need the monitor phase (only when there's NO DMARC at all or no enforcement)
-	// "none" could mean no record OR p=none; both need the same treatment for rollout purposes
-	if (isNoDmarc) {
+	if (currentPolicy === 'absent' || currentPolicy === 'none') {
 		phases.push({
 			name: 'Monitor',
 			record: `v=DMARC1; p=none; ${rua}`,
 			duration: durations.monitor,
-			successCriteria: 'Review DMARC aggregate reports — confirm legitimate senders are SPF/DKIM aligned',
-			rollback: 'Remove _dmarc TXT record',
+			successCriteria: 'Confirm you receive aggregate reports and every legitimate sender passes with aligned SPF or DKIM.',
+			rollback,
 		});
-	}
-
-	// Quarantine ramp phases (skip if target is quarantine and current is already quarantine)
-	if (currentPolicy !== 'quarantine' && currentPolicy !== 'reject') {
 		phases.push({
-			name: 'Quarantine 10%',
-			record: `v=DMARC1; p=quarantine; pct=10; ${rua}`,
-			duration: durations.ramp10,
-			successCriteria: 'Verify no legitimate mail is quarantined in reports; false positive rate < 0.1%',
-			rollback: `v=DMARC1; p=none; ${rua}`,
-		});
-
-		phases.push({
-			name: 'Quarantine 100%',
+			name: 'Quarantine',
 			record: `v=DMARC1; p=quarantine; ${rua}`,
-			duration: durations.ramp100,
-			successCriteria: 'Confirm all legitimate senders pass DMARC; no delivery complaints',
-			rollback: `v=DMARC1; p=quarantine; pct=10; ${rua}`,
+			duration: targetPolicy === 'quarantine' ? 'ongoing' : durations.quarantine,
+			successCriteria: 'Review reports and delivery complaints. Resolve legitimate mail failures before requesting rejection.',
+			rollback,
 		});
 	}
-
-	// Reject phase (only if target is reject)
 	if (targetPolicy === 'reject') {
-		if (currentPolicy === 'quarantine') {
-			// Going from quarantine to reject
-			phases.push({
-				name: 'Reject',
-				record: `v=DMARC1; p=reject; ${rua}`,
-				duration: durations.final,
-				successCriteria: 'Monitor reports for any remaining legitimate senders failing alignment',
-				rollback: `v=DMARC1; p=quarantine; ${rua}`,
-			});
-		} else {
-			// Full path or from none
-			phases.push({
-				name: 'Reject',
-				record: `v=DMARC1; p=reject; ${rua}`,
-				duration: durations.final,
-				successCriteria: 'Monitor reports for any remaining legitimate senders failing alignment',
-				rollback: `v=DMARC1; p=quarantine; ${rua}`,
-			});
-		}
-	} else {
-		// Target is quarantine — mark the last quarantine phase as final/ongoing
-		if (phases.length > 0) {
-			const lastPhase = phases[phases.length - 1];
-			if (lastPhase.name === 'Quarantine 100%') {
-				lastPhase.duration = durations.final;
-			}
-		}
+		phases.push({
+			name: 'Reject',
+			record: `v=DMARC1; p=reject; ${rua}`,
+			duration: 'ongoing',
+			successCriteria: 'Recheck the published record and investigate legitimate mail failures in reports and delivery logs.',
+			rollback,
+		});
 	}
-
 	return phases;
 }
 
@@ -221,7 +114,7 @@ function calculateEstimatedDuration(phases: RolloutPhase[]): string {
 	// quarantine->reject case (its single `Reject` phase is `ongoing`). Emitting
 	// the at-target sentinel there told an operator no work was required while the
 	// same payload said `atTarget: false` with a populated `phases[]` (#1053).
-	if (phases.length === 0) return 'already at target';
+	if (phases.length === 0) return 'unknown';
 	if (totalDays === 0) return 'ongoing';
 
 	const weeks = Math.floor(totalDays / 7);
@@ -238,7 +131,7 @@ function calculateEstimatedDuration(phases: RolloutPhase[]): string {
  * @param targetPolicy - Target DMARC policy (default: reject)
  * @param timeline - Rollout speed (default: standard)
  * @param dnsOptions - Optional DNS query options
- * @returns Phased rollout plan with exact DNS records
+ * @returns Phased rollout plan with draft records, or a reason to defer changes
  */
 export async function generateRolloutPlan(
 	domain: string,
@@ -247,13 +140,24 @@ export async function generateRolloutPlan(
 	dnsOptions?: QueryDnsOptions,
 ): Promise<RolloutPlanResult> {
 	// Run checks in parallel
-	const [dmarcResult, spfResult, dkimResult] = await Promise.all([
-		checkDmarc(domain, dnsOptions),
+	const [{ policy: currentPolicy, hold }, spfResult, dkimResult] = await Promise.all([
+		checkDmarcForDraft(domain, dnsOptions),
 		checkSpf(domain, dnsOptions),
 		checkDkim(domain, undefined, dnsOptions),
 	]);
 
-	const currentPolicy = extractCurrentPolicy(dmarcResult);
+	if (hold) {
+		return {
+			domain,
+			currentPolicy,
+			targetPolicy,
+			timeline,
+			atTarget: false,
+			prerequisites: [hold],
+			phases: [],
+			estimatedDuration: 'unknown',
+		};
+	}
 
 	// Check if already at target
 	if (
@@ -291,17 +195,13 @@ export async function generateRolloutPlan(
 /** Format rollout plan as human-readable text. */
 export function formatRolloutPlan(result: RolloutPlanResult, format: OutputFormat = 'full'): string {
 	if (result.atTarget) {
-		if (format === 'compact') {
-			return `DMARC Rollout: ${result.domain} — Already at ${result.currentPolicy}. No changes needed.`;
-		}
-		return [
-			`# DMARC Rollout Plan: ${result.domain}`,
-			'',
-			`Current policy: ${result.currentPolicy}`,
-			`Target policy: ${result.targetPolicy}`,
-			'',
-			'Domain is already at or beyond the target enforcement level. No rollout needed.',
-		].join('\n');
+		const review = 'Review testing, legacy percentage tags, subdomain overrides, aggregate reports and actual mail delivery.';
+		const message = `Published policy p=${result.currentPolicy} is already at or above the requested policy.`;
+		if (format === 'compact') return `DMARC Rollout: ${result.domain} — ${message} ${review}`;
+		return [`# DMARC Rollout Plan: ${result.domain}`, '', `Target policy: ${result.targetPolicy}`, '', message, review].join('\n');
+	}
+	if (!result.phases.length) {
+		return [`DMARC rollout on hold for ${result.domain}.`, ...result.prerequisites].join('\n');
 	}
 
 	if (format === 'compact') {
@@ -341,9 +241,9 @@ export function formatRolloutPlan(result: RolloutPlanResult, format: OutputForma
 		lines.push('');
 		lines.push(`### Phase ${i + 1}: ${phase.name}`);
 		lines.push(`  Duration: ${phase.duration}`);
-		lines.push(`  DNS Record: \`${phase.record}\``);
+		lines.push(`  Draft DNS Record: \`${phase.record}\``);
 		lines.push(`  Success Criteria: ${phase.successCriteria}`);
-		lines.push(`  Rollback: \`${phase.rollback}\``);
+		lines.push(`  Rollback: ${phase.rollback}`);
 	}
 
 	return lines.join('\n');

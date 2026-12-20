@@ -242,14 +242,18 @@ describe('classifyDmarc', () => {
 		it('keeps the generic wording when the org domain is NOT enforcing (p=none, sp=none)', () => {
 			const f = classifyDmarc({ ...asymmetric, orgPolicy: 'none' });
 			const none = f.find((x) => x.title === 'DMARC policy set to none');
-			expect(none?.detail).toContain('take no action');
+			expect(none?.detail).toContain('requests neither quarantine nor rejection');
+			expect(none?.detail).toContain('Receivers still apply their own filters');
+			expect(none?.detail).toContain('DNS cannot confirm whether reports arrive');
 			expect(none?.detail).not.toMatch(/asymmetric/i);
 		});
 
 		it('keeps the generic wording on an organizational-domain scan with p=none', () => {
 			const f = classifyDmarc({ recordCount: 1, policy: 'none', domain: 'example.com' });
 			const none = f.find((x) => x.title === 'DMARC policy set to none');
-			expect(none?.detail).toContain('take no action');
+			expect(none?.detail).toContain('requests neither quarantine nor rejection');
+			expect(none?.detail).toContain('Receivers still apply their own filters');
+			expect(none?.detail).toContain('DNS cannot confirm whether reports arrive');
 			expect(none?.detail).not.toMatch(/asymmetric/i);
 		});
 
