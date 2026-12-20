@@ -20,7 +20,7 @@ export function statements(start, end, allClients = false) {
 		`SELECT blob8 AS sid, if(blob7 IN ('anthropic/claudeai','claude-code'),blob7,'other') AS client, _sample_interval AS weight
 		${from} AND index1='session' AND blob1='created'${allClients ? '' : " AND blob3='claude_connector'"} LIMIT ${limit}`,
 		`SELECT blob9 AS sid, blob1 AS method, blob4 AS auth, blob5 AS rpc, blob13 AS outcome, _sample_interval AS weight
-		${from} AND index1='mcp_request' AND blob1 IN ('tools/list','tools/call') AND blob9 NOT IN ('','none') LIMIT ${limit}`,
+		${from} AND index1='mcp_request' AND blob1 IN ('tools/list','prompts/list','resources/list','tools/call','prompts/get','resources/read') LIMIT ${limit}`,
 	];
 }
 
@@ -34,7 +34,13 @@ export function summarize(sessions, requests) {
 	const totals = clients.map((client) => ({
 		client,
 		created: 0,
-		linked: 0,
+		linked: 0, // Unique session hash, even when no request was observed.
+		withRequest: 0,
+		listedAll: 0,
+		listedAllWithoutCallOrRead: 0,
+		callRows: 0,
+		successRows: 0,
+		challengeRows: 0,
 		listed: 0,
 		attempted: 0,
 		succeeded: 0,
@@ -42,6 +48,9 @@ export function summarize(sessions, requests) {
 		authenticatedSuccess: 0,
 		unknownOutcome: 0,
 	}));
+	// These are request rows across the entire dataset, not inferred Claude activity.
+	const unmatched = { missingId: 0, ambiguousId: 0, outsideCohort: 0 };
+	const unmatchedCalls = { ...unmatched };
 	let sampledLinkedRequests = false;
 	const byId = new Map();
 	for (const { sid, client } of sessions) {
@@ -54,29 +63,53 @@ export function summarize(sessions, requests) {
 	}
 	for (const { sid, method, auth, rpc, outcome, weight } of requests) {
 		const session = byId.get(sid);
-		if (!session) continue;
+		if (!session) {
+			const reason = !sid || sid === 'none' ? 'missingId' : session === null ? 'ambiguousId' : 'outsideCohort';
+			unmatched[reason]++;
+			if (method === 'tools/call') unmatchedCalls[reason]++;
+			continue;
+		}
 		if (!['auth', 'anon'].includes(auth) || !['jsonrpc_ok', 'jsonrpc_error'].includes(rpc) || typeof outcome !== 'string')
 			throw new Error('Invalid request dimensions');
 		if (Number(weight) > 1) sampledLinkedRequests = true;
-		const { flags } = session;
+		const { flags, total } = session;
+		flags.add('withRequest');
+		if (rpc === 'jsonrpc_ok' && (method === 'prompts/list' || method === 'resources/list')) flags.add(method);
+		if (method === 'prompts/get' || method === 'resources/read') flags.add('read');
+		if (method !== 'tools/list' && method !== 'tools/call') {
+			if (!['prompts/get', 'resources/read', 'prompts/list', 'resources/list'].includes(method)) throw new Error('Unexpected method');
+			continue;
+		}
 		if (method === 'tools/list') {
 			if (rpc === 'jsonrpc_ok') flags.add('listed');
-		} else if (method === 'tools/call') {
+		} else {
+			total.callRows++;
 			flags.add('attempted');
 			if (outcome === 'tool_ok') {
+				total.successRows++;
 				flags.add('succeeded');
 				if (auth === 'auth') flags.add('authenticatedSuccess');
-			} else if (outcome === 'auth_required') flags.add('challenged');
-			else if (!outcome || outcome === 'unknown') flags.add('unknownOutcome');
-		} else throw new Error('Unexpected method');
+			} else if (outcome === 'auth_required') {
+				total.challengeRows++;
+				flags.add('challenged');
+			} else if (!outcome || outcome === 'unknown') flags.add('unknownOutcome');
+		}
 	}
 	for (const session of byId.values()) {
 		if (!session) continue;
 		session.total.linked++;
-		for (const flag of session.flags) session.total[flag]++;
+		const { flags, total } = session;
+		if (flags.has('listed') && flags.has('prompts/list') && flags.has('resources/list')) {
+			total.listedAll++;
+			if (!flags.has('attempted') && !flags.has('read')) total.listedAllWithoutCallOrRead++;
+		}
+		for (const flag of flags) if (Object.hasOwn(total, flag)) total[flag]++;
 	}
-	if (!totals.some((t) => t.listed || t.attempted)) throw new Error('No session correlation positive control');
+	if (!totals.some((t) => t.client !== 'other' && (t.listed || t.attempted))) throw new Error('No session correlation positive control');
 	return {
+		scope: 'Observed MCP request rows only. Access receipts bypass request telemetry. List traffic does not establish human intent.',
+		unmatched,
+		unmatchedCalls,
 		sampledSessionRows: sessions.some((r) => Number(r.weight) > 1),
 		sampledLinkedRequests,
 		sampledRequestStream: requests.some((r) => Number(r.weight) > 1),

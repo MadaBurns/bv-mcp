@@ -27,6 +27,7 @@ describe('Claude connector activation report', () => {
 			authenticatedSuccess: 1,
 			unknownOutcome: 1,
 		});
+		expect(data.totals[0]).toMatchObject({ withRequest: 1, callRows: 3, successRows: 1, challengeRows: 1 });
 		expect(data.sampledLinkedRequests).toBe(true);
 		expect(JSON.stringify(data)).not.toContain(session.sid);
 	});
@@ -41,8 +42,31 @@ describe('Claude connector activation report', () => {
 			],
 			[list, ...['none', 'collision', 'other', 'code'].map((sid) => ({ ...call, sid, outcome: 'tool_ok' }))],
 		);
+		expect(data.unmatchedCalls).toEqual({ missingId: 1, ambiguousId: 1, outsideCohort: 1 });
 		expect(data.totals[0]).toMatchObject({ created: 3, linked: 1, listed: 1, attempted: 0 });
 		expect(data.totals[1]).toMatchObject({ created: 2, linked: 1, listed: 0, succeeded: 1, authenticatedSuccess: 0 });
+	});
+	it('distinguishes possible joins from observed discovery and excludes reads and calls from list-only sessions', () => {
+		const sessions = ['idle', 'sync', 'read', 'prompt', 'call', 'failed'].map((sid) => ({ ...session, sid }));
+		const discovery = sessions.slice(1).flatMap(({ sid }) =>
+			['tools/list', 'prompts/list', 'resources/list'].map((method) => ({
+				...list, sid, method, rpc: sid === 'failed' && method === 'resources/list' ? 'jsonrpc_error' : 'jsonrpc_ok',
+			})),
+		);
+		const data = summarize(sessions, [
+			...discovery,
+			{ ...list, sid: 'read', method: 'resources/read' },
+			{ ...list, sid: 'prompt', method: 'prompts/get' },
+			{ ...call, sid: 'call', outcome: 'tool_error' },
+			{ ...call, sid: '', weight: 10 },
+		]);
+		expect(data.totals[0]).toMatchObject({ linked: 6, withRequest: 5, listedAll: 4, listedAllWithoutCallOrRead: 1, attempted: 1 });
+		expect(data.unmatchedCalls.missingId).toBe(1);
+		expect(data.sampledRequestStream).toBe(true);
+		expect(data.sampledLinkedRequests).toBe(false);
+	});
+	it('does not use unrelated client activity as a Claude positive control', () => {
+		expect(() => summarize([{ ...session, client: 'other' }], [list])).toThrow(/positive control/);
 	});
 	it('refuses missing, malformed, uncorrelated or capped evidence', () => {
 		expect(() => summarize([], [list])).toThrow();
@@ -61,6 +85,8 @@ describe('Claude connector activation report', () => {
 		expect(allSessions).toContain("blob7 IN ('anthropic/claudeai','claude-code')");
 		expect(allRequests).toBe(requests);
 		expect(requests).not.toContain('claude_connector');
+		expect(requests).not.toContain('blob9 NOT IN');
+		for (const method of ['prompts/list', 'resources/list', 'prompts/get', 'resources/read']) expect(requests).toContain(method);
 		expect(requests).toContain("timestamp < toDateTime('2026-12-08 00:00:00')");
 		for (const invalid of [end, '2026-11-01T00:00:00Z', '2026-11-31T00:00:00Z', start + "'"])
 			expect(() => statements(invalid, end)).toThrow();

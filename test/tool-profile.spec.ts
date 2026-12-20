@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 
 import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { createDohResponse } from './helpers/dns-mock';
 import worker from '../src';
 import { handleToolsList } from '../src/handlers/tools';
 import { SERVER_INSTRUCTIONS } from '../src/mcp/server-instructions';
@@ -37,6 +38,39 @@ describe('Streamable HTTP discovery profiles', () => {
 		const bytes = (tools: typeof full) => new TextEncoder().encode(JSON.stringify(tools)).byteLength;
 		console.log('Discovery JSON bytes', JSON.stringify({ full: bytes(full), core: bytes(core) }));
 		expect(bytes(core)).toBeLessThan(bytes(full) / 4);
+	});
+
+	// Replay expected choices, without pretending the Worker performs model selection.
+	it('keeps NXDOMAIN unassessed across shared and specialist checks in both discovery profiles', async () => {
+		const checks = ['check_spf', 'check_dmarc', 'check_mx', 'check_dnssec', 'check_mta_sts', 'check_bimi'];
+		const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+			createDohResponse([{ name: 'example.com', type: 1 }], [], { status: 3 }),
+		);
+		try {
+			for (const suffix of ['', query]) {
+				const session = (await post(suffix, initialize)).headers.get('Mcp-Session-Id')!;
+				expect(session).toBeTruthy();
+				const catalog = await (await post(suffix, list, session)).json<{ result: { tools: { name: string }[] } }>();
+				const visible = new Set(catalog.result.tools.map((tool) => tool.name));
+				const selected = checks.filter((name) => visible.has(name));
+				expect(selected).toEqual(suffix ? checks.slice(0, 4) : checks);
+				const elapsed: number[] = [];
+				// Natural and explicit requests target each check once apiece.
+				for (const name of [...selected, ...selected]) {
+					const call = { ...list, id: elapsed.length + 3, method: 'tools/call', params: { name, arguments: { domain: 'example.com' } } };
+					const start = Date.now();
+					const reply = await (await post(suffix, call, session)).json<{ result: { isError?: boolean; content: { text: string }[] } }>();
+					elapsed.push(Date.now() - start);
+					expect(reply.result.isError).not.toBe(true);
+					expect(reply.result.content[0].text).toMatch(/not assessed/i);
+					expect(reply.result.content[0].text).toMatch(/NXDOMAIN/i);
+				}
+				console.log('Profile replay', JSON.stringify({ tools: visible.size, elapsedMs: elapsed }));
+			}
+			expect(fetchMock).toHaveBeenCalled();
+		} finally {
+			fetchMock.mockRestore();
+		}
 	});
 
 	it('returns consistent core guidance and discovery for single and batch requests', async () => {
