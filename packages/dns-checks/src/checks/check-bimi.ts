@@ -14,7 +14,7 @@ import { buildCheckResult, createFinding } from '../check-utils';
 import { buildRcodeAbstentionResult, isInconclusiveRcode, queryWithRcode } from '../dns-rcode';
 import { RobotsDisallowedError, describeRobotsScope, robotsAbstentionMetadata } from '../robots-gate';
 import { readResponseTextCapped } from '../response-body';
-import { isDmarcRecord } from './dmarc-utils';
+import { isDmarcRecord, parseDmarcTags } from './dmarc-utils';
 import { isNoSendPolicy } from './spf-analysis';
 
 /** BIMI logo fetch timeout (ms). */
@@ -234,8 +234,6 @@ export function logoReferenceIsSvg(url: string): boolean {
 /** What the `_dmarc` lookup established about BIMI's prerequisite. `unknown` = the lookup never concluded. */
 type DmarcEnforcement = 'enforcing' | 'not-enforcing' | 'unknown';
 
-const ENFORCING_POLICY = /\bp=(?:reject|quarantine)\b/i;
-
 /**
  * BIMI requires DMARC at p=quarantine or p=reject. A SERVFAIL / REFUSED `_dmarc` answer arrives
  * as an EMPTY record set, byte-identical to a domain with no DMARC, and reading it as
@@ -244,9 +242,10 @@ const ENFORCING_POLICY = /\bp=(?:reject|quarantine)\b/i;
  */
 async function probeDmarcEnforcement(domain: string, queryDNS: DNSQueryFunction, timeout: number): Promise<DmarcEnforcement> {
 	const outcome = await queryWithRcode(queryDNS, `_dmarc.${domain}`, 'TXT', timeout);
-	const record = outcome.records.find(isDmarcRecord);
-	if (!record && isInconclusiveRcode(outcome.rcode)) return 'unknown';
-	return record && ENFORCING_POLICY.test(record) ? 'enforcing' : 'not-enforcing';
+	const records = outcome.records.filter(isDmarcRecord);
+	if (records.length !== 1) return isInconclusiveRcode(outcome.rcode) ? 'unknown' : 'not-enforcing';
+	const policy = parseDmarcTags(records[0]).get('p');
+	return policy === 'reject' || policy === 'quarantine' ? 'enforcing' : 'not-enforcing';
 }
 
 /** Findings about DMARC enforcement for a domain that DOES publish a BIMI record. */

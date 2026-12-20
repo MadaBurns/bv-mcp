@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 
 import { describe, expect, it } from 'vitest';
-import { checkBIMI, checkDMARC, isDmarcRecord } from '../../index';
+import { checkBIMI, checkDMARC, checkSPF, isDmarcRecord } from '../../index';
 import { discoverDmarcOrganizationalDomain } from '../../checks/dmarc-utils';
 import type { DNSQueryFunction } from '../../types';
 
@@ -65,7 +65,29 @@ describe('DMARC policy record selection (RFC 9989 §§4.7–4.10)', () => {
 	});
 
 	it.each([
+		{ first: 'v=DMARC1; p=reject', second: 'V = DMARC1; p=none' },
+		{ first: 'V = DMARC1; p=none', second: 'v=DMARC1; p=reject' },
+	])('rejects multiple applicable policies in every consumer when $first comes first', async ({ first, second }) => {
+		const query = dns({
+			'example.test': ['v=spf1 ~all'],
+			'default._bimi.example.test': ['v=BIMI1; l=https://logo.example.test/logo.svg; a='],
+			'_dmarc.example.test': [first, 'v=DMARC10; p=none', second],
+		});
+		const dmarc = await checkDMARC('example.test', query);
+		const spf = await checkSPF('example.test', query);
+		const bimi = await checkBIMI('example.test', query);
+		expect(dmarc.controlPresent).toBe(false);
+		expect(spf.score).toBe(95);
+		expect(spf.findings.some((f) => f.title === 'SPF soft fail (~all)')).toBe(true);
+		expect(bimi).toMatchObject({ score: 0, recordPresent: true, controlPresent: false });
+	});
+
+	it.each([
 		{ record: 'v=DMARC10; p=reject', enforcing: false },
+		{ record: 'v = DMARC1; p = reject', enforcing: true },
+		{ record: 'V=DMARC1; P\t= QUARANTINE', enforcing: true },
+		{ record: 'v=DMARC1; p=none; x-p=reject', enforcing: false },
+		{ record: 'v=DMARC1; p=reject-foo', enforcing: false },
 		{ record: 'V = DMARC1; p=reject', enforcing: true },
 	])('uses the selected policy for the BIMI prerequisite in $record', async ({ record, enforcing }) => {
 		const query = dns({

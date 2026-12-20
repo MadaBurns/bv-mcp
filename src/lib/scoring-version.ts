@@ -917,7 +917,11 @@
  *   organizational-domain discovery. Synthetic DMARC category scores move in both directions.
  *   A spaced version with p=quarantine rises from 0 to 65, while a lowercase value or DMARC10 with
  *   p=reject falls from 75 to 0 when no parent policy applies. Ignored records no longer mask a
- *   valid version or prevent parent lookup. Population impact is UNMEASURED against the corpus.
+ *   valid version or prevent parent lookup. With conflicting DMARC records, SPF and BIMI now
+ *   recognize no valid policy regardless of record order. In the soft-fail SPF fixture the score
+ *   is 95 in both orders and the BIMI fixture scores 0. A shared SPF delegation with conflicting
+ *   records has no DMARC protection. BIMI reads the parsed p tag, including p = reject, and ignores
+ *   other tags containing p=reject. Population impact is UNMEASURED against the corpus.
  *   No scoring weights, severity penalties, thresholds or profile rules changed.
  */
 export const SCORING_MODEL_VERSION = '2.6.0';

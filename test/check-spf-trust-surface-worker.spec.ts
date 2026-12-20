@@ -40,6 +40,21 @@ describe('check_spf worker-layer trust-surface post-processor (#566)', () => {
 		});
 	}
 
+	it('keeps multiple DMARC records distinct from absence and monitoring when rebuilding trust findings', async () => {
+		mockMultiDomainTxt({
+			'example.test': ['v=spf1 include:_spf.google.com include:sendgrid.net ~all'],
+			'_spf.google.com': ['v=spf1 -all'],
+			'sendgrid.net': ['v=spf1 -all'],
+			'_dmarc.example.test': ['v=DMARC1; p=reject', 'V = DMARC1; p=none'],
+		});
+		const { checkSpf } = await import('../src/tools/check-spf');
+		const result = await checkSpf('example.test');
+		const summary = result.findings.find((f) => f.metadata?.platformCount === 2);
+		expect(summary?.metadata).toMatchObject({ dmarcPolicy: 'multiple', dmarcAlignmentMode: 'unknown', dmarcCorroborated: true });
+		expect(result.findings.some((f) => f.detail.includes('Multiple DMARC records leave no valid policy'))).toBe(true);
+		expect(result.findings.some((f) => /monitor-only|p=multiple|No DMARC record is published/i.test(f.detail))).toBe(false);
+	});
+
 	it('recognizes all THREE delegated platforms including Mailjet (was 2)', async () => {
 		baseMock(SPOTTO);
 		const { checkSpf } = await import('../src/tools/check-spf');

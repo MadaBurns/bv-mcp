@@ -97,6 +97,27 @@ describe('checkSPF trust-surface DMARC context — subdomain inheritance (RFC 99
 	});
 });
 
+describe('checkSPF trust-surface DMARC context — multiple applicable records', () => {
+	it.each([
+		{ first: 'v=DMARC1; p=reject', second: 'V = DMARC1; p=none' },
+		{ first: 'V = DMARC1; p=none', second: 'v=DMARC1; p=reject' },
+	])('reports the conflict without inventing a policy when $first comes first', async ({ first, second }) => {
+		const queryDNS = resolver({
+			'TXT news.example.com': { records: [SHARED_SPF] },
+			'TXT _dmarc.example.com': { records: [first, second] },
+		});
+
+		const result = await checkSPF('news.example.com', queryDNS);
+		const summary = aggregate(result.findings);
+		expect(summary.severity).toBe('high');
+		expect(summary.metadata).toMatchObject({ dmarcPolicy: 'multiple', dmarcAlignmentMode: 'unknown', dmarcCorroborated: true });
+		expect(result.findings.some((f) => f.detail.includes('Multiple DMARC records leave no valid policy'))).toBe(true);
+		expect(claimsDmarcMissing(result.findings)).toBe(false);
+		const falseClaim = /monitor-only|p=multiple|during DMARC monitoring|with DMARC enforcement/i;
+		expect(result.findings.some((f) => falseClaim.test(f.title) || falseClaim.test(f.detail))).toBe(false);
+	});
+});
+
 describe('checkSPF trust-surface DMARC context — a failed DMARC lookup is unmeasured, not missing', () => {
 	it.each([
 		['SERVFAIL', RCODE_SERVFAIL],

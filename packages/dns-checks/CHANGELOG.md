@@ -13,7 +13,8 @@ All notable changes to `@blackveil/dns-checks` are documented here. The format i
 ### Fixed
 
 - DMARC discovery accepts spaces and tabs around `=` and either case for the tag name. It requires the exact value `DMARC1` under [RFC 9989 §4.8](https://www.rfc-editor.org/rfc/rfc9989.html#section-4.8). Records containing `v=dmarc1` or `v=DMARC10` no longer mask a valid policy at the same name or stop a parent lookup.
-- SPF context, the BIMI prerequisite and organizational-domain discovery use the same version check. Scoring model 2.6.0 can raise or lower scores for affected domains. The population impact has not been measured.
+- SPF context and BIMI require exactly one applicable DMARC record. Multiple records leave no valid policy, regardless of answer order. BIMI reads the parsed `p` tag, so it accepts `p = reject` and ignores unrelated tags such as `x-p=reject`.
+- Organizational-domain discovery uses the same version check. Scoring model 2.6.0 can raise or lower scores for affected domains. The population impact has not been measured.
 
 ## [2.10.1]
 
