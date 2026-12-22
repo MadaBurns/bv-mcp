@@ -30,6 +30,8 @@ import {
 	isExplainedByWildcard,
 	WILDCARD_KEYS_REVOKED_DETAIL,
 	wildcardRevocationFinding,
+	wildcardUnreadFinding,
+	wildcardUnreadResult,
 } from './dkim-wildcard-revocation';
 
 /** Maximum CNAME hops to follow when probing a selector. */
@@ -115,19 +117,20 @@ export async function checkDKIM(
 	const keyInventory: DkimKeyInventoryEntry[] = [];
 
 	// Check each selector in parallel (TXT + CNAME chain for SaaS attribution), plus one
-	// made-up name when probing, to recognise a wildcard revocation record.
-	const [results, hasWildcardRevocation] = await Promise.all([
-		Promise.all(
-			selectorsToCheck.map(async (sel) => {
-				const name = `${sel}._domainkey.${domain}`;
-				const { records, chain, answered } = await probeSelectorWithCname(queryDNS, name, timeout);
-				return { selector: sel, records, chain, answered };
-			}),
-		),
-		selector ? false : detectWildcardRevocation(queryDNS, domain, timeout),
+	// or two made-up names when probing, to recognise a wildcard revocation record.
+	const selectorLookups = Promise.all(
+		selectorsToCheck.map(async (sel) => {
+			const name = `${sel}._domainkey.${domain}`;
+			const { records, chain, answered } = await probeSelectorWithCname(queryDNS, name, timeout);
+			return { selector: sel, records, chain, answered };
+		}),
+	);
+	const [results, wildcardReading] = await Promise.all([
+		selectorLookups,
+		selector ? 'not-revoked' : detectWildcardRevocation(queryDNS, domain, timeout, selectorLookups),
 	]);
-	// Set once a probed selector reads as nothing more than the wildcard's revoked key.
-	let wildcardRevocation = false;
+	// Selectors that read as nothing more than a revoked key, which is what a wildcard gives.
+	const revokedOnly = new Map<string, Finding>();
 
 	// Issue #948 — how much of the selector set actually got measured.
 	const answeredSelectors = results.filter((r) => r.answered).map((r) => r.selector);
@@ -136,7 +139,6 @@ export async function checkDKIM(
 	for (const result of results) {
 		if (result.records.length > 0) {
 			const findingsBefore = findings.length;
-			const keysBefore = keyInventory.length;
 			foundSelectors.push(result.selector);
 			const delegatedTo = attributeCnameChain(result.chain);
 
@@ -437,16 +439,27 @@ export async function checkDKIM(
 				}
 			}
 
-			// This answer is what the wildcard gives. A selector's own revoked record reads the
-			// same and means the same to a verifier, so either way it is taken back.
-			if (hasWildcardRevocation && isExplainedByWildcard(findings.slice(findingsBefore))) {
-				wildcardRevocation = true;
-				findings.length = findingsBefore;
-				keyInventory.length = keysBefore;
-				foundSelectors.pop();
-			}
+			if (isExplainedByWildcard(findings.slice(findingsBefore))) revokedOnly.set(result.selector, findings[findingsBefore]);
 		}
 	}
+	const wildcardRevocation = wildcardReading === 'revoked' && revokedOnly.size > 0;
+
+	// No made-up name could be read, so a wildcard may be behind the revoked selectors.
+	// A wildcard answers every name without its own record, so when most selectors answered
+	// empty there is none, and the revoked ones stand as read. A few empty answers do not rule
+	// one out: a selector that is a CNAME to a deleted target is empty under a wildcard too.
+	const emptySelectors = results.filter((r) => r.answered && r.records.length === 0).length;
+	const wildcardUnread = wildcardReading === 'unread' && revokedOnly.size > 0 && revokedOnly.size >= emptySelectors;
+
+	// Take back what the wildcard explains, or may explain beside a working key. A selector's own
+	// revoked record reads the same and means the same to a verifier, so it goes too.
+	if (wildcardRevocation || (wildcardUnread && hasValidKey)) {
+		const explained = new Set(revokedOnly.values());
+		findings.splice(0, findings.length, ...findings.filter((f) => !explained.has(f)));
+		keyInventory.splice(0, keyInventory.length, ...keyInventory.filter((key) => !revokedOnly.has(key.selector)));
+		foundSelectors.splice(0, foundSelectors.length, ...foundSelectors.filter((name) => !revokedOnly.has(name)));
+	}
+
 	const anyKeyRecord = foundSelectors.length > 0 || wildcardRevocation;
 
 	// Retiring an old selector alongside an active one keeps its existing medium
@@ -496,6 +509,15 @@ export async function checkDKIM(
 	// In selector-probing mode, multiple selectors can expose identical key profiles.
 	if (!selector && foundSelectors.length > 1) {
 		consolidateSelectorProbeKeyStrengthFindings(findings);
+	}
+
+	if (wildcardUnread) {
+		// A fault read in a published key stands whatever the wildcard is, and dropping it would
+		// let a failed lookup improve the result. With none, a full score would be a guess.
+		if (hasValidKey && findings.every((f) => f.severity === 'info')) {
+			return wildcardUnreadResult(domain, revokedOnly.size, findings, keyInventory);
+		}
+		findings.push(wildcardUnreadFinding(revokedOnly.size, hasValidKey));
 	}
 
 	// Issue #948 — abstain when ZERO selector probes answered.
@@ -615,5 +637,6 @@ export async function checkDKIM(
 		return { ...result, score: 50 };
 	}
 
-	return result;
+	// `partial` keeps a result with an unread lookup out of the per-check cache.
+	return wildcardUnread ? { ...result, partial: true } : result;
 }

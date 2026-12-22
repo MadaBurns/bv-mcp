@@ -109,3 +109,9 @@ export const COMMON_DKIM_SELECTORS: readonly string[] = [
  * stable. It is not a selector: never list it as checked, found or measured.
  */
 export const WILDCARD_PROBE_SELECTOR = 'wildcard-probe-not-a-real-selector';
+
+/**
+ * The made-up selector for a second lookup. It differs from the first because a resolver may
+ * cache a failed answer, and asking for the same name again would only read that back.
+ */
+export const WILDCARD_RETRY_SELECTOR = 'wildcard-probe-retry-not-a-real-selector';
