@@ -211,6 +211,8 @@ async function detectExistingSpfMechanisms(
 	const tokens = spfMatch[0].trim().split(/\s+/);
 	const mechanisms: string[] = [];
 	for (const token of tokens) {
+		// SPF is visible ASCII only (RFC 7208 §12); anything else is not a sender and must not reach the draft.
+		if (!/^[\x21-\x7e]+$/.test(token)) continue;
 		if (/^v=spf1$/i.test(token)) continue;
 		// Skip the terminating 'all' mechanism (any qualifier) — we re-add our own.
 		if (/^[+?~-]?all$/i.test(token)) continue;
@@ -521,7 +523,7 @@ async function detectMxHosts(domain: string, dnsOptions?: QueryDnsOptions): Prom
 		for (const { exchange } of [...records].sort((a, b) => a.priority - b.priority)) {
 			const host = exchange.trim().replace(/\.$/, '').toLowerCase();
 			// A single "." exchange is RFC 7505 "null MX" — the domain does not receive mail.
-			if (host.length === 0 || host === '.' || seen.has(host)) continue;
+			if (host.length === 0 || host === '.' || seen.has(host) || !/^[a-z0-9._-]+$/.test(host)) continue;
 			seen.add(host);
 			hosts.push(host);
 		}
