@@ -271,6 +271,12 @@ interface DecodedName {
 	nextOffset: number;
 }
 
+/**
+ * RFC 1035 section 2.3.4: a name is at most 255 octets on the wire, root octet included. Without this
+ * bound a server can point many 2-octet records at one long label chain and make each expand to ~8 KB.
+ */
+const MAX_NAME_OCTETS = 255;
+
 function decodeName(message: Uint8Array, startOffset: number): DecodedName {
 	const labels: string[] = [];
 	const visited = new Set<number>();
@@ -278,6 +284,7 @@ function decodeName(message: Uint8Array, startOffset: number): DecodedName {
 	let offset = startOffset;
 	let nextOffset = startOffset;
 	let jumped = false;
+	let octets = 1; // the terminating root label
 
 	for (let hops = 0; hops < 128; hops += 1) {
 		if (offset >= message.length || visited.has(offset)) throw new Error('Malformed compressed DNS name');
@@ -301,6 +308,8 @@ function decodeName(message: Uint8Array, startOffset: number): DecodedName {
 		const labelStart = offset + 1;
 		const labelEnd = labelStart + length;
 		if (labelEnd > message.length) throw new Error('Truncated DNS label');
+		octets += length + 1;
+		if (octets > MAX_NAME_OCTETS) throw new Error('DNS name exceeds 255 octets');
 		labels.push(decoder.decode(message.subarray(labelStart, labelEnd)));
 		offset = labelEnd;
 		if (!jumped) nextOffset = offset;

@@ -158,3 +158,27 @@ describe('parseRecord bounds checks', () => {
 		expect(parseDirectDnsResponse(response(exact), ID).answers).toHaveLength(1);
 	});
 });
+
+describe('domain name length limit (RFC 1035 section 2.3.4)', () => {
+	const label = (length: number) => 'a'.repeat(length);
+
+	it('accepts a name of exactly 255 octets', () => {
+		const longest = [label(63), label(63), label(63), label(61)].join('.');
+		expect(name(longest)).toHaveLength(255);
+		expect(parseSingle(record(name(longest), 1, [192, 0, 2, 7])).name).toBe(longest);
+	});
+
+	it('rejects a name of 256 octets', () => {
+		const tooLong = [label(63), label(63), label(63), label(62)].join('.');
+		expect(() => parseSingle(record(name(tooLong), 1, [192, 0, 2, 7]))).toThrow('DNS name exceeds 255 octets');
+	});
+
+	it('rejects a short record whose compression pointer expands past 255 octets', () => {
+		// One long chain of labels, then a 2-octet pointer to it: the expansion a hostile server repeats per record.
+		const chain = Array.from({ length: 100 }, () => label(63)).join('.');
+		const first = record(name('a.test'), 16, name(chain));
+		const chainOffset = 12 + first.length - name(chain).length;
+		const second = record([0xc0 | (chainOffset >> 8), chainOffset & 0xff], 1, [192, 0, 2, 7]);
+		expect(() => parseDirectDnsResponse(response([...first, ...second], 2), ID)).toThrow('DNS name exceeds 255 octets');
+	});
+});
