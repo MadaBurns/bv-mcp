@@ -420,20 +420,48 @@ async function claimForcedRefresh(kv: KVNamespace, uriHash: string, now: number)
 }
 
 /**
+ * How long a joiner waits on another request's load. It covers a full fetch plus its KV calls; a load
+ * still pending after that belongs to a request that has ended.
+ */
+const FLIGHT_JOIN_TIMEOUT_MS = JWKS_FETCH_TIMEOUT_MS + 2000;
+
+/**
  * In-isolate single flight: callers that arrive while an identical operation is
  * running share its promise (and so its one outbound fetch). The entry is
  * removed on settle, success or failure, so a failure is never replayed.
+ *
+ * A promise belongs to the request that created it. If that request ends early (its client drops the
+ * connection), the promise never settles, `finally` never runs, and awaiting it from another request
+ * throws or hangs. A joiner therefore treats anything but a verdict from the load itself as an
+ * abandoned flight: it drops the entry and loads for itself. Otherwise one dropped anonymous request
+ * would fail every later exchange for that issuer on the isolate.
  */
 const inflight = new Map<string, Promise<JsonWebKeySet>>();
 
 function singleFlight(key: string, run: () => Promise<JsonWebKeySet>): Promise<JsonWebKeySet> {
 	const existing = inflight.get(key);
-	if (existing) return existing;
+	if (existing) return joinFlight(key, existing, run);
 	const flight: Promise<JsonWebKeySet> = run().finally(() => {
 		if (inflight.get(key) === flight) inflight.delete(key);
 	});
 	inflight.set(key, flight);
 	return flight;
+}
+
+async function joinFlight(key: string, flight: Promise<JsonWebKeySet>, run: () => Promise<JsonWebKeySet>): Promise<JsonWebKeySet> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const abandoned = new Promise<never>((_resolve, reject) => {
+		timer = setTimeout(() => reject(new Error('JWKS load was abandoned')), FLIGHT_JOIN_TIMEOUT_MS);
+	});
+	try {
+		return await Promise.race([flight, abandoned]);
+	} catch (error) {
+		if (error instanceof AssertionVerifyError) throw error;
+		if (inflight.get(key) === flight) inflight.delete(key);
+		return singleFlight(key, run);
+	} finally {
+		clearTimeout(timer);
+	}
 }
 
 /**
