@@ -12,9 +12,11 @@ import type { CheckResult, DNSQueryFunction, Finding } from '../types';
 import { buildNotAssessedResult, buildCheckResult, createFinding } from '../check-utils';
 import { buildRcodeAbstentionResult, isInconclusiveRcode, queryWithRcode } from '../dns-rcode';
 import {
+	capMxHosts,
 	getInvalidMxExchangeFinding,
 	getIpTargetFindings,
 	getLoopbackMxFinding,
+	getMxHostsCutFinding,
 	getNullMxFinding,
 	getPresenceFinding,
 	getSingleMxFinding,
@@ -179,8 +181,11 @@ export async function checkMX(domain: string, queryDNS: DNSQueryFunction, option
 	// Check for dangling MX records (hostnames that don't resolve)
 	const ipPattern = /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
 	const hostnameRecords = routableRecords.filter((r) => !ipPattern.test(r.exchange));
+	const probedRecords = capMxHosts(hostnameRecords);
+	const hostsCut = probedRecords.length < hostnameRecords.length;
+	if (hostsCut) findings.push(getMxHostsCutFinding('mx', hostnameRecords.length));
 	const resolutions = await Promise.all(
-		hostnameRecords.map(async (r) => {
+		probedRecords.map(async (r) => {
 			// A lookup that THREW or answered SERVFAIL/REFUSED measured nothing about the target, so
 			// it can only support "resolves" — never "dangling" (SQ-279; a timeout is not absence).
 			const probe = async (type: 'A' | 'AAAA'): Promise<{ resolved: boolean; unmeasured: boolean }> => {
@@ -231,5 +236,6 @@ export async function checkMX(domain: string, queryDNS: DNSQueryFunction, option
 	}
 
 	// Real mail-routing MX records present → mail control present.
-	return buildCheckResult('mx', findings, true);
+	const result = buildCheckResult('mx', findings, true);
+	return hostsCut ? { ...result, partial: true } : result;
 }

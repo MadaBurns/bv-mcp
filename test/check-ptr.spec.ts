@@ -75,6 +75,20 @@ function routeDns(records: Record<string, string[]>, instrumentation: RouteDnsIn
 const DNS = { skipSecondaryConfirmation: true } as const;
 
 describe('checkPtr', () => {
+	it('caps the mail hosts and addresses it looks up, and says the result is partial', async () => {
+		const records: Record<string, string[]> = { 'MX example.com': Array.from({ length: 500 }, (_, i) => `10 mx${i}.example.net.`) };
+		for (let i = 0; i < 500; i++) records[`A mx${i}.example.net`] = Array.from({ length: 20 }, (_, j) => `198.51.${i % 100}.${j + 1}`);
+		const queries: string[] = [];
+		routeDns(records, { onQuery: (key) => queries.push(key) });
+		const { checkPtr } = await import('../src/tools/check-ptr');
+		const result = await checkPtr('example.com', undefined, DNS);
+		expect(queries.filter((q) => q.startsWith('A ')).length).toBeLessThanOrEqual(30);
+		expect(queries.filter((q) => q.startsWith('PTR ')).length).toBeLessThanOrEqual(60);
+		expect(result.partial).toBe(true);
+		const note = result.findings.find((f) => f.title === 'Mail hosts only partly checked');
+		expect(note?.metadata).toMatchObject({ mailHostCount: 500, mailHostsProbed: 30 });
+	});
+
 	it('returns info (not applicable) when the domain has no MX records', async () => {
 		routeDns({}); // no MX
 		const { checkPtr } = await import('../src/tools/check-ptr');

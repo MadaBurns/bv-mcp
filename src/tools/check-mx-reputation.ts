@@ -33,6 +33,9 @@ import {
 /** Maximum number of MX hosts to check (bounds outbound query count). */
 const MAX_MX_HOSTS = 3;
 
+/** Max PTR names forward-resolved per address. Whoever controls the address decides how many it publishes. */
+const MAX_PTR_NAMES_PER_IP = 10;
+
 /**
  * Check mail server reputation and reverse DNS for a domain.
  *
@@ -47,6 +50,7 @@ const MAX_MX_HOSTS = 3;
  */
 export async function checkMxReputation(domain: string, dnsOptions?: QueryDnsOptions): Promise<CheckResult> {
 	const findings: Finding[] = [];
+	let ptrNamesCut = false;
 
 	// Step 1: Query MX records
 	let mxRecords: Array<{ priority: number; exchange: string }>;
@@ -120,7 +124,9 @@ export async function checkMxReputation(domain: string, dnsOptions?: QueryDnsOpt
 
 			// PTR check
 			try {
-				const ptrHostnames = await queryPtrRecords(ip, dnsOptions);
+				const publishedPtrNames = await queryPtrRecords(ip, dnsOptions);
+				const ptrHostnames = publishedPtrNames.slice(0, MAX_PTR_NAMES_PER_IP);
+				if (ptrHostnames.length < publishedPtrNames.length) ptrNamesCut = true;
 
 				// FCrDNS verification: resolve A records for each PTR hostname
 				const forwardIps: string[] = [];
@@ -203,5 +209,6 @@ export async function checkMxReputation(domain: string, dnsOptions?: QueryDnsOpt
 		);
 	}
 
-	return buildCheckResult('mx_reputation', findings);
+	const result = buildCheckResult('mx_reputation', findings);
+	return ptrNamesCut ? { ...result, partial: true } : result;
 }
