@@ -95,7 +95,7 @@ describe('Tenant Discovery Route Integration', () => {
 			[REGISTRY_LOOKUP_SQL]: [{ id: TEST_TENANT_ID, super_tenant_id: 'super-tenant-1', d1_db_id: 'fake-d1-uuid', active: 1 }],
 		});
 		const tenant = makeMockD1({
-			['SELECT domain FROM domains WHERE watch = 1 LIMIT 10']: [{ domain: 'seed.com' }],
+			['SELECT domain FROM domains WHERE watch = 1 AND source <> \'discovery\' LIMIT 10']: [{ domain: 'seed.com' }],
 		});
 
 		e.TENANT_REGISTRY_DB = registry.db;
@@ -104,7 +104,7 @@ describe('Tenant Discovery Route Integration', () => {
 		// Mock the discovery tool to avoid real DNS/network calls
 		const mockResult = {
 			findings: [
-				{ metadata: { candidate: 'candidate.com', combinedConfidence: 0.9, signals: ['san'] } },
+				{ metadata: { candidate: 'candidate.com', combinedConfidence: 0.9, signals: ['san', 'app_links'] } },
 				{ metadata: { summary: true } }
 			]
 		};

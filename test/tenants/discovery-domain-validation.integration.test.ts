@@ -113,7 +113,7 @@ describe('FINDING #8: /discover domain validation', () => {
 		// discoverBrandDomains yields a high-confidence candidate that is an IP literal
 		// (would be an SSRF target if blindly upserted).
 		vi.spyOn(discovery, 'discoverBrandDomains').mockResolvedValue({
-			findings: [{ metadata: { candidate: '169.254.169.254', combinedConfidence: 0.99, signals: ['san'] } }],
+			findings: [{ metadata: { candidate: '169.254.169.254', combinedConfidence: 0.99, signals: ['app_links'] } }],
 		} as unknown as Awaited<ReturnType<typeof discovery.discoverBrandDomains>>);
 
 		const res = await send(makeReq({ seed_domains: ['example.com'], auto_import: true }), customEnv);
@@ -137,7 +137,7 @@ describe('FINDING #8: /discover domain validation', () => {
 			[REGISTRY_LOOKUP_SQL]: [{ id: TEST_TENANT_ID, super_tenant_id: 'super-tenant-1', d1_db_id: 'fake-d1-uuid', active: 1 }],
 		});
 		const tenant = makeMockD1({
-			'SELECT domain FROM domains WHERE watch = 1 LIMIT 10': [{ domain: '169.254.169.254' }, { domain: 'good.com' }],
+			'SELECT domain FROM domains WHERE watch = 1 AND source <> \'discovery\' LIMIT 10': [{ domain: '169.254.169.254' }, { domain: 'good.com' }],
 		});
 		const customEnv = {
 			...env,
@@ -166,7 +166,7 @@ describe('FINDING #8: /discover domain validation', () => {
 	it('still imports a valid high-confidence candidate (no regression)', async () => {
 		const { customEnv, tenantCalls } = buildEnv();
 		vi.spyOn(discovery, 'discoverBrandDomains').mockResolvedValue({
-			findings: [{ metadata: { candidate: 'candidate.com', combinedConfidence: 0.95, signals: ['san'] } }],
+			findings: [{ metadata: { candidate: 'candidate.com', combinedConfidence: 0.95, signals: ['app_links'] } }],
 		} as unknown as Awaited<ReturnType<typeof discovery.discoverBrandDomains>>);
 
 		const res = await send(makeReq({ seed_domains: ['example.com'], auto_import: true }), customEnv);
@@ -175,5 +175,36 @@ describe('FINDING #8: /discover domain validation', () => {
 		expect(body.imported).toBe(1);
 		const upsert = tenantCalls.find((c) => c.sql.includes('INSERT INTO domains') && c.binds[0] === 'candidate.com');
 		expect(upsert).toBeDefined();
+	});
+
+	it('does not import a candidate that only its own records tie to the brand', async () => {
+		const { customEnv, tenantCalls } = buildEnv();
+		// The candidate's owner can copy a DKIM key or point at the brand's nameservers.
+		vi.spyOn(discovery, 'discoverBrandDomains').mockResolvedValue({
+			findings: [{ metadata: { candidate: 'copycat.com', combinedConfidence: 0.99, signals: ['dkim_key_reuse', 'ns'] } }],
+		} as unknown as Awaited<ReturnType<typeof discovery.discoverBrandDomains>>);
+
+		const res = await send(makeReq({ seed_domains: ['example.com'], auto_import: true }), customEnv);
+		expect(res.status).toBe(200);
+		const body = (await res.json()) as { imported: number; candidates: Array<{ domain: string }> };
+		expect(body.candidates.map((c) => c.domain)).toEqual(['copycat.com']);
+		expect(body.imported).toBe(0);
+		expect(tenantCalls.some((c) => c.sql.includes('INSERT INTO domains'))).toBe(false);
+	});
+
+	it('keeps the brand-published signal when another seed scored the candidate higher', async () => {
+		const { customEnv } = buildEnv();
+		const finding = (combinedConfidence: number, signals: string[]) =>
+			({ findings: [{ metadata: { candidate: 'candidate.com', combinedConfidence, signals } }] }) as unknown as Awaited<
+				ReturnType<typeof discovery.discoverBrandDomains>
+			>;
+		vi.spyOn(discovery, 'discoverBrandDomains')
+			.mockResolvedValueOnce(finding(0.9, ['app_links']))
+			.mockResolvedValueOnce(finding(0.95, ['ns']));
+
+		const res = await send(makeReq({ seed_domains: ['example.com', 'example.net'], auto_import: true }), customEnv);
+		const body = (await res.json()) as { imported: number; candidates: Array<{ signals: string[] }> };
+		expect(body.imported).toBe(1);
+		expect(body.candidates[0].signals).toEqual(['app_links', 'ns']);
 	});
 });

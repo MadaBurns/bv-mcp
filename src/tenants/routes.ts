@@ -37,7 +37,7 @@ import {
 	TENANT_ID_REGEX,
 	type ScanQueueMessage,
 } from '../schemas/tenant-internal';
-import { discoverBrandDomains } from '../tools/discover-brand-domains';
+import { discoverBrandDomains, type DiscoverSignal } from '../tools/discover-brand-domains';
 import { certificateIndexOptions, ctSourceOptions, type CtSourceEnv } from '../worker/runtime-config';
 import { parseWebPostureEnabled } from '../tools/scan/web-posture';
 import { computeFingerprint, fingerprintsDiffer } from './dns-fingerprint';
@@ -100,6 +100,13 @@ const DEFAULT_SCAN_CONCURRENCY = 10;
 export const MAX_DEFAULT_SYNC_SCAN_DOMAINS = 50;
 const PORTFOLIO_UPSERT_SQL =
 	'INSERT INTO domains (domain, source, added_at) VALUES (?, ?, ?) ' + 'ON CONFLICT(domain) DO UPDATE SET source = excluded.source';
+/**
+ * Signals the brand itself publishes about another domain. Every other signal can be produced by the
+ * candidate's own records (a copied DKIM key, the brand's nameservers), so it never adds a domain to a portfolio.
+ */
+const BRAND_PUBLISHED_SIGNALS: ReadonlySet<string> = new Set<DiscoverSignal>(['app_links', 'bounty_scope', 'dmarc_rua']);
+/** Default discovery seeds. A domain that discovery added is not a seed: one wrong match would vouch for the next. */
+const DISCOVERY_SEEDS_SQL = "SELECT domain FROM domains WHERE watch = 1 AND source <> 'discovery' LIMIT 10";
 const PORTFOLIO_PROBE_SQL = 'SELECT domain FROM domains WHERE domain = ? LIMIT 1';
 const SCANS_INSERT_SQL =
 	'INSERT INTO scans (id, domain, scan_at, score, grade, maturity_stage, finding_count, result_json, cycle_id) ' +
@@ -1086,7 +1093,7 @@ tenantRoutes.post('/discover', async (c) => {
 			// paths, dropping (skipping) invalid rows rather than failing the request
 			// (mirrors /scan's DB-read target handling). All seeds invalid → empty set
 			// → the existing "No seed domains..." 400 below handles it.
-			const rows = await tenantDb.prepare('SELECT domain FROM domains WHERE watch = 1 LIMIT 10').all<{ domain: string }>();
+			const rows = await tenantDb.prepare(DISCOVERY_SEEDS_SQL).all<{ domain: string }>();
 			const dbSeeds: string[] = [];
 			for (const r of rows.results ?? []) {
 				const v = validateDomain(r.domain);
@@ -1129,9 +1136,11 @@ tenantRoutes.post('/discover', async (c) => {
 				const existing = candidatesMap.get(cand);
 				const conf = (f.metadata?.combinedConfidence as number) ?? 0;
 				const sigs = (f.metadata?.signals as string[]) ?? [];
-				if (!existing || conf > existing.confidence) {
-					candidatesMap.set(cand, { domain: cand, confidence: conf, signals: sigs });
-				}
+				candidatesMap.set(cand, {
+					domain: cand,
+					confidence: Math.max(conf, existing?.confidence ?? 0),
+					signals: [...new Set([...(existing?.signals ?? []), ...sigs])],
+				});
 			}
 		}
 
@@ -1141,7 +1150,7 @@ tenantRoutes.post('/discover', async (c) => {
 		if (body.auto_import) {
 			const now = Date.now();
 			for (const cand of candidates) {
-				if (cand.confidence >= 0.85) {
+				if (cand.confidence >= 0.85 && cand.signals.some((signal) => BRAND_PUBLISHED_SIGNALS.has(signal))) {
 					// FINDING #8: discovery candidates are derived from external DNS / CT
 					// data and are NOT trusted — run the same SSRF / blocklist gate as
 					// /portfolio before persisting. An invalid candidate (IP literal,
