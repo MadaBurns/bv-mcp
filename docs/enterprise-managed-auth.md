@@ -128,6 +128,8 @@ managed authorization can still sign in the usual way.
   instead.
 - **Access level.** Tokens carry the tier agreed for your tenant. They are never
   owner tier.
+- **Usage limits are shared.** Your plan's daily, monthly and concurrent limits
+  apply to your organization as a whole, not to each person.
 
 ## 6. Troubleshooting
 

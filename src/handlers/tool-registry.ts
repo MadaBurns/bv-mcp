@@ -93,7 +93,7 @@ function buildMonthlyEnforceQuota(
 	const tier = ro.authTier as import('../lib/config').McpApiKeyTier;
 	const kv = ro.rateLimitKv;
 	const quotaCoordinator = ro.quotaCoordinator;
-	const principalId = ro.principalId;
+	const principalId = ro.quotaPrincipalId ?? ro.principalId;
 	return async (count: number) => {
 		const { enforceBrandAuditQuota } = await import('../lib/brand-audit-quota');
 		return enforceBrandAuditQuota({ kv, quotaCoordinator, principalId, tier, count });

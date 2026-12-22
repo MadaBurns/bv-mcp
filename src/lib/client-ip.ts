@@ -34,6 +34,8 @@
  * daily digest carries the same verdict as a positive control.
  */
 
+import { parseIpv6 } from './ip-utils';
+
 function firstHeaderValue(value: string | null | undefined): string | undefined {
 	const first = value?.split(',')[0]?.trim();
 	if (!first || first.toLowerCase() === 'unknown') return undefined;
@@ -50,4 +52,25 @@ export function resolveClientIpFromRequestHeaders(headers: Headers): string {
 
 export function resolveClientIpFromHeaderGetter(header: (name: string) => string | undefined): string {
 	return firstHeaderValue(header('cf-connecting-ip')) ?? 'unknown';
+}
+
+/**
+ * The key a per-client limit counts by. One IPv6 subscriber controls at least a whole /64, so counting
+ * full addresses lets one machine take a fresh allowance per request; IPv6 callers count per /64. An
+ * IPv4-mapped address counts as its IPv4 address. Everything else (IPv4, `unknown`, key hashes, a value
+ * already folded) is returned unchanged.
+ *
+ * For limits ONLY. The limiter functions apply it themselves, so callers keep passing the exact address.
+ * Allowlists, ownership ids, analytics hashes and access-log evidence need the exact address.
+ */
+export function clientRateKey(client: string): string {
+	const groups = parseIpv6(client);
+	if (!groups) return client;
+	if (groups.slice(0, 5).every((group) => group === 0) && groups[5] === 0xffff) {
+		return [groups[6] >> 8, groups[6] & 0xff, groups[7] >> 8, groups[7] & 0xff].join('.');
+	}
+	return `${groups
+		.slice(0, 4)
+		.map((group) => group.toString(16))
+		.join(':')}::/64`;
 }

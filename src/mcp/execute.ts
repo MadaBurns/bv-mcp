@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 // bv-oversize-ok: executeMcpRequest is the ordered session→concurrency→quota→policy gate chain; decomposing it is a separate, security-reviewed change
 
+import { clientRateKey } from '../lib/client-ip';
 import {
 	checkToolDailyRateLimit,
 	checkGlobalDailyLimit,
@@ -622,7 +623,7 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 				clientType: options.clientType as import('../lib/client-detection').McpClientType,
 				authTier: options.authTier,
 			};
-			options.analytics?.emitQuotaShardEvent({ shardIndex: shardIndexForKey(options.ip, shardRouting.salt), ...shardCtx });
+			options.analytics?.emitQuotaShardEvent({ shardIndex: shardIndexForKey(clientRateKey(options.ip), shardRouting.salt), ...shardCtx });
 			if (isQuotaShardSaltMissing(shardRouting)) {
 				options.analytics?.emitDegradationEvent({
 					degradationType: 'quota_shard_salt_missing',
@@ -665,29 +666,6 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 
 		// SQ-560: the daily caps run after the short-window limiter, so a burst it rejects never drains
 		// the per-IP daily count or the global budget shared by every anonymous caller.
-		const globalDailyLimit = options.globalDailyLimit ?? GLOBAL_DAILY_TOOL_LIMIT;
-		const globalResult = await checkGlobalDailyLimit(globalDailyLimit, options.rateLimitKv, options.quotaCoordinator, options.analytics);
-		if (!globalResult.allowed) {
-			const globalHeaders: Record<string, string> = {};
-			if (globalResult.retryAfterMs !== undefined) {
-				globalHeaders['retry-after'] = String(Math.ceil(globalResult.retryAfterMs / 1000));
-			}
-			options.analytics?.emitRateLimitEvent({
-				limitType: 'daily_global',
-				toolName: 'n/a',
-				limit: globalDailyLimit,
-				remaining: 0,
-				country: options.country,
-				authTier: options.authTier,
-			});
-			const payload = jsonRpcError(
-				id,
-				JSON_RPC_ERRORS.RATE_LIMITED,
-				'Service capacity reached for today. Please try again tomorrow or deploy your own instance.',
-			);
-			return buildToolRateLimitResponse(options, method, payload, globalHeaders, eventId, accessLogInput);
-		}
-
 		// FIND-02: per-IP daily cap prevents one source consuming a disproportionate share
 		// of the global free budget while staying under per-minute/hour limits.
 		const ipDailyResult = await checkIpDailyLimit(options.ip, options.rateLimitKv);
@@ -714,6 +692,31 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 				buildUpgradeData('scan_domain', true),
 			);
 			return buildToolRateLimitResponse(options, method, payload, ipDailyHeaders, eventId, accessLogInput);
+		}
+
+		// Charged after the per-IP cap: a client past its own daily limit must not go on draining the total
+		// that every anonymous caller shares.
+		const globalDailyLimit = options.globalDailyLimit ?? GLOBAL_DAILY_TOOL_LIMIT;
+		const globalResult = await checkGlobalDailyLimit(globalDailyLimit, options.rateLimitKv, options.quotaCoordinator, options.analytics);
+		if (!globalResult.allowed) {
+			const globalHeaders: Record<string, string> = {};
+			if (globalResult.retryAfterMs !== undefined) {
+				globalHeaders['retry-after'] = String(Math.ceil(globalResult.retryAfterMs / 1000));
+			}
+			options.analytics?.emitRateLimitEvent({
+				limitType: 'daily_global',
+				toolName: 'n/a',
+				limit: globalDailyLimit,
+				remaining: 0,
+				country: options.country,
+				authTier: options.authTier,
+			});
+			const payload = jsonRpcError(
+				id,
+				JSON_RPC_ERRORS.RATE_LIMITED,
+				'Service capacity reached for today. Please try again tomorrow or deploy your own instance.',
+			);
+			return buildToolRateLimitResponse(options, method, payload, globalHeaders, eventId, accessLogInput);
 		}
 
 		// Auth-required tools (identity_secops M365 reads) must NEVER be reached by an
@@ -846,7 +849,7 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 	} else if (options.tierAuthResult?.authenticated && options.tierAuthResult.tier && method === 'tools/call') {
 		// Authenticated tier-based rate limiting (keyed by API key hash, not IP)
 		const tier = options.tierAuthResult.tier;
-		const principalId = options.tierAuthResult.keyHash ?? options.ip;
+		const principalId = options.tierAuthResult.quotaPrincipal ?? options.tierAuthResult.keyHash ?? options.ip;
 
 		const toolNameRaw =
 			typeof params === 'object' && params !== null && 'name' in params ? (params as Record<string, unknown>).name : undefined;
@@ -898,7 +901,8 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 		const tier = options.tierAuthResult?.authenticated && options.tierAuthResult.tier ? options.tierAuthResult.tier : ('free' as const);
 		const concurrencyLimit = TIER_CONCURRENT_LIMITS[tier];
 		concurrencyPrincipalId =
-			options.tierAuthResult?.authenticated && options.tierAuthResult.keyHash ? options.tierAuthResult.keyHash : options.ip;
+			(options.tierAuthResult?.authenticated ? (options.tierAuthResult.quotaPrincipal ?? options.tierAuthResult.keyHash) : undefined) ||
+			options.ip;
 
 		if (concurrencyLimit !== Infinity) {
 			const concurrencyResult = acquireConcurrencySlot(concurrencyPrincipalId, concurrencyLimit);
@@ -1039,6 +1043,7 @@ async function dispatchAndRecord(
 			browserRenderer: options.browserRenderer,
 			discoveryModeDefault: options.discoveryModeDefault,
 			principalId: options.principalId,
+			quotaPrincipalId: options.tierAuthResult?.quotaPrincipal,
 			tier0Lookup: options.tier0Lookup,
 			tier1Lookup: options.tier1Lookup,
 			tier2Lookup: options.tier2Lookup,

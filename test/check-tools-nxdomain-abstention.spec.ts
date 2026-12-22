@@ -148,11 +148,11 @@ describe('#1128 — check_* tools abstain on an NXDOMAIN apex (scan_domain parit
 		expect(fetchMock.mock.calls.length).toBeGreaterThan(callsAfterFirst);
 	});
 
-	it('check_subdomain_takeover with an explicit subdomain list is NOT gated (FQDNs may sit outside the NXDOMAIN apex)', async () => {
+	it('check_subdomain_takeover with an explicit subdomain list is gated too (every swept name belongs to the NXDOMAIN domain)', async () => {
 		const domain = freshDomain('takeover-explicit');
 		mockEveryName(3);
-		const { result } = await callCapturing('check_subdomain_takeover', { domain, subdomains: ['cdn.example.org'] });
-		expect(isNxdomainAbstention(result)).toBe(false);
+		const { result } = await callCapturing('check_subdomain_takeover', { domain, subdomains: [`cdn.${domain}`] });
+		expect(isNxdomainAbstention(result)).toBe(true);
 	});
 });
 

@@ -8,7 +8,7 @@
  * selected nameserver, not a recursive resolver projection.
  */
 
-import { matchesAnyPrefix32, matchesPrefix32, type Prefix32 } from '../ip-utils';
+import { matchesAnyPrefix32, matchesPrefix32, parseIpv4, parseIpv6, type Prefix32 } from '../ip-utils';
 import { queryDns } from '../dns-transport';
 import { RecordType, type RecordTypeName } from '../dns-types';
 
@@ -62,51 +62,6 @@ export type NameserverAddressResolver = (
 	type: Extract<RecordTypeName, 'A' | 'AAAA'>,
 	timeoutMs: number,
 ) => Promise<string[]>;
-
-function parseIpv4(address: string): number[] | null {
-	const parts = address.split('.');
-	if (parts.length !== 4) return null;
-	const octets: number[] = [];
-	for (const part of parts) {
-		if (!/^(?:0|[1-9]\d{0,2})$/.test(part)) return null;
-		const value = Number(part);
-		if (!Number.isSafeInteger(value) || value > 255) return null;
-		octets.push(value);
-	}
-	return octets;
-}
-
-function parseIpv6(address: string): number[] | null {
-	if (!address.includes(':') || address.includes('%')) return null;
-	const halves = address.toLowerCase().split('::');
-	if (halves.length > 2) return null;
-
-	const parseHalf = (half: string): number[] | null => {
-		if (!half) return [];
-		const tokens = half.split(':');
-		const groups: number[] = [];
-		for (let index = 0; index < tokens.length; index += 1) {
-			const token = tokens[index];
-			if (token.includes('.')) {
-				if (index !== tokens.length - 1) return null;
-				const ipv4 = parseIpv4(token);
-				if (!ipv4) return null;
-				groups.push((ipv4[0] << 8) | ipv4[1], (ipv4[2] << 8) | ipv4[3]);
-				continue;
-			}
-			if (!/^[0-9a-f]{1,4}$/.test(token)) return null;
-			groups.push(Number.parseInt(token, 16));
-		}
-		return groups;
-	};
-
-	const left = parseHalf(halves[0]);
-	const right = parseHalf(halves[1] ?? '');
-	if (!left || !right) return null;
-	if (halves.length === 1) return left.length === 8 ? left : null;
-	if (left.length + right.length >= 8) return null; // `::` must compress at least one group.
-	return [...left, ...Array(8 - left.length - right.length).fill(0), ...right];
-}
 
 /** IPv4 special-use ranges a raw-socket destination must never fall in (denylist; everything else is routable). */
 const NON_ROUTABLE_IPV4_PREFIXES: readonly Prefix32[] = [
@@ -271,6 +226,12 @@ interface DecodedName {
 	nextOffset: number;
 }
 
+/**
+ * RFC 1035 section 2.3.4: a name is at most 255 octets on the wire, root octet included. Without this
+ * bound a server can point many 2-octet records at one long label chain and make each expand to ~8 KB.
+ */
+const MAX_NAME_OCTETS = 255;
+
 function decodeName(message: Uint8Array, startOffset: number): DecodedName {
 	const labels: string[] = [];
 	const visited = new Set<number>();
@@ -278,6 +239,7 @@ function decodeName(message: Uint8Array, startOffset: number): DecodedName {
 	let offset = startOffset;
 	let nextOffset = startOffset;
 	let jumped = false;
+	let octets = 1; // the terminating root label
 
 	for (let hops = 0; hops < 128; hops += 1) {
 		if (offset >= message.length || visited.has(offset)) throw new Error('Malformed compressed DNS name');
@@ -301,6 +263,8 @@ function decodeName(message: Uint8Array, startOffset: number): DecodedName {
 		const labelStart = offset + 1;
 		const labelEnd = labelStart + length;
 		if (labelEnd > message.length) throw new Error('Truncated DNS label');
+		octets += length + 1;
+		if (octets > MAX_NAME_OCTETS) throw new Error('DNS name exceeds 255 octets');
 		labels.push(decoder.decode(message.subarray(labelStart, labelEnd)));
 		offset = labelEnd;
 		if (!jumped) nextOffset = offset;

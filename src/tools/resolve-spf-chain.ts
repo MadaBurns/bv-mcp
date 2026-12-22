@@ -10,7 +10,7 @@ import type { OutputFormat } from '../handlers/tool-args';
 import type { QueryDnsOptions } from '../lib/dns-types';
 import { describeRcode } from '@blackveil/dns-checks';
 import { queryTxtRecordsWithRcode } from '../lib/dns';
-import { sanitizeOutputText } from '../lib/output-sanitize';
+import { sanitizeDnsData, sanitizeOutputText } from '../lib/output-sanitize';
 
 export interface SpfNode {
 	domain: string;
@@ -225,6 +225,17 @@ function computeMaxDepth(node: SpfNode, current: number = 0): number {
 	return Math.max(...node.children.map((c) => computeMaxDepth(c, current + 1)));
 }
 
+/** Clean the record text of a resolved tree. Done once at the end: resolution itself needs the raw names. */
+function sanitizeNode(node: SpfNode): SpfNode {
+	return {
+		...node,
+		domain: sanitizeDnsData(node.domain),
+		record: node.record === null ? null : sanitizeDnsData(node.record),
+		mechanisms: node.mechanisms.map(sanitizeDnsData),
+		children: node.children.map(sanitizeNode),
+	};
+}
+
 /**
  * Recursively resolve the full SPF include chain for a domain.
  *
@@ -278,7 +289,16 @@ export async function resolveSpfChain(domain: string, dnsOptions?: QueryDnsOptio
 		});
 	}
 
-	return { domain, totalLookups, maxDepth, limit, overLimit, tree, issues, ...(state.inconclusive ? { inconclusive: true } : {}) };
+	return {
+		domain,
+		totalLookups,
+		maxDepth,
+		limit,
+		overLimit,
+		tree: sanitizeNode(tree),
+		issues: issues.map((issue) => ({ ...issue, detail: sanitizeDnsData(issue.detail) })),
+		...(state.inconclusive ? { inconclusive: true } : {}),
+	};
 }
 
 /** Render a tree node as text lines with box-drawing characters. */

@@ -4,6 +4,7 @@ import type { AppEnv } from '../index';
 import { RegisterRequestSchema } from '../schemas/oauth';
 import { isAllowedOAuthRedirectUri, OAUTH_KV_PREFIX } from '../lib/config';
 import { putClient, StrongStateUnavailableError } from './storage';
+import { clientRateKey } from '../lib/client-ip';
 import { parseEnvelopeKey } from '../lib/kv-envelope';
 import { readBoundedText } from '../lib/request-body';
 import { consumeOAuthRateLimit, type OAuthRateLimitResult } from './rate-limit';
@@ -109,7 +110,7 @@ async function registerRateExceeded(
 export async function handleRegister(c: Context<AppEnv>): Promise<Response> {
 	const kv = c.env.SESSION_STORE!;
 	const kvEnvelopeKey = parseEnvelopeKey(c.env.KV_ENVELOPE_KEY) ?? undefined;
-	const ip = c.req.header('cf-connecting-ip') ?? '0.0.0.0';
+	const ip = clientRateKey(c.req.header('cf-connecting-ip') ?? '0.0.0.0');
 	const rl = await registerRateExceeded(kv, ip, c.env.QUOTA_COORDINATOR);
 	if (rl.unavailable) {
 		return c.json({ error: 'temporarily_unavailable', error_description: 'Registration rate-limit state is unavailable' }, 503, {

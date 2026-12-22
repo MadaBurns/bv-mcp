@@ -8,7 +8,7 @@
  * Licensed under BUSL-1.1
  */
 
-import type { Finding } from '../types';
+import type { CheckCategory, Finding } from '../types';
 import { createFinding } from '../check-utils';
 
 export type ParsedMxRecord = {
@@ -225,4 +225,29 @@ export function getSingleMxFinding(mxRecords: ParsedMxRecord[]): Finding | null 
 	}
 
 	return createFinding('mx', 'Single MX record', 'low', 'Only one MX record found. Consider adding a backup MX for redundancy.');
+}
+
+/**
+ * Most mail hosts any check looks up for one domain. The scanned zone decides how many MX records exist
+ * (thousands fit in one answer) and every host costs one or more lookups. Real domains publish far fewer.
+ */
+export const MAX_MX_HOSTS_PROBED = 30;
+
+/** The hosts to look up: all of them up to the cap, otherwise the lowest priority values first (exchange name breaks ties). */
+export function capMxHosts<T extends { exchange: string; priority?: number }>(records: T[]): T[] {
+	if (records.length <= MAX_MX_HOSTS_PROBED) return records;
+	return [...records]
+		.sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0) || (a.exchange < b.exchange ? -1 : a.exchange > b.exchange ? 1 : 0))
+		.slice(0, MAX_MX_HOSTS_PROBED);
+}
+
+/** Discloses a cut made by {@link capMxHosts}; the caller also marks its result `partial`. */
+export function getMxHostsCutFinding(category: CheckCategory, total: number): Finding {
+	return createFinding(
+		category,
+		'Mail hosts only partly checked',
+		'info',
+		`The domain lists ${total} mail hosts. Only the first ${MAX_MX_HOSTS_PROBED} by priority were looked up, so nothing is concluded about the rest.`,
+		{ mailHostCount: total, mailHostsProbed: MAX_MX_HOSTS_PROBED },
+	);
 }

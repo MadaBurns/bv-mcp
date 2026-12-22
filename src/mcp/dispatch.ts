@@ -273,6 +273,8 @@ export interface DispatchMcpMethodOptions {
 	publicOrigin?: string;
 	browserRenderer?: { fetch: typeof fetch };
 	principalId?: string;
+	/** Counts the monthly brand-audit budget when it is not per `principalId` (see TierAuthResult.quotaPrincipal). */
+	quotaPrincipalId?: string;
 	/** T13 — runtime-default for `discover_brand_domains` discovery_mode. */
 	discoveryModeDefault?: string;
 	/** Tier 0/1/2 lookup closures wrapping the private brand-discovery service bindings. Undefined on BSL self-hosts. */
@@ -440,6 +442,7 @@ function buildToolsCallRuntimeOptions(options: DispatchMcpMethodOptions): NonNul
 		browserRenderer: options.browserRenderer,
 		discoveryModeDefault: options.discoveryModeDefault,
 		principalId: options.principalId,
+		quotaPrincipalId: options.quotaPrincipalId,
 		rateLimitKv: options.rateLimitKv,
 		quotaCoordinator: options.quotaCoordinator,
 		tier0Lookup: options.tier0Lookup,

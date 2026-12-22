@@ -12,7 +12,8 @@
  * The resolution phase is scheduled through a bounded pool — see `PTR_LOOKUP_CONCURRENCY`.
  */
 
-import { buildCheckResult, createFinding, type CheckResult } from '../lib/scoring';
+import { capMxHosts, getMxHostsCutFinding } from '@blackveil/dns-checks';
+import { buildCheckResult, createFinding, type CheckResult, type Finding } from '../lib/scoring';
 import { buildDnsErrorResult } from '../lib/dns-error-result';
 import { queryDnsRecordsWithRcode, queryMxRecordsWithRcode } from '../lib/dns';
 import type { QueryDnsOptions } from '../lib/dns-types';
@@ -74,6 +75,9 @@ interface PtrOutcome {
 /** Max PTR names forward-confirmed per IP (one forward A lookup each, serial, early exit on a match). */
 const MAX_PTR_NAMES_PER_IP = 4;
 
+/** Max mail-host addresses checked per domain. The scanned zone decides how many exist, and each costs up to five lookups. */
+const MAX_MAIL_HOST_IPS = 60;
+
 /**
  * Result for a domain whose MX lookup produced no usable mail host. A SERVFAIL/REFUSED lookup is the
  * resolver failing to answer, NOT a domain without inbound mail, so it abstains in the shared
@@ -103,7 +107,11 @@ function noMailHostsResult(domain: string, nullMx: boolean, lookupInconclusive: 
  */
 function unresolvedMailHostsResult(mxHosts: string[], lookupInconclusive: boolean): CheckResult {
 	if (lookupInconclusive) {
-		return buildDnsErrorResult('ptr', 'PTR', new Error(`DNS query failed: A lookups for ${mxHosts.length} mail server host(s) were not answered`));
+		return buildDnsErrorResult(
+			'ptr',
+			'PTR',
+			new Error(`DNS query failed: A lookups for ${mxHosts.length} mail server host(s) were not answered`),
+		);
 	}
 	return buildCheckResult('ptr', [
 		createFinding(
@@ -128,7 +136,10 @@ export async function checkPtr(domain: string, options?: CheckPtrOptions, dnsOpt
 		// "no MX at all" and "null MX" both land in the same not-applicable fork. Branching
 		// on `mx.length` alone let a null-MX domain fall through to the resolution loop and
 		// emit the degenerate "could not resolve A records for 0 mail server host(s)".
-		const mxHosts = mx.map((r) => r.exchange.replace(/\.$/, '').toLowerCase()).filter((h) => h.length > 0 && h !== '.');
+		const mailHosts = mx
+			.map((r) => ({ priority: r.priority, exchange: r.exchange.replace(/\.$/, '').toLowerCase() }))
+			.filter(({ exchange }) => exchange.length > 0 && exchange !== '.');
+		const mxHosts = capMxHosts(mailHosts).map(({ exchange }) => exchange);
 
 		if (mxHosts.length === 0) return noMailHostsResult(domain, mx.length > 0, mxLookupInconclusive);
 
@@ -181,7 +192,26 @@ export async function checkPtr(domain: string, options?: CheckPtrOptions, dnsOpt
 		});
 		if (firstError !== undefined) throw firstError;
 
-		const mailHostIps: MailHostIp[] = mxHosts.flatMap((host, index) => ipsPerHost[index].records.map((ip) => ({ host, ip })));
+		const allMailHostIps: MailHostIp[] = mxHosts.flatMap((host, index) => ipsPerHost[index].records.map((ip) => ({ host, ip })));
+		const mailHostIps = allMailHostIps.slice(0, MAX_MAIL_HOST_IPS);
+		const cutFindings: Finding[] = [];
+		if (mxHosts.length < mailHosts.length) cutFindings.push(getMxHostsCutFinding('ptr', mailHosts.length));
+		if (mailHostIps.length < allMailHostIps.length) {
+			cutFindings.push(
+				createFinding(
+					'ptr',
+					'Mail server addresses only partly checked',
+					'info',
+					`The mail hosts resolve to ${allMailHostIps.length} addresses. Reverse DNS was checked for the first ${MAX_MAIL_HOST_IPS}, so nothing is concluded about the rest.`,
+					{ addressCount: allMailHostIps.length, addressesProbed: MAX_MAIL_HOST_IPS },
+				),
+			);
+		}
+		// A capped list is a half-measured result: disclose the cut and keep it out of the cache.
+		const withCut = (result: CheckResult, controlPresent: boolean): CheckResult =>
+			cutFindings.length === 0
+				? result
+				: { ...buildCheckResult('ptr', [...result.findings, ...cutFindings], controlPresent), partial: true };
 		const hostLookupInconclusive = ipsPerHost.some((lookup) => lookup.inconclusive);
 
 		const outcomes = await mapConcurrent(mailHostIps, PTR_LOOKUP_CONCURRENCY, async ({ host, ip }): Promise<PtrOutcome | null> => {
@@ -255,22 +285,28 @@ export async function checkPtr(domain: string, options?: CheckPtrOptions, dnsOpt
 			);
 		}
 
-		if (totalIps === 0) return unresolvedMailHostsResult(mxHosts, hostLookupInconclusive);
+		if (totalIps === 0) {
+			const unresolved = unresolvedMailHostsResult(mxHosts, hostLookupInconclusive);
+			return hostLookupInconclusive ? unresolved : withCut(unresolved, false);
+		}
 
 		const detail = detailParts.join('; ');
 
 		if (confirmed === totalIps) {
-			return buildCheckResult(
-				'ptr',
-				[
-					createFinding(
-						'ptr',
-						'Forward-confirmed reverse DNS present',
-						'info',
-						`All ${totalIps} mail-server IP(s) have forward-confirmed reverse DNS (PTR). ${detail}`,
-						{ confirmed, totalIps },
-					),
-				],
+			return withCut(
+				buildCheckResult(
+					'ptr',
+					[
+						createFinding(
+							'ptr',
+							'Forward-confirmed reverse DNS present',
+							'info',
+							`All ${totalIps} mail-server IP(s) have forward-confirmed reverse DNS (PTR). ${detail}`,
+							{ confirmed, totalIps },
+						),
+					],
+					true,
+				),
 				true,
 			);
 		}
@@ -325,10 +361,10 @@ export async function checkPtr(domain: string, options?: CheckPtrOptions, dnsOpt
 					{ inconclusive: true, errorKind: 'dns_error', unassessed: inconclusive, totalIps },
 				),
 			);
-			return { ...buildCheckResult('ptr', findings, confirmed > 0), partial: true };
+			return { ...withCut(buildCheckResult('ptr', findings, confirmed > 0), confirmed > 0), partial: true };
 		}
 
-		return buildCheckResult('ptr', findings, confirmed > 0);
+		return withCut(buildCheckResult('ptr', findings, confirmed > 0), confirmed > 0);
 	} catch (err) {
 		// Transient top-level DNS failure → structured transient-error result (see
 		// buildDnsErrorResult). The `checkStatus: 'error'` shape lets scan_domain's

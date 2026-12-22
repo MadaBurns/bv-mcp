@@ -199,6 +199,14 @@ export async function checkDnssec(domain: string, opts?: QueryDnsOptions): Promi
 	return resp.AD === true;
 }
 
+/** Drop one optional leading and one optional trailing quote (with any whitespace after it). `null` when a quote remains inside. */
+function unquoteCaaValue(raw: string): string | null {
+	const body = raw.startsWith('"') ? raw.slice(1) : raw;
+	const trimmed = body.trimEnd();
+	const value = trimmed.endsWith('"') ? trimmed.slice(0, -1) : body;
+	return value.includes('"') ? null : value;
+}
+
 function isHexByte(value: string): boolean {
 	return /^[0-9a-fA-F]{2}$/.test(value);
 }
@@ -242,12 +250,15 @@ export function parseCaaRecord(data: string): CaaRecord | null {
 		return CaaRecordSchema.safeParse(record).success ? record : null;
 	}
 
-	const match = data.match(/^(\d+)\s+(\S+)\s+"?([^"]*)"?\s*$/);
-	if (match) {
+	// Only the `<flags> <tag> ` prefix uses a regex. Matching the value as `"?([^"]*)"?\s*$` backtracks
+	// polynomially on a crafted record; dns-checks' parseCaaRecord carries the same fix.
+	const prefix = data.match(/^(\d+)\s+(\S+)\s+/);
+	const value = prefix && unquoteCaaValue(data.slice(prefix[0].length));
+	if (prefix && value !== null) {
 		const record = {
-			flags: parseInt(match[1], 10),
-			tag: match[2].toLowerCase(),
-			value: match[3],
+			flags: parseInt(prefix[1], 10),
+			tag: prefix[2].toLowerCase(),
+			value,
 		};
 		return CaaRecordSchema.safeParse(record).success ? record : null;
 	}

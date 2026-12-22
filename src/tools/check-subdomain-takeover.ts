@@ -23,6 +23,7 @@ import type { CheckResult } from '../lib/scoring';
 import { buildCheckResult, createFinding, withVerdict } from '../lib/scoring';
 import { HTTPS_TIMEOUT_MS } from '../lib/config';
 import { createFetchBudget, type FetchBudget } from '../lib/fetch-budget';
+import { getRegistrableDomain } from '../lib/public-suffix';
 import { fetchTakeoverNamesFromCtIndex } from '../lib/takeover-names';
 
 export interface SubdomainTakeoverWrapperOptions {
@@ -31,7 +32,8 @@ export interface SubdomainTakeoverWrapperOptions {
 	 * sweeper. When provided, this list (deduped, capped at 1000) is swept
 	 * instead of the built-in 15-name KNOWN_SUBDOMAINS. Caller is expected to
 	 * source these from a real enumeration (CT logs, brand-audit discovery,
-	 * etc.).
+	 * etc.). Only valid hostnames of the checked organisation are swept, see
+	 * {@link scopeCallerNames}.
 	 */
 	subdomains?: readonly string[];
 	/**
@@ -173,6 +175,84 @@ function markProbeInconclusive(result: CheckResult, domain: string): CheckResult
  */
 const SCAN_A_RECORD_VECTOR_SAMPLE_CAP = 2;
 
+/** One DNS label as used in host and service names (underscore allowed: `_dmarc`, `_domainkey`). */
+const NAME_LABEL = /^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$/i;
+
+/** ASCII form of an internationalised name, or `null` when it has none. */
+function toAsciiName(name: string): string | null {
+	return URL.parse(`https://${name}`)?.hostname ?? null;
+}
+
+/**
+ * The hostname a caller's entry stands for, or `null` when it is not one. The package turns each entry
+ * into `https://<entry>/`, so a port, path, query, credential or address must never get through.
+ */
+function callerHostname(domain: string, entry: string): string | null {
+	const bare = entry.replace(/^\*\./, '').replace(/\.$/, '');
+	if (/[\u0000-\u0020/\\:?#@%]/.test(bare)) return null;
+	const ascii = /^[\u0021-\u007e]+$/.test(bare) ? bare : toAsciiName(bare);
+	if (!ascii) return null;
+	const fqdn = ascii.includes('.') ? ascii : `${ascii}.${domain}`;
+	return fqdn.length <= 253 && fqdn.split('.').every((label) => NAME_LABEL.test(label)) ? fqdn : null;
+}
+
+/**
+ * Split a caller's list into the names to sweep and a count of the ones refused.
+ *
+ * A name is swept only when it is a valid hostname with the same registrable domain as `domain`. The
+ * result is a verdict about `domain`, and the limit on distinct domains counts `domain` alone, so a list
+ * of unrelated hosts would both misattribute findings and sweep hosts nobody was counted for. Comparing
+ * registrable domains (not "ends with `domain`") also refuses everything when `domain` is a public suffix.
+ */
+function scopeCallerNames(domain: string, entries: readonly string[]): { names: string[]; refused: number } {
+	const owner = getRegistrableDomain(domain);
+	const names: string[] = [];
+	let refused = 0;
+	for (const entry of entries) {
+		const trimmed = entry.trim();
+		if (trimmed === '') continue;
+		const fqdn = callerHostname(domain, trimmed);
+		if (owner !== null && fqdn !== null && getRegistrableDomain(fqdn) === owner) names.push(fqdn);
+		else refused++;
+	}
+	return { names, refused };
+}
+
+const refusedNamesText = (domain: string, refused: number): string =>
+	`${refused} of the supplied names ${refused === 1 ? 'was' : 'were'} not swept because ${refused === 1 ? 'it is' : 'they are'} not a hostname under the same registered domain as ${domain}. Nothing is concluded about ${refused === 1 ? 'it' : 'them'}. Check names of another domain in a separate call with that domain.`;
+
+/** No supplied name could be swept. The built-in names are not substituted: that would answer a different question. */
+function callerListOutOfScope(domain: string, requestedCount: number, refused: number): CheckResult {
+	return withVerdict({
+		...buildCheckResult('subdomain_takeover', [
+			createFinding('subdomain_takeover', 'Subdomain takeover not assessed: no supplied name belongs to this domain', 'info', refusedNamesText(domain, refused), {
+				inconclusive: true,
+				errorKind: 'invalid_input',
+				reason: 'caller_list_out_of_scope',
+				sweptCount: 0,
+				sweepSource: 'caller',
+				requestedCount,
+				refusedCount: refused,
+			}),
+		]),
+		score: 0,
+		passed: false,
+		checkStatus: 'error',
+		partial: true,
+	});
+}
+
+/** State on every finding how many names were refused, and mark the sweep as partial. */
+function discloseRefusedNames(result: CheckResult, domain: string, requestedCount: number, refused: number): CheckResult {
+	if (refused === 0) return result;
+	const note = createFinding('subdomain_takeover', 'Some supplied names were not swept', 'info', refusedNamesText(domain, refused), readSweepDescriptor(result));
+	const findings = [...result.findings, note].map((finding) => ({
+		...finding,
+		metadata: { ...finding.metadata, requestedCount, refusedCount: refused },
+	}));
+	return { ...result, findings, partial: true };
+}
+
 /**
  * Check for dangling CNAME records and provider-deprovisioned takeover
  * fingerprints. Default surface: 15 hardcoded "known" subdomain names. Pass
@@ -191,17 +271,21 @@ export async function checkSubdomainTakeover(
 	const { fetchFn, wasCut } = resolveProbeFetch(budget, budgeted);
 
 	// An explicit list is the caller's own question; discovery only widens the default sweep.
-	const hasExplicit = (options?.subdomains?.length ?? 0) > 0;
+	const requested = options?.subdomains ?? [];
+	const hasExplicit = requested.length > 0;
+	const { names, refused } = scopeCallerNames(domain, requested);
+	if (refused > 0 && names.length === 0) return callerListOutOfScope(domain, requested.length, refused);
 	const lookup = hasExplicit ? null : await fetchTakeoverNamesFromCtIndex(domain, options?.certstream, options?.certstreamAuthToken);
 
 	const result = (await checkSubdomainTakeoverPkg(domain, makeQueryDNS(dnsOptions), {
 		timeout: dnsOptions?.timeoutMs ?? HTTPS_TIMEOUT_MS,
 		fetchFn,
-		...(options?.subdomains ? { subdomains: options.subdomains } : {}),
+		// All-blank lists go through unchanged: the package reports them as unusable.
+		...(hasExplicit ? { subdomains: names.length > 0 ? names : requested } : {}),
 		...(lookup?.sample ? { discoveredSubdomains: lookup.sample.names, discoveredAvailable: lookup.sample.available } : {}),
 		...(lookup?.fallback ? { discoveryFallback: lookup.fallback } : {}),
 		...(budgeted ? { aRecordVectorSampleCap: SCAN_A_RECORD_VECTOR_SAMPLE_CAP } : {}),
 	})) as CheckResult;
 
-	return wasCut() ? markProbeInconclusive(result, domain) : result;
+	return discloseRefusedNames(wasCut() ? markProbeInconclusive(result, domain) : result, domain, requested.length, refused);
 }

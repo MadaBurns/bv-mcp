@@ -23,7 +23,7 @@
  *      8-bit C1 CSI (`\x9B`) forms, before generic control-byte stripping.
  *   3. Strip C0/C1/DEL control bytes (preserving nothing — newlines/tabs collapse
  *      to a single space in step 6, matching the `detail` sanitizer).
- *   4. Strip bidi / zero-width Unicode controls that can visually reorder or hide
+ *   4. Strip bidi / zero-width / tag-character Unicode controls that can visually reorder or hide
  *      attacker text.
  *   5. Replace markdown/HTML injection characters — backticks (code fences),
  *      `* # [ ] > | < >` — with a space. This neutralizes ```` ``` ```` code
@@ -61,8 +61,13 @@ const ANSI_ESCAPE = /(?:\x1b\[[0-?]*[ -/]*[@-~]|\x9b[0-?]*[ -/]*[@-~])/g;
 /** C0 + C1 control bytes + DEL, excluding none — tab/newline are handled by whitespace collapse. */
 const CONTROL_BYTES = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]/g;
 
-/** Unicode bidi / zero-width formatting controls that can hide or reorder attacker text. */
-const UNICODE_STEALTH = /[\u061C\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+/**
+ * Unicode bidi / zero-width formatting controls that can hide or reorder attacker text, plus the tag
+ * characters (U+E0000-E007F) and variation selectors, which are invisible to a person but can spell out
+ * text a model reads. Fillers and other characters that draw nothing go for the same reason. U+FE0F stays: ordinary emoji use it, and one selector alone carries no message.
+ */
+const UNICODE_STEALTH =
+	/[\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u202A-\u202E\u2060-\u206F\u2800\u3164\uFE00-\uFE0E\uFEFF\uFFA0\uFFF9-\uFFFB\u{1D173}-\u{1D17A}\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/gu;
 
 /**
  * Markdown / HTML injection characters. Mirrors `MARKDOWN_SYNTAX` in

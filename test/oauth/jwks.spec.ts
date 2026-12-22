@@ -513,6 +513,30 @@ describe('oauth/jwks — getJwksCached', () => {
 			for (const jwks of results) expect(jwks).toEqual({ keys: [rsa.publicJwk] });
 		});
 
+		it('a load that never settles does not block later callers of the same URI', async () => {
+			// A request that ends mid-load leaves its promise pending forever; the entry must not outlive it.
+			const { getJwksCached } = await import('../../src/oauth/jwks');
+			const uri = 'https://abandoned.okta.com/oauth2/v1/keys';
+			let calls = 0;
+			fetchMock = vi.fn(() => (calls++ === 0 ? new Promise<Response>(() => {}) : Promise.resolve(jsonResponse({ keys: [rsa.publicJwk] }))));
+			vi.stubGlobal('fetch', fetchMock);
+
+			void getJwksCached(kv(), uri, { now: NOW });
+			await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+			let joined: ReturnType<typeof getJwksCached>;
+			try {
+				joined = getJwksCached(kv(), uri, { now: NOW });
+				await vi.advanceTimersByTimeAsync(10_000);
+			} finally {
+				vi.useRealTimers();
+			}
+			expect(await joined).toEqual({ keys: [rsa.publicJwk] });
+			expect(await getJwksCached(kv(), uri, { now: NOW })).toEqual({ keys: [rsa.publicJwk] });
+			expect(fetchMock).toHaveBeenCalledTimes(2);
+		});
+
 		it('different URIs do not share a flight, and a settled failure is not replayed', async () => {
 			const { getJwksCached } = await import('../../src/oauth/jwks');
 			stubSlowFetch(() => jsonResponse({ keys: [rsa.publicJwk] }));

@@ -273,7 +273,7 @@ export async function handleToolsCall(
 				// nothing; the abstention is `partial` and therefore never cached (scan_domain
 				// does not cache its non-resolving result either). A probe failure or SERVFAIL
 				// falls through to the check unchanged (fail-open).
-				const nxdomainCategory = nxdomainGateCategory(name, validatedArgs);
+				const nxdomainCategory = nxdomainGateCategory(name);
 				// Registry tools see the scan cache through runtimeOptions (they have no other
 				// handle on this function's `scanCacheKV` parameter).
 				const registryOptions: ToolRuntimeOptions = { ...runtimeOptions, ...(scanCacheKV ? { scanCacheKv: scanCacheKV } : {}) };

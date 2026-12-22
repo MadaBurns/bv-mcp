@@ -9,6 +9,7 @@
  * Licensed under BUSL-1.1
  */
 
+import { capMxHosts, getMxHostsCutFinding } from './mx-analysis';
 import type { CheckResult, DNSQueryFunction, Finding, RawDNSQueryFunction, RawDNSResponse } from '../types';
 import { buildCheckResult, createFinding } from '../check-utils';
 import { describeRcode, isInconclusiveRcode, queryWithRcode } from '../dns-rcode';
@@ -56,11 +57,11 @@ async function assertEmptyMxIsAMeasurement(domain: string, rawQueryDNS: RawDNSQu
 /**
  * Parse MX records from raw DNS response strings.
  */
-function parseMxFromRaw(answers: string[]): Array<{ exchange: string }> {
+function parseMxFromRaw(answers: string[]): Array<{ priority: number; exchange: string }> {
 	return answers.map((answer) => {
 		const parts = answer.split(' ');
 		const exchange = (parts.slice(1).join(' ') || '').replace(/\.$/, '').toLowerCase();
-		return { exchange };
+		return { priority: Number.parseInt(parts[0], 10) || 0, exchange };
 	});
 }
 
@@ -108,13 +109,14 @@ export async function checkDANE(
 	// TLSA/AD queries below keep their own `catch` — those are genuinely best-effort
 	// enrichment of a lookup that already succeeded.
 	const mxAnswers = await queryDNS(domain, 'MX', { timeout });
-	const mxRecords = parseMxFromRaw(mxAnswers);
+	// Empty exchange or RFC 7505 null MX ("0 .") = the domain explicitly does
+	// not accept inbound mail. Such hosts carry no SMTP endpoint to DANE-pin.
+	const mxHosts = parseMxFromRaw(mxAnswers).filter((mx) => mx.exchange && mx.exchange !== '.');
+	const probedHosts = capMxHosts(mxHosts);
+	const hostsCut = probedHosts.length < mxHosts.length;
+	if (hostsCut) findings.push(getMxHostsCutFinding('dane', mxHosts.length));
 
-	for (const mx of mxRecords) {
-		const mxHost = mx.exchange;
-		// Empty exchange or RFC 7505 null MX ("0 .") = the domain explicitly does
-		// not accept inbound mail. Such hosts carry no SMTP endpoint to DANE-pin.
-		if (!mxHost || mxHost === '.') continue;
+	for (const { exchange: mxHost } of probedHosts) {
 		realMxHosts++;
 
 		// Check DNSSEC on the MX host's zone (RFC 7672 §3.1.3)
@@ -224,6 +226,6 @@ export async function checkDANE(
 	const recordPresent = hasMxTlsa ? true : realMxHosts > 0 && tlsaLookupFailures < realMxHosts ? false : undefined;
 
 	const result = buildCheckResult('dane', findings, undefined, recordPresent);
-	// A failed AD lookup keeps the half-measured result out of the cache so it is re-tried.
-	return dnssecUnmeasuredHosts.length > 0 ? { ...result, partial: true } : result;
+	// A failed AD lookup keeps the half-measured result out of the cache so it is re-tried; a capped host list is half-measured too.
+	return dnssecUnmeasuredHosts.length > 0 || hostsCut ? { ...result, partial: true } : result;
 }

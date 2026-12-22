@@ -99,6 +99,31 @@ afterEach(async () => {
 });
 
 describe('Tenant cycle lifecycle against real D1', () => {
+	it("never moves another tenant's cycle, even when a caller names its id", async () => {
+		await registry
+			.prepare('INSERT INTO sub_tenants (id, super_tenant_id, name, d1_db_id, created_at) VALUES (?, ?, ?, ?, ?)')
+			.bind('tenant-2', 'super-1', 'Synthetic tenant 2', 'synthetic-db-2', 1)
+			.run();
+		await cycle('cycle-of-tenant-1', 1000, 2, null);
+		// tenant-2 scanned two of its own domains under tenant-1's cycle id.
+		await scan('scan-x', 'x.example.net', 'cycle-of-tenant-1', 1001, []);
+		await scan('scan-y', 'y.example.net', 'cycle-of-tenant-1', 1001, []);
+		const handle = (await resolveTenantUncached(environment(), 'tenant-1')).db;
+		const completed = async () =>
+			(
+				await registry
+					.prepare('SELECT completed_total FROM tenant_cycles WHERE id = ?')
+					.bind('cycle-of-tenant-1')
+					.first<{ completed_total: number }>()
+			)?.completed_total;
+
+		await synchronizeCycleProgress(registry, handle, 'tenant-2', 'cycle-of-tenant-1');
+		expect(await completed()).toBe(0);
+		// Control: the owner's own sync does move it.
+		await synchronizeCycleProgress(registry, handle, 'tenant-1', 'cycle-of-tenant-1');
+		expect(await completed()).toBe(2);
+	});
+
 	it('persists the full cycle before immediate completions and does not double-count replay', async () => {
 		for (const domain of ['a.example.com', 'b.example.com']) {
 			await tenant.prepare('INSERT INTO domains (domain, source, added_at) VALUES (?, ?, ?)').bind(domain, 'seed', 1).run();
@@ -117,8 +142,8 @@ describe('Tenant cycle lifecycle against real D1', () => {
 							.first<{ expected_total: number }>();
 						expectedCounts.push(persisted?.expected_total ?? -1);
 						await scan(`scan-${message.domain}`, message.domain, message.cycle_id, 1001, []);
-						await synchronizeCycleProgress(registry, handle, message.cycle_id);
-						await synchronizeCycleProgress(registry, handle, message.cycle_id);
+						await synchronizeCycleProgress(registry, handle, 'tenant-1', message.cycle_id);
+						await synchronizeCycleProgress(registry, handle, 'tenant-1', message.cycle_id);
 					},
 				},
 			},
@@ -209,7 +234,7 @@ describe('Tenant cycle lifecycle against real D1', () => {
 		// Built once as a variable (not an inline literal) so the extra tenant binding is
 		// not rejected by TypeScript's excess-property check on ResolverEnv / TenantScheduledEnv.
 		const recordingEnv = { ...environment(), TENANT_DB_TENANT_1: recordingTenant };
-		await synchronizeCycleProgress(registry, (await resolveTenantUncached(recordingEnv, 'tenant-1')).db, 'cycle-current');
+		await synchronizeCycleProgress(registry, (await resolveTenantUncached(recordingEnv, 'tenant-1')).db, 'tenant-1', 'cycle-current');
 		await handleTenantCycleAlerts(recordingEnv, ctx, {
 			now: () => 20_000,
 			sendAlert: async () => ({ delivered: true }),

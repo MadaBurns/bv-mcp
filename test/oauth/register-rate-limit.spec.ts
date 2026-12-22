@@ -24,7 +24,7 @@ const HEADERS = { 'Content-Type': 'application/json' };
 function uniqueRateLimitIp(): string {
 	const words = new Uint16Array(4);
 	crypto.getRandomValues(words);
-	return `2001:db8:0:0:${Array.from(words, (word) => word.toString(16)).join(':')}`;
+	return `2001:db8:${Array.from(words, (word) => word.toString(16)).join(':')}::1`; // a /64 of its own
 }
 
 beforeEach(async () => {

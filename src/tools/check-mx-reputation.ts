@@ -33,6 +33,9 @@ import {
 /** Maximum number of MX hosts to check (bounds outbound query count). */
 const MAX_MX_HOSTS = 3;
 
+/** Max PTR names forward-resolved per address. Whoever controls the address decides how many it publishes. */
+const MAX_PTR_NAMES_PER_IP = 10;
+
 /**
  * Check mail server reputation and reverse DNS for a domain.
  *
@@ -47,6 +50,7 @@ const MAX_MX_HOSTS = 3;
  */
 export async function checkMxReputation(domain: string, dnsOptions?: QueryDnsOptions): Promise<CheckResult> {
 	const findings: Finding[] = [];
+	let ptrNamesCut = false;
 
 	// Step 1: Query MX records
 	let mxRecords: Array<{ priority: number; exchange: string }>;
@@ -120,7 +124,9 @@ export async function checkMxReputation(domain: string, dnsOptions?: QueryDnsOpt
 
 			// PTR check
 			try {
-				const ptrHostnames = await queryPtrRecords(ip, dnsOptions);
+				const publishedPtrNames = await queryPtrRecords(ip, dnsOptions);
+				const ptrHostnames = publishedPtrNames.slice(0, MAX_PTR_NAMES_PER_IP);
+				if (ptrHostnames.length < publishedPtrNames.length) ptrNamesCut = true;
 
 				// FCrDNS verification: resolve A records for each PTR hostname
 				const forwardIps: string[] = [];
@@ -137,7 +143,20 @@ export async function checkMxReputation(domain: string, dnsOptions?: QueryDnsOpt
 				// without it the rDNS findings scored `medium` against infrastructure the
 				// domain owner does not operate (Cloudflare Email Security publishes no
 				// PTR at all → 3 x medium = -45 on every customer domain).
-				findings.push(...analyzePtrRecords(ip, ptrHostnames, forwardIps, sharedProvider));
+				if (ptrHostnames.length < publishedPtrNames.length && !forwardIps.includes(ip)) {
+					// The confirming name may be one that was not looked up, so no mismatch is claimed.
+					findings.push(
+						createFinding(
+							'mx_reputation',
+							`Reverse DNS partly checked for MX server ${ip}`,
+							'info',
+							`IP ${ip} publishes ${publishedPtrNames.length} reverse DNS names. The first ${ptrHostnames.length} were looked up and none resolves back to it.`,
+							{ ip, ptrNameCount: publishedPtrNames.length, ptrNamesChecked: ptrHostnames.length },
+						),
+					);
+				} else {
+					findings.push(...analyzePtrRecords(ip, ptrHostnames, forwardIps, sharedProvider));
+				}
 			} catch {
 				findings.push(
 					createFinding(
@@ -203,5 +222,6 @@ export async function checkMxReputation(domain: string, dnsOptions?: QueryDnsOpt
 		);
 	}
 
-	return buildCheckResult('mx_reputation', findings);
+	const result = buildCheckResult('mx_reputation', findings);
+	return ptrNamesCut ? { ...result, partial: true } : result;
 }

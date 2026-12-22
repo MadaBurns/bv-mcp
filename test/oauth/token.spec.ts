@@ -28,7 +28,7 @@ const authEnv = { ...env, BV_API_KEY: TEST_API_KEY, OAUTH_SIGNING_SECRET: TEST_S
 function uniqueRateLimitIp(): string {
 	const words = new Uint16Array(4);
 	crypto.getRandomValues(words);
-	return `2001:db8:0:0:${Array.from(words, (word) => word.toString(16)).join(':')}`;
+	return `2001:db8:${Array.from(words, (word) => word.toString(16)).join(':')}::1`; // a /64 of its own
 }
 
 function base64url(buf: ArrayBuffer): string {

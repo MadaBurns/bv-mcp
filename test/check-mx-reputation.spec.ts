@@ -34,6 +34,30 @@ describe('checkMxReputation', () => {
 		return checkMxReputation(domain, dnsOptions);
 	}
 
+	it('caps the forward lookups made for PTR names, which the address owner controls', async () => {
+		const names = Array.from({ length: 400 }, (_, i) => `ptr${i}.example.net`);
+		let forwardLookups = 0;
+		globalThis.fetch = vi.fn().mockImplementation((input: string | URL | Request) => {
+			const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+			const name = url.searchParams.get('name') ?? '';
+			const type = url.searchParams.get('type');
+			if (type === 'MX') return Promise.resolve(mxResponse('example.com', [{ priority: 10, exchange: 'mail.example.com' }]));
+			if (name.startsWith('mail.example.com')) return Promise.resolve(aResponse('mail.example.com', ['198.51.100.1']));
+			if (type === 'PTR') return Promise.resolve(ptrResponse('198.51.100.1', names));
+			if (name.startsWith('ptr')) forwardLookups++;
+			return Promise.resolve(emptyResponse(name, 1));
+		});
+		const result = await run('example.com', { skipSecondaryConfirmation: true });
+		expect(forwardLookups).toBe(10);
+		expect(result.partial).toBe(true);
+		// The confirming name may be among those not looked up, so this is not a mismatch.
+		expect(result.findings.some((f) => f.title.includes('PTR does not match'))).toBe(false);
+		expect(result.findings.find((f) => f.title.includes('Reverse DNS partly checked'))).toMatchObject({
+			severity: 'info',
+			metadata: { ptrNameCount: 400, ptrNamesChecked: 10 },
+		});
+	});
+
 	it('should return info findings for domain with clean MX reputation', async () => {
 		globalThis.fetch = vi.fn().mockImplementation((input: string | URL | Request) => {
 			const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
