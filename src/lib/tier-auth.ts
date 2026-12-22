@@ -10,6 +10,7 @@
  * 3. bv-web service binding (cache miss fallback)
  */
 
+import { clientRateKey } from './client-ip';
 import type { McpApiKeyTier } from './config';
 import { OAUTH_JWT_CLOCK_SKEW_SECONDS, OAUTH_JWT_TTL_SECONDS, parseOwnerAllowIps, TRIAL_KEY_CACHE_TTL } from './config';
 import { TierCacheEntrySchema, ValidateKeyResponseSchema } from '../schemas/auth';
@@ -87,7 +88,7 @@ const AUTH_RESOLUTION_RATE_KEY_DIGEST_BYTES = 16;
  * throws and trips the shared breaker, so the principal is digested instead.
  */
 async function authResolutionRateKey(clientIp: string | undefined): Promise<string> {
-	const digest = (await hashTokenRaw(clientIp ?? 'unknown')).subarray(0, AUTH_RESOLUTION_RATE_KEY_DIGEST_BYTES);
+	const digest = (await hashTokenRaw(clientRateKey(clientIp ?? 'unknown'))).subarray(0, AUTH_RESOLUTION_RATE_KEY_DIGEST_BYTES);
 	const hex = Array.from(digest)
 		.map((b) => b.toString(16).padStart(2, '0'))
 		.join('');

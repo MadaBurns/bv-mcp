@@ -98,3 +98,50 @@ export function isPrivateIP(ip: string): boolean {
 	const value = ((a << 24) | (b << 16) | (c << 8) | d) >>> 0;
 	return matchesAnyPrefix32(value, PRIVATE_IPV4_PREFIXES);
 }
+
+/** The four octets of a canonical dotted IPv4 address, or `null`. */
+export function parseIpv4(address: string): number[] | null {
+	const parts = address.split('.');
+	if (parts.length !== 4) return null;
+	const octets: number[] = [];
+	for (const part of parts) {
+		if (!/^(?:0|[1-9]\d{0,2})$/.test(part)) return null;
+		const value = Number(part);
+		if (!Number.isSafeInteger(value) || value > 255) return null;
+		octets.push(value);
+	}
+	return octets;
+}
+
+/** The eight 16-bit groups of an IPv6 address in any text form (compressed, uppercase, embedded IPv4), or `null`. */
+export function parseIpv6(address: string): number[] | null {
+	if (!address.includes(':') || address.includes('%')) return null;
+	const halves = address.toLowerCase().split('::');
+	if (halves.length > 2) return null;
+
+	const parseHalf = (half: string): number[] | null => {
+		if (!half) return [];
+		const tokens = half.split(':');
+		const groups: number[] = [];
+		for (let index = 0; index < tokens.length; index += 1) {
+			const token = tokens[index];
+			if (token.includes('.')) {
+				if (index !== tokens.length - 1) return null;
+				const ipv4 = parseIpv4(token);
+				if (!ipv4) return null;
+				groups.push((ipv4[0] << 8) | ipv4[1], (ipv4[2] << 8) | ipv4[3]);
+				continue;
+			}
+			if (!/^[0-9a-f]{1,4}$/.test(token)) return null;
+			groups.push(Number.parseInt(token, 16));
+		}
+		return groups;
+	};
+
+	const left = parseHalf(halves[0]);
+	const right = parseHalf(halves[1] ?? '');
+	if (!left || !right) return null;
+	if (halves.length === 1) return left.length === 8 ? left : null;
+	if (left.length + right.length >= 8) return null; // `::` must compress at least one group.
+	return [...left, ...Array(8 - left.length - right.length).fill(0), ...right];
+}

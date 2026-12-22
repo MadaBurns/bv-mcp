@@ -11,9 +11,13 @@
  * KV strategy: fixed-window counters with expirationTtl for automatic cleanup.
  * Key format: rl:min:{ip}:{windowId} (minute), rl:hr:{ip}:{windowId} (hour)
  *
+ * "Per IP" means per `clientRateKey`: one IPv4 address, or one IPv6 /64. Each exported limiter folds its own
+ * argument, so no caller can count the same client under a second key.
+ *
  * Compatible with Cloudflare Workers runtime (no Node.js APIs).
  */
 
+import { clientRateKey } from './client-ip';
 import {
 	checkIpDailyLimitInMemory,
 	checkScopedRateLimitInMemory,
@@ -445,6 +449,7 @@ export async function checkRateLimit(
 	quotaCoordinator?: DurableObjectNamespace<QuotaCoordinator>,
 	routing: ShardRouting = SINGLETON_ROUTING,
 ): Promise<RateLimitResult> {
+	ip = clientRateKey(ip);
 	if (quotaCoordinator) {
 		try {
 			const coordinated = await quotaCoordinatorBreaker.call(() =>
@@ -478,6 +483,7 @@ export async function checkControlPlaneRateLimit(
 	quotaCoordinator?: DurableObjectNamespace<QuotaCoordinator>,
 	routing: ShardRouting = SINGLETON_ROUTING,
 ): Promise<RateLimitResult> {
+	ip = clientRateKey(ip);
 	if (quotaCoordinator) {
 		try {
 			const coordinated = await quotaCoordinatorBreaker.call(() =>
@@ -519,6 +525,7 @@ export async function checkToolDailyRateLimit(
 	quotaCoordinator?: DurableObjectNamespace<QuotaCoordinator>,
 	routing: ShardRouting = SINGLETON_ROUTING,
 ): Promise<ToolDailyRateLimitResult> {
+	principalId = clientRateKey(principalId);
 	// Unlimited tiers (owner) pass Infinity. JSON.stringify(Infinity) === "null",
 	// which the coordinator validator rejects with HTTP 400 and every KV write
 	// would be wasted bookkeeping for a counter that can never trip. Short-circuit.
@@ -699,6 +706,7 @@ export async function checkIpScopedQuotaBatch(
 	toolDailyLimit: number | undefined,
 	options: IpScopedQuotaBatchOptions = {},
 ): Promise<IpScopedQuotaBatchResult> {
+	ip = clientRateKey(ip);
 	const { kv, quotaCoordinator, routing = SINGLETON_ROUTING, onDegradation } = options;
 
 	// An unlimited (non-finite) tool limit never trips and the coordinator validator
@@ -786,6 +794,7 @@ export async function checkIpScopedQuotaBatch(
  * @param kv  - Optional KV namespace; falls back to in-memory when absent or on error.
  */
 export async function checkIpDailyLimit(ip: string, kv: KVNamespace | undefined): Promise<GlobalRateLimitResult> {
+	ip = clientRateKey(ip);
 	if (kv) {
 		try {
 			return await checkIpDailyLimitKV(ip, FREE_IP_DAILY_LIMIT, kv);
@@ -841,7 +850,8 @@ export async function resetAllRateLimitsKv(kv: KVNamespace): Promise<void> {
  *
  * A deployment without the binding (for example, a minimal self-host) retains
  * the legacy best-effort KV path. A repeat domain consumes no new budget. IP
- * rotation remains outside this application-layer speed bump's threat model.
+ * rotation across networks remains outside this application-layer speed bump's threat model (an IPv6 /64 counts as
+ * one client, see `clientRateKey`).
  */
 export async function checkDistinctDomainDailyLimit(
 	principalId: string,
@@ -851,6 +861,7 @@ export async function checkDistinctDomainDailyLimit(
 	quotaCoordinator?: DurableObjectNamespace<QuotaCoordinator>,
 	routing: ShardRouting = SINGLETON_ROUTING,
 ): Promise<ToolDailyRateLimitResult> {
+	principalId = clientRateKey(principalId);
 	if (!Number.isFinite(limit)) {
 		return { allowed: true, remaining: limit, limit };
 	}
@@ -924,6 +935,7 @@ export interface ConcurrencyLimitResult {
  * allowed=false with retryAfterMs if the limit is reached.
  */
 export function acquireConcurrencySlot(principalId: string, limit: number): ConcurrencyLimitResult {
+	principalId = clientRateKey(principalId);
 	const current = activeConcurrency.get(principalId) ?? 0;
 	if (current >= limit) {
 		return { allowed: false, retryAfterMs: 1000, active: current, limit };
@@ -937,6 +949,7 @@ export function acquireConcurrencySlot(principalId: string, limit: number): Conc
  * Must be called in a `finally` block after tool execution completes.
  */
 export function releaseConcurrencySlot(principalId: string): void {
+	principalId = clientRateKey(principalId);
 	const current = activeConcurrency.get(principalId) ?? 0;
 	if (current <= 1) {
 		activeConcurrency.delete(principalId);

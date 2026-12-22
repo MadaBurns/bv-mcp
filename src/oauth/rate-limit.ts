@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 
+import { clientRateKey } from '../lib/client-ip';
 import { OAUTH_KV_PREFIX } from '../lib/config';
 import {
 	reserveBudgetWithCoordinator,
@@ -144,13 +145,14 @@ export function consumeCimdFetchRateLimit(
 	quotaCoordinator?: DurableObjectNamespace<QuotaCoordinator>,
 	waitUntil?: (promise: Promise<unknown>) => void,
 ): Promise<OAuthRateLimitResult> {
+	const client = clientRateKey(ip);
 	return consumeOAuthRateLimit({
 		kv,
 		quotaCoordinator,
 		waitUntil,
 		coordinationScope: 'cimd-fetch',
-		kvKey: `${OAUTH_KV_PREFIX}cimd-rl:${ip}`,
-		principal: ip,
+		kvKey: `${OAUTH_KV_PREFIX}cimd-rl:${client}`,
+		principal: client,
 		limit: CIMD_FETCH_RATE_LIMIT,
 		windowSeconds: CIMD_FETCH_RATE_WINDOW_SECONDS,
 	});
