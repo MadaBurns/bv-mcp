@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 
+import { isMailAddress } from '@blackveil/dns-checks';
+
 /** Parse DMARC tag-value pairs from a DMARC record string. */
 export function parseDmarcTags(record: string): Map<string, string> {
 	const tags = new Map<string, string>();
@@ -38,7 +40,7 @@ export function isValidDmarcUri(uri: string): boolean {
 	}
 	let email = trimmed.substring(7).trim();
 	email = email.replace(/![0-9]+[kmgt]?$/i, '');
-	return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+	return isMailAddress(email);
 }
 
 /** Detect known third-party DMARC aggregator services. */

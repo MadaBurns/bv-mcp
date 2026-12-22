@@ -14,6 +14,8 @@
  * Licensed under BUSL-1.1
  */
 
+import { isMailAddress } from './mail-address';
+
 /** Reading of the `rua=` tag out of a TLS-RPT record. */
 export interface TlsRptRua {
 	/** A `rua=` tag was present as its own tagged element. */
@@ -29,7 +31,7 @@ export interface TlsRptRua {
  * pre-parser rules so that a dotless host (`mailto:postmaster@localhost`) still reads as
  * the unusable destination it was before this module existed.
  */
-const MAILTO_URI = /^mailto:[^@\s]+@[^@\s]+\.[^@\s]+$/;
+const isMailtoUri = (uri: string): boolean => uri.startsWith('mailto:') && isMailAddress(uri.slice('mailto:'.length));
 
 /** An `https:` collection endpoint. Path/query shape is the collector's problem, not ours. */
 const HTTPS_URI = /^https:\/\/.+/;
@@ -73,7 +75,7 @@ export function parseTlsRptRua(record: string): TlsRptRua {
 		.split(',')
 		.map((uri) => uri.trim())
 		.filter((uri) => uri.length > 0);
-	const invalid = uris.filter((uri) => !MAILTO_URI.test(uri) && !HTTPS_URI.test(uri));
+	const invalid = uris.filter((uri) => !isMailtoUri(uri) && !HTTPS_URI.test(uri));
 
 	return { present: true, uris, invalid };
 }
