@@ -23,6 +23,84 @@ function emptyResponse(name: string, type: number) {
 	return createDohResponse([{ name, type }], []);
 }
 
+describe('caller-supplied names stay inside the checked domain', () => {
+	/** Every name resolves to a live host on a takeover-prone platform, so each swept name is probed over HTTP. */
+	function recordTraffic() {
+		const dns = new Set<string>();
+		const http: string[] = [];
+		globalThis.fetch = vi.fn().mockImplementation((input: string | URL | Request) => {
+			const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+			const name = url.searchParams.get('name');
+			if (name === null) {
+				http.push(url.href);
+				return Promise.resolve(new Response('ok', { status: url.pathname === '/robots.txt' ? 404 : 200 }));
+			}
+			dns.add(name.replace(/\.$/, ''));
+			const type = url.searchParams.get('type');
+			if (name.includes('herokuapp')) return Promise.resolve(type === 'A' ? aResponse(name, ['203.0.113.10']) : emptyResponse(name, 5));
+			return Promise.resolve(type === 'CNAME' ? cnameResponse(name, 'live-app.herokuapp.com') : emptyResponse(name, 1));
+		});
+		return { dns, http };
+	}
+
+	async function sweep(domain: string, subdomains: string[]) {
+		const { checkSubdomainTakeover } = await import('../src/tools/check-subdomain-takeover');
+		return checkSubdomainTakeover(domain, { skipSecondaryConfirmation: true }, { subdomains });
+	}
+
+	it('sweeps only names of the same registered domain and reports the rest', async () => {
+		const { dns, http } = recordTraffic();
+		const result = await sweep('example.com', ['app', 'shop.example.com', '*.wild.example.com', '_svc.example.com', 'www.victim.org', 'notexample.com']);
+		const swept = [...dns].filter((name) => !name.includes('herokuapp')).sort();
+		expect(swept).toEqual(['_svc.example.com', 'app.example.com', 'shop.example.com', 'wild.example.com']);
+		expect(http.filter((url) => !new URL(url).hostname.endsWith('.example.com'))).toEqual([]);
+		expect(http.length).toBeGreaterThan(0);
+		expect(result.partial).toBe(true);
+		const note = result.findings.find((f) => f.title === 'Some supplied names were not swept');
+		expect(note?.metadata).toMatchObject({ requestedCount: 6, sweptCount: 4, refusedCount: 2 });
+	});
+
+	it.each([
+		'victim.test:8443/admin?x=1#.example.com',
+		'user@www.example.com',
+		'www.example.com/path',
+		'www.example.com:8443',
+		'127.0.0.1',
+		'[::1]',
+		'a b.example.com',
+		'%77ww.example.com',
+		'-bad.example.com',
+	])('never sends a request for %s', async (name) => {
+		const { dns, http } = recordTraffic();
+		const result = await sweep('example.com', [name]);
+		expect([...dns]).toEqual([]);
+		expect(http).toEqual([]);
+		expect(result).toMatchObject({ checkStatus: 'error', partial: true, passed: false });
+		expect(result.findings).toHaveLength(1);
+		expect(result.findings[0].metadata).toMatchObject({ reason: 'caller_list_out_of_scope', refusedCount: 1, inconclusive: true });
+	});
+
+	it.each([
+		['co.uk', 'www.bbc.co.uk'],
+		['github.io', 'someone.github.io'],
+		['alice.github.io', 'bob.github.io'],
+	])('a public suffix does not make every site under it one domain: %s', async (domain, name) => {
+		const { dns } = recordTraffic();
+		const result = await sweep(domain, [name]);
+		expect([...dns]).toEqual([]);
+		expect(result.checkStatus).toBe('error');
+	});
+
+	it('keeps siblings of a checked subdomain and says nothing when all names are swept', async () => {
+		const { dns } = recordTraffic();
+		const result = await sweep('mail.example.co.uk', ['www.example.co.uk', 'x']);
+		expect(dns).toContain('www.example.co.uk');
+		expect(dns).toContain('x.mail.example.co.uk');
+		expect(result.partial).toBeUndefined();
+		expect(result.findings.some((f) => f.metadata?.refusedCount !== undefined)).toBe(false);
+	});
+});
+
 describe('checkSubdomainTakeover', () => {
 	async function run(domain: string) {
 		const { checkSubdomainTakeover } = await import('../src/tools/check-subdomain-takeover');
