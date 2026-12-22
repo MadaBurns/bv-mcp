@@ -49,7 +49,9 @@ The distinction is where the hostname came from, not how the URL is spelled.
 
 ## Rate limits and quotas
 
-- Unauthenticated: **50/min, 300/hr per IP**; only `tools/call` counts.
+- Unauthenticated: **50/min, 300/hr per IP**; only `tools/call` counts. "Per IP" means per `clientRateKey`
+  (`src/lib/client-ip.ts`): one IPv4 address or one IPv6 /64. The limiter functions fold the address themselves;
+  allowlists, ownership ids and logs keep the exact address.
 - Authenticated bypasses the per-IP limit but pays per-tier daily quotas, two
   counters per key: per tool (`tierToolDailyLimit`), then, only if that allowed,
   the key's total across all tools (`TIER_AGGREGATE_DAILY_LIMITS` on the
@@ -63,7 +65,8 @@ The distinction is where the hostname came from, not how the URL is spelled.
   session; it is never executed. Anonymous
   callers then hit the 50/min + 300/hr limiter, which shares one coordinator
   batch with the per-tool daily count and skips that count when it denies.
-  After it come the global and per-IP daily caps, the 401/403 gates,
+  After it come the per-IP and then the global daily caps (that order keeps a client past its own cap from draining
+  the shared total), the 401/403 gates,
   force-refresh, distinct-domain, and the concurrency slot last. Authenticated
   callers pass the 403 gates, take the concurrency slot, and only then spend
   per tool and the total; a daily denial gives the slot back, so a call refused

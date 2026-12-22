@@ -12,7 +12,7 @@ import {
 	OAUTH_KV_PREFIX,
 	parseOwnerAllowIps,
 } from '../lib/config';
-import { resolveClientIpFromRequestHeaders } from '../lib/client-ip';
+import { clientRateKey, resolveClientIpFromRequestHeaders } from '../lib/client-ip';
 import { parseEnvelopeKey } from '../lib/kv-envelope';
 import { readBoundedText } from '../lib/request-body';
 import { consumeOAuthRateLimit, requestWaitUntil, type OAuthRateLimitResult } from './rate-limit';
@@ -176,13 +176,14 @@ async function consentRateLimit(
 	quotaCoordinator?: DurableObjectNamespace<QuotaCoordinator>,
 	waitUntil?: (promise: Promise<unknown>) => void,
 ): Promise<OAuthRateLimitResult> {
+	const client = clientRateKey(ip);
 	return consumeOAuthRateLimit({
 		kv,
 		quotaCoordinator,
 		waitUntil,
 		coordinationScope: 'consent',
-		kvKey: `${OAUTH_KV_PREFIX}consent-rl:${ip}`,
-		principal: ip,
+		kvKey: `${OAUTH_KV_PREFIX}consent-rl:${client}`,
+		principal: client,
 		limit: OAUTH_CONSENT_RATE_LIMIT,
 		windowSeconds: OAUTH_CONSENT_RATE_WINDOW_SECONDS,
 	});

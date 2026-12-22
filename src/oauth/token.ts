@@ -31,7 +31,7 @@ import {
 	OAUTH_SIGNING_SECRET_MIN_BYTES,
 } from '../lib/config';
 import { resolveIssuerStrict } from './discovery';
-import { resolveClientIpFromRequestHeaders } from '../lib/client-ip';
+import { clientRateKey, resolveClientIpFromRequestHeaders } from '../lib/client-ip';
 import { parseEnvelopeKey } from '../lib/kv-envelope';
 import { logEvent } from '../lib/log';
 import { readBoundedText } from '../lib/request-body';
@@ -342,7 +342,7 @@ export async function handleToken(c: Context<AppEnv>): Promise<Response> {
 	const kvEnvelopeKey = parseEnvelopeKey(env.KV_ENVELOPE_KEY) ?? undefined;
 
 	// Rate limits run before any other response, the per-IP ceiling before the body is even read.
-	const ip = resolveClientIpFromRequestHeaders(c.req.raw.headers);
+	const ip = clientRateKey(resolveClientIpFromRequestHeaders(c.req.raw.headers));
 	const form = await readRateLimitedTokenForm(c, ip);
 	if (form instanceof Response) return form;
 	if ('failure' in form) return c.json({ error: 'invalid_request', error_description: form.failure.description }, form.failure.status);

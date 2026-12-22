@@ -162,7 +162,7 @@ Brand audits have a [separate monthly budget](src/lib/brand-audit-quota.ts) of *
 - **Developer** — 500 per tool, 5,000 across all tools
 - **Enterprise** — 10,000+ per tool, 50,000 across all tools
 
-The Enterprise default is 10,000 per tool. Individual tools can have higher or lower limits on any plan. Without a key, a best-effort limit of 12 distinct domains per IP per day also applies.
+The Enterprise default is 10,000 per tool. Individual tools can have higher or lower limits on any plan. Without a key, a best-effort limit of 12 distinct domains per IP per day also applies. For IPv6, one IP means one /64 network.
 
 </details>
 

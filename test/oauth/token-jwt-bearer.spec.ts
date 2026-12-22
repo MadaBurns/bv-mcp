@@ -165,7 +165,7 @@ function stubNetwork(): void {
 function uniqueIp(): string {
 	const words = new Uint16Array(4);
 	crypto.getRandomValues(words);
-	return `2001:db8:0:0:${Array.from(words, (word) => word.toString(16)).join(':')}`;
+	return `2001:db8:${Array.from(words, (word) => word.toString(16)).join(':')}::1`; // a /64 of its own
 }
 
 async function postToken(params: Record<string, string>, customEnv: TestEnv = grantEnv, ip: string | null = uniqueIp()): Promise<Response> {

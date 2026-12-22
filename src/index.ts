@@ -91,7 +91,7 @@ import { handleAccessContextRequest, isAccessContextToolCall } from './mcp/acces
 import { classifyProtocolVersionHeader, unsupportedProtocolVersionError } from './mcp/dispatch';
 import { parseScoringConfigCached } from './lib/scoring-config';
 import { closeLegacyStream, enqueueLegacyMessage, hasActiveLegacyStream, openLegacySseStream } from './lib/legacy-sse';
-import { resolveClientIpFromRequestHeaders } from './lib/client-ip';
+import { clientRateKey, resolveClientIpFromRequestHeaders } from './lib/client-ip';
 import { internalRoutes } from './internal';
 import { buildAuthorizationServerMetadata, buildProtectedResourceMetadata, resolveIssuer } from './oauth/discovery';
 import { handleRegister } from './oauth/register';
@@ -947,15 +947,6 @@ app.get('/badge/:domain', async (c) => {
 	// executeMcpRequest — not just the per-IP + per-tool caps. Without these, an
 	// unauthenticated IP could scan up to 25 DISTINCT domains/day here (vs the
 	// intended 12) and those scans would escape the global daily cap entirely.
-	const globalResult = await checkGlobalDailyLimit(
-		parseGlobalDailyLimit(c.env.GLOBAL_DAILY_TOOL_LIMIT),
-		c.env.RATE_LIMIT,
-		c.env.QUOTA_COORDINATOR,
-	);
-	if (!globalResult.allowed) {
-		return badgeRateLimitResponse(errorHeaders, globalResult.retryAfterMs);
-	}
-
 	const toolQuota = await checkToolDailyRateLimit(
 		ip,
 		'scan_domain',
@@ -966,6 +957,16 @@ app.get('/badge/:domain', async (c) => {
 	);
 	if (!toolQuota.allowed) {
 		return c.text('Rate limit exceeded', 429, { 'Cache-Control': 'no-store' });
+	}
+
+	// After the per-IP scan cap, so one client's refused calls do not drain the total everyone shares.
+	const globalResult = await checkGlobalDailyLimit(
+		parseGlobalDailyLimit(c.env.GLOBAL_DAILY_TOOL_LIMIT),
+		c.env.RATE_LIMIT,
+		c.env.QUOTA_COORDINATOR,
+	);
+	if (!globalResult.allowed) {
+		return badgeRateLimitResponse(errorHeaders, globalResult.retryAfterMs);
 	}
 
 	// Distinct-domain/day cap (tighter than the per-tool 25/day) — mirrors the
@@ -1235,7 +1236,7 @@ app.get('/mcp', async (c) => {
 	// Coordinator principal fields are capped at 50 characters. The first 160 bits
 	// of the SHA-256 credential fingerprint remain collision-resistant while keeping
 	// the typed key safely below that bound.
-	const connectionPrincipal = tierAuthResult.authenticated && tierAuthResult.keyHash ? `key:${tierAuthResult.keyHash.slice(0, 40)}` : ip;
+	const connectionPrincipal = tierAuthResult.authenticated && tierAuthResult.keyHash ? `key:${tierAuthResult.keyHash.slice(0, 40)}` : clientRateKey(ip);
 
 	// SSE notification streams consume Worker/runtime state, so both anonymous and
 	// authenticated reconnects are metered. Authenticated callers use the stable
@@ -1288,7 +1289,7 @@ app.get('/mcp/sse', async (c) => {
 	const ip = resolveClientIpFromRequestHeaders(c.req.raw.headers);
 	const isAuthenticated = c.get('isAuthenticated');
 	const tierAuthResult = c.get('tierAuthResult');
-	const connectionPrincipal = tierAuthResult.authenticated && tierAuthResult.keyHash ? `key:${tierAuthResult.keyHash.slice(0, 40)}` : ip;
+	const connectionPrincipal = tierAuthResult.authenticated && tierAuthResult.keyHash ? `key:${tierAuthResult.keyHash.slice(0, 40)}` : clientRateKey(ip);
 	const controlPlaneLimited = await buildControlPlaneRateLimitResponse(
 		connectionPrincipal,
 		c.env.RATE_LIMIT,

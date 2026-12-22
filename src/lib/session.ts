@@ -9,6 +9,7 @@
  * on `DELETE /mcp` or when expired.
  */
 
+import { clientRateKey } from './client-ip';
 import {
 	ACTIVE_SESSIONS,
 	checkSessionCreateRateLimitInMemory,
@@ -61,6 +62,7 @@ export async function checkSessionCreateRateLimit(
 	quotaCoordinator?: DurableObjectNamespace<QuotaCoordinator>,
 	routing: ShardRouting = SINGLETON_ROUTING,
 ): Promise<SessionCreateRateResult> {
+	ip = clientRateKey(ip);
 	if (quotaCoordinator) {
 		try {
 			const coordinated = await checkSessionCreateRateLimitWithCoordinator(

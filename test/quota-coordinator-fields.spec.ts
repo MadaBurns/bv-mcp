@@ -358,7 +358,7 @@ describe('tier resolution: auth-resolution limiter key fits the coordinator ip c
 		const env = { RATE_LIMIT: kv, QUOTA_COORDINATOR, BV_WEB: bvWeb, BV_WEB_INTERNAL_KEY: 'internal-key' };
 
 		await resolveTier('sq552-bearer-a', env, '2001:db8::1', 'https://example.com/mcp');
-		await resolveTier('sq552-bearer-b', env, '2001:db8::2', 'https://example.com/mcp');
+		await resolveTier('sq552-bearer-b', env, '2001:db8:0:1::1', 'https://example.com/mcp');
 		await resolveTier('sq552-bearer-c', env, '2001:db8::1', 'https://example.com/mcp');
 
 		expect(ips).toHaveLength(3);
