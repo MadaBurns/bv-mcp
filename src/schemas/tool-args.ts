@@ -420,7 +420,7 @@ export const CheckSubdomainTakeoverArgs = z
 			.array(z.string().min(1).max(253))
 			.max(1000)
 			.optional()
-			.describe('Subdomains to sweep (FQDNs or short labels; max 1000). Default: 15 built-in plus index names.'),
+			.describe('Names under this domain to sweep (full or short; max 1000). Default: 15 built-in plus index names.'),
 		force_refresh: SHARED_FORCE_REFRESH,
 		format: SHARED_FORMAT,
 	})

@@ -85,11 +85,8 @@ export const NXDOMAIN_GATED_TOOLS: Readonly<Record<string, CheckCategory>> = {
 };
 
 /**
- * The category to abstain under when `name` is NXDOMAIN-gated for these `args`, else
- * `undefined`. `check_subdomain_takeover` with an explicit `subdomains` list is exempt:
- * full FQDNs there are swept as given and need not sit under the (non-existent) apex.
+ * The category to abstain under when `name` is NXDOMAIN-gated, else `undefined`.
  */
-export function nxdomainGateCategory(name: string, args: Record<string, unknown>): CheckCategory | undefined {
-	if (name === 'check_subdomain_takeover' && Array.isArray(args.subdomains) && args.subdomains.length > 0) return undefined;
+export function nxdomainGateCategory(name: string): CheckCategory | undefined {
 	return Object.hasOwn(NXDOMAIN_GATED_TOOLS, name) ? NXDOMAIN_GATED_TOOLS[name] : undefined;
 }

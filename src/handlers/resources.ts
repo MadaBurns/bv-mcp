@@ -181,7 +181,7 @@ ${TOOL_COUNT} MCP tools, including ${CHECK_TOOL_COUNT} \`check_*\` tools and \`s
 | \`check_bimi\` | BIMI | Record presence, logo URL, mark-certificate authority evidence (VMC or CMC) |
 | \`check_tlsrpt\` | TLS-RPT | Record presence, reporting URI |
 | \`check_lookalikes\` | Lookalikes | Typosquat detection, DNS + MX probing |
-| \`check_subdomain_takeover\` | Subdomain Takeover | Dangling CNAMEs to unresolved services; also runs inside \`scan_domain\`. Pass candidate names in \`subdomains\` |
+| \`check_subdomain_takeover\` | Subdomain Takeover | Dangling CNAMEs to unresolved services; also runs inside \`scan_domain\`. Pass candidate names of the same domain in \`subdomains\` |
 
 ## Composite Tools
 
