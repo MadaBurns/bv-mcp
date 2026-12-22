@@ -25,6 +25,12 @@ import {
 } from './dkim-analysis';
 import { COMMON_DKIM_SELECTORS } from './dkim-selectors';
 import { attributeCnameChain } from './dkim-saas-attribution';
+import {
+	detectWildcardRevocation,
+	isExplainedByWildcard,
+	WILDCARD_KEYS_REVOKED_DETAIL,
+	wildcardRevocationFinding,
+} from './dkim-wildcard-revocation';
 
 /** Maximum CNAME hops to follow when probing a selector. */
 const MAX_CNAME_HOPS = 5;
@@ -108,14 +114,20 @@ export async function checkDKIM(
 	// Observational only: nothing below reads it, so it cannot move a score or a finding.
 	const keyInventory: DkimKeyInventoryEntry[] = [];
 
-	// Check each selector in parallel (TXT + CNAME chain for SaaS attribution)
-	const results = await Promise.all(
-		selectorsToCheck.map(async (sel) => {
-			const name = `${sel}._domainkey.${domain}`;
-			const { records, chain, answered } = await probeSelectorWithCname(queryDNS, name, timeout);
-			return { selector: sel, records, chain, answered };
-		}),
-	);
+	// Check each selector in parallel (TXT + CNAME chain for SaaS attribution), plus one
+	// made-up name when probing, to recognise a wildcard revocation record.
+	const [results, hasWildcardRevocation] = await Promise.all([
+		Promise.all(
+			selectorsToCheck.map(async (sel) => {
+				const name = `${sel}._domainkey.${domain}`;
+				const { records, chain, answered } = await probeSelectorWithCname(queryDNS, name, timeout);
+				return { selector: sel, records, chain, answered };
+			}),
+		),
+		selector ? false : detectWildcardRevocation(queryDNS, domain, timeout),
+	]);
+	// Set once a probed selector turns out to be only the wildcard answering.
+	let wildcardRevocation = false;
 
 	// Issue #948 — how much of the selector set actually got measured.
 	const answeredSelectors = results.filter((r) => r.answered).map((r) => r.selector);
@@ -123,6 +135,8 @@ export async function checkDKIM(
 
 	for (const result of results) {
 		if (result.records.length > 0) {
+			const findingsBefore = findings.length;
+			const keysBefore = keyInventory.length;
 			foundSelectors.push(result.selector);
 			const delegatedTo = attributeCnameChain(result.chain);
 
@@ -422,8 +436,17 @@ export async function checkDKIM(
 					);
 				}
 			}
+
+			// This answer came from the wildcard, not from a record at this selector: take it back.
+			if (hasWildcardRevocation && isExplainedByWildcard(findings.slice(findingsBefore))) {
+				wildcardRevocation = true;
+				findings.length = findingsBefore;
+				keyInventory.length = keysBefore;
+				foundSelectors.pop();
+			}
 		}
 	}
+	const anyKeyRecord = foundSelectors.length > 0 || wildcardRevocation;
 
 	// Retiring an old selector alongside an active one keeps its existing medium
 	// rating. Only an observation with no verifying key at all gets the stronger
@@ -444,10 +467,10 @@ export async function checkDKIM(
 	// DKIM selector(s) have revoked keys" for a domain whose every probed selector was keyless,
 	// while the per-selector findings stayed in the list alongside it.
 	const UNVERIFIABLE_KEY_TITLES = ['Revoked DKIM key:', 'DKIM key record has no public key:'];
-	if (foundSelectors.length > 1 && !hasValidKey) {
+	if ((foundSelectors.length > 1 || wildcardRevocation) && !hasValidKey) {
 		const isUnverifiable = (title: string) => UNVERIFIABLE_KEY_TITLES.some((prefix) => title.startsWith(prefix));
 		const unverifiableCount = findings.filter((f) => isUnverifiable(f.title)).length;
-		if (unverifiableCount > 0) {
+		if (unverifiableCount > 0 || wildcardRevocation) {
 			// Remove the individual findings this aggregate replaces.
 			for (let i = findings.length - 1; i >= 0; i--) {
 				if (isUnverifiable(findings[i].title)) {
@@ -459,10 +482,14 @@ export async function checkDKIM(
 					'dkim',
 					'DKIM keys revoked',
 					'high',
-					`All ${unverifiableCount} observed DKIM selector(s) publish keys that cannot verify a signature — an empty p= tag (revoked) or no p= tag at all. Other unprobed selectors may still be active; confirm the selectors used by current senders.`,
+					wildcardRevocation
+						? WILDCARD_KEYS_REVOKED_DETAIL
+						: `All ${unverifiableCount} observed DKIM selector(s) publish keys that cannot verify a signature — an empty p= tag (revoked) or no p= tag at all. Other unprobed selectors may still be active; confirm the selectors used by current senders.`,
 				),
 			);
 		}
+	} else if (wildcardRevocation) {
+		findings.push(wildcardRevocationFinding(domain));
 	}
 
 	// In selector-probing mode, multiple selectors can expose identical key profiles.
@@ -487,7 +514,7 @@ export async function checkDKIM(
 	// result above regardless of how many siblings failed, because a discovered key is
 	// monotone evidence that an unmeasured sibling cannot invalidate. This branch also covers
 	// the `options.selector` single-probe path (probed = 1, throw → zero evidence).
-	if (foundSelectors.length === 0 && answeredSelectors.length === 0) {
+	if (!anyKeyRecord && answeredSelectors.length === 0) {
 		return buildNotAssessedResult(
 			'dkim',
 			createFinding(
@@ -507,7 +534,7 @@ export async function checkDKIM(
 		);
 	}
 
-	if (foundSelectors.length === 0) {
+	if (!anyKeyRecord) {
 		findings.push(
 			createFinding(
 				'dkim',
@@ -566,19 +593,24 @@ export async function checkDKIM(
 	// controlPresent: an ACTIVE DKIM key was observed. All-revoked (empty p=) selectors count as
 	// absent for profile detection — a revoked key is not a working hardening signal.
 	const dkimControlPresent = foundSelectors.length > 0 && hasValidKey;
+	// The wildcard is flagged beside the inventory, not in it: `dkimKeys` entries name a selector.
+	const metadata = {
+		...(keyInventory.length > 0 ? { dkimKeys: keyInventory } : {}),
+		...(wildcardRevocation ? { wildcardRevocation: true } : {}),
+	};
 	const result = buildCheckResult(
 		'dkim',
 		findings,
 		dkimControlPresent,
 		undefined,
-		keyInventory.length > 0 ? { dkimKeys: keyInventory } : undefined,
+		Object.keys(metadata).length > 0 ? metadata : undefined,
 	);
 
 	// Defect E — score floor on probe miss.
 	// A HIGH "No DKIM records found" finding scores 75 by default (100 - 25),
 	// which contradicts the HIGH severity. Cap at 50 when probing turned up
 	// nothing so the score reflects the severity surface.
-	if (foundSelectors.length === 0 && result.score > 50) {
+	if (!anyKeyRecord && result.score > 50) {
 		return { ...result, score: 50 };
 	}
 

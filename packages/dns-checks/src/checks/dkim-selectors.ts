@@ -102,3 +102,10 @@ export const COMMON_DKIM_SELECTORS: readonly string[] = [
 	// Mailjet (mailgun.com)
 	'mailjet',
 ];
+
+/**
+ * A made-up selector no sender uses. Only a wildcard `*._domainkey` record can answer it, so
+ * it tells one wildcard apart from many published selectors. Fixed, so query names stay
+ * stable. It is not a selector: never list it as checked, found or measured.
+ */
+export const WILDCARD_PROBE_SELECTOR = 'wildcard-probe-not-a-real-selector';

@@ -4,6 +4,13 @@ All notable changes to `@blackveil/dns-checks` are documented here. The format i
 
 ## [Unreleased]
 
+### Fixed
+
+- `checkDKIM` reports a wildcard `*._domainkey` record with an empty `p=` as one record instead of one revoked key per probed selector. When probing selectors it sends one extra TXT query for a made-up name that only a wildcard can answer. Explicit-selector calls send no extra query. If that query fails or returns nothing, the result is unchanged.
+- With a real key beside the wildcard, the per-selector "Revoked DKIM key" findings (`medium`) become one `info` finding, "Wildcard DKIM revocation record". The `dkim` category score rises for these domains (0 to 100 in the test case, a strong key at one selector). The affected population has not been measured.
+- With no working key, the finding keeps its title "DKIM keys revoked", its `high` severity and its score. Only the detail changes.
+- The result carries `metadata.wildcardRevocation: true` in both cases. Selectors that only the wildcard answered are left out of `metadata.dkimKeys` and `selectorsFound`, so `dkimKeys` is absent when nothing else was published.
+
 ## [2.11.0]
 
 ### Added
