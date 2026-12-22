@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: BUSL-1.1
 
-import type { CheckCategory, CheckResult, Finding, Severity } from './types';
+import type { CheckCategory, CheckResult, Finding } from './types';
 import { withVerdict } from './scoring/model';
-import { sanitizeFindingMetadata, sanitizeStructuredString } from './scoring/metadata-sanitize';
+import { sanitizeStructuredString } from './scoring/metadata-sanitize';
 
-// Re-export scoring functions from the single source of truth (scoring/model.ts).
-export { buildCheckResult, computeCategoryScore, deriveCheckVerdict, inferFindingConfidence, withVerdict } from './scoring/model';
+// Re-export scoring functions from the single source of truth (scoring/model.ts). `createFinding` is one of them:
+// a second copy here once left finding titles unsanitized for every check in this package.
+export { buildCheckResult, computeCategoryScore, createFinding, deriveCheckVerdict, inferFindingConfidence, withVerdict } from './scoring/model';
 
 /** Build a retryable, non-cacheable result for a control that could not be measured. */
 export function buildNotAssessedResult(category: CheckCategory, finding: Finding, status: 'error' | 'timeout' = 'error'): CheckResult {
@@ -22,25 +23,6 @@ export function buildNotAssessedResult(category: CheckCategory, finding: Finding
  */
 export function sanitizeDnsData(input: string): string {
 	return sanitizeStructuredString(input);
-}
-
-/**
- * Create a finding object with the given parameters.
- */
-export function createFinding(
-	category: CheckCategory,
-	title: string,
-	severity: Severity,
-	detail: string,
-	metadata?: Record<string, unknown>,
-): Finding {
-	// F7 (OWASP LLM01) parity with scoring/model.ts createFinding: metadata reaches
-	// the LLM verbatim via the MCP `structuredContent` channel, so sanitize
-	// attacker-influenceable string values at this chokepoint too. Both exported
-	// createFinding implementations must sanitize metadata identically
-	// (createfinding-metadata-parity.audit.test.ts).
-	const sanitizedMetadata = sanitizeFindingMetadata(metadata);
-	return { category, title, severity, detail: sanitizeDnsData(detail), ...(sanitizedMetadata ? { metadata: sanitizedMetadata } : {}) };
 }
 
 /**

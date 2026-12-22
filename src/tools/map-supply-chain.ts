@@ -19,7 +19,7 @@ import {
 	MAX_CAA_TOKEN_LENGTH,
 	TRUNCATION_MARKER,
 } from '@blackveil/dns-checks';
-import { sanitizeOutputText } from '../lib/output-sanitize';
+import { sanitizeDnsData, sanitizeOutputText } from '../lib/output-sanitize';
 import { getIcannRegistrableDomain } from '../lib/public-suffix';
 import { logEvent } from '../lib/log';
 import { detectProviders, matchProviderForNsHost, matchProviderForSpfInclude, matchProviderForMxHost, matchBounceRouteForMxHost } from './provider-guides';
@@ -773,7 +773,14 @@ async function mapDependencies(domain: string, dns: AsnDns, precomputedCdn?: str
 		low: dependencies.filter((d) => d.trustLevel === 'low').length,
 	};
 
-	return { domain, dependencies, signals, summary, ...(unmeasured.length > 0 ? { unmeasured } : {}) };
+	// Provider names and signal text can come from the scanned domain's own records.
+	return {
+		domain,
+		dependencies: dependencies.map((dep) => ({ ...dep, provider: sanitizeDnsData(dep.provider) })),
+		signals: signals.map((signal) => ({ ...signal, detail: sanitizeDnsData(signal.detail) })),
+		summary,
+		...(unmeasured.length > 0 ? { unmeasured } : {}),
+	};
 }
 
 type UnmeasuredSources = NonNullable<SupplyChainMap['unmeasured']>;

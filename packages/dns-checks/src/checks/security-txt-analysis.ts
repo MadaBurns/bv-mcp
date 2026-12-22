@@ -7,6 +7,7 @@
  */
 
 import { createFinding } from '../check-utils';
+import { sanitizeFindingMetadata } from '../scoring/metadata-sanitize';
 import type { Finding, Severity } from '../types';
 
 export interface ParsedSecurityTxt {
@@ -150,7 +151,8 @@ export function analyzeSecurityTxt(observed: SecurityTxtObservation, now: Date):
 	if (findings.every((f) => f.severity === 'info')) {
 		findings.push(find('info', 'Valid security.txt found', `${observed.url} is a valid RFC 9116 security.txt.`));
 	}
-	const summary = {
+	// Added after createFinding ran, so the file's own values are sanitized here.
+	const summary = sanitizeFindingMetadata({
 		url: observed.url,
 		location: observed.location,
 		contactCount: parsed.contacts.length,
@@ -159,6 +161,6 @@ export function analyzeSecurityTxt(observed: SecurityTxtObservation, now: Date):
 		canonical: parsed.canonical,
 		expires: parsed.expires,
 		signed: parsed.signed,
-	};
+	});
 	return findings.map((f, i) => (i === 0 ? { ...f, metadata: { ...f.metadata, ...summary } } : f));
 }
