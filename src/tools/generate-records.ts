@@ -211,8 +211,8 @@ async function detectExistingSpfMechanisms(
 	const tokens = spfMatch[0].trim().split(/\s+/);
 	const mechanisms: string[] = [];
 	for (const token of tokens) {
-		// SPF is visible ASCII only (RFC 7208 §12); anything else is not a sender and must not reach the draft.
-		if (!/^[\x21-\x7e]+$/.test(token)) continue;
+		// SPF is visible ASCII only (RFC 7208 §12). Anything else, and markup no sender name uses, must not reach the draft.
+		if (!/^[\x21-\x7e]+$/.test(token) || /["#*<>[\]`|]/.test(token)) continue;
 		if (/^v=spf1$/i.test(token)) continue;
 		// Skip the terminating 'all' mechanism (any qualifier) — we re-add our own.
 		if (/^[+?~-]?all$/i.test(token)) continue;

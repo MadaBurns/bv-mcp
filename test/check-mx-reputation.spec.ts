@@ -50,6 +50,12 @@ describe('checkMxReputation', () => {
 		const result = await run('example.com', { skipSecondaryConfirmation: true });
 		expect(forwardLookups).toBe(10);
 		expect(result.partial).toBe(true);
+		// The confirming name may be among those not looked up, so this is not a mismatch.
+		expect(result.findings.some((f) => f.title.includes('PTR does not match'))).toBe(false);
+		expect(result.findings.find((f) => f.title.includes('Reverse DNS partly checked'))).toMatchObject({
+			severity: 'info',
+			metadata: { ptrNameCount: 400, ptrNamesChecked: 10 },
+		});
 	});
 
 	it('should return info findings for domain with clean MX reputation', async () => {

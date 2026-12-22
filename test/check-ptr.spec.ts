@@ -594,4 +594,12 @@ describe('checkPtr — SERVFAIL on the MX / mail-host A lookups abstains (SQ-573
 		expect(result.checkStatus).toBeUndefined();
 		expect(result.findings.map((f) => f.title)).toEqual(['Mail server IPs unresolved']);
 	});
+
+	it('says the host list was cut when none of the hosts it looked up resolve', async () => {
+		routeDnsWithServfail({ 'MX example.com': Array.from({ length: 40 }, (_, i) => `10 mail${i}.example.org.`) });
+		const { checkPtr } = await import('../src/tools/check-ptr');
+		const result = await checkPtr('example.com', undefined, DNS);
+		expect(result.partial).toBe(true);
+		expect(result.findings.some((f) => f.metadata?.mailHostCount === 40)).toBe(true);
+	});
 });
