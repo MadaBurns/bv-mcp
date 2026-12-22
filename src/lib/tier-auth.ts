@@ -17,7 +17,7 @@ import { TierCacheEntrySchema, ValidateKeyResponseSchema } from '../schemas/auth
 import { resolveTrialKey } from './trial-keys';
 import { parseEnvelopeKey } from './kv-envelope';
 import { ExpiredJwtError, verifyJwt, type JwtClaims } from '../oauth/jwt';
-import { EMA_SUBJECT_PREFIX, isEmaTokenLive } from '../oauth/ema-tenants';
+import { EMA_SUBJECT_PREFIX, emaSubjectTenantId, isEmaTokenLive } from '../oauth/ema-tenants';
 import { resolveIssuerStrict } from '../oauth/discovery';
 import { getMinimumEntitlementGeneration, isRevoked, getTokenVersion, StrongStateUnavailableError } from '../oauth/storage';
 import { z } from 'zod';
@@ -43,6 +43,12 @@ export interface TierAuthResult {
 	tier?: McpApiKeyTier;
 	/** Stable 256-bit security principal used for quota, ownership, and downstream authorization. */
 	keyHash?: string;
+	/**
+	 * Who the plan's quotas are counted against, when that is not `keyHash`. Set for Enterprise Managed Auth
+	 * only: its subjects are one per employee and the customer's own identity provider names them, so counting
+	 * per subject would let one organisation multiply its plan. Limits only, never ownership.
+	 */
+	quotaPrincipal?: string;
 	/** Previous 16-hex owner id for bounded, authenticated durable-row reconciliation. */
 	legacyOwnerId?: string;
 	/** Current raw-token alias plus one same-principal historical JWT proof. */
@@ -436,6 +442,10 @@ export async function resolveTier(
 				// credential digest below because those credentials have no signed subject.
 				const principalKind = tierResult.data === 'owner' ? 'owner' : 'tenant';
 				const jwtKeyHash = await deriveCanonicalOAuthPrincipal(issuer, claims.sub, principalKind);
+				const emaTenantId = emaSubjectTenantId(claims.sub);
+				const quotaPrincipal = emaTenantId
+					? await deriveCanonicalOAuthPrincipal(issuer, `${EMA_SUBJECT_PREFIX}${emaTenantId}`, principalKind)
+					: undefined;
 				const legacyOwnerId = Array.from(await hashTokenRaw(token))
 					.map((b) => b.toString(16).padStart(2, '0'))
 					.join('')
@@ -449,6 +459,7 @@ export async function resolveTier(
 					authenticated: true,
 					tier: resolvedTier,
 					keyHash: jwtKeyHash,
+					...(quotaPrincipal ? { quotaPrincipal } : {}),
 					legacyOwnerId,
 					oauthPrincipalKind: principalKind,
 					...(principalKind === 'tenant' ? { oauthTenantId: claims.sub } : {}),

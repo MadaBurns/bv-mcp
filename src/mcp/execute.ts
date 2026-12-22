@@ -849,7 +849,7 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 	} else if (options.tierAuthResult?.authenticated && options.tierAuthResult.tier && method === 'tools/call') {
 		// Authenticated tier-based rate limiting (keyed by API key hash, not IP)
 		const tier = options.tierAuthResult.tier;
-		const principalId = options.tierAuthResult.keyHash ?? options.ip;
+		const principalId = options.tierAuthResult.quotaPrincipal ?? options.tierAuthResult.keyHash ?? options.ip;
 
 		const toolNameRaw =
 			typeof params === 'object' && params !== null && 'name' in params ? (params as Record<string, unknown>).name : undefined;
@@ -901,7 +901,8 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 		const tier = options.tierAuthResult?.authenticated && options.tierAuthResult.tier ? options.tierAuthResult.tier : ('free' as const);
 		const concurrencyLimit = TIER_CONCURRENT_LIMITS[tier];
 		concurrencyPrincipalId =
-			options.tierAuthResult?.authenticated && options.tierAuthResult.keyHash ? options.tierAuthResult.keyHash : options.ip;
+			(options.tierAuthResult?.authenticated ? (options.tierAuthResult.quotaPrincipal ?? options.tierAuthResult.keyHash) : undefined) ||
+			options.ip;
 
 		if (concurrencyLimit !== Infinity) {
 			const concurrencyResult = acquireConcurrencySlot(concurrencyPrincipalId, concurrencyLimit);
@@ -1042,6 +1043,7 @@ async function dispatchAndRecord(
 			browserRenderer: options.browserRenderer,
 			discoveryModeDefault: options.discoveryModeDefault,
 			principalId: options.principalId,
+			quotaPrincipalId: options.tierAuthResult?.quotaPrincipal,
 			tier0Lookup: options.tier0Lookup,
 			tier1Lookup: options.tier1Lookup,
 			tier2Lookup: options.tier2Lookup,

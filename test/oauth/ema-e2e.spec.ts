@@ -306,6 +306,32 @@ describe('Enterprise Managed Auth end to end', () => {
 		expect(call.tier).toBe('enterprise');
 	});
 
+	it('counts plan quotas per organisation, while each employee keeps a separate identity', async () => {
+		expect((await seedTenant()).status).toBe(200);
+		expect((await seedTenant({ tenant_id: 'globex', name: 'Globex', issuer: OTHER_IDP_ISSUER })).status).toBe(200);
+		const alice = await mintToken(await signIdJag(idp, { sub: 'alice' }));
+		const bob = await mintToken(await signIdJag(idp, { sub: 'bob' }));
+		const other = await mintToken(await signIdJag(otherIdp, { sub: 'alice' }));
+		const remaining = async (token: string) => {
+			const init = await send(mcpRequest(token, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }));
+			const call = await send(mcpRequest(token, batchStatusCall, init.headers.get('mcp-session-id') ?? undefined));
+			expect(call.status).toBe(200);
+			return Number(call.headers.get('x-quota-remaining'));
+		};
+
+		const first = await remaining(alice);
+		expect(await remaining(bob)).toBe(first - 1);
+		expect(await remaining(alice)).toBe(first - 2);
+		expect(await remaining(other)).toBe(first);
+
+		const { resolveTier } = await import('../../src/lib/tier-auth');
+		const [a, b, o] = await Promise.all([alice, bob, other].map((token) => resolveTier(token, e2eEnv as never, '192.0.2.1', `${ISSUER}/mcp`)));
+		expect(a.quotaPrincipal).toBe(b.quotaPrincipal);
+		expect(a.quotaPrincipal).not.toBe(o.quotaPrincipal);
+		// Ownership, sessions and audit stay per employee.
+		expect(new Set([a.keyHash, b.keyHash, o.keyHash, a.quotaPrincipal]).size).toBe(4);
+	});
+
 	it('scopes replay protection per tenant: one jti is accepted once under EACH tenant, never twice under the same one', async () => {
 		expect((await seedTenant()).status).toBe(200);
 		expect((await seedTenant({ tenant_id: 'globex', name: 'Globex', issuer: OTHER_IDP_ISSUER })).status).toBe(200);

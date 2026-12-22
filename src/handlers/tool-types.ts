@@ -183,6 +183,8 @@ export interface ToolRuntimeOptions {
 	idempotencyPrincipal?: string;
 	/** principalId of the calling user — required for enforceBrandAuditQuota. Key hash for auth, IP hash for unauth. */
 	principalId?: string;
+	/** Counts the monthly brand-audit budget when it is not per `principalId` (see TierAuthResult.quotaPrincipal). */
+	quotaPrincipalId?: string;
 	/** R2 bucket binding for brand-audit PDF reports. v2.20.0+; written by the PDF queue consumer, served via the /reports/ download route. */
 	brandReportsR2?: R2Bucket;
 	/** Public origin of the inbound request; brand_audit_get_report uses it to build the /reports/... PDF download URL. Absent (internal path) → relative path. */
