@@ -285,7 +285,10 @@ export async function checkPtr(domain: string, options?: CheckPtrOptions, dnsOpt
 			);
 		}
 
-		if (totalIps === 0) return unresolvedMailHostsResult(mxHosts, hostLookupInconclusive);
+		if (totalIps === 0) {
+			const unresolved = unresolvedMailHostsResult(mxHosts, hostLookupInconclusive);
+			return hostLookupInconclusive ? unresolved : withCut(unresolved, false);
+		}
 
 		const detail = detailParts.join('; ');
 

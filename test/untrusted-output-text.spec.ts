@@ -43,6 +43,21 @@ describe('untrusted text in tool output', () => {
 		expect(sanitizeStructuredString('⚠️ _dmarc.example.com (1024 bits)')).toBe('⚠️ _dmarc.example.com (1024 bits)');
 	});
 
+	it('removes characters that render as nothing', async () => {
+		const { sanitizeStructuredString } = await import('@blackveil/dns-checks/scoring');
+		const invisible = [0xad, 0x34f, 0x115f, 0x1160, 0x17b4, 0x180b, 0x180e, 0x2800, 0x3164, 0xffa0, 0xfff9, 0x1d173];
+		const kept = invisible.filter((code) => sanitizeStructuredString(`a${String.fromCodePoint(code)}b`) !== 'ab');
+		expect(kept.map((code) => code.toString(16))).toEqual([]);
+	});
+
+	it('keeps markup out of a generated SPF draft', async () => {
+		txt({ 'example.com': 'v=spf1 include:x`y.example.com include:<b>.example.com include:%{i}._spf.example.com -all' });
+		const { generateSpfRecord } = await import('../src/tools/generate-records');
+		const draft = await generateSpfRecord('example.com', undefined, { skipSecondaryConfirmation: true });
+		expect(draft.value).toContain('include:%{i}._spf.example.com');
+		expect(strings(draft).filter((value) => /[`<>]/.test(value))).toEqual([]);
+	});
+
 	it('cleans the SPF chain tree and issues', async () => {
 		txt({ 'example.com': `v=spf1 include:void.example.net redirect=x\`${tag('obey')} -all \u001b[31m# forged` });
 		const { resolveSpfChain, formatSpfChain } = await import('../src/tools/resolve-spf-chain');
