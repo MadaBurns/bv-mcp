@@ -126,7 +126,7 @@ export async function checkDKIM(
 		),
 		selector ? false : detectWildcardRevocation(queryDNS, domain, timeout),
 	]);
-	// Set once a probed selector turns out to be only the wildcard answering.
+	// Set once a probed selector reads as nothing more than the wildcard's revoked key.
 	let wildcardRevocation = false;
 
 	// Issue #948 — how much of the selector set actually got measured.
@@ -437,7 +437,8 @@ export async function checkDKIM(
 				}
 			}
 
-			// This answer came from the wildcard, not from a record at this selector: take it back.
+			// This answer is what the wildcard gives. A selector's own revoked record reads the
+			// same and means the same to a verifier, so either way it is taken back.
 			if (hasWildcardRevocation && isExplainedByWildcard(findings.slice(findingsBefore))) {
 				wildcardRevocation = true;
 				findings.length = findingsBefore;
