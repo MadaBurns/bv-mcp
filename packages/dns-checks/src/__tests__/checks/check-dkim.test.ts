@@ -2,7 +2,9 @@
 
 import { describe, it, expect, vi } from 'vitest';
 import { checkDKIM } from '../../checks/check-dkim';
-import { COMMON_DKIM_SELECTORS } from '../../checks/dkim-selectors';
+import { COMMON_DKIM_SELECTORS, WILDCARD_PROBE_SELECTOR } from '../../checks/dkim-selectors';
+import { buildCheckResult, createFinding } from '../../check-utils';
+import { applySilentDomainDkimApplicability } from '../../scoring/mail-applicability';
 import type { DNSQueryFunction } from '../../types';
 
 function createMockDNS(records: Record<string, string[]>): DNSQueryFunction {
@@ -411,6 +413,191 @@ describe('checkDKIM', () => {
 			// unmeasured sibling, so the result stays measured and scored.
 			expect(result.checkStatus).toBeUndefined();
 			expect(result.findings.some((f) => f.title === 'DKIM configured')).toBe(true);
+		});
+	});
+
+	// ── A wildcard `*._domainkey` with an empty p= is ONE record, not one per probed name ──
+	describe('wildcard revocation record', () => {
+		const REVOKED = 'v=DKIM1; p=';
+		const VALID = 'v=DKIM1; k=rsa; p=' + 'A'.repeat(600);
+		const at = (selector: string) => `${selector}._domainkey.example.com`;
+
+		type ProbeOutcome = 'wildcard' | 'empty' | 'throws' | 'servfail';
+
+		/** Zone with explicit selectors plus a wildcard; `probe` overrides what the made-up name returns. */
+		function zone(explicit: Record<string, string[]>, wildcard: string[], probe: ProbeOutcome = 'wildcard') {
+			const answer = (name: string, type: string): { records: string[]; rcode?: number } => {
+				if (type !== 'TXT') return { records: [], rcode: 0 };
+				if (name === at(WILDCARD_PROBE_SELECTOR) && probe !== 'wildcard') {
+					if (probe === 'throws') throw new Error('timeout');
+					return { records: [], rcode: probe === 'servfail' ? 2 : 0 };
+				}
+				return { records: explicit[name] ?? wildcard, rcode: 0 };
+			};
+			const spy = vi.fn(async (name: string, type: string) => answer(name, type).records);
+			return Object.assign(spy, { withRcode: vi.fn(async (name: string, type: string) => answer(name, type)) });
+		}
+		const namesQueried = (queryDNS: ReturnType<typeof zone>) =>
+			[...queryDNS.mock.calls, ...queryDNS.withRcode.mock.calls].map(([name]) => name);
+		const revokedEntry = (selector: string) => ({ selector, status: 'not-assessed', reason: 'revoked' });
+		const validEntry = (selector: string) => ({ selector, status: 'assessed', keyType: 'rsa', bits: 4096 });
+
+		it('reports one info finding when a real key sits beside the wildcard', async () => {
+			const result = await checkDKIM('example.com', zone({ [at('s1')]: [VALID] }, [REVOKED]));
+
+			expect(result.findings.map((f) => [f.severity, f.title])).toEqual([
+				['info', 'Wildcard DKIM revocation record'],
+				['info', 'DKIM configured'],
+			]);
+			const [wildcard, configured] = result.findings;
+			expect(wildcard.detail).toContain('wildcard DKIM record under _domainkey.example.com has an empty p= tag');
+			expect(wildcard.metadata).toMatchObject({ wildcardRevocation: true, detectionMethod: 'selector-probing' });
+			expect(wildcard.metadata).not.toHaveProperty('missingControl');
+			expect(configured.detail).toBe('DKIM records found for selectors: s1');
+			expect(configured.metadata?.selectorsFound).toEqual(['s1']);
+			expect(result.metadata).toEqual({ dkimKeys: [validEntry('s1')], wildcardRevocation: true });
+			expect(result.score).toBe(100);
+			expect(result.controlPresent).toBe(true);
+		});
+
+		it('keeps the findings of selectors the wildcard does not explain', async () => {
+			const result = await checkDKIM(
+				'example.com',
+				zone({ [at('s1')]: [VALID], [at('k1')]: ['v=DKIM1'], [at('k2')]: ['v=DKIM1; p=; t=y'] }, [REVOKED]),
+			);
+			expect(result.findings.map((f) => [f.severity, f.title])).toEqual([
+				['medium', 'DKIM key record has no public key: k1'],
+				['medium', 'Revoked DKIM key: k2'],
+				['low', 'DKIM in testing mode: k2'],
+				['info', 'Wildcard DKIM revocation record'],
+			]);
+			expect(result.metadata?.dkimKeys).toEqual([
+				{ selector: 'k1', status: 'not-assessed', reason: 'no-key-material' },
+				validEntry('s1'),
+				revokedEntry('k2'),
+			]);
+		});
+
+		it('keeps one high finding, reworded, when no selector has a working key', async () => {
+			const result = await checkDKIM('example.com', zone({}, [REVOKED]));
+
+			expect(result.findings.map((f) => [f.severity, f.title])).toEqual([['high', 'DKIM keys revoked']]);
+			expect(result.findings[0].detail).toContain('wildcard');
+			expect(result.findings[0].detail).not.toContain('observed DKIM selector(s)');
+			// applyProviderDkimContext rewrites any `high` finding tagged selector-probing as "not discovered".
+			expect(result.findings[0].metadata).not.toHaveProperty('detectionMethod');
+			expect(result.metadata).toEqual({ wildcardRevocation: true });
+			// Unchanged from before the wildcard was recognised.
+			expect(result.score).toBe(75);
+			expect(result.passed).toBe(true);
+			expect(result.controlPresent).toBe(false);
+			expect(result.checkStatus).toBeUndefined();
+		});
+
+		it('folds a keyless selector into the same high finding', async () => {
+			const result = await checkDKIM('example.com', zone({ [at('k1')]: ['v=DKIM1'] }, [REVOKED]));
+			expect(result.findings.map((f) => [f.severity, f.title])).toEqual([['high', 'DKIM keys revoked']]);
+			expect(result.findings[0].detail).toContain('wildcard');
+			expect(result.metadata?.dkimKeys).toEqual([{ selector: 'k1', status: 'not-assessed', reason: 'no-key-material' }]);
+			expect(result.score).toBe(75);
+		});
+
+		it('is still restated as info on a domain that neither sends nor receives mail', async () => {
+			const dkim = await checkDKIM('example.com', zone({}, [REVOKED]));
+			const adjusted = applySilentDomainDkimApplicability([
+				buildCheckResult('mx', [createFinding('mx', 'Null MX record (RFC 7505)', 'info', 'No mail.')], false),
+				buildCheckResult('spf', [createFinding('spf', 'SPF record found', 'info', 'v=spf1 -all', { noSendPolicy: true })], true),
+				dkim,
+			]).find((r) => r.category === 'dkim');
+			expect(adjusted?.findings.map((f) => [f.severity, f.title])).toEqual([['info', 'DKIM keys revoked']]);
+			expect(adjusted?.metadata).toEqual({ wildcardRevocation: true });
+			expect(adjusted?.score).toBe(100);
+		});
+
+		it('adds exactly one query, and none when a selector is given', async () => {
+			const probing = zone({}, []);
+			await checkDKIM('example.com', probing);
+			expect(namesQueried(probing)).toHaveLength(COMMON_DKIM_SELECTORS.length + 1);
+			expect(namesQueried(probing).filter((name) => name === at(WILDCARD_PROBE_SELECTOR))).toHaveLength(1);
+
+			const explicit = zone({}, [REVOKED]);
+			const result = await checkDKIM('example.com', explicit, { selector: 's1' });
+			expect(new Set(namesQueried(explicit))).toEqual(new Set([at('s1')]));
+			expect(result.findings.map((f) => [f.severity, f.title])).toEqual([['high', 'Revoked DKIM key: s1']]);
+			expect(result.metadata).toEqual({ dkimKeys: [revokedEntry('s1')] });
+		});
+
+		it('probes a valid DNS label that is not a selector we test', () => {
+			expect(WILDCARD_PROBE_SELECTOR).toMatch(/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/);
+			expect(COMMON_DKIM_SELECTORS).not.toContain(WILDCARD_PROBE_SELECTOR);
+		});
+
+		it('never names the made-up selector in the result', async () => {
+			const zones = [
+				zone({ [at('s1')]: [VALID] }, [REVOKED]),
+				zone({}, [REVOKED]),
+				zone({}, [VALID]),
+				zone({}, []),
+				zone({}, [], 'servfail'),
+				zone({ [at('s1')]: [VALID] }, [REVOKED], 'throws'),
+			];
+			for (const queryDNS of zones) {
+				const result = await checkDKIM('example.com', queryDNS);
+				expect(namesQueried(queryDNS)).toContain(at(WILDCARD_PROBE_SELECTOR));
+				expect(JSON.stringify(result)).not.toContain(WILDCARD_PROBE_SELECTOR);
+			}
+			const allThrow = await checkDKIM('example.com', async () => {
+				throw new Error('timeout');
+			});
+			expect(allThrow.checkStatus).toBe('error');
+			expect(JSON.stringify(allThrow)).not.toContain(WILDCARD_PROBE_SELECTOR);
+		});
+
+		// Expected values below were captured from the check before the extra probe existed.
+		describe.each<ProbeOutcome>(['empty', 'throws', 'servfail'])('made-up probe %s: result is unchanged', (probe) => {
+			it('all explicit selectors revoked', async () => {
+				const result = await checkDKIM('example.com', zone({ [at('s1')]: [REVOKED], [at('s2')]: [REVOKED] }, [], probe));
+				expect(result.findings).toEqual([
+					{
+						category: 'dkim',
+						title: 'DKIM keys revoked',
+						severity: 'high',
+						detail:
+							'All 2 observed DKIM selector(s) publish keys that cannot verify a signature — an empty p= tag (revoked) or no p= tag at all. Other unprobed selectors may still be active; confirm the selectors used by current senders.',
+						metadata: { confidence: 'deterministic' },
+					},
+				]);
+				expect(result.metadata).toEqual({ dkimKeys: [revokedEntry('s1'), revokedEntry('s2')] });
+				expect([result.score, result.passed, result.controlPresent, result.checkStatus]).toEqual([75, true, false, undefined]);
+			});
+
+			it('one selector revoked and one valid', async () => {
+				const result = await checkDKIM('example.com', zone({ [at('s1')]: [VALID], [at('s2')]: [REVOKED] }, [], probe));
+				expect(result.findings).toEqual([
+					{
+						category: 'dkim',
+						title: 'Revoked DKIM key: s2',
+						severity: 'medium',
+						detail: 'DKIM selector "s2" has an empty public key (p=), indicating the key has been revoked.',
+						metadata: { confidence: 'deterministic' },
+					},
+				]);
+				expect(result.metadata).toEqual({ dkimKeys: [validEntry('s1'), revokedEntry('s2')] });
+				expect([result.score, result.passed, result.controlPresent, result.checkStatus]).toEqual([85, true, true, undefined]);
+			});
+		});
+
+		it.each([
+			['a real key', [VALID]],
+			['a record with no p= tag', ['v=DKIM1']],
+			['a revoked and a real key together', [REVOKED, VALID]],
+			['a DMARC record with an empty p=', ['v=DMARC1; p=']],
+		])('leaves the result alone when the wildcard answers with %s', async (_name, wildcard) => {
+			const measured = await checkDKIM('example.com', zone({}, wildcard));
+			const withoutProbe = await checkDKIM('example.com', zone({}, wildcard, 'empty'));
+			expect(measured).toEqual(withoutProbe);
+			expect(measured.metadata).not.toHaveProperty('wildcardRevocation');
+			expect(measured.metadata?.dkimKeys).toHaveLength(COMMON_DKIM_SELECTORS.length * wildcard.length);
 		});
 	});
 });

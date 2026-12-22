@@ -923,8 +923,17 @@
  *   records has no DMARC protection. BIMI reads the parsed p tag, including p = reject, and ignores
  *   other tags containing p=reject. Population impact is UNMEASURED against the corpus.
  *   No scoring weights, severity penalties, thresholds or profile rules changed.
+ * - 2.7.0 — A wildcard DKIM revocation record is read as one record (dns-checks 2.12.0). When a
+ *   made-up selector name answers with an empty p= tag, selectors whose only finding is a revoked
+ *   key no longer each raise a "Revoked DKIM key" finding. That includes a selector publishing its
+ *   own revoked record, which reads the same as the wildcard. Beside a working key they become one
+ *   info finding, so the synthetic DKIM category score rises from 0 to 100. With no working key
+ *   the single high finding and its score of 75 are unchanged. The change only removes or merges
+ *   revoked-key findings; no DKIM category score fell in the cases tested, and overall scan scores
+ *   were not compared. Population impact is UNMEASURED against the corpus. No scoring weights,
+ *   severity penalties, thresholds or profile rules changed.
  */
-export const SCORING_MODEL_VERSION = '2.6.0';
+export const SCORING_MODEL_VERSION = '2.7.0';
 
 /** Marker returned for an unset / default (un-overridden) scoring config. */
 const DEFAULT_CONFIG_MARKER = 'default';
