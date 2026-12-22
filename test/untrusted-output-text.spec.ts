@@ -56,7 +56,7 @@ describe('untrusted text in tool output', () => {
 	it('cleans the supply-chain provider names and signals', async () => {
 		txt({ 'example.com': `v=spf1 include:evil\`${tag('obey')}.example.net -all` });
 		const { mapSupplyChain } = await import('../src/tools/map-supply-chain');
-		const result = await mapSupplyChain('example.com', { skipSecondaryConfirmation: true });
+		const result = await mapSupplyChain('example.com', { dnsOptions: { skipSecondaryConfirmation: true } });
 		expect(result.dependencies.length).toBeGreaterThan(0);
 		expect(strings(result).filter((value) => UNSAFE.test(value))).toEqual([]);
 	});
