@@ -19,19 +19,25 @@ const COMPLETED_SCANS_SQL = `
 	WHERE s.cycle_id = ?
 	  AND (SELECT COUNT(*) FROM findings f WHERE f.scan_id = s.id AND f.domain = s.domain) >= COALESCE(s.finding_count, 0)
 `;
-const SYNC_COMPLETED_SQL = 'UPDATE tenant_cycles SET completed_total = MAX(completed_total, ?) WHERE id = ?';
+const SYNC_COMPLETED_SQL = 'UPDATE tenant_cycles SET completed_total = MAX(completed_total, ?) WHERE id = ? AND sub_tenant_id = ?';
 
 /**
  * Synchronize instead of incrementing so redelivery and an ambiguous registry
  * write cannot count a domain twice. MAX prevents an older concurrent snapshot
- * from reducing progress. Missing cycles (ad hoc scans) remain a harmless no-op.
+ * from reducing progress. The registry is shared by every tenant and the cycle id can
+ * come from a request body, so the write is limited to the tenant's own cycle. Missing cycles (ad hoc scans) remain a harmless no-op.
  * Errors propagate: queue redelivery or the scheduled sweep will retry safely.
  */
-export async function synchronizeCycleProgress(registry: D1Database | undefined, tenantDb: TenantDbHandle, cycleId: string): Promise<void> {
+export async function synchronizeCycleProgress(
+	registry: D1Database | undefined,
+	tenantDb: TenantDbHandle,
+	tenantId: string,
+	cycleId: string,
+): Promise<void> {
 	if (!registry) return;
 	const row = await tenantDb.prepare(COMPLETED_SCANS_SQL).bind(cycleId).first<{ completed_total: number }>();
 	await registry
 		.prepare(SYNC_COMPLETED_SQL)
-		.bind(row?.completed_total ?? 0, cycleId)
+		.bind(row?.completed_total ?? 0, cycleId, tenantId)
 		.run();
 }

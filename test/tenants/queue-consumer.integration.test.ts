@@ -46,7 +46,7 @@ const COMPLETED_SCANS_SQL = `
 	WHERE s.cycle_id = ?
 	  AND (SELECT COUNT(*) FROM findings f WHERE f.scan_id = s.id AND f.domain = s.domain) >= COALESCE(s.finding_count, 0)
 `;
-const SYNC_COMPLETED_SQL = 'UPDATE tenant_cycles SET completed_total = MAX(completed_total, ?) WHERE id = ?';
+const SYNC_COMPLETED_SQL = 'UPDATE tenant_cycles SET completed_total = MAX(completed_total, ?) WHERE id = ? AND sub_tenant_id = ?';
 const SCANS_INSERT_SQL =
 	'INSERT INTO scans (id, domain, scan_at, score, grade, maturity_stage, finding_count, result_json, cycle_id) ' +
 	'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)';
@@ -448,7 +448,7 @@ describe('processScanMessage', () => {
 		expect(handleToolsCallMock).toHaveBeenCalledTimes(1);
 		expect(tenant.calls.filter((c) => c.sql === SCANS_INSERT_SQL)).toHaveLength(1);
 		expect(registry.calls.filter((c) => c.sql === SYNC_COMPLETED_SQL).map((c) => c.binds)).toEqual(
-			Array.from({ length: 4 }, () => [1, validMsg.cycle_id]),
+			Array.from({ length: 4 }, () => [1, validMsg.cycle_id, TEST_TENANT_ID]),
 		);
 	});
 

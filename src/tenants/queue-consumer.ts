@@ -333,7 +333,7 @@ async function repairPartialScanIfNeeded(tenantDb: TenantDbHandle, cycleId: stri
 /** Registry writes are retryable even after the scan's attempt budget is spent. */
 async function finishMessage(env: ScanQueueConsumerEnv, tenantDb: TenantDbHandle, msg: ScanQueueMessage): Promise<'ack' | 'retry'> {
 	try {
-		await synchronizeCycleProgress(env.TENANT_REGISTRY_DB, tenantDb, msg.cycle_id);
+		await synchronizeCycleProgress(env.TENANT_REGISTRY_DB, tenantDb, msg.sub_tenant_id, msg.cycle_id);
 		return 'ack';
 	} catch {
 		return 'retry';

@@ -748,7 +748,7 @@ export async function handleTenantCycleAlerts(
 			let reconciled = false;
 			try {
 				const { db } = await resolveTenantUncached(env, cycle.sub_tenant_id);
-				await synchronizeCycleProgress(env.TENANT_REGISTRY_DB, db, cycle.id);
+				await synchronizeCycleProgress(env.TENANT_REGISTRY_DB, db, cycle.sub_tenant_id, cycle.id);
 				reconciled = true;
 				if (stalled) {
 					await settleStalledCycle(env, cycle, now());
