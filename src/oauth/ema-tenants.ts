@@ -797,7 +797,7 @@ export function deleteEmaTenant(registry: EmaRegistry, tenantId: string, mode: '
 }
 
 /** The tenant_id of a well-formed `ema:<tenant_id>:<hash>` subject, else null. */
-function emaSubjectTenantId(sub: string): string | null {
+export function emaSubjectTenantId(sub: string): string | null {
 	const tenantId = sub.slice(EMA_SUBJECT_PREFIX.length, sub.lastIndexOf(':'));
 	return sub.startsWith(EMA_SUBJECT_PREFIX) && EMA_TENANT_ID_PATTERN.test(tenantId) ? tenantId : null;
 }
