@@ -189,12 +189,31 @@ function attributeUrls(tag: StartTag, attr: string): string[] {
  */
 function parseSrcset(value: string): string[] {
 	const urls: string[] = [];
-	const candidate = /[\s,]*(\S+)/g;
-	for (let match = candidate.exec(value); match !== null; match = candidate.exec(value)) {
-		urls.push(match[1].replace(/,+$/, ''));
-		if (!match[1].endsWith(',')) candidate.lastIndex = indexAfter(value, ',', candidate.lastIndex);
+	let at = 0;
+	while (true) {
+		const start = skipRun(value, at, SRCSET_SEPARATORS);
+		if (start >= value.length) return urls;
+		const end = skipRun(value, start, NON_WHITESPACE);
+		const url = value.slice(start, end);
+		urls.push(trimTrailingCommas(url));
+		at = url.endsWith(',') ? end : indexAfter(value, ',', end);
 	}
-	return urls;
+}
+
+const SRCSET_SEPARATORS = /[\s,]*/y;
+const NON_WHITESPACE = /\S*/y;
+
+/** The index just past the run `sticky` matches at `from`. Each character is read once, so a hostile page cannot make it slow. */
+function skipRun(value: string, from: number, sticky: RegExp): number {
+	sticky.lastIndex = from;
+	return from + (sticky.exec(value)?.[0].length ?? 0);
+}
+
+/** `value.replace(/,+$/, '')` retries at every comma of a long run; this reads the run once. */
+function trimTrailingCommas(value: string): string {
+	let end = value.length;
+	while (end > 0 && value[end - 1] === ',') end--;
+	return value.slice(0, end);
 }
 
 function collectForm(tag: StartTag, baseUrl: string, refs: HtmlRefs): void {

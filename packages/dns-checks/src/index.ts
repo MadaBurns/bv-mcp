@@ -171,6 +171,7 @@ export type { CheckCertPostureOptions, EffectiveCaa, CaProfile } from './checks'
 // exchange names no provider either, but it is a DEFECT rather than a no-mail
 // declaration, so the two classifications stay separate. See the decision record on
 // `isNullMxRecord` before merging them.
+export { isMailAddress } from './checks/mail-address';
 export { isNullMxRecord, isLoopbackMxRecord, MAX_MX_HOSTS_PROBED, capMxHosts, getMxHostsCutFinding } from './checks/mx-analysis';
 
 // Scoring classifiers

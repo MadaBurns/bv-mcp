@@ -146,6 +146,9 @@ const SCHEME_ONLY_SOURCE = /^(?:https?|data):$/i;
 const HTTP_HOST_SOURCE = /^http:\/\//i;
 const TYPO_DISTANCE = 2;
 
+/** Unknown directives given a "did you mean" hint per policy. The page decides how many exist, and each costs a comparison with every known name. */
+const MAX_TYPO_HINTS = 25;
+
 // ── Parsing ──────────────────────────────────────────────────────────────────
 
 /**
@@ -212,7 +215,7 @@ function editDistance(a: string, b: string, limit: number): number {
 }
 
 function closestKnownDirective(name: string): string | undefined {
-	return [...KNOWN_DIRECTIVES].find((known) => editDistance(name, known, TYPO_DISTANCE) <= TYPO_DISTANCE);
+	return [...KNOWN_DIRECTIVES].find((known) => Math.abs(name.length - known.length) <= TYPO_DISTANCE && editDistance(name, known, TYPO_DISTANCE) <= TYPO_DISTANCE);
 }
 
 // ── Evaluation context ───────────────────────────────────────────────────────
@@ -403,8 +406,8 @@ const ruleReportUri: Rule = ({ directives, delivery }) =>
 const ruleUnknownDirectives: Rule = ({ directives }) =>
 	[...directives.keys()]
 		.filter((name) => !KNOWN_DIRECTIVES.has(name))
-		.map((name) => {
-			const suggestion = closestKnownDirective(name);
+		.map((name, index) => {
+			const suggestion = index < MAX_TYPO_HINTS ? closestKnownDirective(name) : undefined;
 			const hint = suggestion === undefined ? '' : ` Did you mean "${suggestion}"?`;
 			return issue('unknown-directive', 'low', name, 'CSP has an unknown directive', `"${name}" is not a CSP directive, so browsers ignore it.${hint}`, name);
 		});

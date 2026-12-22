@@ -9,6 +9,7 @@
  * Licensed under BUSL-1.1
  */
 
+import { isMailAddress } from './mail-address';
 import type { DNSQueryFunction, Finding } from '../types';
 import { createFinding } from '../check-utils';
 
@@ -61,7 +62,7 @@ export function isValidDmarcUri(uri: string): boolean {
 	}
 	let email = trimmed.substring(7).trim();
 	email = email.replace(/![0-9]+[kmgt]?$/i, '');
-	return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+	return isMailAddress(email);
 }
 
 /** Detect known third-party DMARC aggregator services. */
