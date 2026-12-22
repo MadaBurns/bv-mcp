@@ -4,6 +4,18 @@ All notable changes to `@blackveil/dns-checks` are documented here. The format i
 
 ## [Unreleased]
 
+## [2.13.1]
+
+### Fixed
+
+- The MX, DANE and PTR checks look up at most 30 mail hosts per domain. A longer list is reported in an `info` finding and the result has `partial: true`. Domains with 30 or fewer hosts are unaffected.
+- Report addresses in DMARC and TLS-RPT records, `srcset` lists and unknown CSP directives are read in time proportional to their length. Verdicts on well-formed input are unchanged. CSP spelling hints cover the first 25 unknown directives.
+- Finding titles are cleaned like finding details, and both lose invisible tag characters and variation selectors. Values taken from security.txt are cleaned as well.
+
+### Added
+
+- `MAX_MX_HOSTS_PROBED`, `capMxHosts` and `getMxHostsCutFinding` are exported for callers that look up mail hosts themselves.
+
 ## [2.13.0]
 
 ### Fixed

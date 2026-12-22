@@ -8,6 +8,25 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.132.0] - 2026-12-23
+
+### Changed
+
+- Usage limits for callers without a key count an IPv6 network (/64) as one client. IPv4 callers are counted as before. See [client setup](docs/client-setup.md).
+- Organisations that connect through enterprise managed sign-in share one set of daily, concurrent and monthly limits across their people. See [enterprise managed auth](docs/enterprise-managed-auth.md).
+- `check_subdomain_takeover` accepts only names under the checked domain in `subdomains`. Other names are left out and counted in the result.
+- Mail server checks look up at most 30 mail hosts per domain and say so when a list is longer.
+- Tenant discovery adds a domain to a portfolio only when the brand itself publishes a link to it. Domains added by discovery are not used as default seeds.
+
+### Fixed
+
+- `@blackveil/dns-checks` 2.12.0 and 2.13.0 report a wildcard DKIM revocation once instead of once per selector, also when one lookup fails. Scoring models 2.7.0 and 2.8.0 can raise the DKIM score of affected domains. The population impact is unmeasured. Web consumers need the matching package.
+- `@blackveil/dns-checks` 2.13.1 reads long or malformed records in time proportional to their length. Weights, penalties and thresholds are unchanged.
+- Text copied from scanned records loses invisible characters and markup in finding titles, SPF trees, supply-chain results and security.txt values.
+- Sign-in with an external identity provider recovers when a shared key download is interrupted.
+- DNS names longer than the protocol allows are rejected while a reply is read.
+- Tenant scan progress is recorded only on the tenant's own scan cycle.
+
 ## [3.131.0] - 2026-12-20
 
 ### Changed

@@ -1,6 +1,6 @@
 {
 	"name": "blackveil-dns",
-	"version": "3.131.0",
+	"version": "3.132.0",
 	"description": "BlackVeil Security MCP server and CLI for DNS and email security checks in Claude, Cursor, VS Code and other MCP clients. Source-available (BUSL-1.1).",
 	"keywords": [
 		"blackveil",
@@ -116,7 +116,7 @@
 		"drizzle:check": "npm run drizzle:check:registry && npm run drizzle:check:tenant"
 	},
 	"dependencies": {
-		"@blackveil/dns-checks": "^2.13.0",
+		"@blackveil/dns-checks": "^2.13.1",
 		"@streamparser/json-whatwg": "^0.0.26",
 		"@typesafe-ai/sdk": "^0.7.0",
 		"drizzle-orm": "0.45.4",
