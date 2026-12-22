@@ -932,8 +932,17 @@
  *   revoked-key findings; no DKIM category score fell in the cases tested, and overall scan scores
  *   were not compared. Population impact is UNMEASURED against the corpus. No scoring weights,
  *   severity penalties, thresholds or profile rules changed.
+ * - 2.8.0 — A failed wildcard DKIM lookup no longer decides the DKIM score (dns-checks 2.13.0). A
+ *   second made-up selector is looked up when the first cannot be read or is still running at half
+ *   of the check's timeout, and the first readable answer counts. When neither can be read, a
+ *   working key was found and at least as many selectors read as revoked as answered empty, the
+ *   synthetic category score was 0 as a completed check. Now a key with a fault keeps that finding
+ *   and, where a wildcard exists, scores as it does when the lookup works. With no such finding DKIM
+ *   is not assessed and is excluded from scoring. With no working key the score of 75 is unchanged. A first lookup that
+ *   is answered in time gives the same score as before. Population impact is UNMEASURED against the
+ *   corpus. No scoring weights, severity penalties, thresholds or profile rules changed.
  */
-export const SCORING_MODEL_VERSION = '2.7.0';
+export const SCORING_MODEL_VERSION = '2.8.0';
 
 /** Marker returned for an unset / default (un-overridden) scoring config. */
 const DEFAULT_CONFIG_MARKER = 'default';

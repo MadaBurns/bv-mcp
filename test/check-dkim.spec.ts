@@ -28,6 +28,41 @@ function mockDkimRecords(selectorRecords: Record<string, string[]>) {
 
 afterEach(() => restore());
 
+describe('checkDkim wildcard lookup through the scan query cache', () => {
+	const REVOKED = 'v=DKIM1; p=';
+	const VALID = `v=DKIM1; k=rsa; p=${'A'.repeat(600)}`;
+
+	/** A wildcard revocation beside a real key at s1. `status` is what the first made-up name always returns. */
+	async function run(status: number) {
+		const madeUp: string[] = [];
+		globalThis.fetch = vi.fn().mockImplementation(async (url: string) => {
+			const params = new URL(url).searchParams;
+			const name = params.get('name') ?? '';
+			const question = [{ name, type: 16 }];
+			if (!['TXT', '16'].includes(params.get('type') ?? '')) return createDohResponse(question, []);
+			if (name.startsWith('wildcard-probe-')) {
+				madeUp.push(name);
+				if (name === madeUp[0] && status !== 0) return createDohResponse(question, [], { status });
+			}
+			const data = name.startsWith('s1.') ? VALID : REVOKED;
+			return createDohResponse(question, [{ name, type: RecordType.TXT, TTL: 300, data: `"${data}"` }]);
+		});
+		const { checkDkim } = await import('../src/tools/check-dkim');
+		const result = await checkDkim('example.com', undefined, { queryCache: new Map() });
+		return { result, names: new Set(madeUp) };
+	}
+
+	it('sends a second, different request after a SERVFAIL, which the cache keeps', async () => {
+		const good = await run(0);
+		expect(good.names.size).toBe(1);
+
+		const { result, names } = await run(2);
+		expect(names.size).toBe(2);
+		expect(result).toEqual(good.result);
+		expect(result.score).toBe(100);
+	});
+});
+
 describe('checkDkim', () => {
 	async function run(domain = 'example.com', selector?: string) {
 		const { checkDkim } = await import('../src/tools/check-dkim');

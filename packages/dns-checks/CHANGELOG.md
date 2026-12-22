@@ -4,6 +4,16 @@ All notable changes to `@blackveil/dns-checks` are documented here. The format i
 
 ## [Unreleased]
 
+## [2.13.0]
+
+### Fixed
+
+- `checkDKIM` sends a second made-up selector lookup when the first fails, when the resolver cannot answer it, or when it is still running at half of the check's `timeout`. The first readable answer counts. One failed lookup no longer turns a wildcard `*._domainkey` revocation beside a real key into one "Revoked DKIM key" finding per probed selector. The second lookup asks for a different name, so a resolver that caches a failed answer is asked again. When neither lookup has given a readable answer, the check stops waiting for them at 99% of the timeout. No lookup is added when the first is answered before halfway.
+- If neither lookup can be read and the key that was found has no fault, the `dkim` result is not assessed: `checkStatus: 'error'`, `verdict: 'not_assessed'`, `score: 0`, `passed: false`, `partial: true`, `controlPresent: true` and an `info` finding, "DKIM not assessed — wildcard record could not be read". Scoring excludes the category. Before, the category scored 0 as a completed check in the test case. `metadata.dkimKeys` lists the key that was read.
+- If neither can be read and a fault was read in a published key, such as a weak or truncated one, the check completes. If the domain has a wildcard, that finding and its score are the same as when the lookup works. The selectors that only read as revoked are left out, and an `info` finding, "Wildcard DKIM record could not be read", says how many. The result has `partial: true`.
+- If neither can be read and no working key was found, the verdict, severity and score are unchanged. The result gains the same `info` finding and `partial: true`.
+- The last three apply only when a wildcard could be behind the revoked selectors, meaning at least as many selectors read as revoked as answered empty. A domain with a few revoked selectors of its own keeps its findings and score when most selector lookups were answered. When nearly all of them fail as well, those revoked selectors can be left out and the category score can be higher than it should be. This is scoring model 2.8.0. The affected population has not been measured.
+
 ## [2.12.0]
 
 ### Fixed

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { checkDKIM } from '../../checks/check-dkim';
 import { COMMON_DKIM_SELECTORS, WILDCARD_PROBE_SELECTOR } from '../../checks/dkim-selectors';
 import { buildCheckResult, createFinding } from '../../check-utils';
@@ -420,15 +420,22 @@ describe('checkDKIM', () => {
 	describe('wildcard revocation record', () => {
 		const REVOKED = 'v=DKIM1; p=';
 		const VALID = 'v=DKIM1; k=rsa; p=' + 'A'.repeat(600);
+		const TRUNCATED = 'v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA' + 'A'.repeat(100);
 		const at = (selector: string) => `${selector}._domainkey.example.com`;
+		/** Any made-up selector name: the first one or the one used for the second lookup. */
+		const isMadeUp = (name: string) => name.startsWith('wildcard-probe-');
 
 		type ProbeOutcome = 'wildcard' | 'empty' | 'throws' | 'servfail';
 
-		/** Zone with explicit selectors plus a wildcard; `probe` overrides what the made-up name returns. */
-		function zone(explicit: Record<string, string[]>, wildcard: string[], probe: ProbeOutcome = 'wildcard') {
+		/**
+		 * Zone with explicit selectors plus a wildcard; `probe` overrides what the made-up names return,
+		 * for the first `times` lookups of them only.
+		 */
+		function zone(explicit: Record<string, string[]>, wildcard: string[], probe: ProbeOutcome = 'wildcard', times = Infinity) {
+			let probed = 0;
 			const answer = (name: string, type: string): { records: string[]; rcode?: number } => {
 				if (type !== 'TXT') return { records: [], rcode: 0 };
-				if (name === at(WILDCARD_PROBE_SELECTOR) && probe !== 'wildcard') {
+				if (isMadeUp(name) && probe !== 'wildcard' && ++probed <= times) {
 					if (probe === 'throws') throw new Error('timeout');
 					return { records: [], rcode: probe === 'servfail' ? 2 : 0 };
 				}
@@ -439,6 +446,7 @@ describe('checkDKIM', () => {
 		}
 		const namesQueried = (queryDNS: ReturnType<typeof zone>) =>
 			[...queryDNS.mock.calls, ...queryDNS.withRcode.mock.calls].map(([name]) => name);
+		const probesSent = (queryDNS: ReturnType<typeof zone>) => namesQueried(queryDNS).filter(isMadeUp);
 		const revokedEntry = (selector: string) => ({ selector, status: 'not-assessed', reason: 'revoked' });
 		const validEntry = (selector: string) => ({ selector, status: 'assessed', keyType: 'rsa', bits: 4096 });
 
@@ -518,7 +526,7 @@ describe('checkDKIM', () => {
 			const probing = zone({}, []);
 			await checkDKIM('example.com', probing);
 			expect(namesQueried(probing)).toHaveLength(COMMON_DKIM_SELECTORS.length + 1);
-			expect(namesQueried(probing).filter((name) => name === at(WILDCARD_PROBE_SELECTOR))).toHaveLength(1);
+			expect(probesSent(probing)).toEqual([at(WILDCARD_PROBE_SELECTOR)]);
 
 			const explicit = zone({}, [REVOKED]);
 			const result = await checkDKIM('example.com', explicit, { selector: 's1' });
@@ -527,12 +535,18 @@ describe('checkDKIM', () => {
 			expect(result.metadata).toEqual({ dkimKeys: [revokedEntry('s1')] });
 		});
 
-		it('probes a valid DNS label that is not a selector we test', () => {
-			expect(WILDCARD_PROBE_SELECTOR).toMatch(/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/);
-			expect(COMMON_DKIM_SELECTORS).not.toContain(WILDCARD_PROBE_SELECTOR);
+		it('probes valid DNS labels that are not selectors we test', async () => {
+			const queryDNS = zone({}, [], 'throws');
+			await checkDKIM('example.com', queryDNS);
+			const labels = probesSent(queryDNS).map((name) => name.split('.')[0]);
+			expect(labels).toHaveLength(2);
+			for (const label of labels) {
+				expect(label).toMatch(/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/);
+				expect(COMMON_DKIM_SELECTORS).not.toContain(label);
+			}
 		});
 
-		it('never names the made-up selector in the result', async () => {
+		it('never names a made-up selector in the result', async () => {
 			const zones = [
 				zone({ [at('s1')]: [VALID] }, [REVOKED]),
 				zone({}, [REVOKED]),
@@ -544,13 +558,13 @@ describe('checkDKIM', () => {
 			for (const queryDNS of zones) {
 				const result = await checkDKIM('example.com', queryDNS);
 				expect(namesQueried(queryDNS)).toContain(at(WILDCARD_PROBE_SELECTOR));
-				expect(JSON.stringify(result)).not.toContain(WILDCARD_PROBE_SELECTOR);
+				expect(JSON.stringify(result)).not.toContain('wildcard-probe-');
 			}
 			const allThrow = await checkDKIM('example.com', async () => {
 				throw new Error('timeout');
 			});
 			expect(allThrow.checkStatus).toBe('error');
-			expect(JSON.stringify(allThrow)).not.toContain(WILDCARD_PROBE_SELECTOR);
+			expect(JSON.stringify(allThrow)).not.toContain('wildcard-probe-');
 		});
 
 		// Expected values below were captured from the check before the extra probe existed.
@@ -598,6 +612,209 @@ describe('checkDKIM', () => {
 			expect(measured).toEqual(withoutProbe);
 			expect(measured.metadata).not.toHaveProperty('wildcardRevocation');
 			expect(measured.metadata?.dkimKeys).toHaveLength(COMMON_DKIM_SELECTORS.length * wildcard.length);
+		});
+
+		describe.each<ProbeOutcome>(['throws', 'servfail'])('made-up probe %s once', (probe) => {
+			it.each([
+				['a real key beside the wildcard', { [at('s1')]: [VALID] }],
+				['the wildcard alone', {}],
+			])('reads the same as a good probe: %s', async (_name, explicit) => {
+				const queryDNS = zone(explicit, [REVOKED], probe, 1);
+				expect(await checkDKIM('example.com', queryDNS)).toEqual(await checkDKIM('example.com', zone(explicit, [REVOKED])));
+				// A resolver may cache a failed answer, so the second lookup must ask for another name.
+				expect(new Set(probesSent(queryDNS)).size).toBe(2);
+			});
+		});
+
+		describe.each<ProbeOutcome>(['throws', 'servfail'])('made-up probe %s every time', (probe) => {
+			it('abstains when a real key sits beside selectors that all read as revoked', async () => {
+				const queryDNS = zone({ [at('s1')]: [VALID] }, [REVOKED], probe);
+				const result = await checkDKIM('example.com', queryDNS);
+
+				expect(result.findings.map((f) => [f.severity, f.title])).toEqual([
+					['info', 'DKIM not assessed — wildcard record could not be read'],
+				]);
+				expect(result.findings[0].metadata).toMatchObject({ inconclusive: true, errorKind: 'dns_error' });
+				expect(result.findings[0].metadata).not.toHaveProperty('missingControl');
+				expect([result.checkStatus, result.verdict, result.score, result.passed, result.partial]).toEqual([
+					'error',
+					'not_assessed',
+					0,
+					false,
+					true,
+				]);
+				// The working key was read, so the result says so. Profile detection still ignores it,
+				// as it does every check that did not complete.
+				expect(result.controlPresent).toBe(true);
+				expect(result.metadata).toEqual({ dkimKeys: [validEntry('s1')] });
+				expect(new Set(probesSent(queryDNS)).size).toBe(2);
+			});
+
+			it('keeps what was read about a sound key when it abstains', async () => {
+				const ed25519 = 'v=DKIM1; k=ed25519; p=' + 'A'.repeat(43) + '=';
+				const result = await checkDKIM('example.com', zone({ [at('s1')]: [ed25519] }, [REVOKED], probe));
+				expect(result.checkStatus).toBe('error');
+				expect(result.findings.map((f) => [f.severity, f.title])).toEqual([
+					['info', 'Ed25519 key detected: s1'],
+					['info', 'DKIM not assessed — wildcard record could not be read'],
+				]);
+			});
+
+			it.each([
+				['a weak key', ['v=DKIM1; k=rsa; p=' + 'A'.repeat(100)]],
+				['a truncated key', [TRUNCATED]],
+				['a key in testing mode', [`${VALID}; t=y`]],
+			])('scores %s the same as with a good probe', async (_name, record) => {
+				const good = await checkDKIM('example.com', zone({ [at('s1')]: record }, [REVOKED]));
+				const result = await checkDKIM('example.com', zone({ [at('s1')]: record }, [REVOKED], probe));
+				const flagged = good.findings.filter((f) => f.severity !== 'info');
+
+				expect(flagged.length).toBeGreaterThan(0);
+				expect(result.findings.slice(0, -1)).toEqual(flagged);
+				expect(result.findings.at(-1)).toMatchObject({ severity: 'info', title: 'Wildcard DKIM record could not be read' });
+				expect(result.findings.at(-1)?.detail).not.toContain('None of the selectors tried has a working key');
+				expect([result.score, result.passed, result.controlPresent, result.checkStatus]).toEqual([
+					good.score,
+					good.passed,
+					true,
+					undefined,
+				]);
+				expect(result.partial).toBe(true);
+				expect(result.metadata?.dkimKeys).toEqual(good.metadata?.dkimKeys);
+			});
+
+			it('still abstains when a few selectors have an answer of their own', async () => {
+				const own = { [at('s1')]: [VALID], [at('selector1')]: [], [at('selector2')]: [] };
+				const result = await checkDKIM('example.com', zone(own, [REVOKED], probe));
+				expect(result.checkStatus).toBe('error');
+			});
+
+			it('keeps the verdict and says so when no selector has a working key', async () => {
+				const good = await checkDKIM('example.com', zone({}, [REVOKED]));
+				const result = await checkDKIM('example.com', zone({}, [REVOKED], probe));
+
+				expect(result.findings.map((f) => [f.severity, f.title])).toEqual([
+					['high', 'DKIM keys revoked'],
+					['info', 'Wildcard DKIM record could not be read'],
+				]);
+				expect(result.findings[1].metadata).toMatchObject({ inconclusive: true, errorKind: 'dns_error' });
+				expect([result.score, result.passed, result.controlPresent, result.checkStatus]).toEqual([
+					good.score,
+					good.passed,
+					good.controlPresent,
+					undefined,
+				]);
+				expect(result.partial).toBe(true);
+			});
+
+			it('leaves a truncated key beside empty selectors alone', async () => {
+				const truncated = { [at('s1')]: [TRUNCATED] };
+				const result = await checkDKIM('example.com', zone(truncated, [], probe));
+				expect(result.findings.map((f) => f.title)).toEqual(['Malformed DKIM key: s1']);
+				expect(result).toEqual(await checkDKIM('example.com', zone(truncated, [])));
+			});
+		});
+
+		describe('second lookup timing', () => {
+			beforeEach(() => void vi.useFakeTimers());
+			afterEach(() => void vi.useRealTimers());
+
+			const after = <T>(ms: number, settle: () => T) =>
+				new Promise<T>((resolve, reject) =>
+					setTimeout(() => {
+						try {
+							resolve(settle());
+						} catch (err) {
+							reject(err);
+						}
+					}, ms),
+				);
+			const fail = (): string[] => {
+				throw new Error('timeout');
+			};
+			const revoked = () => [REVOKED];
+
+			/** A lookup that settles after `ms`, or fails at the timeout it was given, as a real resolver does. */
+			type Lookup = (ms: number, settle: () => string[]) => Promise<string[]>;
+
+			/**
+			 * Run the check with a 5000 ms timeout, handing each made-up lookup to `probe`. Selectors answer
+			 * after `selectorMs`. Reports when the check settled and when each made-up lookup was sent.
+			 */
+			async function run(probe: (attempt: number, lookup: Lookup) => Promise<string[]>, selectorMs = 0) {
+				const start = Date.now();
+				const sentAt: number[] = [];
+				let settledAt = -1;
+				let timersLeft = -1;
+				const queryDNS: DNSQueryFunction = async (name, type, options) => {
+					if (type !== 'TXT') return [];
+					if (isMadeUp(name)) {
+						const timeout = options?.timeout ?? 0;
+						return probe(sentAt.push(Date.now() - start), (ms, settle) => (ms > timeout ? after(timeout, fail) : after(ms, settle)));
+					}
+					if (selectorMs > 0) await after(selectorMs, () => undefined);
+					return name === at('s1') ? [VALID] : [REVOKED];
+				};
+				const pending = checkDKIM('example.com', queryDNS, { timeout: 5000 }).then((result) => {
+					settledAt = Date.now() - start;
+					timersLeft = vi.getTimerCount();
+					return result;
+				});
+				// Runs on past the end, so a lookup left behind that rejects late would surface here.
+				await vi.advanceTimersByTimeAsync(20_000);
+				return { result: await pending, sentAt, settledAt, timersLeft };
+			}
+
+			it.each([2600, 4900])('counts a first answer that takes %i ms', async (ms) => {
+				const { result, settledAt } = await run((attempt, lookup) => (attempt === 1 ? lookup(ms, revoked) : lookup(5000, fail)));
+				expect(result.metadata?.wildcardRevocation).toBe(true);
+				expect(result.score).toBe(100);
+				expect(settledAt).toBe(ms);
+			});
+
+			it('sends one lookup when the first answers before halfway', async () => {
+				const { result, sentAt, timersLeft } = await run((_attempt, lookup) => lookup(2400, revoked));
+				expect(result.metadata?.wildcardRevocation).toBe(true);
+				expect(sentAt).toEqual([0]);
+				expect(timersLeft).toBe(0);
+			});
+
+			it('sends the second at once when the first fails', async () => {
+				const { result, sentAt, settledAt } = await run((attempt, lookup) => lookup(100, attempt === 1 ? fail : revoked));
+				expect(result.metadata?.wildcardRevocation).toBe(true);
+				expect(sentAt).toEqual([0, 100]);
+				expect(settledAt).toBe(200);
+			});
+
+			it('sends the second halfway through a first that hangs, and takes its answer', async () => {
+				const { result, sentAt, settledAt } = await run((attempt, lookup) => (attempt === 1 ? lookup(60_000, fail) : lookup(100, revoked)));
+				expect(result.metadata?.wildcardRevocation).toBe(true);
+				expect(sentAt).toEqual([0, 2500]);
+				expect(settledAt).toBe(2600);
+			});
+
+			it('waits for a slow first answer when the second fails', async () => {
+				const { result, settledAt } = await run((attempt, lookup) => (attempt === 1 ? lookup(4000, revoked) : lookup(100, fail)));
+				expect(result.metadata?.wildcardRevocation).toBe(true);
+				expect(settledAt).toBe(4000);
+			});
+
+			it.each([
+				['time out', (_attempt: number, lookup: Lookup) => lookup(60_000, fail)],
+				['never settle', () => new Promise<string[]>(() => {})],
+			])('gives up inside the timeout when both %s', async (_name, probe) => {
+				const { result, sentAt, settledAt } = await run(probe);
+				expect(result.checkStatus).toBe('error');
+				expect(sentAt).toEqual([0, 2500]);
+				expect(settledAt).toBeLessThan(5000);
+			});
+
+			it('does not give up while the selector lookups are still running', async () => {
+				// Lookups can wait in the caller's queue, so all of them may outlast the timeout they were given.
+				const { result, settledAt } = await run(() => after(5500, revoked), 5600);
+				expect(result.metadata?.wildcardRevocation).toBe(true);
+				expect(settledAt).toBe(5600);
+			});
 		});
 	});
 });
