@@ -11,6 +11,7 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 ### Added
 
 - Three named entry points, `TrackerDoor`, `MobileDoor` and `OperatorDoor`, let other Workers on the same Cloudflare account use the service without an API key. Each serves one path with fixed rights, and access-log rows name the caller. Any Worker on the account can bind to them, so self-hosted deployments must not share the account with untrusted code. API keys and existing bindings work as before.
+- `node scripts/operator-door.mjs -- <command>` runs an operator script with no API key: it serves `OperatorDoor` on 127.0.0.1 behind a per-run token until the command ends. The release check, deploy verification, chaos sweeps, report, simulation, Tranco scans and calibration no longer pick an owner key out of `.dev.vars`; a key you pass still works.
 
 ### Changed
 

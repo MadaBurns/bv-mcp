@@ -14,14 +14,14 @@ import { resolveMcpEndpoint } from './lib/mcp-endpoint.mjs';
  *   3. brand_audit_status polling for both batches — confirms the read
  *      path + idempotency + IDOR-via-cache fix all behave under load.
  *
- * Auth: BV_INTERNAL_DEV_KEY (owner tier, IP-gated, separate from BV_API_KEY).
+ * Auth: none needed through `node scripts/operator-door.mjs -- node scripts/chaos-100-domains.mjs`.
+ * To run without the helper, set BV_INTERNAL_DEV_KEY.
  */
 
 import fs from 'fs';
 import path from 'path';
 
 const EP = resolveMcpEndpoint();
-const KEY_FILE = '.dev.vars';
 const SCAN_CONCURRENCY = parseInt(process.env.SCAN_CONCURRENCY || '8', 10);
 const REPORTS_DIR = path.resolve('reports');
 const TS = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
@@ -31,15 +31,11 @@ const OUT = path.join(REPORTS_DIR, `chaos-100-${TS}.json`);
 // Setup
 // ---------------------------------------------------------------------------
 
-const rawKey = fs
-	.readFileSync(KEY_FILE, 'utf-8')
-	.split('\n')
-	.find((l) => l.startsWith('BV_INTERNAL_DEV_KEY='));
-if (!rawKey) {
-	console.error(`Error: BV_INTERNAL_DEV_KEY missing from ${KEY_FILE}`);
+const API_KEY = process.env.BV_INTERNAL_DEV_KEY;
+if (!API_KEY) {
+	console.error('Error: no key. Run: node scripts/operator-door.mjs -- node scripts/chaos-100-domains.mjs');
 	process.exit(1);
 }
-const API_KEY = rawKey.split('=').slice(1).join('=').trim();
 const UA = 'bv-chaos-test/100domains';
 
 const tranco = JSON.parse(fs.readFileSync('scripts/tranco-deep-2026-04-05_12h42m.json', 'utf-8'));
@@ -258,7 +254,7 @@ async function main() {
 	console.log(`Chaos-100 starting at ${new Date().toISOString()}`);
 	console.log(`Endpoint: ${EP}`);
 	console.log(`Domains: ${domains.length} (Tranco top 100 from snapshot)`);
-	console.log(`Auth: BV_INTERNAL_DEV_KEY (owner tier)`);
+	console.log(`Auth: ${process.env.BV_DOOR_URL ? 'operator door' : 'BV_INTERNAL_DEV_KEY'}`);
 
 	console.log(`\n=== Phase 0: MCP initialize ===`);
 	await mcpInitialize();

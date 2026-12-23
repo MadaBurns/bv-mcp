@@ -299,7 +299,9 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 def valid_owner_origin(host):
     try:
         url = urllib.parse.urlsplit(host)
-        return (url.scheme == "https" and bool(url.hostname) and not any(c.isspace() for c in host)
+        # The one plain-http origin allowed: the loopback door that scripts/operator-door.mjs opened.
+        door = url.hostname == "127.0.0.1" and host == os.getenv("BV_DOOR_URL")
+        return ((url.scheme == "https" or door) and bool(url.hostname) and not any(c.isspace() for c in host)
                 and url.username is None and url.password is None and url.path in ("", "/")
                 and not url.query and not url.fragment)
     except ValueError:

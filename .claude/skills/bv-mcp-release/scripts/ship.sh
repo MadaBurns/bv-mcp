@@ -54,6 +54,9 @@ VERIFY="$SCRIPT_DIR/verify-release.sh"
 [ -x "$VERIFY" ] || [ -f "$VERIFY" ] || die "verify-release.sh not found beside this script" 2
 COMMON_DIR="$(git -C "$SCRIPT_DIR" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || die "not inside the bv-mcp repo" 2
 MAIN="$(dirname "$COMMON_DIR")"
+# Through the operator door, so the quota fallback needs no key.
+DOOR="$SCRIPT_DIR/../../../../scripts/operator-door.mjs"
+verify() { node "$DOOR" -- bash "$VERIFY" "$@"; }
 TAG="v$VERSION"
 WT="$MAIN/.worktrees/ship-$TAG"
 for bin in git npm node curl mcp-publisher; do command -v "$bin" >/dev/null 2>&1 || die "missing prerequisite: $bin" 2; done
@@ -108,7 +111,7 @@ else
 fi
 
 step "6. verify live prod before publishing"
-bash "$VERIFY" "$VERSION" --before-publish || die "verify-release --before-publish (registry NOT published; prod may still be propagating — re-run with --skip-deploy)"
+verify "$VERSION" --before-publish || die "verify-release --before-publish (registry NOT published; prod may still be propagating — re-run with --skip-deploy)"
 
 step "7. MCP Registry publish"
 REG_URL="https://registry.modelcontextprotocol.io/v0/servers/com.blackveilsecurity%2Fdns/versions/$VERSION?cb=$(date +%s)"
@@ -132,6 +135,6 @@ fi
 
 step "8. full verification"
 sleep 20
-bash "$VERIFY" "$VERSION" || die "verify-release (if only the GitHub Release or a cached registry read failed, re-run verify-release.sh $VERSION in a few minutes)"
+verify "$VERSION" || die "verify-release (if only the GitHub Release or a cached registry read failed, re-run verify-release.sh $VERSION in a few minutes)"
 
 printf '\nSHIPPED %s: prod and registry verified. Worktree: %s (remove with: git worktree remove "%s")\n' "$VERSION" "$WT" "$WT"

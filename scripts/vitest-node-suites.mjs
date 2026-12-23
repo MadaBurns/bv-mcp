@@ -18,6 +18,7 @@
  */
 export const NODE_POOL_AUDIT_TESTS = [
 	'test/audits/claude-activation.node.test.ts',
+	'test/audits/operator-door.node.test.ts',
 	'test/audits/typecheck-tests-gate.node.test.ts',
 	'test/audits/client-ip-header-audit.node.test.ts',
 	'test/tenants/cycle-alerts-d1.node.test.ts',
