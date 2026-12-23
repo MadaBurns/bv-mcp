@@ -70,11 +70,14 @@ check for arming a watch lives in bv-web-prod (G1), at the call site — not in
   bucket depends on that check carries `nameserverCheck`: `verified`,
   `not_confirmed` or `unavailable`. While the check is unavailable, a domain
   owned on a verified check keeps its stored baseline, so the hash and the diff
-  do not move. A domain owned on other evidence, such as an app-association file,
-  fires when that evidence goes, whatever the state of the check. When
-  the baseline itself was taken without the check, the first verified answer
-  updates it without a webhook. A `not_confirmed` answer on an owned domain is a
-  change and fires. That includes a name every parent server says does not exist. The audit report shows the result as measured
+  do not move. A domain owned on other evidence, such as an app-association
+  file, fires when that evidence goes, unless the check verifies the domain in
+  the same run. When the baseline itself was taken without the check, the first
+  verified answer updates it without a webhook. A `not_confirmed` answer on an
+  owned domain is a change and fires. That includes a name that every parent
+  server asked says does not exist. The baseline also records, without a
+  webhook, when a domain stays in its bucket but rests on other evidence than
+  before. The audit report shows the result as measured
   (`reconcileNameserverChecks`, `src/lib/brand-audit-classification-diff.ts`).
 
 ---

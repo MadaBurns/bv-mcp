@@ -78,8 +78,9 @@ function candidateFindings(result: CheckResult): Map<string, Finding> {
  *   lost that evidence, which is a change.
  * - `baseline`: a domain whose baseline was taken while its check was unavailable takes over the bucket of a
  *   check that has verified it since. Any other difference stays visible.
- * - `settled`: some check that was open in the baseline has an answer now, so the baseline needs storing even
- *   when no bucket moved.
+ * - `settled`: a domain now rests on something else than in the baseline: its check has an answer it did not have,
+ *   or its bucket no longer depends on the check. The baseline needs storing even when no bucket moved, because the
+ *   next outage is read against it.
  */
 export function reconcileNameserverChecks(
 	baseline: CheckResult,
@@ -106,7 +107,10 @@ export function reconcileNameserverChecks(
 				return next?.metadata?.nameserverCheck === 'verified' ? { ...f, metadata: { ...f.metadata, bucket: next.metadata.bucket } } : f;
 			}),
 		},
-		settled: [...before].some(([domain, f]) => isOpen(f) && after.has(domain) && !isOpen(after.get(domain))),
+		settled: [...before].some(([domain, f]) => {
+			const next = after.get(domain);
+			return next !== undefined && !isOpen(next) && next.metadata?.nameserverCheck !== f.metadata?.nameserverCheck;
+		}),
 	};
 }
 

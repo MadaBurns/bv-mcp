@@ -214,6 +214,90 @@ describe('brand-audit watch: a nameserver check that could not run', () => {
 		expect(await history.audit({ claims: ['a.net'], probe: 'up' })).toEqual([]);
 	});
 
+	it('keeps an owned domain silent in an outage after its other evidence went and the check took over', async () => {
+		const history = watchHistory();
+		await history.audit({ claims: [], both: { 'a.net': ['app_links'] }, probe: 'up' });
+		expect(await history.audit({ claims: ['a.net'], probe: 'up' })).toEqual([]);
+		expect(await history.audit({ claims: ['a.net'], probe: 'down' })).toEqual([]);
+		expect(await history.audit({ claims: ['a.net'], probe: 'up' })).toEqual([]);
+	});
+
+	it('alerts in an outage when evidence that came after a verified check goes again', async () => {
+		const history = watchHistory();
+		await history.audit({ claims: ['a.net'], probe: 'up' });
+		expect(await history.audit({ claims: [], both: { 'a.net': ['app_links'] }, probe: 'up' })).toEqual([]);
+		expect(await history.audit({ claims: ['a.net'], probe: 'down' })).toEqual([
+			{ added: [], removed: [], modified: ['a.net:indeterminate'] },
+		]);
+	});
+
+	it('sends the right alerts in every history of four runs', async () => {
+		// One run: is the brand's other evidence there, where do the nameservers point, does the probe answer.
+		const inputs = [true, false].flatMap((evidence) =>
+			(['up', 'moved', 'gone'] as const).flatMap((ns) => [true, false].map((probeAnswers) => ({ evidence, ns, probeAnswers }))),
+		);
+		type Input = (typeof inputs)[number];
+		type Stored = { hash: string | null; json: string | null; bucket: string; check: string };
+
+		// A run depends on its input and the stored baseline only, so each such pair runs once, for real.
+		const history = watchHistory();
+		const seen = new Map<string, { stored: Stored; sent: string }>();
+		const run = async (from: Stored, input: Input) => {
+			const key = JSON.stringify([from.bucket, from.check, input]);
+			const known = seen.get(key);
+			if (known) return known;
+			history.watch.last_classification_hash = from.hash;
+			history.watch.last_classification_result_json = from.json;
+			history.watch.pending_webhook_json = null;
+			const alerts = await history.audit({
+				claims: input.evidence ? [] : ['a.net'],
+				both: input.evidence ? { 'a.net': ['app_links'] } : {},
+				probe: input.probeAnswers ? input.ns : 'down',
+			});
+			const { last_classification_hash: hash, last_classification_result_json: json } = history.watch;
+			const { metadata } = (JSON.parse(json!) as CheckResult).findings.find((f) => f.metadata?.candidate === 'a.net')!;
+			const stored = { hash, json, bucket: String(metadata!.bucket), check: String(metadata!.nameserverCheck) };
+			const next = { stored, sent: alerts.flatMap(({ added, removed, modified }) => [...added, ...removed, ...modified]).join() };
+			seen.set(key, next);
+			return next;
+		};
+
+		/** What the watch may rely on, worked out from the inputs alone. */
+		type Known = { owned: boolean; by: 'evidence' | 'check' | 'nothing' };
+		const expected = (before: Known | null, { evidence, ns, probeAnswers }: Input): { known: Known; sent: boolean } => {
+			if (evidence) return { known: { owned: true, by: 'evidence' }, sent: before?.owned !== true };
+			if (probeAnswers) {
+				const owned = ns === 'up';
+				// A domain that was open because of an outage becomes owned without an alert.
+				const silent = before !== null && (before.owned === owned || before.by === 'nothing');
+				return { known: { owned, by: 'check' }, sent: !silent };
+			}
+			// No answer: the last answer of the check stands. Without one, the domain is open.
+			if (before && before.by !== 'evidence') return { known: before, sent: false };
+			return { known: { owned: false, by: 'nothing' }, sent: true };
+		};
+
+		let histories = 0;
+		const wrong: string[] = [];
+		const walk = async (stored: Stored, known: Known | null, path: Input[]): Promise<void> => {
+			if (path.length === 4) {
+				histories++;
+				return;
+			}
+			for (const input of inputs) {
+				const actual = await run(stored, input);
+				const want = expected(known, input);
+				const sent = want.sent ? `a.net:${want.known.owned ? 'consolidated' : 'indeterminate'}` : '';
+				if (actual.sent !== sent) wrong.push(`${JSON.stringify([...path, input])}: sent "${actual.sent}", expected "${sent}"`);
+				await walk(actual.stored, want.known, [...path, input]);
+			}
+		};
+		await walk({ hash: null, json: null, bucket: '', check: '' }, null, []);
+
+		expect(histories).toBe(12 ** 4);
+		expect(wrong.slice(0, 5)).toEqual([]);
+	});
+
 	it('sends only the unrelated change of an outage run, and keeps the owned baseline', async () => {
 		const history = watchHistory();
 		await history.audit({ claims: ['a.net', 'b.net'], probe: 'up' });

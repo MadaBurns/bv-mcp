@@ -237,6 +237,22 @@ describe('verifyBrandNameservers', () => {
 		expect(down).toHaveBeenCalledTimes(3);
 	});
 
+	it.each<[string, Partial<DelegationConsistencyEvidence>]>([
+		[
+			'no parent server can be reached',
+			{ parentDelegationNs: [], childObservations: [], parentObservations: [{ nameserver: 'a.parent.example', error: 'parent_query_failed' }] },
+		],
+		[
+			'the parent zone cannot be looked up',
+			{ parentDelegationNs: [], childObservations: [], parentNameservers: [], parentObservations: [], errors: ['parent_ns_lookup_failed'] },
+		],
+	])('stops after three answers in a row that say %s', async (_name, overrides) => {
+		const cutOff = probe(overrides);
+		const names = Array.from({ length: 20 }, (_, index) => `c${index}.example.net`);
+		await verifyBrandNameservers(names, BRAND, { infraProbe: { fetch: cutOff } });
+		expect(cutOff).toHaveBeenCalledTimes(3);
+	});
+
 	it('asks in name order, whatever order discovery found the domains in', async () => {
 		const fetchProbe = probe();
 		await verifyBrandNameservers(['c.example.net', 'a.example.net', 'b.example.net'], BRAND, { infraProbe: { fetch: fetchProbe } });

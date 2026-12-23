@@ -25,7 +25,7 @@ import { getRegistrableDomain } from './public-suffix';
 
 /** Most probe calls one audit makes, repeats included. Candidates past it stay unverified. */
 export const MAX_NAMESERVER_PROBES = 16;
-/** Failed calls in a row after which the probe counts as down and the audit stops asking. */
+/** Failed probes in a row after which the probe counts as down and the audit stops asking. */
 const MAX_CONSECUTIVE_FAILURES = 3;
 const NXDOMAIN = 3;
 /** DNS response codes that settle a question: no error, no such name, refused. A server failure does not. */
@@ -63,7 +63,7 @@ export function assessBrandDelegation(
 	const delegated = evidence.parentDelegationNs.map(normalizeHost);
 	if (normalizeHost(evidence.hostname ?? '') !== normalizeHost(candidate)) return UNAVAILABLE;
 	if (delegated.length === 0) {
-		// Every parent server says there is no such name: nothing is delegated to the brand. Any other empty answer is open.
+		// Every parent server asked says there is no such name: nothing is delegated to the brand. Any other empty answer is open.
 		const parents = evidence.parentObservations;
 		const nameIsGone = parents.length > 0 && parents.every((answer) => !answer.error && answer.rcode === NXDOMAIN);
 		return nameIsGone ? { status: 'not_confirmed' } : UNAVAILABLE;
@@ -83,6 +83,15 @@ export function assessBrandDelegation(
 	const everyServerAnswered =
 		servers.length > 0 && servers.every((answer) => !answer.error && answer.rcode !== undefined && SETTLED_RCODES.has(answer.rcode));
 	return everyServerAnswered ? { status: 'not_confirmed' } : UNAVAILABLE;
+}
+
+/**
+ * True when the probe answered but could not reach the parent zone, so it learned nothing about any domain. A
+ * broken domain is not that: its parent still answers.
+ */
+function probeWasCutOff({ parentObservations, errors }: DelegationConsistencyEvidence): boolean {
+	if (errors?.includes('parent_ns_lookup_failed')) return true;
+	return parentObservations.length > 0 && parentObservations.every((answer) => answer.error !== undefined);
 }
 
 export interface VerifyBrandNameserversOptions {
@@ -114,7 +123,7 @@ export async function verifyBrandNameservers(
 	const maxProbes = Math.min(MAX_NAMESERVER_PROBES, options.maxProbes ?? MAX_NAMESERVER_PROBES);
 	const ordered = [...results.keys()].sort();
 	let probes = 0;
-	// Only a call that fails says something about the probe. An answer about a broken domain does not.
+	// Counts what says something about the probe itself. An answer about a broken domain does not.
 	let failuresInARow = 0;
 	const runPass = async (pending: readonly string[]): Promise<void> => {
 		for (const candidate of pending) {
@@ -123,7 +132,7 @@ export async function verifyBrandNameservers(
 			probes++;
 			try {
 				const evidence = await fetchDelegationConsistencyEvidence(candidate, infraProbe);
-				failuresInARow = 0;
+				failuresInARow = probeWasCutOff(evidence) ? failuresInARow + 1 : 0;
 				results.set(candidate, assessBrandDelegation(candidate, brandDomain, evidence));
 			} catch {
 				// Stays `unavailable`.
