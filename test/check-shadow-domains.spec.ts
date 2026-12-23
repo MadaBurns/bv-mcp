@@ -2045,7 +2045,7 @@ describe('checkShadowDomains — failed SPF/DMARC probes abstain (T6 item 5)', (
 	const sharedNs = ['ns1.shared-registrar.com.', 'ns2.shared-registrar.com.'];
 
 	/** An owned (shared-NS) example.net with MX; `txt`/`dmarc` decide how those two probes behave. */
-	function mockVariant(opts: { txt: 'empty' | 'reject' | 'servfail' | 'spf'; dmarc: 'empty' | 'reject' | 'servfail' }) {
+	function mockVariant(opts: { txt: 'empty' | 'reject' | 'servfail' | 'spf'; dmarc: 'empty' | 'reject' | 'servfail'; mx?: 'reject' | 'servfail' }) {
 		const target = 'example.com';
 		globalThis.fetch = vi.fn().mockImplementation((input: string | URL | Request) => {
 			const q = parseDohQuery(input);
@@ -2058,7 +2058,11 @@ describe('checkShadowDomains — failed SPF/DMARC probes abstain (T6 item 5)', (
 			if (name === 'example.net') {
 				if (type === 'NS' || type === '2') return Promise.resolve(nsRecords(name, sharedNs));
 				if (type === 'A' || type === '1') return Promise.resolve(aRecords(name, ['192.0.2.1']));
-				if (type === 'MX' || type === '15') return Promise.resolve(mxRecords(name, ['10 mail.shadow.com.']));
+				if (type === 'MX' || type === '15') {
+					if (opts.mx === 'reject') return Promise.reject(new Error('DNS query failed'));
+					if (opts.mx === 'servfail') return Promise.resolve(servfailResponse(name, 15));
+					return Promise.resolve(mxRecords(name, ['10 mail.shadow.com.']));
+				}
 				if (type === 'TXT' || type === '16') {
 					if (opts.txt === 'reject') return Promise.reject(new Error('DNS query failed'));
 					if (opts.txt === 'servfail') return Promise.resolve(servfailResponse(name, 16));
@@ -2113,6 +2117,16 @@ describe('checkShadowDomains — failed SPF/DMARC probes abstain (T6 item 5)', (
 		const found = netFindings(result);
 		expect(found.some((f) => /lacks DMARC|fully spoofable/i.test(f.title))).toBe(false);
 		expect(found.some((f) => f.metadata?.inconclusive === true)).toBe(true);
+	});
+
+	it.each(['reject', 'servfail'] as const)('does not call a variant mail-free, or the run clean, when its MX lookup ends in %s', async (mx) => {
+		const target = mockVariant({ txt: 'empty', dmarc: 'empty', mx });
+		const result = await run(target);
+		const found = netFindings(result);
+		expect(found.some((f) => /no mail/i.test(f.title))).toBe(false);
+		expect(found.some((f) => f.metadata?.inconclusive === true && f.metadata?.errorKind === 'dns_error')).toBe(true);
+		expect(result.verdict).toBe('not_assessed');
+		expect(result.partial).toBe(true);
 	});
 
 	it('treats SERVFAIL on the SPF/DMARC probes as unmeasured, not as absent records', async () => {

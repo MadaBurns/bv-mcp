@@ -101,6 +101,7 @@ function watchLine(watch: Record<string, unknown>): string {
 			? 'has not run yet'
 			: `last run ${utcDate(watch.lastRunAt)} ${run ? `${RUN_OUTCOME[String(run.status)] ?? 'unknown'} (auditId ${sanitizeOutputText(String(run.auditId), 64)})` : 'has no recorded outcome'}`;
 	const notes = [
+		...(typeof watch.budgetPlan === 'string' ? [`Runs use the ${sanitizeOutputText(watch.budgetPlan, 20)} plan's monthly budget.`] : []),
 		...(watch.active === false ? ['Inactive, so it does not run.'] : []),
 		...(watch.deliveryPending === true
 			? ['A change report has not reached the webhook yet; it is sent again at the next scheduled run.']

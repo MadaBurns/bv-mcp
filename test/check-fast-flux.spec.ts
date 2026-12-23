@@ -75,9 +75,9 @@ describe('checkFastFlux', () => {
 				aCallCount++;
 				// Each round returns different IPs
 				const roundIps = [
-					['192.0.2.1', '5.6.7.8'],
-					['9.10.11.12', '13.14.15.16'],
-					['17.18.19.20', '21.22.23.24'],
+					[1, 2, 3, 4].map((n) => `192.0.2.${n}`),
+					[5, 6, 7, 8].map((n) => `192.0.2.${n}`),
+					[9, 10, 11, 12].map((n) => `192.0.2.${n}`),
 				];
 				const idx = Math.min(aCallCount - 1, roundIps.length - 1);
 				return Promise.resolve(aResponse('flux.example.com', roundIps[idx], 60));
@@ -177,9 +177,9 @@ describe('checkFastFlux', () => {
 				aaaaCallCount++;
 				// Rotating AAAA records
 				const roundIps = [
-					['2001:db8::1'],
-					['2001:db8::2'],
-					['2001:db8::3'],
+					[1, 2, 3, 4].map((n) => `2001:db8::${n}`),
+					[5, 6, 7, 8].map((n) => `2001:db8::${n}`),
+					['a', 'b', 'c', 'd'].map((n) => `2001:db8::${n}`),
 				];
 				const idx = Math.min(aaaaCallCount - 1, roundIps.length - 1);
 				return Promise.resolve(aaaaResponse('v6flux.example.com', roundIps[idx], 60));
@@ -216,6 +216,15 @@ describe('checkFastFlux', () => {
 		const result = await run();
 		expect(result.findings.find((f) => f.severity === 'high')).toBeUndefined();
 		expect(primaryFinding(result.findings)?.metadata).toMatchObject({ flux_detected: false, unique_ips: 2, ip_set_changes: 2 });
+	});
+
+	it('does not raise a high alarm for a CDN swapping one set of four addresses for another', async () => {
+		const first = [1, 2, 3, 4].map((n) => `192.0.2.${n}`);
+		const second = [5, 6, 7, 8].map((n) => `192.0.2.${n}`);
+		rounds([first, second, first]);
+		const result = await run();
+		expect(result.findings.find((f) => f.severity === 'high')).toBeUndefined();
+		expect(primaryFinding(result.findings)?.metadata).toMatchObject({ flux_detected: false, unique_ips: 8, ip_set_changes: 2 });
 	});
 
 	it('does not count a failed lookup as an address change, and discloses it', async () => {

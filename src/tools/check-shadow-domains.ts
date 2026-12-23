@@ -6,7 +6,7 @@
  * For each variant, probes NS, A, MX, SPF, and DMARC records to classify risk.
  */
 
-import { queryDnsRecords, queryMxRecords, queryTxtRecordsWithRcode } from '../lib/dns';
+import { queryDnsRecords, queryMxRecords, queryMxRecordsWithRcode, queryTxtRecordsWithRcode } from '../lib/dns';
 import type { QueryDnsOptions } from '../lib/dns-types';
 import type { CheckResult, Finding } from '../lib/scoring';
 import { buildCheckResult, createFinding, withVerdict } from '../lib/scoring';
@@ -91,6 +91,8 @@ interface VariantProbeResult {
 	ns: string[];
 	hasA: boolean;
 	mx: string[];
+	/** The MX lookup was rejected or answered SERVFAIL/REFUSED, so an empty `mx` says nothing. */
+	mxProbeFailed: boolean;
 	hasSpf: boolean;
 	dmarcPolicy: string | null;
 	/** An SPF/DMARC probe was rejected or answered SERVFAIL/REFUSED, so the email-auth ladder cannot be climbed. */
@@ -143,14 +145,16 @@ async function probeVariant(variant: string, dnsOpts: QueryDnsOptions, prefetche
 	const [nsResult, aResult, mxResult, txtResult, dmarcResult] = await Promise.allSettled([
 		nsPromise,
 		queryDnsRecords(variant, 'A', dnsOpts),
-		queryMxRecords(variant, dnsOpts),
+		queryMxRecordsWithRcode(variant, dnsOpts),
 		queryTxtRecordsWithRcode(variant, dnsOpts),
 		queryTxtRecordsWithRcode(`_dmarc.${variant}`, dnsOpts),
 	]);
 
 	const ns = nsResult.status === 'fulfilled' ? nsResult.value : [];
 	const hasA = aResult.status === 'fulfilled' && aResult.value.length > 0;
-	const mx = mxResult.status === 'fulfilled' ? mxResult.value.map((r) => r.exchange) : [];
+	const mx = mxResult.status === 'fulfilled' ? mxResult.value.records.map((r) => r.exchange) : [];
+	// A failed MX lookup is not "takes no mail": read that way, a spoofable owned variant looks clean.
+	const mxProbeFailed = mxResult.status !== 'fulfilled' || mxResult.value.inconclusive;
 
 	// A SPF/DMARC probe that was rejected, or answered SERVFAIL/REFUSED, did not measure
 	// "no record" — it measured nothing. Folding it into `[]` below let a mail-bearing
@@ -177,7 +181,7 @@ async function probeVariant(variant: string, dnsOpts: QueryDnsOptions, prefetche
 	// DMARC probe never is (it leaves `dmarcPolicy === null`, the "no DMARC" rungs).
 	const authProbeFailed = dmarcFailed || (txtFailed && dmarcPolicy === null);
 
-	return { variant, ns, hasA, mx, hasSpf, dmarcPolicy, authProbeFailed };
+	return { variant, ns, hasA, mx, mxProbeFailed, hasSpf, dmarcPolicy, authProbeFailed };
 }
 
 /**
@@ -305,6 +309,7 @@ interface VariantClassifyContext {
 	hasMx: boolean;
 	hasNs: boolean;
 	authProbeFailed: boolean;
+	mxProbeFailed: boolean;
 	sameOwner: boolean;
 	ownerNote: string;
 	ownership: OwnershipAssessment;
@@ -340,6 +345,7 @@ function buildClassifyContext(probe: VariantProbeResult, ownership: OwnershipAss
 		hasMx,
 		hasNs,
 		authProbeFailed: probe.authProbeFailed,
+		mxProbeFailed: probe.mxProbeFailed,
 		sameOwner,
 		ownerNote,
 		ownership,
@@ -500,6 +506,15 @@ function classifyMailVariant(ctx: VariantClassifyContext, primaryMx: string[]): 
 
 function registeredNoMailFinding(ctx: VariantClassifyContext): Finding {
 	const { variant, meta } = ctx;
+	if (ctx.mxProbeFailed) {
+		return createFinding(
+			'shadow_domains',
+			'Shadow domain mail records not assessed',
+			'info',
+			`${variant} is registered, but its MX lookup did not complete, so whether it takes mail is unknown. Re-run to complete this probe.`,
+			{ ...meta, inconclusive: true, errorKind: 'dns_error' },
+		);
+	}
 	// Registered but no MX → info
 	return createFinding(
 		'shadow_domains',
@@ -573,6 +588,7 @@ function classifyVariant(probe: VariantProbeResult, primaryMx: string[], ownersh
 const NEUTRAL_INFO_TITLES: Record<string, string> = {
 	'Shadow domain explicit non-mail (RFC 7505)': 'Confusable domain declares no mail (RFC 7505)',
 	'Shadow domain registered, no mail': 'Confusable domain registered, no mail',
+	'Shadow domain mail records not assessed': 'Confusable domain mail records not assessed',
 };
 
 /**

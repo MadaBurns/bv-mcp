@@ -405,7 +405,7 @@ describe('checkRbl', () => {
 	});
 	describe('mail servers that were not checked', () => {
 		/** MX lists `hosts`; names in `servfail` answer SERVFAIL; everything else resolves or is empty. */
-		function mock(hosts: string[], servfail: string[], records: Record<string, string> = {}) {
+		function mock(hosts: string[], servfail: string[], records: Record<string, string | string[]> = {}) {
 			globalThis.fetch = vi.fn().mockImplementation((input: string | URL | Request) => {
 				const url = new URL(input instanceof Request ? input.url : input.toString());
 				const name = url.searchParams.get('name') ?? '';
@@ -414,7 +414,7 @@ describe('checkRbl', () => {
 					return Promise.resolve(createDohResponse([{ name, type: 1 }], [], { status: 2 }));
 				}
 				if (type === 'MX') return Promise.resolve(mxResponse(name, hosts.map((exchange) => ({ priority: 10, exchange }))));
-				return Promise.resolve(records[name] ? aResponse(name, [records[name]]) : emptyResponse(name));
+				return Promise.resolve(records[name] ? aResponse(name, [records[name]].flat()) : emptyResponse(name));
 			});
 		}
 
@@ -439,6 +439,13 @@ describe('checkRbl', () => {
 			mock(hosts, [], Object.fromEntries(hosts.map((h, i) => [h, `203.0.113.${i + 1}`])));
 			const result = await run();
 			expect(result.findings.find((f) => f.title === 'Mail servers not checked')?.detail).toContain('mx5.example.com');
+		});
+
+		it('says how many addresses of a mail server were checked when it has more than the limit', async () => {
+			mock(['a.example.com'], [], { 'a.example.com': [1, 2, 3, 4, 5].map((n) => `203.0.113.${n}`) });
+			const result = await run();
+			expect(result.findings.find((f) => f.title === 'Mail servers partly checked')?.detail).toContain('a.example.com (4 of 5)');
+			expect(result.findings.find((f) => f.title === 'Mail servers not checked')).toBeUndefined();
 		});
 
 		it('is not clean when no mail server could be checked', async () => {

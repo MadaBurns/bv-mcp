@@ -149,7 +149,7 @@ Check service availability with `curl https://dns-mcp.blackveilsecurity.com/heal
 
 [Current hosted plans](https://www.blackveilsecurity.com/pricing) · Prices in USD. The free allowance covers single-domain work. For protected tools, sign in with a workspace that has MCP access. Creating an account alone does not enable these tools. [Request Developer access](https://www.blackveilsecurity.com/contact?service=mcp-developer) ($39/month, provisioned by BlackVeil) or [discuss Enterprise pricing](https://www.blackveilsecurity.com/contact?service=mcp-enterprise).
 
-Brand audits have a [separate monthly budget](src/lib/brand-audit-quota.ts) of **50 targets on Developer** and **500 on Enterprise**.
+Brand audits have a [separate monthly budget](src/lib/brand-audit-quota.ts) of **50 targets on Developer** and **500 on Enterprise**. A scheduled watch keeps the plan it was registered under; see [changing plan](docs/enterprise-managed-auth.md#changing-plan-with-brand-audit-watches).
 
 <details>
 <summary>Daily limits by plan</summary>

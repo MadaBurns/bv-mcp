@@ -136,6 +136,22 @@ managed authorization can still sign in the usual way.
   running and are not charged. Watches set up on the BlackVeil website use no
   budget.
 
+### Changing plan with brand audit watches
+
+This applies to every account, not only managed sign-in. A watch keeps the plan
+it was registered under, and `list_brand_audit_watches` shows that plan. To move
+a watch to a new plan:
+
+1. Wait until the new plan is active, then sign in again. A session keeps its old
+   plan for up to one hour, and an API key for up to five minutes.
+2. Have the webhook address ready. The watch list never shows it.
+3. Delete the watch and register it again. Check the plan in the answer.
+
+The new watch has a new ID and, when signing is used, a new webhook signing
+secret. Its first report lists every domain it finds as added. Each person moves
+their own watches. If you plan to cancel or replace an API key, delete its
+watches first, because you cannot reach them afterwards.
+
 ## 6. Troubleshooting
 
 Errors come back from `https://dns-mcp.blackveilsecurity.com/oauth/token` as

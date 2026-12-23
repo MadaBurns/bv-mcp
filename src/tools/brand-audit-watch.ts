@@ -218,6 +218,7 @@ async function registeredResult(
 	args: RegisterBrandAuditWatchArgs,
 	row: { watchId: string; domain: string; now: number },
 	serverSecret: string | undefined,
+	budgetPlan: string | null,
 ): Promise<CheckResult> {
 	const signing = await signingSecretFields(row.watchId, args.webhook_url, serverSecret);
 	return buildCheckResult(CATEGORY, [
@@ -225,7 +226,7 @@ async function registeredResult(
 			CATEGORY,
 			`Brand audit watch registered: ${row.domain} (${args.interval})`,
 			'info',
-			`watchId=${row.watchId} interval=${args.interval} webhook=${args.webhook_url ? 'set' : 'none'}`,
+			`watchId=${row.watchId} interval=${args.interval} webhook=${args.webhook_url ? 'set' : 'none'}${budgetPlan ? ` budgetPlan=${budgetPlan}` : ''}`,
 			{
 				summary: true,
 				watchId: row.watchId,
@@ -233,6 +234,7 @@ async function registeredResult(
 				interval: args.interval,
 				hasWebhook: Boolean(args.webhook_url),
 				createdAt: row.now,
+				budgetPlan,
 				...signing,
 			},
 		),
@@ -281,7 +283,7 @@ export async function registerBrandAuditWatch(
 	const row = { watchId, domain: sanitizeDomain(args.domain as string), now };
 
 	const failure = await persistWatch(args, ownerId, { ...deps, quotaTier }, row);
-	return failure ?? (await registeredResult(args, row, deps.signingSecret));
+	return failure ?? (await registeredResult(args, row, deps.signingSecret, quotaTier ?? null));
 }
 
 /**
@@ -305,7 +307,7 @@ async function webhookTokenFingerprint(webhookUrl: string | null): Promise<strin
 
 type ListedWatchRow = Omit<BrandAuditWatchRow, 'quota_resume_at'> & { quota_resume_at?: number | null; delivery_pending: number };
 
-/** The owner's rows, without `quota_resume_at` on a database that lacks the quota columns. */
+/** The owner's rows, without the quota fields on a database that lacks the quota columns. */
 async function selectWatches(db: D1Database, ownerId: string): Promise<ListedWatchRow[]> {
 	const select = async (extraColumn: string) => {
 		const rows = await db
@@ -317,7 +319,7 @@ async function selectWatches(db: D1Database, ownerId: string): Promise<ListedWat
 		return rows.results ?? [];
 	};
 	try {
-		return await select(', quota_resume_at');
+		return await select(', quota_resume_at, quota_tier');
 	} catch (err) {
 		if (!isMissingWatchQuotaColumn(err)) throw err;
 		return select('');
@@ -387,7 +389,7 @@ function pausedText(watches: Array<{ domain: string; pausedUntil: number | null 
 	const paused = watches.flatMap(({ domain, pausedUntil }) =>
 		pausedUntil === null ? [] : [`${domain} (until ${new Date(pausedUntil).toISOString().slice(0, 10)} UTC)`],
 	);
-	return paused.length === 0 ? '' : ` Paused because the monthly brand audit budget is spent: ${paused.join(', ')}.`;
+	return paused.length === 0 ? '' : ` Paused because the monthly budget of the watch's plan is spent: ${paused.join(', ')}. After a plan change, delete the watch and register it again.`;
 }
 
 /** List the caller's recurring brand-audit watches. */
@@ -408,6 +410,8 @@ export async function listBrandAuditWatches(ownerId: string, deps: BrandAuditWat
 			lastClassificationHash: r.last_classification_hash,
 			active: Boolean(r.active),
 			createdAt: r.created_at,
+			// The plan whose monthly budget the runs use, as it was at registration. Null = runs are not charged.
+			budgetPlan: r.quota_tier ?? null,
 			...pauseFields(r, now),
 		})),
 	);

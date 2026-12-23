@@ -26,8 +26,11 @@ const TYPE_A = 1;
 /** AAAA-record type code */
 const TYPE_AAAA = 28;
 
-/** More distinct addresses of one record type than this, while changing, is flux; two is ordinary load balancing. */
-const LOAD_BALANCER_MAX_ADDRESSES = 2;
+/**
+ * Up to this many distinct addresses of one record type, rotation is ordinary: a CDN swapping one answer set
+ * of four for another already shows eight. Above it, with a low TTL, the high finding is raised.
+ */
+const LOAD_BALANCER_MAX_ADDRESSES = 10;
 
 /** One A or AAAA lookup. `null` means it failed, which is not the same as an empty answer. */
 type Lookup = { ips: string[]; minTtl: number } | null;

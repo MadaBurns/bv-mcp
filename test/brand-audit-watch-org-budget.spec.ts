@@ -563,7 +563,7 @@ describe('list_brand_audit_watches', () => {
 		await tick();
 		for (const format of ['full', 'compact'] as const) {
 			expect(await text(format)).toContain(
-				'2 watch(es) for principal. Paused because the monthly brand audit budget is spent: a.example.com (until 2030-06-01 UTC).',
+				'2 watch(es) for principal. Paused because the monthly budget of the watch\'s plan is spent: a.example.com (until 2030-06-01 UTC). After a plan change, delete the watch and register it again.',
 			);
 		}
 	});
@@ -583,6 +583,7 @@ describe('list_brand_audit_watches', () => {
 			lastClassificationHash: null,
 			active: true,
 			createdAt: 1,
+			budgetPlan: null,
 			pausedReason: null,
 			pausedUntil: null,
 		});

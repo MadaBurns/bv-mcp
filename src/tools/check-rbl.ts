@@ -132,11 +132,29 @@ export async function checkRbl(domain: string, dnsOptions?: QueryDnsOptions): Pr
 		if (resolved === null) return [{ host, reason: 'address lookup failed' }];
 		const valid = resolved.filter(isValidIPv4);
 		if (valid.length === 0) return [{ host, reason: 'no usable IPv4 address' }];
-		if (valid.some((ip) => !ips.includes(ip))) return [{ host, reason: `beyond the ${MAX_MX_IPS}-address limit` }];
+		if (!valid.some((ip) => ips.includes(ip))) return [{ host, reason: `beyond the ${MAX_MX_IPS}-address limit` }];
 		if (valid.every(isPrivateIP)) return [{ host, reason: 'private address only' }];
 		return [];
 	});
 	unchecked.push(...mxHosts.slice(MAX_MX_IPS).map((host) => ({ host, reason: `beyond the ${MAX_MX_IPS}-server limit` })));
+	const partlyChecked = hostIps.flatMap(({ host, ips: resolved }) => {
+		const valid = [...new Set((resolved ?? []).filter(isValidIPv4))];
+		const checked = valid.filter((ip) => ips.includes(ip)).length;
+		return checked > 0 && checked < valid.length ? [{ host, checked, addresses: valid.length }] : [];
+	});
+	if (partlyChecked.length > 0) {
+		findings.push(
+			createFinding(
+				CATEGORY,
+				'Mail servers partly checked',
+				'info',
+				`Only some addresses were checked, because one run checks at most ${MAX_MX_IPS}: ${partlyChecked
+					.map((p) => `${p.host} (${p.checked} of ${p.addresses})`)
+					.join(', ')}.`,
+				{ domain, partlyChecked },
+			),
+		);
+	}
 	if (unchecked.length > 0) {
 		findings.push(
 			createFinding(
