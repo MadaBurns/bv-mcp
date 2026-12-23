@@ -99,6 +99,20 @@ describe('unmeasured checks in the stored scan copy', () => {
 		expect(toTenantScanSnapshot(result).unmeasured).toEqual(['dmarc', 'ssl']);
 	});
 
+	it.each([
+		['a name whose lookup failed', { reason: 'names_not_checked' }, true],
+		['a fingerprint request that was cut short', { errorKind: 'timeout' }, true],
+		['a certificate index that did not answer', { ctIndexFallback: 'failed' }, true],
+		['no certificate index configured', { ctIndexFallback: 'unbound' }, false],
+		['a platform DNS can never answer for', { errorKind: 'wildcard_suffix' }, false],
+	])('takeover sweep with %s', (_label, metadata, listed) => {
+		const result = makeScanDomainResult('example.com');
+		const check = result.checks[0];
+		const finding = { category: 'subdomain_takeover' as const, title: 'Note', severity: 'info' as const, detail: '', metadata };
+		result.checks = [{ ...check, category: 'subdomain_takeover', checkStatus: undefined, findings: [finding] }];
+		expect(toTenantScanSnapshot(result).unmeasured).toEqual(listed ? ['subdomain_takeover'] : []);
+	});
+
 	it('keeps the list when a stored scan is replayed under a new cycle', () => {
 		const stored = { score: 73, grade: 'C+', maturityStage: 2, findings: [], unmeasured: ['dmarc'] };
 		expect(parseTenantScanSnapshot(JSON.stringify(stored))).toEqual(stored);

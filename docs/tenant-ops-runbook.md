@@ -83,12 +83,20 @@ General triage:
 - Repeated webhook hashes with the same cycle ID: inspect webhook delivery.
 
 **Checks that did not complete.** A stored scan lists the checks that timed out
-or errored, as `unmeasured` inside `scans.result_json`. The comparison leaves out
-every finding of a check listed in either of the two scans, and the findings of
-other checks that the failure can move (`src/tenants/alerts/unmeasured.ts`).
-A change made to such a check in that week is not reported later either: the next
-cycle compares with the scan that missed it. A scan stored before the list
-existed is compared as if every check had completed.
+or errored, as `unmeasured` inside `scans.result_json`. A cycle reports nothing
+for a check its own scan lists, nor for the findings of other checks that the
+failure can move (`src/tenants/alerts/unmeasured.ts`). When the earlier scan is
+the one that missed the check, the comparison goes back to the latest scan that
+measured it. A change made while a check was failing is therefore reported late,
+in the first cycle that measures the check again, and it is reported once. The
+look-back stops 26 scans before the latest earlier one. A check that no scan in
+that range measured adds nothing: its first result is the new starting point.
+A scan stored before the list existed is compared as if every check had completed.
+
+`subdomain_takeover` is also listed when its sweep finished with names it could
+not check, a fingerprint request that was cut short, or no answer from the
+certificate index. A problem such a sweep did find is still reported as gained.
+A finding it no longer shows is reported as lost only after a complete sweep.
 
 **Customer-alert claim.** The cycle-alert sweep claims a settled cycle before it
 delivers the customer alert. It stamps `alert_sent_at` with

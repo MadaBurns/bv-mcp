@@ -7,7 +7,6 @@ import {
 	type TenantFindingDelta,
 	type TenantSeverity,
 } from '../../schemas/tenant-alerts';
-import { restsOnUnmeasuredCheck } from './unmeasured';
 
 /**
  * Pure cycle-diff engine for the Phase 3 Tenant alerts pipeline.
@@ -25,8 +24,8 @@ import { restsOnUnmeasuredCheck } from './unmeasured';
  *     unmatched current/baseline occurrences counted as `gained`/`lost`.
  *     Persisted rows have no stable cross-scan finding code, so a title change
  *     is a loss plus a gain, not a severity transition.
- *   - A change that a check which did not complete can explain is left out of
- *     both `totals` and `highlights` (see `./unmeasured`).
+ *   - Both sides must already be comparable: `./unmeasured` picks them when a
+ *     check did not complete in one of the scans.
  *   - `highlights` is a top-N list ordered by severity desc then by domain for
  *     stability, capped at MAX_HIGHLIGHTS = 20 (the schema also enforces this).
  *   - `totals.by_severity` counts each individual delta (not just highlights)
@@ -55,8 +54,6 @@ export interface ComputeCycleDiffOptions {
 	scanAt: number;
 	emittedAt?: number;
 	webhookUrl: string;
-	/** Per domain, the categories whose check did not complete in either compared scan. */
-	unmeasured?: ReadonlyMap<string, ReadonlySet<string>>;
 }
 
 const SEVERITY_RANK: Record<TenantSeverity, number> = {
@@ -173,10 +170,7 @@ function toFindingDelta(entry: DiffEntry, opts: ComputeCycleDiffOptions): Tenant
  * (defensive, indicates a producer bug rather than a runtime/env issue).
  */
 export function computeCycleDiff(current: FindingRow[], baseline: FindingRow[], opts: ComputeCycleDiffOptions): TenantCycleAlert {
-	const entries = buildDiffEntries(current, baseline).filter((entry) => {
-		const unmeasured = opts.unmeasured?.get(entry.domain);
-		return unmeasured === undefined || !restsOnUnmeasuredCheck(entry, unmeasured);
-	});
+	const entries = buildDiffEntries(current, baseline);
 	entries.sort(compareEntries);
 
 	const bySeverity = emptySeverityCounts();
