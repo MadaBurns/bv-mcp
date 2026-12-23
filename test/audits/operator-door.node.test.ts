@@ -9,7 +9,7 @@
 
 import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { constants, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { doorEnvironment, runThroughDoor, startDoorServer } from '../../scripts/operator-door.mjs';
@@ -103,27 +103,63 @@ describe('running a command through the door', () => {
 		for (const name of ['BV_MCP_ENDPOINT', 'BV_MCP_URL', 'VERIFY_URL']) expect(env[name]).toBe('http://127.0.0.1:1/mcp');
 	});
 
-	it.each(['SIGINT', 'SIGTERM'] as const)('stops the command and its children on %s', async (signal) => {
-		const pids = join(scratch(), 'pids');
-		// The command starts a child of its own, and both ignore the polite signals.
-		const command = `
+	it.each(['SIGINT', 'SIGTERM'] as const)(
+		'stops the command and its children on %s',
+		async (signal) => {
+			const pids = join(scratch(), 'pids');
+			// The command starts a child of its own, and both ignore the polite signals.
+			const command = `
 			process.on('SIGINT', () => {}); process.on('SIGTERM', () => {});
 			const child = require('node:child_process').spawn(process.execPath, ['-e', "process.on('SIGINT',()=>{});process.on('SIGTERM',()=>{});setInterval(()=>{},1000)"]);
 			setTimeout(() => require('node:fs').writeFileSync(${JSON.stringify(pids)}, process.pid + ' ' + child.pid), 300);
 			setInterval(() => {}, 1000);`;
-		const helper = `
+			const helper = `
 			import { runThroughDoor } from ${JSON.stringify(new URL('../../scripts/operator-door.mjs', import.meta.url).href)};
 			const connect = async () => ({ fetch: async () => new Response(''), dispose: async () => {} });
 			process.exit(await runThroughDoor([process.execPath, '-e', ${JSON.stringify(command)}], { connect }));`;
-		const running = spawn(process.execPath, ['--input-type=module', '-e', helper], { stdio: 'ignore' });
-		const exited = new Promise<number | null>((resolve) => running.once('exit', (code) => resolve(code)));
-		const started = await vi.waitFor(() => readFileSync(pids, 'utf8').split(' ').map(Number), { timeout: 15_000, interval: 100 });
+			const running = spawn(process.execPath, ['--input-type=module', '-e', helper], { stdio: 'ignore' });
+			const exited = new Promise<number | null>((resolve) => running.once('exit', (code) => resolve(code)));
+			const started = await vi.waitFor(() => readFileSync(pids, 'utf8').split(' ').map(Number), { timeout: 15_000, interval: 100 });
 
-		running.kill(signal);
+			running.kill(signal);
 
-		expect(await exited).toBe(signal === 'SIGINT' ? 130 : 143);
-		await vi.waitFor(() => expect(started.filter(alive)).toEqual([]), { timeout: 5000 });
-	}, 30_000);
+			expect(await exited).toBe(signal === 'SIGINT' ? 130 : 143);
+			await vi.waitFor(() => expect(started.filter(alive)).toEqual([]), { timeout: 5000 });
+		},
+		30_000,
+	);
+
+	it.each(['SIGINT', 'SIGTERM', 'SIGHUP'] as const)(
+		'lets the command finish its own cleanup on %s, then closes the door',
+		async (signal) => {
+			const dir = scratch();
+			const file = (name: string) => JSON.stringify(join(dir, name));
+			const command = `
+			const { writeFileSync } = require('node:fs');
+			process.on('${signal}', () => setTimeout(() => { writeFileSync(${file('saved')}, 'yes'); process.exit(0); }, 300));
+			writeFileSync(${file('ready')}, 'yes');
+			setInterval(() => {}, 1000);`;
+			// Like wrangler, this stand-in installs a handler that exits the helper at once.
+			const helper = `
+			import { writeFileSync } from 'node:fs';
+			import { runThroughDoor } from ${JSON.stringify(new URL('../../scripts/operator-door.mjs', import.meta.url).href)};
+			const connect = async () => {
+				process.on('${signal}', () => process.exit(99));
+				return { fetch: async () => new Response(''), dispose: async () => writeFileSync(${file('disposed')}, 'yes') };
+			};
+			process.exit(await runThroughDoor([process.execPath, '-e', ${JSON.stringify(command)}], { connect }));`;
+			const running = spawn(process.execPath, ['--input-type=module', '-e', helper], { stdio: 'ignore' });
+			const exited = new Promise<number | null>((resolve) => running.once('exit', (code) => resolve(code)));
+			await vi.waitFor(() => readFileSync(join(dir, 'ready'), 'utf8'), { timeout: 15_000, interval: 50 });
+
+			running.kill(signal);
+
+			expect(await exited).toBe(128 + constants.signals[signal]);
+			expect(readFileSync(join(dir, 'saved'), 'utf8')).toBe('yes');
+			expect(readFileSync(join(dir, 'disposed'), 'utf8')).toBe('yes');
+		},
+		30_000,
+	);
 });
 
 describe('operator scripts', () => {

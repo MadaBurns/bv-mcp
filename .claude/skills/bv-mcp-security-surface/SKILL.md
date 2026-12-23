@@ -211,8 +211,10 @@ one table, `KEYLESS_DOORS` (`src/lib/keyless-door.ts`). All three share
   `cf-connecting-ip`, `Authorization`, `X-API-Key`, `X-BV-Legacy-Owner-Token` and
   `?api_key=`, and never calls `resolveTier`. A new way to present a credential
   or an address must be added to `DROPPED_HEADERS`.
-- Each `/mcp` door has its own `keyHash`, so its quotas, concurrency, sessions
-  and brand-audit ownership are its own. Items created earlier under an API key
+- Each `/mcp` door has its own `keyHash`, so its quotas, concurrency,
+  session-creation limits and brand-audit ownership are its own. A session id
+  carries no rights and is not tied to the door that opened it: any caller who
+  has the id can use or close that session, with that caller's own rights. Items created earlier under an API key
   belong to that key's principal and are not visible through the door.
 - `MobileDoor` picks the `mobile` principal before the bearer gate, so
   `REQUIRE_INTERNAL_AUTH=false` does not widen it.

@@ -4,7 +4,7 @@
  * Run an operator script with no API key, through the Worker's `OperatorDoor` entry point.
  *
  *   node scripts/operator-door.mjs [--local] [--] <command> [args...]
- *   npm run door -- python3 scripts/conversation-sim.py
+ *   node scripts/operator-door.mjs -- python3 scripts/conversation-sim.py
  *
  * It opens a service binding to `OperatorDoor` with the existing `wrangler login`, serves it on
  * 127.0.0.1 on a random port, runs the command against it and stops. A request must carry this
@@ -152,14 +152,19 @@ function runCommand([file, ...args], env) {
 			escalation ??= setTimeout(() => signalGroup('SIGKILL'), 5000);
 		};
 		const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
-		for (const signal of signals) process.prependListener(signal, onSignal);
-		// Wrangler's own signal handlers may exit this process before the command has ended.
+		// Wrangler's own signal handlers exit this process at once, which would cut the command's wait
+		// and the cleanup short. They are set aside until the command has ended.
+		const setAside = signals.map((signal) => [signal, process.rawListeners(signal)]);
+		for (const signal of signals) process.removeAllListeners(signal).on(signal, onSignal);
 		const onExit = () => signalGroup('SIGKILL');
 		process.once('exit', onExit);
 		const finish = (code) => {
 			clearTimeout(escalation);
 			signalGroup('SIGKILL');
-			for (const signal of signals) process.removeListener(signal, onSignal);
+			for (const [signal, listeners] of setAside) {
+				process.removeListener(signal, onSignal);
+				for (const listener of listeners) process.on(signal, listener);
+			}
 			process.removeListener('exit', onExit);
 			resolve(code);
 		};

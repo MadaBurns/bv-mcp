@@ -70,8 +70,8 @@ export function keylessRatePrincipal(caller: KeylessCaller): string {
 
 /**
  * The caller's `/mcp` identity. The principal is a domain-separated digest, the same shape as every
- * other principal, so quotas, concurrency, sessions and ownership are the door's own. It carries no
- * `credentialHash`, because there is no credential to look up downstream.
+ * other principal, so quotas, concurrency, session-creation limits and ownership are the door's own.
+ * It carries no `credentialHash`, because there is no credential to look up downstream.
  */
 export async function keylessDoorAuth(caller: KeylessCaller): Promise<TierAuthResult> {
 	const { tier } = KEYLESS_DOORS[caller];
