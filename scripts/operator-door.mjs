@@ -10,7 +10,8 @@
  * 127.0.0.1 on a random port, runs the command against it and stops. A request must carry this
  * run's random token, so other local programs and web pages cannot use the port. The command finds
  * the address in BV_DOOR_URL (and the endpoint variables the scripts already read) and the token in
- * the key variables they already read. No real key is read or sent.
+ * the key variables they already read. BV_DOOR_TARGET says which Worker answers: `production` or
+ * `local`. No real key is read or sent.
  *
  * --local binds to a Worker running under `wrangler dev` on this machine instead of production.
  */
@@ -86,11 +87,12 @@ export async function startDoorServer(fetchDoor, token) {
 }
 
 /** The command's environment: the door's address and the run token, under the names the scripts read. */
-export function doorEnvironment(base, url, token) {
+export function doorEnvironment(base, url, token, target) {
 	const endpoint = `${url}/mcp`;
 	return {
 		...base,
 		BV_DOOR_URL: url,
+		BV_DOOR_TARGET: target,
 		BV_MCP_ENDPOINT: endpoint,
 		BV_MCP_URL: endpoint,
 		VERIFY_URL: endpoint,
@@ -194,7 +196,7 @@ export async function runThroughDoor(argv, { connect = connectDoor, env = proces
 		const token = randomBytes(32).toString('hex');
 		const server = await startDoorServer(door.fetch, token);
 		try {
-			return await runCommand(rest, doorEnvironment(env, server.url, token));
+			return await runCommand(rest, doorEnvironment(env, server.url, token, local ? 'local' : 'production'));
 		} finally {
 			await server.close();
 		}

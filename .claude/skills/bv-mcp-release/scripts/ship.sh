@@ -54,11 +54,19 @@ VERIFY="$SCRIPT_DIR/verify-release.sh"
 [ -x "$VERIFY" ] || [ -f "$VERIFY" ] || die "verify-release.sh not found beside this script" 2
 COMMON_DIR="$(git -C "$SCRIPT_DIR" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || die "not inside the bv-mcp repo" 2
 MAIN="$(dirname "$COMMON_DIR")"
-# Through the operator door, so the quota fallback needs no key.
-DOOR="$SCRIPT_DIR/../../../../scripts/operator-door.mjs"
-verify() { node "$DOOR" -- bash "$VERIFY" "$@"; }
 TAG="v$VERSION"
 WT="$MAIN/.worktrees/ship-$TAG"
+# Through the pinned release's operator door, so the quota retry needs no key. Only that retry uses
+# the door, so a door that cannot open must not stop a release: the check then runs without it.
+DOOR="$WT/scripts/operator-door.mjs"
+verify() {
+	if node "$DOOR" -- true; then
+		node "$DOOR" -- bash "$VERIFY" "$@"
+	else
+		echo "NOTE  the operator door could not open; verifying without it (a spent quota then reports SKIP)"
+		bash "$VERIFY" "$@"
+	fi
+}
 for bin in git npm node curl mcp-publisher; do command -v "$bin" >/dev/null 2>&1 || die "missing prerequisite: $bin" 2; done
 [ -f "$MAIN/.dev/wrangler.deploy.jsonc" ] || die "missing $MAIN/.dev/wrangler.deploy.jsonc (the private-config injector fails closed without it)" 2
 [ -f "$MAIN/.dev.vars" ] || die "missing $MAIN/.dev.vars (holds MCP_PUBLISHER_KEY)" 2

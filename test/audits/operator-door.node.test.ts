@@ -7,8 +7,8 @@
  * replaced by a stand-in here.
  */
 
-import { spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { constants, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -98,7 +98,7 @@ describe('running a command through the door', () => {
 	});
 
 	it('sets every key and endpoint variable the listed scripts read', () => {
-		const env = doorEnvironment({}, 'http://127.0.0.1:1', 't');
+		const env = doorEnvironment({}, 'http://127.0.0.1:1', 't', 'production');
 		for (const name of ['BV_API_KEY', 'BV_INTERNAL_DEV_KEY', 'BV_VERIFY_KEY', 'BV_MCP_TOKEN']) expect(env[name]).toBe('t');
 		for (const name of ['BV_MCP_ENDPOINT', 'BV_MCP_URL', 'VERIFY_URL']) expect(env[name]).toBe('http://127.0.0.1:1/mcp');
 	});
@@ -163,6 +163,27 @@ describe('running a command through the door', () => {
 });
 
 describe('operator scripts', () => {
+	it.each([
+		[
+			'opens',
+			'if (process.argv[3] !== "true") console.log("through the door", ...process.argv.slice(3)); process.exit(0)',
+			/^through the door bash/m,
+		],
+		['cannot open', 'process.exit(1)', /without it[^]*plain check 1\.2\.3 --before-publish/],
+	])('the release check still runs when the door %s', (_name, door, expected) => {
+		const dir = scratch();
+		const verify = /^verify\(\) \{\n[^]*?^\}$/m.exec(readFileSync('.claude/skills/bv-mcp-release/scripts/ship.sh', 'utf8'))?.[0];
+		expect(verify).toBeDefined();
+		writeFileSync(join(dir, 'door.mjs'), door);
+		writeFileSync(join(dir, 'verify.sh'), 'echo "plain check $*"');
+		const run = spawnSync('bash', ['-uc', `${verify}\nverify 1.2.3 --before-publish`], {
+			env: { ...process.env, DOOR: join(dir, 'door.mjs'), VERIFY: join(dir, 'verify.sh') },
+			encoding: 'utf8',
+		});
+		expect(run.status).toBe(0);
+		expect(run.stdout).toMatch(expected);
+	});
+
 	it.each(['scripts/chaos-100-domains.mjs', 'scripts/tenants/calibrate.mjs'])('%s opens no key file', (path) => {
 		expect(readFileSync(path, 'utf8')).not.toContain('.dev.vars');
 	});

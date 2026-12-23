@@ -30,6 +30,8 @@ What it does NOT prove:
 Auth: tool calls use an authenticated session. No key is needed when run as
 `node scripts/operator-door.mjs -- python3 scripts/chaos/chaos-fix-regression.py`: that
 session goes through the operator door, while the anonymous probes still go to --host.
+Both must reach the same Worker, so with the helper a --host other than production, or the
+helper's --local, is refused.
 Without the helper the key is BV_VERIFY_KEY, or BV_INTERNAL_DEV_KEY from a --dev-vars
 file you name.
 The key is only ever sent in the Authorization header; it is never printed,
@@ -483,13 +485,20 @@ def main(argv=None, key=None, emit=None):
     if key is None:
         key = resolve_key(dev_vars=args.dev_vars)
     emit = emit or (lambda line: print(line, flush=True))
-    emit("# host=%s key=%s sessions=%d" % (args.host.rstrip("/"), "present" if key else "absent", args.sessions))
+    host = args.host.rstrip("/")
     door = os.environ.get("BV_DOOR_URL")
-    ok, detail = _clients.verify_owner(door or args.host.rstrip("/"), key)
+    door_target = os.environ.get("BV_DOOR_TARGET", "unknown")
+    if door and (door_target != "production" or host not in (DEFAULT_HOST, WORKERS_DEV_HOST)):
+        parser.error("mixed targets: anonymous probes would go to %s and signed-in probes to the operator door (%s); "
+                     "for another host run without the helper, with a key" % (host, door_target))
+    emit("# anonymous=%s signed-in=%s key=%s sessions=%d" % (
+        host, "%s (operator door, %s)" % (door, door_target) if door else host,
+        "present" if key else "absent", args.sessions))
+    ok, detail = _clients.verify_owner(door or host, key)
     if not ok:
         emit("FAIL owner preflight: " + detail)
         return 1
-    results = Runner(args.host.rstrip("/"), key, args.sessions, emit, auth_host=door).run()
+    results = Runner(host, key, args.sessions, emit, auth_host=door).run()
     code = exit_code(results, diagnostic=args.diagnostic)
     if code == 2 or args.diagnostic:
         emit("INCOMPLETE: diagnostic or unexercised coverage; not acceptance evidence")
