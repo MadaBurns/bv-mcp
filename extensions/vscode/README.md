@@ -1,6 +1,6 @@
 # BlackVeil DNS — MCP Security Scanner
 
-**84 DNS & email security tools** for GitHub Copilot Chat. Scanning and the free tools need no API key, and some tools need a paid plan. Just ask Copilot to scan any domain.
+**83 DNS & email security tools** for GitHub Copilot Chat. Scanning and the free tools need no API key, and some tools need a paid plan. Just ask Copilot to scan any domain.
 
 ![BlackVeil DNS](https://raw.githubusercontent.com/MadaBurns/bv-mcp/main/assets/bv-logo-full.png)
 
@@ -10,7 +10,7 @@
 2. Open GitHub Copilot Chat (`Ctrl+Shift+I` / `Cmd+Shift+I`)
 3. Ask: **"scan example.com"**
 
-That's it. 84 tools are available: scanning and the free tools work straight away with no key, and some tools need a paid plan (marked † below).
+That's it. 83 tools are available: scanning and the free tools work straight away with no key, and some tools need a paid plan (marked † below).
 
 ## What You Get
 
@@ -22,9 +22,9 @@ That's it. 84 tools are available: scanning and the free tools work straight awa
 - **Attack path simulation** — enumerated spoofing, takeover, and hijack paths
 - **Compliance mapping** — NIST 800-177, PCI DSS 4.0, SOC 2, CIS Controls
 
-## Tools (84)
+## Tools (83)
 
-The extension exposes the hosted MCP `tools/list` surface: 84 tools, including 35 `check_*` tools. The table below groups the most common workflows; Copilot can call every registered tool returned by the server. † requires a paid plan.
+The extension exposes the hosted MCP `tools/list` surface: 83 tools, including 34 `check_*` tools. The table below groups the most common workflows; Copilot can call every registered tool returned by the server. † requires a paid plan.
 
 | Email Auth | Infrastructure | Brand & Threats | Intelligence |
 |---|---|---|---|
@@ -63,9 +63,11 @@ Use these with a domain you own or have permission to assess.
 
 ### Free Tier (default)
 
-No API key needed. Without a key: 25 scans/day per IP, at most 12 distinct domains a day, and 50 requests a minute per IP; other checks have tool-specific daily limits. A free key gets 50 calls a day per tool. Tools marked † require a Developer or Enterprise plan.
+No API key needed. Without a key: 25 scans/day per IP, at most 12 distinct domains a day, and 50 requests a minute per IP; other checks have tool-specific daily limits. BlackVeil does not currently issue free keys on request. Tools marked † require a Developer or Enterprise plan.
 
 ### With API Key
+
+Use this only if you already hold a key. For a paid plan, [request Developer access](https://www.blackveilsecurity.com/contact?service=mcp-developer) or [discuss Enterprise](https://www.blackveilsecurity.com/contact?service=mcp-enterprise).
 
 Add to your VS Code settings or `.vscode/mcp.json`:
 

@@ -11,7 +11,7 @@
  * - Cross-domain trust delegation
  */
 
-import { queryTxtRecords } from '../lib/dns';
+import { queryTxtRecords, queryTxtRecordsWithRcode } from '../lib/dns';
 import type { QueryDnsOptions } from '../lib/dns-types';
 import { getEffectiveTld } from '../lib/public-suffix';
 import { validateDomain } from '../lib/sanitize';
@@ -94,7 +94,7 @@ export async function checkTxtHygiene(domain: string, dnsOptions?: QueryDnsOptio
 
 	// Step 1: Fetch root TXT and _dmarc TXT in parallel (allSettled to tolerate partial failure)
 	const [rootResult, dmarcResult] = await Promise.allSettled([
-		queryTxtRecords(domain, dnsOptions),
+		queryTxtRecordsWithRcode(domain, dnsOptions),
 		queryTxtRecords(`_dmarc.${domain}`, dnsOptions),
 	]);
 	// A rejected root query is NOT an empty TXT set. Before this guard,
@@ -106,7 +106,11 @@ export async function checkTxtHygiene(domain: string, dnsOptions?: QueryDnsOptio
 	if (rootResult.status !== 'fulfilled') {
 		return buildDnsErrorResult('txt_hygiene', 'TXT hygiene', rootResult.reason) as CheckResult;
 	}
-	const rootTxtRecords = rootResult.value;
+	// SERVFAIL/REFUSED does not reject: it arrives as an empty answer.
+	if (rootResult.value.inconclusive) {
+		return buildDnsErrorResult('txt_hygiene', 'TXT hygiene', new Error(`DNS query for TXT records of ${domain} was not answered`)) as CheckResult;
+	}
+	const rootTxtRecords = rootResult.value.records;
 	const dmarcTxtRecords = dmarcResult.status === 'fulfilled' ? dmarcResult.value : [];
 
 	// Handle no TXT records

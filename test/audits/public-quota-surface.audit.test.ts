@@ -49,6 +49,25 @@ describe('public quota surface audit', () => {
 		expect(readme).toContain('`TIER_AGGREGATE_DAILY_LIMITS`');
 	});
 
+	it('does not offer the owner secret as an agent or team key, or keys nobody can request', () => {
+		for (const doc of [readme, clientSetup, troubleshooting, vscodeReadme]) {
+			expect(doc).not.toMatch(/\b(agent|team)\b[^\n]*`BV_API_KEY`|`BV_API_KEY`[^\n]*\b(agent|team)\b/i);
+			expect(doc).not.toContain('Shared team key');
+		}
+		for (const doc of [readme, clientSetup]) expect(doc).toContain('does not currently issue free or agent keys on request');
+		expect(vscodeReadme).toContain('does not currently issue free keys on request');
+	});
+
+	it('documents the anonymous refusal of the job pollers as the server sends it, not as a quota', () => {
+		for (const tool of ['brand_audit_status', 'brand_audit_get_report', 'discover_brand_domains_status', 'discover_brand_domains_findings']) {
+			// A zero allowance outside the paid-only set is refused as account-required (401/403), never 429.
+			expect(FREE_TOOL_DAILY_LIMITS[tool]).toBe(0);
+			expect(GATED_PAID_ONLY_TOOLS.has(tool)).toBe(false);
+		}
+		expect(clientSetup).not.toContain('HTTP 429 without a key');
+		expect(clientSetup).toContain('without a key the hosted server answers HTTP 401');
+	});
+
 	it('keeps hosted static-key auth docs on Bearer/OAuth, not query-string credentials', () => {
 		expect(clientSetup).toContain('Hosted production rejects `?api_key=` credentials');
 		expect(clientSetup).toContain('Static API keys via `Authorization: Bearer` authenticate as a specific tier');

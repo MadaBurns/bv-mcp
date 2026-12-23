@@ -213,6 +213,9 @@ export const AGGREGATE_QUOTA_COUNTER = '__all_tools__';
  */
 export const TIER_TOOL_DAILY_LIMITS: Partial<Record<McpApiKeyTier, Record<string, number>>> = {
 	partner: {
+		// People-centric OSINT needs enterprise: a zero here refuses the call before any quota is spent.
+		osint_investigate_username_start: 0,
+		osint_investigate_email_start: 0,
 		// Metadata returns before metering; explicit inventory decision, not a quota operation.
 		get_access_context: Infinity,
 		scan_domain: 2_500_000,
@@ -254,6 +257,9 @@ export const TIER_TOOL_DAILY_LIMITS: Partial<Record<McpApiKeyTier, Record<string
 		assess_coverage: 2_000,
 	} satisfies Partial<Record<ToolNameOrAlias, number>>,
 	developer: {
+		// People-centric OSINT needs enterprise: a zero here refuses the call before any quota is spent.
+		osint_investigate_username_start: 0,
+		osint_investigate_email_start: 0,
 		brand_audit_single: 50,
 		brand_audit_batch_start: 50,
 		brand_audit_status: 5_000,
@@ -410,7 +416,6 @@ export const FREE_TOOL_DAILY_LIMITS: Record<string, number> = {
 	check_rbl: 5,
 	cymru_asn: 5,
 	rdap_lookup: 5,
-	check_realtime_threat_feed: 0,
 	check_nsec_walkability: 10,
 	check_dnssec_chain: 10,
 	check_agent_discovery: 10,
@@ -549,6 +554,14 @@ export const INTERNAL_ONLY_TOOLS: ReadonlySet<string> = new Set<ToolName>([
 	'query_ual',
 	'get_ca_policies',
 	'assess_coverage',
+
+	// ── realtime threat feed ──────────────────────────────────────────────────
+	// Withdrawn from the public catalog while the recon backend does not serve the
+	// lookup route. It stays registered for the internal path. To list it again:
+	// drop this name, restore `check_realtime_threat_feed: 0` in
+	// FREE_TOOL_DAILY_LIMITS, then run `npm run generate:tool-surface` and add it
+	// back to the README tool list.
+	'check_realtime_threat_feed',
 ]);
 
 /** True when a tool is internal-only (hidden from + rejected on the public /mcp surface). */
@@ -652,12 +665,20 @@ export function resolveUpgradeChannel(toolName: string, isVolume429 = false): Up
 	return 'sales';
 }
 
+/** Lowest paid tier that a paywalled tool can ask for. */
+export type RequiredPaidTier = 'developer' | 'enterprise';
+
+/** Read from the tier limits: a tool pinned to 0 for developer needs enterprise. */
+export function requiredPaidTier(toolName: string): RequiredPaidTier {
+	return tierToolDailyLimit('developer', toolName) === 0 ? 'enterprise' : 'developer';
+}
+
 /** Structured upgrade affordance attached to a paywalled JSON-RPC error's `data`. */
 export interface UpgradeData {
 	channel: UpgradeChannel;
 	url: string;
 	tool: string;
-	tier_required: 'developer';
+	tier_required: RequiredPaidTier;
 	/**
 	 * Ready-to-display call-to-action, co-located with the structured affordance so
 	 * a programmatic client can render an actionable upgrade prompt WITHOUT parsing
@@ -684,7 +705,7 @@ function buildUpgradeCta(toolName: string, channel: UpgradeChannel, volumeLimit?
 	if (volumeLimit !== undefined) return `Daily ${volumeLimit} limit reached. A higher tier raises it.`;
 	return channel === 'self_serve'
 		? `Upgrade to the developer tier to unlock ${toolName}.`
-		: `Contact us to enable ${toolName} on a vetted plan.`;
+		: `Contact us to enable ${toolName} on a vetted ${requiredPaidTier(toolName) === 'enterprise' ? 'enterprise ' : ''}plan.`;
 }
 
 /** Build the `data.upgrade` envelope for a paywalled (403) response. */
@@ -695,7 +716,7 @@ export function buildUpgradeData(toolName: string, isVolume429 = false, volumeLi
 			channel,
 			url: channel === 'self_serve' ? UPGRADE_SELF_SERVE_URL : UPGRADE_SALES_URL,
 			tool: toolName,
-			tier_required: 'developer',
+			tier_required: requiredPaidTier(toolName),
 			cta: buildUpgradeCta(toolName, channel, isVolume429 ? volumeLimitLabel : undefined),
 		},
 	};
@@ -1071,8 +1092,6 @@ export const INTENTIONALLY_PARTNER_FLAT_TOOLS: ReadonlySet<string> = new Set<Too
 	'osint_investigate_domain_start',
 	'osint_investigate_infrastructure_start',
 	'osint_investigate_supply_chain_start',
-	'osint_investigate_username_start',
-	'osint_investigate_email_start',
 ]);
 
 /**

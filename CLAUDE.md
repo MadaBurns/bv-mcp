@@ -11,9 +11,9 @@ bottom). Trimmed 2026-09-11 and again 2026-10-26.
 
 Blackveil DNS — source-available DNS & email security scanner, built as a
 Cloudflare Worker.
-84 public tools (89 registered in `TOOL_DEFS`; 5 internal-only via
-`INTERNAL_ONLY_TOOLS` — `map_registrar_products` + the four `identity_secops`
-M365 tools, withdrawn 3.63.0) exposed via MCP Streamable HTTP (JSON-RPC 2.0) at
+83 public tools (89 registered in `TOOL_DEFS`; 6 internal-only via
+`INTERNAL_ONLY_TOOLS` — `map_registrar_products`, `check_realtime_threat_feed`
+and the four `identity_secops` M365 tools) exposed via MCP Streamable HTTP (JSON-RPC 2.0) at
 `https://dns-mcp.blackveilsecurity.com/mcp`. Source of truth: `TOOL_DEFS` in
 `src/schemas/tool-definitions.ts`. `check_subdomain_takeover` is directly
 callable AND runs inside `scan_domain` (a `scanIncluded: false` special slot in

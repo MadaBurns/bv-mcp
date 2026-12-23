@@ -1256,6 +1256,20 @@ describe('#787 subdomain_takeover severity and prerequisites follow the evidence
  * The discriminator is the INHERITED POLICY, not the presence of the sp= tag:
  * inheriting "reject" is fine, inheriting "none" is not.
  */
+describe('an SPF defect finding', () => {
+	it.each([
+		[true, false],
+		[undefined, true],
+	])('with spfDefect %s adds a spoofing path: %s', async (spfDefect, expected) => {
+		const { evaluateAttackPathsFromFindings } = await import('../src/tools/simulate-attack-paths');
+		const result = evaluateAttackPathsFromFindings([
+			{ category: 'spf', title: 'SPF redirect target is permissive', severity: 'low', detail: 'The target ends in ?all.', metadata: { spfDefect } },
+			{ category: 'dmarc', title: 'No DMARC record found', severity: 'critical', detail: 'No DMARC record.' },
+		] as never);
+		expect(result.some((p) => p.id === 'email_spoof_direct')).toBe(expected);
+	});
+});
+
 describe('#788 email_spoof_subdomain fires on an inherited none policy', () => {
 	async function paths(findings: unknown[]) {
 		const { evaluateAttackPathsFromFindings } = await import('../src/tools/simulate-attack-paths');

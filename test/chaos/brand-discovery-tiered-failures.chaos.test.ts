@@ -62,6 +62,9 @@ import {
 	getTiers,
 	collectAllSurfacedDomains,
 } from '../helpers/brand-discovery-tiered';
+import { forbidNetwork } from '../helpers/no-network';
+
+forbidNetwork();
 
 describe('brand-discovery tiered chaos invariants', () => {
 	it('1. given Tier 0/1/2 service-bindings are absent, caller_candidates are still probed by every signal', async () => {

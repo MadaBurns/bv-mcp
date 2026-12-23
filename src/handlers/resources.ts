@@ -215,7 +215,7 @@ For requested paid work, a 401 starts sign-in. Wait for the connector to retry a
 | Mail server blacklist | \`check_mx_reputation\` |
 | Takeover sweep (first tool needs a paid tier) | \`discover_subdomains\` then \`check_subdomain_takeover\` with the names passed in \`subdomains\` |
 | Registration and hosting pivot | \`rdap_lookup\` with \`cymru_asn\` |
-| Drift over time | \`scan_domain\` with \`format: "compact"\`, keep its structured result, later \`analyze_drift\` with that JSON as \`baseline\` (\`baseline: "cached"\` compares with the last cached scan). A request over 10 KB is refused: if the saved result is larger, keep only \`domain\`, \`score\`, \`grade\`, \`categoryScores\` and each finding's \`category\`, \`title\` and \`severity\` |
+| Drift over time | \`scan_domain\` with \`format: "compact"\`, keep its structured result, later \`analyze_drift\` with that JSON as \`baseline\` (\`baseline: "cached"\` only reaches a scan from the last 5 minutes). A request over 10 KB is refused: if the saved result is larger, keep only \`domain\`, \`timestamp\`, \`score\`, \`grade\`, \`categoryScores\` and each finding's \`category\`, \`title\` and \`severity\` |
 | Compliance evidence | \`map_compliance\` |
 
 ## Workflows

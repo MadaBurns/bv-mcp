@@ -11,8 +11,10 @@
  * Workers-compatible: uses fetch API only (DNS-over-HTTPS).
  */
 
-import { parseDnssecAlgorithmToken } from '@blackveil/dns-checks';
-import { queryDns, queryDnsRecords } from '../lib/dns';
+import { DNS_RCODE, isConclusiveRcode, parseDnssecAlgorithmToken } from '@blackveil/dns-checks';
+import { queryDns, RecordType } from '../lib/dns';
+import { getRegistrableDomain } from '../lib/public-suffix';
+import { inheritedZoneFinding, normalizeOwner } from '../lib/zone-apex';
 import type { QueryDnsOptions } from '../lib/dns-types';
 import { buildCheckResult, createFinding } from '../lib/scoring';
 import type { CheckResult, CheckCategory } from '../lib/scoring';
@@ -46,6 +48,9 @@ const WEAK_ALGORITHMS = new Set([1, 3, 5, 6, 7]);
  * see the cost bound in the walk loop.
  */
 const UNOBSERVED_ZONE_BUDGET = 2;
+
+/** Most labels that are not zones the walk passes over before it gives up. Label depth is caller-controlled. */
+const NON_ZONE_LABEL_BUDGET = 8;
 
 /** DS digest type names. */
 const DIGEST_TYPES: Record<number, string> = { 1: 'SHA-1', 2: 'SHA-256', 4: 'SHA-384' };
@@ -148,6 +153,58 @@ function determineLinkage(dsRecords: ParsedDs[], dnskeyRecords: ParsedDnskey[]):
 }
 
 // ---------------------------------------------------------------------------
+// Delegation lookups
+// ---------------------------------------------------------------------------
+
+/**
+ * Look up the DS or DNSKEY set of one zone, saying whether the lookup `failed` (so an
+ * empty set is not an observed absence). A thrown lookup is left to the caller.
+ *
+ * A validating resolver also answers SERVFAIL for a zone whose signatures do not
+ * validate. When the same question is answered with validation off, the SERVFAIL is a
+ * result about the zone, not a failed lookup, and the empty set stands.
+ *
+ * Only records the name itself owns count: an alias answers with its target's records.
+ */
+async function lookupDelegation(zone: string, type: 'DS' | 'DNSKEY', dnsOptions?: QueryDnsOptions) {
+	const resp = await queryDns(zone, type, false, dnsOptions);
+	const owner = normalizeOwner(zone);
+	const records = (resp.Answer ?? []).filter((a) => a.type === RecordType[type] && normalizeOwner(a.name) === owner).map((a) => a.data);
+	let failed = !isConclusiveRcode(resp.Status);
+	if (resp.Status === DNS_RCODE.SERVFAIL) {
+		const unvalidated = await queryDns(zone, type, false, { ...dnsOptions, checkingDisabled: true });
+		failed = !isConclusiveRcode(unvalidated.Status);
+	}
+	return { records, failed };
+}
+
+/**
+ * What a name holding neither DS nor DNSKEY is: a zone (so it is unsigned), a name inside
+ * the zone above it, a name that does not exist below the registrable domain, or unknown.
+ *
+ * The scanned name, when it is itself a registrable domain, is a zone by definition and
+ * costs no query. Every other such label costs one NS query.
+ */
+async function classifyLabel(
+	label: string,
+	domain: string,
+	dnsOptions?: QueryDnsOptions,
+): Promise<'zone' | 'inside' | 'absent' | 'unknown'> {
+	const floor = getRegistrableDomain(domain);
+	if (label === domain && domain === floor) return 'zone';
+	try {
+		const resp = await queryDns(label, 'NS', false, dnsOptions);
+		if (!isConclusiveRcode(resp.Status)) return 'unknown';
+		if ((resp.Answer ?? []).some((a) => a.type === RecordType.NS && normalizeOwner(a.name) === label)) return 'zone';
+		if (resp.Status !== DNS_RCODE.NXDOMAIN) return 'inside';
+		// A missing registrable domain keeps the unsigned verdict; a missing name under one belongs to it.
+		return floor && label.endsWith(`.${floor}`) ? 'absent' : 'zone';
+	} catch {
+		return 'unknown';
+	}
+}
+
+// ---------------------------------------------------------------------------
 // Zone hierarchy builder
 // ---------------------------------------------------------------------------
 
@@ -182,6 +239,11 @@ export async function checkDnssecChain(domain: string, dnsOptions?: QueryDnsOpti
 	// See the cost bound at the foot of the loop.
 	let unobservedZones = 0;
 	let walkBudgetSpent = false;
+	let nonZoneLabels = 0;
+	// False only when the walk broke off above the scanned name.
+	let walkedToTarget = true;
+	// True when a broken zone hid whether the scanned name is a zone of its own.
+	let targetZoneUnknown = false;
 
 	for (const zone of zones) {
 		// Query DS (skip for root — root has no parent to hold DS)
@@ -189,7 +251,8 @@ export async function checkDnssecChain(domain: string, dnsOptions?: QueryDnsOpti
 		let dsQueryFailed = false;
 		if (zone !== '.') {
 			try {
-				const rawDs = await queryDnsRecords(zone, 'DS', dnsOptions);
+				const { records: rawDs, failed } = await lookupDelegation(zone, 'DS', dnsOptions);
+				dsQueryFailed = failed;
 				dsRecords = rawDs.map(parseDsRecord).filter((r): r is ParsedDs => r !== null);
 			} catch {
 				// DS query failed. `dsRecords` stays empty, which is indistinguishable
@@ -204,7 +267,8 @@ export async function checkDnssecChain(domain: string, dnsOptions?: QueryDnsOpti
 		let dnskeyRecords: ParsedDnskey[] = [];
 		let dnskeyQueryFailed = false;
 		try {
-			const rawDnskey = await queryDnsRecords(zone, 'DNSKEY', dnsOptions);
+			const { records: rawDnskey, failed } = await lookupDelegation(zone, 'DNSKEY', dnsOptions);
+			dnskeyQueryFailed = failed;
 			dnskeyRecords = rawDnskey.map(parseDnskeyRecord).filter((r): r is ParsedDnskey => r !== null);
 		} catch {
 			// DNSKEY query failed. Like the DS probe above, a thrown lookup is NOT a
@@ -212,6 +276,27 @@ export async function checkDnssecChain(domain: string, dnsOptions?: QueryDnsOpti
 			// answer 'no_dnskey', which armed the HIGH "DS record exists but no DNSKEY
 			// found" verdict about a zone whose key set was never observed (#638/#900).
 			dnskeyQueryFailed = true;
+		}
+
+		// A label with neither record set is either an unsigned zone or no zone at all.
+		const bare =
+			zone !== '.' && !dsQueryFailed && !dnskeyQueryFailed && dsRecords.length === 0 && dnskeyRecords.length === 0;
+		if (bare) {
+			const kind = await classifyLabel(zone, domain, dnsOptions);
+			if (kind === 'absent') break;
+			if (kind === 'inside' && ++nonZoneLabels <= NON_ZONE_LABEL_BUDGET) continue;
+			// Below a broken zone every validating lookup fails. The break is the answer.
+			if (kind !== 'zone' && chainBroken) {
+				targetZoneUnknown = true;
+				break;
+			}
+			if (kind !== 'zone') {
+				return buildDnsErrorResult(
+					CATEGORY,
+					'DNSSEC chain',
+					new Error(`DNS query failed: the zone of ${domain} could not be determined at ${zone}`),
+				) as CheckResult;
+			}
 		}
 
 		// Determine linkage. The root has no parent DS; an empty root DNSKEY means
@@ -251,7 +336,8 @@ export async function checkDnssecChain(domain: string, dnsOptions?: QueryDnsOpti
 		// Both empties must be measured: a thrown lookup leaves the same empty arrays,
 		// and stopping there attributed "not signed" to a zone nobody observed, which
 		// also short-circuited the walk before the genuinely unsigned zone below it.
-		if (zone !== '.' && !dsQueryFailed && !dnskeyQueryFailed && dsRecords.length === 0 && dnskeyRecords.length === 0) {
+		if (bare) {
+			walkedToTarget = zone === domain;
 			break;
 		}
 
@@ -276,11 +362,17 @@ export async function checkDnssecChain(domain: string, dnsOptions?: QueryDnsOpti
 		if (zone !== '.' && (dsQueryFailed || dnskeyQueryFailed)) unobservedZones++;
 		if (unobservedZones >= UNOBSERVED_ZONE_BUDGET) {
 			walkBudgetSpent = true;
+			walkedToTarget = zone === domain;
 			break;
 		}
 	}
 
-	// Check AD flag on target domain.
+	// The verdict is about the zone holding the scanned name, which may be above it.
+	const lastZone = zoneResults[zoneResults.length - 1];
+	const reachedTarget = walkedToTarget;
+	const subject = reachedTarget && lastZone ? lastZone.zone : domain;
+
+	// Check AD flag on the zone.
 	// ⚠️ `adFlag` initialises to `false`, so on a thrown probe the placeholder is
 	// INDISTINGUISHABLE from a measured AD=false. `adQueryFailed` is what separates
 	// "the resolver told us validation is failing" from "we never asked successfully";
@@ -292,7 +384,7 @@ export async function checkDnssecChain(domain: string, dnsOptions?: QueryDnsOpti
 	// observation as `false`; only an explicitly present boolean counts as measured.
 	let adObserved = false;
 	try {
-		const adResp = await queryDns(domain, 'A', true, dnsOptions);
+		const adResp = await queryDns(subject, 'A', true, dnsOptions);
 		adObserved = typeof adResp.AD === 'boolean';
 		adFlag = adResp.AD === true;
 	} catch {
@@ -300,8 +392,6 @@ export async function checkDnssecChain(domain: string, dnsOptions?: QueryDnsOpti
 	}
 
 	// Determine chain completeness
-	const lastZone = zoneResults[zoneResults.length - 1];
-	const reachedTarget = lastZone?.zone === domain;
 	// The walk loop exits early via the unsigned-zone `break` (no DS AND no DNSKEY at a
 	// non-root zone), so `stoppedEarly` normally means "the chain of trust terminated
 	// unsigned at an ANCESTOR of the target". Its only other exit is the transport cost
@@ -356,6 +446,8 @@ export async function checkDnssecChain(domain: string, dnsOptions?: QueryDnsOpti
 	}
 
 	// --- Findings ---
+
+	if (subject !== domain && !targetZoneUnknown) findings.push(inheritedZoneFinding(CATEGORY, domain, subject));
 
 	// Root trust-anchor retrieval failure (informational — NOT a chain break).
 	// The root zone is always signed, so an empty DNSKEY result means a transient
@@ -440,7 +532,7 @@ export async function checkDnssecChain(domain: string, dnsOptions?: QueryDnsOpti
 	} else if (!targetSigned || stoppedEarly) {
 		// The zone where the chain of trust terminated unsigned: the target itself
 		// when the walk got there, otherwise the unsigned ancestor it stopped at.
-		const terminalZone = stoppedEarly ? (lastZone?.zone ?? domain) : domain;
+		const terminalZone = stoppedEarly ? (lastZone?.zone ?? domain) : subject;
 		// Either measured absence alone proves the chain does not reach this zone — no
 		// DS at the parent means no delegation, no DNSKEY means nothing to validate —
 		// but the sentence below names both, so it may only assert the halves this run
@@ -454,7 +546,7 @@ export async function checkDnssecChain(domain: string, dnsOptions?: QueryDnsOpti
 					: '';
 		const detail = stoppedEarly
 			? `DNSSEC is not configured for ${terminalZone}: the chain-of-trust walk found neither a DS at its parent zone nor a DNSKEY published by ${terminalZone} itself, so the chain of trust terminates at ${terminalZone} before reaching ${domain}. Any DNSSEC material published below ${terminalZone} is an unreachable island of trust. Without an intact chain, DNS responses for ${domain} are not cryptographically verified, leaving SPF, DMARC, and DKIM vulnerable to DNS-level manipulation.${evidenceNote}`
-			: `DNSSEC is not configured for ${domain}: the chain-of-trust walk found neither a DS at the parent zone nor a DNSKEY published by ${domain} itself, so the chain terminates here. Without DNSSEC, DNS responses for ${domain} are not cryptographically verified, leaving SPF, DMARC, and DKIM vulnerable to DNS-level manipulation.${evidenceNote}`;
+			: `DNSSEC is not configured for ${subject}: the chain-of-trust walk found neither a DS at the parent zone nor a DNSKEY published by ${subject} itself, so the chain terminates here. Without DNSSEC, DNS responses for ${subject} are not cryptographically verified, leaving SPF, DMARC, and DKIM vulnerable to DNS-level manipulation.${evidenceNote}`;
 		findings.push(
 			createFinding(CATEGORY, 'DNSSEC chain terminates unsigned', 'high', detail, {
 				zone: terminalZone,
@@ -481,8 +573,8 @@ export async function checkDnssecChain(domain: string, dnsOptions?: QueryDnsOpti
 				CATEGORY,
 				`DNSSEC island of trust at ${islandZone.zone}`,
 				'high',
-				`${islandZone.zone} publishes a DNSKEY, but its parent zone holds no DS digest linking to it, so the chain of trust from the root anchor terminates at the parent. The published DNSKEY is unreachable from the trust anchor and validating resolvers treat ${islandZone.zone} as insecure — DNSSEC provides no origin authentication for ${domain}. Publish a DS for the zone's KSK at the parent (via the registrar) to anchor the chain.`,
-				{ zone: islandZone.zone, linkage: 'no_ds', penaltyOverride: 40, [SUBJECT_TERMS_METADATA_KEY]: [islandZone.zone, domain] },
+				`${islandZone.zone} publishes a DNSKEY, but its parent zone holds no DS digest linking to it, so the chain of trust from the root anchor terminates at the parent. The published DNSKEY is unreachable from the trust anchor and validating resolvers treat ${islandZone.zone} as insecure — DNSSEC provides no origin authentication for ${subject}. Publish a DS for the zone's KSK at the parent (via the registrar) to anchor the chain.`,
+				{ zone: islandZone.zone, linkage: 'no_ds', penaltyOverride: 40, [SUBJECT_TERMS_METADATA_KEY]: [islandZone.zone, subject] },
 			),
 		);
 	}
@@ -504,7 +596,7 @@ export async function checkDnssecChain(domain: string, dnsOptions?: QueryDnsOpti
 				CATEGORY,
 				`DNSSEC delegation not assessable at ${unmeasuredDelegationZone.zone}`,
 				'info',
-				`The ${failedProbes} for ${unmeasuredDelegationZone.zone} did not complete, so that link in the chain of trust could not be observed. The chain of trust for ${domain} is therefore unverified for this run — this reflects the lookup, not the zone's configuration. Re-run to assess it.`,
+				`The ${failedProbes} for ${unmeasuredDelegationZone.zone} did not complete, so that link in the chain of trust could not be observed. The chain of trust for ${subject} is therefore unverified for this run — this reflects the lookup, not the zone's configuration. Re-run to assess it.`,
 				{ zone: unmeasuredDelegationZone.zone, inconclusive: true, confidence: 'heuristic', errorKind: 'dns_error' },
 			),
 		);
@@ -535,7 +627,7 @@ export async function checkDnssecChain(domain: string, dnsOptions?: QueryDnsOpti
 				CATEGORY,
 				'DNSSEC chain links, but the resolver did not flag it authenticated',
 				'info',
-				`The chain of trust for ${domain} links structurally from the root anchor, but the resolver did not set the AD (Authenticated Data) flag on its answer. This is reported, not scored: the AD flag also depends on which resolver and cache answered, and validating resolvers routinely return it unset for sound zones. Treat it as a prompt to verify signature freshness and that the DS digest at the parent still matches the current KSK — not as evidence the zone is bogus. This tool reports structure and linkage and does not verify RRSIGs.`,
+				`The chain of trust for ${subject} links structurally from the root anchor, but the resolver did not set the AD (Authenticated Data) flag on its answer. This is reported, not scored: the AD flag also depends on which resolver and cache answered, and validating resolvers routinely return it unset for sound zones. Treat it as a prompt to verify signature freshness and that the DS digest at the parent still matches the current KSK — not as evidence the zone is bogus. This tool reports structure and linkage and does not verify RRSIGs.`,
 				{ confidence: 'heuristic', adFlag: false },
 			),
 		);
@@ -575,7 +667,7 @@ export async function checkDnssecChain(domain: string, dnsOptions?: QueryDnsOpti
 	if (stoppedEarly) {
 		summaryStatus = `stopped at ${lastZone?.zone ?? '.'} — zone has no DS and no DNSKEY (not signed)`;
 	} else if (!targetSigned) {
-		summaryStatus = `${domain} has no DS and no DNSKEY — domain is not signed`;
+		summaryStatus = `${subject} has no DS and no DNSKEY — domain is not signed`;
 	} else if (islandZone) {
 		summaryStatus = `island of trust — ${islandZone.zone} publishes a DNSKEY but its parent holds no DS, so validating resolvers treat the zone as insecure`;
 	} else if (unmeasuredDelegationZone) {
@@ -593,7 +685,7 @@ export async function checkDnssecChain(domain: string, dnsOptions?: QueryDnsOpti
 	// stating `AD flag: false` in the very run the check declares unassessable, which
 	// hands an LLM a fabricated measurement.
 	const adSummary = adQueryFailed || !adObserved ? 'not measured' : String(adFlag);
-	const summaryDetail = `DNSSEC chain walk for ${domain}: ${summaryStatus}. Zones walked: ${zoneResults.map((z) => z.zone).join(' → ')}. AD flag: ${adSummary}. Limitation: no cryptographic RRSIG verification; reports structure and linkage only.`;
+	const summaryDetail = `DNSSEC chain walk for ${subject}: ${summaryStatus}. Zones walked: ${zoneResults.map((z) => z.zone).join(' → ')}. AD flag: ${adSummary}. Limitation: no cryptographic RRSIG verification; reports structure and linkage only.`;
 
 	findings.push(
 		createFinding(CATEGORY, 'DNSSEC chain summary', 'info', summaryDetail, {

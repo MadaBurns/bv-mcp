@@ -162,7 +162,7 @@ export const CHECK_DISPATCH: Record<string, CheckRunner> = {
 		checkDaneHttps(d, dns, { ...resolveTlsProbeOptions(rt), signal: sig, budgetMs: budget }),
 	svcb_https: (d, dns) => checkSvcbHttps(d, dns),
 	subdomailing: (d, dns) => checkSubdomailing(d, dns),
-	dnskey_strength: (d, dns) => checkDnskeyStrength(d, dns),
+	dnskey_strength: (d, dns, _rt, _sig, zone) => checkDnskeyStrength(d, dns, { zone }),
 	ptr: (d, dns, rt) => checkPtr(d, resolveProviderSignatureOptions(rt), dns),
 };
 

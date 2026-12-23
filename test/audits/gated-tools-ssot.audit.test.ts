@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
 	GATED_PAID_ONLY_TOOLS,
+	INTERNAL_ONLY_TOOLS,
 	FREE_DISTINCT_DOMAIN_DAILY_LIMIT,
 	FREE_TOOL_DAILY_LIMITS,
 	TIER_TOOL_DAILY_LIMITS,
@@ -37,7 +38,8 @@ describe('gated paid-only tools SSOT', () => {
 
 	it('every gated tool is pinned to 0 in all three free/agent maps', () => {
 		for (const tool of GATED_PAID_ONLY_TOOLS) {
-			expect(FREE_TOOL_DAILY_LIMITS[tool]).toBe(0);
+			// An internal-only tool is not public-callable, so it may carry no free daily limit.
+			if (!INTERNAL_ONLY_TOOLS.has(tool) || tool in FREE_TOOL_DAILY_LIMITS) expect(FREE_TOOL_DAILY_LIMITS[tool]).toBe(0);
 			expect(TIER_TOOL_DAILY_LIMITS.free?.[tool]).toBe(0);
 			expect(TIER_TOOL_DAILY_LIMITS.agent?.[tool]).toBe(0);
 		}

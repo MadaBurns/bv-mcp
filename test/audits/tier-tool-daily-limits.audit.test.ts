@@ -170,6 +170,9 @@ describe('TIER_TOOL_DAILY_LIMITS audit (per-tool per-tier overrides)', () => {
 		const partner = TIER_TOOL_DAILY_LIMITS.partner ?? {};
 		const expectedKeys = new Set([
 			'get_access_context', // Explicit unmetered metadata inventory entry; execution bypasses counters.
+			// Zeroed: these two need enterprise.
+			'osint_investigate_username_start',
+			'osint_investigate_email_start',
 			'scan_domain',
 			'scan',
 			'compare_baseline',

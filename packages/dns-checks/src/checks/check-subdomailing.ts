@@ -13,6 +13,7 @@
 
 import type { CheckResult, DNSQueryFunction, Finding } from '../types';
 import { buildCheckResult, buildNotAssessedResult, createFinding } from '../check-utils';
+import { rejectInconclusive } from '../dns-rcode';
 import { extractSpfIncludeChain, probeAllIncludes } from './subdomailing-analysis';
 
 /**
@@ -30,6 +31,8 @@ export async function checkSubdomailing(
 ): Promise<CheckResult> {
 	const timeout = options?.timeout ?? 5000;
 	const findings: Finding[] = [];
+	// A SERVFAIL answer is empty: unwrapped it would read as "no SPF record" or a dangling target.
+	const lookup = rejectInconclusive(queryDNS);
 
 	// Extract all SPF include/redirect domains recursively.
 	// `extractSpfIncludeChain` throws when the ROOT domain's own TXT lookup throws (transport
@@ -39,7 +42,7 @@ export async function checkSubdomailing(
 	// and accounted by `probeAllIncludes`' unmeasured count below.
 	let chainResult: { domains: Map<string, string>; spfRecord: string | null };
 	try {
-		chainResult = await extractSpfIncludeChain(domain, queryDNS, { timeout });
+		chainResult = await extractSpfIncludeChain(domain, lookup, { timeout });
 	} catch {
 		return buildNotAssessedResult(
 			'subdomailing',
@@ -76,7 +79,7 @@ export async function checkSubdomailing(
 		probedCount,
 		unmeasuredCount,
 		macroTemplateCount,
-	} = await probeAllIncludes(chainResult.domains, queryDNS, { timeout });
+	} = await probeAllIncludes(chainResult.domains, lookup, { timeout });
 	findings.push(...riskFindings);
 
 	// Nothing in the chain could be assessed and at least one target was a macro template (#1200):
@@ -88,7 +91,7 @@ export async function checkSubdomailing(
 				'subdomailing',
 				'SubdoMailing not assessed — SPF includes are not resolvable out-of-band',
 				'info',
-				`No SPF include/redirect domain in the chain for ${domain} could be assessed: ${macroTemplateCount} macro-template include(s) (RFC 7208 §7) were not probed because only a receiving MTA can expand them, and ${unmeasuredCount} hit a DNS lookup that threw. This is not evidence that the domain is free of SubdoMailing risk — the category is excluded from scoring rather than passed.`,
+				`No SPF include/redirect domain in the chain for ${domain} could be assessed: ${macroTemplateCount} macro-template include(s) (RFC 7208 §7) were not probed because only a receiving MTA can expand them, and ${unmeasuredCount} hit a failed DNS lookup. This is not evidence that the domain is free of SubdoMailing risk — the category is excluded from scoring rather than passed.`,
 				{ inconclusive: true, errorKind: 'dns_error', includeCount: probedCount, unmeasuredCount, macroTemplateCount },
 			),
 			'error',
@@ -105,7 +108,7 @@ export async function checkSubdomailing(
 				'subdomailing',
 				'SubdoMailing not assessed — every SPF include probe failed',
 				'info',
-				`No SPF include/redirect domain in the chain for ${domain} could be assessed: all ${probedCount} probe(s) hit a DNS lookup that threw rather than answering. This is not evidence that the domain is free of SubdoMailing risk — the category is excluded from scoring rather than passed. Re-run the check once name resolution is working.`,
+				`No SPF include/redirect domain in the chain for ${domain} could be assessed: all ${probedCount} probe(s) hit a failed DNS lookup. This is not evidence that the domain is free of SubdoMailing risk — the category is excluded from scoring rather than passed. Re-run the check once name resolution is working.`,
 				{ inconclusive: true, errorKind: 'dns_error', includeCount: probedCount },
 			),
 			'error',

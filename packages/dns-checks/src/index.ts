@@ -161,6 +161,9 @@ export type {
 export { parseCaaParameters, MAX_CAA_ISSUERS, MAX_CAA_TOKEN_LENGTH, TRUNCATION_MARKER } from './checks/caa-analysis';
 export type { CaaParameters } from './checks/caa-analysis';
 
+// SPF record helpers. Not in the `./checks` barrel, where every `check*` export is a whole check.
+export { checkBroadIpRanges, findSpfSyntaxErrors } from './checks/spf-analysis';
+
 // cert_posture (NON-SCORING): host-injected certificate vs expiry / key strength / CAA-allowed CAs.
 export { checkCertPosture, effectiveCaaIssuers, identifyIssuingCa, CA_PROFILES } from './checks';
 export type { CheckCertPostureOptions, EffectiveCaa, CaProfile } from './checks';

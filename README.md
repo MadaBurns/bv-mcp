@@ -10,7 +10,7 @@ Source-available DNS & email security scanner for Claude, VS Code, Grok Build (f
 
 [**Try the interactive example**](https://www.blackveilsecurity.com/proof) · [Scan a domain](https://www.blackveilsecurity.com/scanner) · [Connect an assistant](#run-your-first-check)
 
-[![Public MCP tool count](https://img.shields.io/badge/MCP%20tools-84-brightgreen)](#tools)
+[![Public MCP tool count](https://img.shields.io/badge/MCP%20tools-83-brightgreen)](#tools)
 [![MCP protocol 2025-11-25](https://img.shields.io/badge/MCP-2025--11--25-blue)](#client-setup)
 [![BUSL-1.1 License](https://img.shields.io/badge/License-BUSL--1.1-blue.svg)](LICENSE)
 
@@ -91,7 +91,7 @@ Replace `example.com` with a domain you own or have permission to assess.
 
 ## What you get
 
-**84 MCP tools with 19 scoring categories**. Start with the question you need to answer.
+**83 MCP tools with 19 scoring categories**. Start with the question you need to answer.
 
 **DNS and infrastructure.** Check DNSSEC, delegation and HTTPS configuration. Use `check_ssl` to distinguish logged certificates from the certificate served by a host.
 
@@ -162,7 +162,7 @@ Brand audits have a [separate monthly budget](src/lib/brand-audit-quota.ts) of *
 - **Developer** — 500 per tool, 5,000 across all tools
 - **Enterprise** — 10,000+ per tool, 50,000 across all tools
 
-The Enterprise default is 10,000 per tool. Individual tools can have higher or lower limits on any plan. Without a key, a best-effort limit of 12 distinct domains per IP per day also applies. For IPv6, one IP means one /64 network.
+The Enterprise default is 10,000 per tool. Individual tools can have higher or lower limits on any plan. BlackVeil does not currently issue free or agent keys on request. Without a key, a best-effort limit of 12 distinct domains per IP per day also applies. For IPv6, one IP means one /64 network.
 
 </details>
 
@@ -207,7 +207,7 @@ Record `scoringConfigHash` with a score. It identifies the effective configurati
 
 ## Tools
 
-  84 MCP tools · 7 prompts · 6 resources
+  83 MCP tools · 7 prompts · 6 resources
 
 ### Optional core profile (v3.128.0+)
 
@@ -221,7 +221,7 @@ The profile changes discovery and initialization guidance only. Direct calls to 
 
 ### Tool discovery metadata (`_meta`)
 
-`tools/list` returns the complete public catalog on `/mcp`. To explore the current 84-tool surface, start with the three tools marked `_meta.recommended`.
+`tools/list` returns the complete public catalog on `/mcp`. To explore the current 83-tool surface, start with the three tools marked `_meta.recommended`.
 
 - `scan_domain` assesses one domain.
 - `explain_finding` explains a specific result.
@@ -266,7 +266,7 @@ Clients can group tools by `_meta.group` and use `_meta.scanIncluded` as a guide
 
 **Additional checks and lookups**
 
-`simulate_attack_paths`, `check_rbl`, `cymru_asn`, `rdap_lookup`, `check_realtime_threat_feed`, `check_nsec_walkability`, `check_dnssec_chain`, `check_agent_discovery`, `check_llms_txt`, `check_fast_flux`
+`simulate_attack_paths`, `check_rbl`, `cymru_asn`, `rdap_lookup`, `check_nsec_walkability`, `check_dnssec_chain`, `check_agent_discovery`, `check_llms_txt`, `check_fast_flux`
 
 **Hosted investigation jobs**
 

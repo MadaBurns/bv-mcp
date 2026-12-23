@@ -20,7 +20,6 @@ import { createFinding } from '../lib/scoring';
 import {
 	MIN_ATTRIBUTION_LABEL_LENGTH,
 	type AttributionConfidence,
-	type OwnershipAssessment,
 	type OwnershipVerdict,
 } from '../lib/ownership-attribution';
 import type { LookalikeFindingAxis } from './lookalike-findings';
@@ -568,36 +567,5 @@ export function buildIncompleteEnumerationFinding(seedDomain: string, enumeratio
 			enumeration,
 			confidence: 'heuristic',
 		},
-	);
-}
-
-/**
- * AXIS 2 — bv-recon named a SPECIFIC confusable candidate, so the CT
- * corroboration is a per-candidate threat observation carrying that name
- * (invariant 4) and the candidate's own ownership verdict (invariant 3).
- */
-export function buildReconCandidateFinding(matchedDomain: string, detail: string, reconOwnership: OwnershipAssessment): Finding {
-	return createFinding('lookalikes', 'CT-observed lookalike corroboration', 'medium', detail, {
-		lookalikeDomain: matchedDomain,
-		reconEnriched: true,
-		findingAxis: 'threat_observation' satisfies LookalikeFindingAxis,
-		ownershipVerdict: reconOwnership.verdict,
-	});
-}
-
-/**
- * `scan_status` — bv-recon corroborated the seed's CT neighbourhood but named
- * no specific candidate. Never fabricate one: this is a scan-level notice about
- * the run's own CT signal, not a per-candidate threat claim, so it stays
- * `info`/`scan_status` (DEMOTE, NEVER DELETE — the real signal is still
- * surfaced).
- */
-export function buildReconScanStatusFinding(seedDomain: string, detail: string): Finding {
-	return createFinding(
-		'lookalikes',
-		'CT-observed lookalike corroboration (no specific candidate identified)',
-		'info',
-		`${detail} No specific confusable domain was identified by this signal, so no candidate-level claim is made.`,
-		{ domain: seedDomain, reconEnriched: true, findingAxis: 'scan_status' satisfies LookalikeFindingAxis },
 	);
 }

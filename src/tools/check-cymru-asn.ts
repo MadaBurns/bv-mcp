@@ -10,8 +10,6 @@ import { withAsnDnsBudget, type AsnDns } from '../lib/asn-dns-budget';
 import { buildDnsErrorResult } from '../lib/dns-error-result';
 import type { QueryDnsOptions } from '../lib/dns-types';
 import { isValidIPv4, reverseIPv4 } from '../lib/ip-utils';
-import { callReconScan, isReconHit } from '../lib/recon-binding';
-import type { ReconBinding, BindingDegradationSink } from '../lib/recon-binding';
 import { buildCheckResult, createFinding } from '../lib/scoring';
 import type { CheckResult, CheckCategory } from '../lib/scoring';
 
@@ -63,8 +61,6 @@ function parseOrgTxt(txt: string): string | null {
 	return parts[4] || null;
 }
 
-type ReconOptions = { reconBinding?: ReconBinding; reconAuthToken?: string; onBindingDegradation?: BindingDegradationSink };
-
 /** An empty answer is a measurement. An interrupted or refused query is not. */
 async function lookupTxt(name: string, dns: AsnDns): Promise<string[] | undefined> {
 	if (dns.signal.aborted) return undefined;
@@ -89,15 +85,11 @@ async function lookupTxt(name: string, dns: AsnDns): Promise<string[] | undefine
  * @param dnsOptions - Optional DNS query options
  * @returns CheckResult with ASN findings
  */
-export async function checkCymruAsn(
-	domain: string,
-	dnsOptions?: QueryDnsOptions,
-	reconOptions: ReconOptions = {},
-): Promise<CheckResult> {
-	return withAsnDnsBudget(dnsOptions, (bounded) => lookupAsns(domain, bounded, reconOptions));
+export async function checkCymruAsn(domain: string, dnsOptions?: QueryDnsOptions): Promise<CheckResult> {
+	return withAsnDnsBudget(dnsOptions, (bounded) => lookupAsns(domain, bounded));
 }
 
-async function lookupAsns(domain: string, dns: AsnDns, reconOptions: ReconOptions): Promise<CheckResult> {
+async function lookupAsns(domain: string, dns: AsnDns): Promise<CheckResult> {
 	const findings: ReturnType<typeof createFinding>[] = [];
 
 	// Step 1: Resolve domain A records
@@ -245,30 +237,6 @@ async function lookupAsns(domain: string, dns: AsnDns, reconOptions: ReconOption
 				{ domain, truncated: true, examined: attempted, total: totalIps },
 			),
 		);
-	}
-
-	// Recon enrichment: additive-only, fail-soft
-	if (reconOptions.reconBinding && !dns.signal.aborted) {
-		const reconResult = await callReconScan(
-			reconOptions.reconBinding,
-			reconOptions.reconAuthToken,
-			'MALICIOUS_ASN',
-			{ domain },
-			dns.signal,
-			reconOptions.onBindingDegradation,
-		);
-		const hit = reconResult && isReconHit(reconResult.status);
-		if (hit) {
-			findings.push(
-				createFinding(
-					CATEGORY,
-					'Malicious-ASN intel corroboration',
-					'medium',
-					reconResult.details ?? `Threat intelligence corroborates malicious-ASN signal for ${domain}.`,
-					{ domain, reconEnriched: true },
-				),
-			);
-		}
 	}
 
 	const incomplete = measured < ips.length || unresolvedOrgs > 0 || dns.signal.aborted;

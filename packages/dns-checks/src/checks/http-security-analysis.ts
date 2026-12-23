@@ -10,6 +10,7 @@
 
 import type { Finding } from '../types';
 import { createFinding } from '../check-utils';
+import { evaluateCsp, parseCsp, type CspRule } from './csp-evaluator';
 
 /** Headers checked by the HTTP security analysis. */
 const SECURITY_HEADERS = [
@@ -31,6 +32,52 @@ const UNSAFE_REFERRER_POLICIES = new Set(['unsafe-url', 'no-referrer-when-downgr
 
 /** CSP directive name for dynamic code execution. */
 const CSP_UNSAFE_EVAL_DIRECTIVE = "'unsafe-eval'";
+
+/** CSP rules that mean a policy does not stop injected scripts. */
+const SCRIPT_OPEN_RULES: ReadonlySet<CspRule> = new Set(['missing-script-src', 'unsafe-inline', 'wildcard-source', 'scheme-source']);
+
+/** `frame-ancestors` sources that let any site frame the page. */
+const ANY_FRAMER_SOURCES: ReadonlySet<string> = new Set(['*', 'http:', 'https:']);
+
+/** The `X-Frame-Options` values browsers enforce. */
+const ENFORCED_FRAME_OPTIONS: ReadonlySet<string> = new Set(['deny', 'sameorigin']);
+
+/** Most policies read from one header; the site decides how many it sends. */
+const MAX_POLICIES = 8;
+
+/** A header value as browsers read a list: comma-separated, trimmed, case-insensitive. */
+function headerValues(value: string): string[] {
+	return value.split(',').map((v) => v.trim().toLowerCase());
+}
+
+/**
+ * Headers that are present but do not protect. These carry no penalty of their own; they only
+ * decide whether the all-clear can be given.
+ */
+function protectionGaps(csp: string, xfo: string | null, xcto: string): string[] {
+	const gaps: string[] = [];
+	// A comma joins several policies. All are enforced, so one that restricts is enough.
+	const policies = csp.split(',', MAX_POLICIES);
+
+	if (policies.every((policy) => evaluateCsp(policy).some((i) => SCRIPT_OPEN_RULES.has(i.rule)))) {
+		gaps.push('the Content-Security-Policy does not restrict scripts');
+	}
+
+	// frame-ancestors takes precedence: browsers ignore X-Frame-Options when it is set.
+	const ancestors = policies.flatMap((policy) => {
+		const sources = parseCsp(policy).get('frame-ancestors');
+		return sources ? [sources] : [];
+	});
+	const framingProtected = ancestors.length
+		? ancestors.some((sources) => !sources.some((s) => ANY_FRAMER_SOURCES.has(s.toLowerCase())))
+		: xfo !== null && headerValues(xfo).every((v) => ENFORCED_FRAME_OPTIONS.has(v));
+	if (!framingProtected) gaps.push('framing by other sites is not blocked');
+
+	// Fetch standard: only the first value counts.
+	if (headerValues(xcto)[0] !== 'nosniff') gaps.push('X-Content-Type-Options is not "nosniff"');
+
+	return gaps;
+}
 
 /**
  * Analyze CSP for unsafe directives.
@@ -218,15 +265,24 @@ export function analyzeSecurityHeaders(headers: Headers): Finding[] {
 		);
 	}
 
-	// All good case: all headers present and CSP has no unsafe directives
+	// All good case: all headers present, CSP has no unsafe directives, and the values protect
 	if (findings.length === 0) {
+		// No findings above means CSP and X-Content-Type-Options are both present.
+		const gaps = protectionGaps(csp!, xfo, xcto!);
 		findings.push(
-			createFinding(
-				'http_security',
-				'HTTP security headers well configured',
-				'info',
-				`All ${SECURITY_HEADERS.length} security headers are present and Content-Security-Policy has no unsafe directives.`,
-			),
+			gaps.length === 0
+				? createFinding(
+						'http_security',
+						'HTTP security headers well configured',
+						'info',
+						`All ${SECURITY_HEADERS.length} security headers are present and Content-Security-Policy has no unsafe directives.`,
+					)
+				: createFinding(
+						'http_security',
+						'HTTP security headers present but protection is incomplete',
+						'info',
+						`All ${SECURITY_HEADERS.length} security headers are present, but ${gaps.join('; ')}.`,
+					),
 		);
 	}
 

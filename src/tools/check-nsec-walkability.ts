@@ -7,7 +7,9 @@
  * Workers-compatible: uses fetch API only (DNS-over-HTTPS).
  */
 
-import { queryDnsRecords } from '../lib/dns';
+import { buildRcodeAbstentionResult } from '@blackveil/dns-checks';
+import { queryDnsRecordsWithRcode } from '../lib/dns';
+import { inheritedZoneFinding, resolveZoneApex } from '../lib/zone-apex';
 import type { QueryDnsOptions, DnsAuthority, DohResponse } from '../lib/dns-types';
 import { DNS_TIMEOUT_MS } from '../lib/config';
 import { buildCheckResult, createFinding } from '../lib/scoring';
@@ -170,22 +172,23 @@ function parseNsec3Param(data: string): Nsec3Params | null {
  * a DS lookup as a backstop. NSEC/NSEC3 records only exist in signed zones, so
  * this gate prevents reporting an unsigned (DNSSEC-absent) zone as "walkable".
  *
- * Conservative: if both lookups error, we treat the zone as unsigned so the
- * tool does not raise a high-severity walkability finding on weak evidence.
+ * "Unsigned" needs both lookups to have answered. If neither returned a record and
+ * one of them failed (thrown, SERVFAIL, REFUSED), signing is unknown: throws,
+ * naming the failed lookup, so the caller abstains.
  */
 async function isZoneSigned(domain: string, dnsOptions?: QueryDnsOptions): Promise<boolean> {
-	try {
-		const dnskey = await queryDnsRecords(domain, 'DNSKEY', dnsOptions);
-		if (dnskey.length > 0) return true;
-	} catch {
-		// fall through to DS backstop
+	const failed: string[] = [];
+	for (const type of ['DNSKEY', 'DS'] as const) {
+		try {
+			const outcome = await queryDnsRecordsWithRcode(domain, type, dnsOptions);
+			if (outcome.records.length > 0) return true;
+			if (outcome.inconclusive) failed.push(type);
+		} catch {
+			failed.push(type);
+		}
 	}
-	try {
-		const ds = await queryDnsRecords(domain, 'DS', dnsOptions);
-		return ds.length > 0;
-	} catch {
-		return false;
-	}
+	if (failed.length > 0) throw new Error(`DNS query for ${failed.join(' and ')} records of ${domain} failed, so DNSSEC signing is unknown`);
+	return false;
 }
 
 /**
@@ -202,9 +205,26 @@ async function isZoneSigned(domain: string, dnsOptions?: QueryDnsOptions): Promi
  * @returns CheckResult with NSEC3 walkability findings
  */
 export async function checkNsecWalkability(domain: string, dnsOptions?: QueryDnsOptions): Promise<CheckResult> {
+	// NSEC/NSEC3 belong to a zone. A name that is not one is answered for by its zone.
+	const zone = await resolveZoneApex(domain, dnsOptions, { ownedNsOnly: true });
+	if (zone.delegationStatus === 'unknown') {
+		return buildDnsErrorResult(CATEGORY, 'NSEC walkability', new Error(`DNS query for the zone of ${domain} failed`)) as CheckResult;
+	}
+	if (zone.delegationStatus !== 'inherited') return assessZone(domain, dnsOptions);
+
+	const result = await assessZone(zone.zoneApex, dnsOptions);
+	return { ...result, findings: [inheritedZoneFinding(CATEGORY, domain, zone.zoneApex), ...result.findings] };
+}
+
+/** Assess one zone. */
+async function assessZone(domain: string, dnsOptions?: QueryDnsOptions): Promise<CheckResult> {
 	let nsec3Records: string[] = [];
 	try {
-		nsec3Records = await queryDnsRecords(domain, 'NSEC3PARAM', dnsOptions);
+		const outcome = await queryDnsRecordsWithRcode(domain, 'NSEC3PARAM', dnsOptions);
+		if (outcome.inconclusive) {
+			return buildRcodeAbstentionResult(CATEGORY, 'NSEC3PARAM', domain, 'NSEC3PARAM', outcome.rcode) as CheckResult;
+		}
+		nsec3Records = outcome.records;
 	} catch (err) {
 		// The old branch pushed an `info` finding through a bare buildCheckResult: a failed
 		// NSEC3PARAM lookup scored 100 and `passed: true`, and with `partial` unset both cache
@@ -308,7 +328,12 @@ async function assessZoneWithoutNsec3Param(domain: string, dnsOptions?: QueryDns
 	// NSEC chain at all, so "fully walkable" is a false positive. Gate the high
 	// severity behind confirmed signing: check for DNSKEY (and DS as a backstop)
 	// before concluding the zone uses plain NSEC.
-	const signed = await isZoneSigned(domain, dnsOptions);
+	let signed: boolean;
+	try {
+		signed = await isZoneSigned(domain, dnsOptions);
+	} catch (err) {
+		return buildDnsErrorResult(CATEGORY, 'DNSSEC signing', err) as CheckResult;
+	}
 
 	if (!signed) return buildCheckResult(CATEGORY, [notSignedWalkabilityFinding(domain)]) as CheckResult;
 

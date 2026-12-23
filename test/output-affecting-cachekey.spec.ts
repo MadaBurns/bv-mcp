@@ -44,14 +44,6 @@ describe('check_fast_flux cacheKey', () => {
 		expect(cacheKey({})).toBe(cacheKey({ rounds: 3 }));
 	});
 
-	it('keeps the recon-binding prefix distinct from the non-recon key', async () => {
-		const { TOOL_REGISTRY } = await import('../src/handlers/tools');
-		const cacheKey = TOOL_REGISTRY.check_fast_flux.cacheKey;
-
-		const recon = cacheKey({ rounds: 3 }, { reconBinding: {} as never });
-		expect(recon).toContain('fast_flux:recon');
-		expect(recon).not.toBe(cacheKey({ rounds: 3 }));
-	});
 });
 
 describe('discover_brand_domains cacheKey', () => {

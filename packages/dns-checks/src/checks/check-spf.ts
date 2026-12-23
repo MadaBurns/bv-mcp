@@ -22,8 +22,10 @@ import {
 	countRecursiveLookups,
 	estimateTxtRrsetBytes,
 	extractSpfSignalDomains,
+	findSpfDefects,
 	isNoSendPolicy,
 	type RecursiveState,
+	unreadableSpfTargets,
 } from './spf-analysis';
 import { analyzeTrustSurface } from './spf-trust-surface';
 
@@ -321,6 +323,7 @@ export async function checkSPF(domain: string, queryDNS: DNSQueryFunction, optio
 		cache: new Map(),
 		findings: [],
 		circularDetected: false,
+		targets: new Map(),
 	};
 	const recursiveLookupCount = await countRecursiveLookups(spf, 0, state, queryDNS, timeout);
 
@@ -368,15 +371,25 @@ export async function checkSPF(domain: string, queryDNS: DNSQueryFunction, optio
 
 	// Informational trust-surface findings should not suppress the clean SPF status.
 	const issueFindings = findings.filter((f) => !(f.metadata?.trustSurface && f.severity === 'info'));
-	if (issueFindings.length === 0) {
+	const defects = findSpfDefects(spf, state.targets!, spfMetadata);
+	if (issueFindings.length === 0 && defects.length > 0) {
+		// These take the place of the clean status; applicability reads that from the marker.
+		findings.push(...defects.map((f) => ({ ...f, metadata: { ...f.metadata, spfRecordOtherwiseClean: true } })));
+	} else if (defects.length > 0) {
+		findings.push(...defects);
+	} else if (issueFindings.length === 0) {
+		const shown = `${spf.substring(0, 100)}${spf.length > 100 ? '...' : ''}`;
+		const unread = unreadableSpfTargets(state.targets!);
 		findings.push(
-			createFinding(
-				'spf',
-				'SPF record configured',
-				'info',
-				`SPF record found and properly configured: ${spf.substring(0, 100)}${spf.length > 100 ? '...' : ''}`,
-				spfMetadata,
-			),
+			unread.length === 0
+				? createFinding('spf', 'SPF record configured', 'info', `SPF record found and properly configured: ${shown}`, spfMetadata)
+				: createFinding(
+						'spf',
+						'SPF record configured',
+						'info',
+						`SPF record found: ${shown}. What it authorizes was only partly checked, because the DNS lookup did not complete for ${unread.join(', ')}.`,
+						{ ...spfMetadata, unreadableTargets: unread },
+					),
 		);
 	}
 

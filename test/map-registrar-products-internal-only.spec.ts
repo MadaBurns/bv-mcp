@@ -93,7 +93,7 @@ describe('tool registry vs public surface', () => {
 		// (`test/audits/tool-count-ssot.audit.test.ts`), which is the arrangement
 		// that file's docblock exists to forbid. The hiding is still proven: the
 		// public list is strictly smaller than the registry by exactly this many.
-		expect(INTERNAL_ONLY_TOOLS.size).toBe(5);
+		expect(INTERNAL_ONLY_TOOLS.size).toBe(6);
 		expect(TOOLS.length - tools.length).toBe(INTERNAL_ONLY_TOOLS.size);
 	});
 });

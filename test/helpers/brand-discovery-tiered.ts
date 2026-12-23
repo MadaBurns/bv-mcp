@@ -13,6 +13,7 @@
 
 import { buildCtCoverage } from '../../src/lib/ct-coverage';
 import { vi } from 'vitest';
+import { noAppLinks } from './no-network';
 import type {
 	SanCorrelationResult,
 	NsCorrelationResult,
@@ -106,6 +107,7 @@ export function makeTieredDeps(overrides: Partial<DiscoverBrandDomainsDeps> = {}
 		}),
 		detectCnameAlignment: vi.fn().mockResolvedValue(okEmpty),
 		generateVariants: vi.fn().mockReturnValue([]),
+		detectAppLinks: noAppLinks,
 		generateMarkovLookalikes: vi.fn().mockReturnValue([]),
 		checkLookalikes: vi.fn().mockResolvedValue({
 			category: 'lookalikes',

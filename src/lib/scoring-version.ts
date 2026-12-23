@@ -941,8 +941,19 @@
  *   is not assessed and is excluded from scoring. With no working key the score of 75 is unchanged. A first lookup that
  *   is answered in time gives the same score as before. Population impact is UNMEASURED against the
  *   corpus. No scoring weights, severity penalties, thresholds or profile rules changed.
+ * - 2.10.0 — A lookup the resolver could not answer no longer counts as a measured absence
+ *   (dns-checks 2.15.0; 2.9.0 is skipped, no release carries it). SCORE-BEARING for affected names:
+ *   a name with no NS records that resolves over IPv6 only is no longer called non-resolving
+ *   (critical, 0) and reads as one that resolves over IPv4. With no NS records and a failed address
+ *   lookup, `ns` is not assessed and is excluded from scoring. `caa` is not assessed when a parent
+ *   lookup failed and no other parent publishes CAA. SERVFAIL and REFUSED answers no longer create
+ *   SubdoMailing or DMARC report-authorisation findings. `subdomailing` is not assessed when the
+ *   domain's own TXT lookup is unanswered, or when no include could be probed; a failed CNAME or NS
+ *   lookup now leaves an include unprobed. An excluded category can move a score either way. The new SPF and web header findings carry
+ *   no penalty. Population impact is UNMEASURED against the corpus. No scoring weights, severity
+ *   penalties, thresholds or profile rules changed.
  */
-export const SCORING_MODEL_VERSION = '2.8.0';
+export const SCORING_MODEL_VERSION = '2.10.0';
 
 /** Marker returned for an unset / default (un-overridden) scoring config. */
 const DEFAULT_CONFIG_MARKER = 'default';

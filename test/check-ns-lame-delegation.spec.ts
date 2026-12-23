@@ -236,6 +236,7 @@ describe('checkNs — lame delegation (Sitting Ducks)', () => {
 		const r = await run();
 
 		expect(r.findings[0].title).toMatch(/No NS records/i);
-		expect(calls.filter((c) => c.type === 'AAAA')).toHaveLength(0);
+		// The one AAAA lookup is the domain's own "does it resolve" question, never a nameserver probe.
+		expect(calls.filter((c) => c.type === 'AAAA' && c.name !== 'example.com')).toHaveLength(0);
 	});
 });

@@ -86,6 +86,8 @@ function isSpfWeakOrMissing(findings: Finding[]): boolean {
 	return hasFindings(findings, (f) => {
 		if (f.category !== 'spf') return false;
 		if (f.severity === 'info') return false;
+		// Advisory until spoofability counts them too, so the two tools do not disagree.
+		if (f.metadata?.spfDefect === true) return false;
 		const t = f.title.toLowerCase();
 		const d = f.detail.toLowerCase();
 		return (
