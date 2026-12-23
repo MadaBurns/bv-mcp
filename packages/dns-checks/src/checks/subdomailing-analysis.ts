@@ -422,7 +422,8 @@ export async function probeIncludeDomain(
 			}
 		}
 	} catch {
-		// CNAME query failure — continue to NS check
+		// CNAME query failure — continue to NS check, without clearing the include
+		unmeasured = true;
 	}
 
 	// ── 2. NS delegation probe ──────────────────────────────────────────────
@@ -461,7 +462,8 @@ export async function probeIncludeDomain(
 			}
 		}
 	} catch {
-		// NS query failure — continue to TXT check
+		// NS query failure — continue to TXT check, without clearing the include
+		unmeasured = true;
 	}
 
 	// ── 3. Void include (no SPF record) ─────────────────────────────────────

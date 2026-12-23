@@ -15,9 +15,9 @@
  * Workers-compatible: uses fetch API only (DNS-over-HTTPS).
  */
 
-import { type CheckResult, type Finding, buildCheckResult, createFinding } from '../lib/scoring';
+import { type CheckResult, type Finding, buildCheckResult, createFinding, withVerdict } from '../lib/scoring';
 import { buildDnsErrorResult } from '../lib/dns-error-result';
-import { queryDnsRecords, queryMxRecords, queryPtrRecords } from '../lib/dns';
+import { queryDnsRecordsWithRcode, queryMxRecordsWithRcode } from '../lib/dns';
 import type { QueryDnsOptions } from '../lib/dns-types';
 import { isValidIPv4 } from '../lib/ip-utils';
 import {
@@ -36,6 +36,13 @@ const MAX_MX_HOSTS = 3;
 /** Max PTR names forward-resolved per address. Whoever controls the address decides how many it publishes. */
 const MAX_PTR_NAMES_PER_IP = 10;
 
+/** Answer data for one lookup. SERVFAIL/REFUSED rejects: an unanswered query is not an empty answer. */
+async function lookup(name: string, type: 'A' | 'AAAA' | 'PTR', dnsOptions?: QueryDnsOptions): Promise<string[]> {
+	const outcome = await queryDnsRecordsWithRcode(name, type, dnsOptions);
+	if (outcome.inconclusive) throw new Error(`DNS query for ${type} records of ${name} was not answered`);
+	return outcome.records;
+}
+
 /**
  * Check mail server reputation and reverse DNS for a domain.
  *
@@ -51,11 +58,15 @@ const MAX_PTR_NAMES_PER_IP = 10;
 export async function checkMxReputation(domain: string, dnsOptions?: QueryDnsOptions): Promise<CheckResult> {
 	const findings: Finding[] = [];
 	let ptrNamesCut = false;
+	let lookupFailed = false;
+	let blocklistAnswered = false;
 
 	// Step 1: Query MX records
 	let mxRecords: Array<{ priority: number; exchange: string }>;
 	try {
-		mxRecords = await queryMxRecords(domain, dnsOptions);
+		const outcome = await queryMxRecordsWithRcode(domain, dnsOptions);
+		if (outcome.inconclusive) throw new Error(`DNS query for MX records of ${domain} was not answered`);
+		mxRecords = outcome.records;
 	} catch (err) {
 		// Nothing was measured. The `medium` finding this branch used to emit scored 85 with
 		// `passed: true`, and because this tool caches for 60 minutes and the result was not
@@ -90,8 +101,21 @@ export async function checkMxReputation(domain: string, dnsOptions?: QueryDnsOpt
 
 		try {
 			// Resolve A records for MX host
-			const rawIps = await queryDnsRecords(mxHost, 'A', dnsOptions);
+			const rawIps = await lookup(mxHost, 'A', dnsOptions);
 			if (rawIps.length === 0) {
+				// An IPv6-only host is reachable; only the IPv4 reputation checks cannot run.
+				if ((await lookup(mxHost, 'AAAA', dnsOptions)).length > 0) {
+					findings.push(
+						createFinding(
+							'mx_reputation',
+							`IPv6-only MX host ${mxHost} — reputation not checked`,
+							'info',
+							`MX host ${mxHost} publishes only IPv6 addresses. The blocklist and reverse DNS checks cover IPv4, so neither was run for this host.`,
+							{ mxHost },
+						),
+					);
+					continue;
+				}
 				findings.push(
 					createFinding(
 						'mx_reputation',
@@ -124,18 +148,21 @@ export async function checkMxReputation(domain: string, dnsOptions?: QueryDnsOpt
 
 			// PTR check
 			try {
-				const publishedPtrNames = await queryPtrRecords(ip, dnsOptions);
+				const reverseName = `${ip.split('.').reverse().join('.')}.in-addr.arpa`;
+				const publishedPtrNames = (await lookup(reverseName, 'PTR', dnsOptions)).map((name) => name.replace(/\.$/, ''));
 				const ptrHostnames = publishedPtrNames.slice(0, MAX_PTR_NAMES_PER_IP);
 				if (ptrHostnames.length < publishedPtrNames.length) ptrNamesCut = true;
 
 				// FCrDNS verification: resolve A records for each PTR hostname
 				const forwardIps: string[] = [];
+				let forwardFailed = false;
 				for (const ptrHost of ptrHostnames) {
 					try {
-						const resolved = await queryDnsRecords(ptrHost, 'A', dnsOptions);
+						const resolved = await lookup(ptrHost, 'A', dnsOptions);
 						forwardIps.push(...resolved);
 					} catch {
-						// Individual PTR forward lookup failed — skip
+						// The confirming address may be behind this name, so no mismatch can be claimed.
+						forwardFailed = true;
 					}
 				}
 
@@ -154,16 +181,28 @@ export async function checkMxReputation(domain: string, dnsOptions?: QueryDnsOpt
 							{ ip, ptrNameCount: publishedPtrNames.length, ptrNamesChecked: ptrHostnames.length },
 						),
 					);
+				} else if (forwardFailed && !forwardIps.includes(ip)) {
+					lookupFailed = true;
+					findings.push(
+						createFinding(
+							'mx_reputation',
+							`Forward-confirmed reverse DNS not checked for ${ip}`,
+							'info',
+							`A forward lookup for a reverse DNS name of ${ip} failed, so it could not be confirmed either way.`,
+							{ ip, ptrHostnames },
+						),
+					);
 				} else {
 					findings.push(...analyzePtrRecords(ip, ptrHostnames, forwardIps, sharedProvider));
 				}
 			} catch {
+				lookupFailed = true;
 				findings.push(
 					createFinding(
 						'mx_reputation',
 						`PTR lookup failed for ${ip}`,
-						'low',
-						`Could not query reverse DNS for MX server IP ${ip} (host: ${mxHost}).`,
+						'info',
+						`Could not query reverse DNS for MX server IP ${ip} (host: ${mxHost}), so it was not checked.`,
 						{ ip, mxHost },
 					),
 				);
@@ -181,29 +220,32 @@ export async function checkMxReputation(domain: string, dnsOptions?: QueryDnsOpt
 			for (const zone of dnsblZones) {
 				const queryName = `${reverseIpForDnsbl(ip)}.${zone}`;
 				try {
-					const answers = await queryDnsRecords(queryName, 'A', dnsOptions);
+					const answers = await lookup(queryName, 'A', dnsOptions);
 					const { status, returnCodes } = classifyDnsblAnswers(answers);
+					blocklistAnswered = true;
 					dnsblResults.push({
 						zone,
 						status,
 						returnCodes: returnCodes.length > 0 ? returnCodes : undefined,
 					});
 				} catch {
-					// Transport failure, NOT NXDOMAIN: the zone gave no verdict, so it must not
+					// Transport failure or SERVFAIL, NOT NXDOMAIN: the zone gave no verdict, so it must not
 					// be scored as `not_listed` — that would let a dead resolver produce an
 					// affirmative "not listed on any checked DNSBLs" (#900).
+					lookupFailed = true;
 					dnsblResults.push({ zone, status: 'error' });
 				}
 			}
 
 			findings.push(...analyzeDnsblResults(ip, dnsblResults, sharedProvider));
 		} catch {
+			lookupFailed = true;
 			findings.push(
 				createFinding(
 					'mx_reputation',
 					`Reputation check failed for ${mxHost}`,
-					'low',
-					`An error occurred while checking MX host ${mxHost}. Partial results may be available for other MX hosts.`,
+					'info',
+					`A DNS lookup for MX host ${mxHost} failed, so it was not checked. Partial results may be available for other MX hosts.`,
 					{ mxHost },
 				),
 			);
@@ -223,5 +265,9 @@ export async function checkMxReputation(domain: string, dnsOptions?: QueryDnsOpt
 	}
 
 	const result = buildCheckResult('mx_reputation', findings);
-	return ptrNamesCut ? { ...result, partial: true } : result;
+	// Lookups failed and no blocklist ever answered: reputation was not measured, so no score.
+	if (lookupFailed && !blocklistAnswered) {
+		return withVerdict({ ...result, score: 0, passed: false, checkStatus: 'error' as const, partial: true });
+	}
+	return ptrNamesCut || lookupFailed ? { ...result, partial: true } : result;
 }

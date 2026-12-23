@@ -12,6 +12,7 @@
 import { isMailAddress } from './mail-address';
 import type { DNSQueryFunction, Finding } from '../types';
 import { createFinding } from '../check-utils';
+import { rejectInconclusive } from '../dns-rcode';
 
 /**
  * RFC 9989 §§4.7–4.10 require the version tag first. Its name permits either case,
@@ -151,11 +152,13 @@ export async function checkRuaAuthorization(
 	const policyDomain = domain.toLowerCase().replace(/\.$/, '');
 	// Per-check memo shares ancestor lookups across destinations and both walks.
 	const queries = new Map<string, Promise<string[]>>();
+	// A SERVFAIL is not an absent authorization record: it lands in the "not assessed" catch below.
+	const answeredDNS = rejectInconclusive(queryDNS);
 	const memoDNS: DNSQueryFunction = (name, type, options) => {
 		const key = `${name}:${type}`;
 		let pending = queries.get(key);
 		if (!pending) {
-			pending = queryDNS(name, type, options);
+			pending = answeredDNS(name, type, options);
 			queries.set(key, pending);
 		}
 		return pending;

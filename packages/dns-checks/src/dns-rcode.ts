@@ -91,6 +91,23 @@ export async function queryWithRcode(
 	return { records: await queryDNS(name, recordType, { timeout }) };
 }
 
+/**
+ * Wrap a `queryDNS` so an unanswered lookup (SERVFAIL, REFUSED, …) rejects like a transport
+ * failure instead of returning `[]`. For callers that already treat a throw as "not checked".
+ * Same query and cost as the plain call.
+ */
+export function rejectInconclusive(queryDNS: DNSQueryFunction): DNSQueryFunction {
+	return async (name, recordType, options) => {
+		const outcome: DNSQueryOutcome = queryDNS.withRcode
+			? await queryDNS.withRcode(name, recordType, options)
+			: { records: await queryDNS(name, recordType, options) };
+		if (isInconclusiveRcode(outcome.rcode)) {
+			throw new Error(`DNS query for ${recordType} records of ${name} returned ${describeRcode(outcome.rcode)}`);
+		}
+		return outcome.records;
+	};
+}
+
 /** Human-readable rcode name for finding prose, falling back to `RCODE <n>`. */
 export function describeRcode(status: number): string {
 	return RCODE_NAMES[status] ?? `RCODE ${status}`;
