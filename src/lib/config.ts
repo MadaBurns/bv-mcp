@@ -157,7 +157,8 @@ export type McpApiKeyTier = Tier;
 
 /**
  * Daily scan limits per API key tier, counted per tool (each tool has its own
- * counter) unless overridden by TIER_TOOL_DAILY_LIMITS. A key's total across all
+ * counter) unless overridden by TIER_TOOL_DAILY_LIMITS. Tools in
+ * PER_DOMAIN_QUOTA_TOOLS count each domain. A key's total across all
  * tools is capped separately by TIER_AGGREGATE_DAILY_LIMITS.
  */
 export const TIER_DAILY_LIMITS: Record<McpApiKeyTier, number> = {
@@ -198,6 +199,22 @@ export const TIER_AGGREGATE_DAILY_LIMITS: Record<McpApiKeyTier, number> = {
  * the unknown-tool result before any quota is consumed.
  */
 export const AGGREGATE_QUOTA_COUNTER = '__all_tools__';
+
+/**
+ * Tools that run one full scan for each domain in a list. One call to them counts as one request PER DOMAIN
+ * on both daily counters of an authenticated key (see dailyQuotaUnits in src/mcp/quota-units.ts); otherwise
+ * a batch of 10 would buy ten scans for one request. A new tool that takes a `domains` list must join this
+ * set or the exemptions in test/per-domain-quota.spec.ts.
+ */
+export const PER_DOMAIN_QUOTA_TOOLS: ReadonlySet<string> = new Set<ToolName>([
+	'batch_scan',
+	'batch_scan_start',
+	'compare_domains',
+	'prioritize_portfolio_leads',
+]);
+
+/** Most domains one prioritize_portfolio_leads call scans; also what a `brand` call counts as, since its domains are not known up front. */
+export const PORTFOLIO_LEAD_BUDGET = 10;
 
 /**
  * Per-tool daily limit overrides for specific tiers.

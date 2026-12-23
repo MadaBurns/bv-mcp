@@ -58,6 +58,15 @@ The distinction is where the hostname came from, not how the URL is spelled.
   synthetic `__all_tools__` counter; `owner`/`partner`/`free` keys are
   uncapped). Both deny with 429 `-32029`; the total's message ends "across all
   tools" and its `x-quota-*` headers describe the total.
+- **Multi-domain scans count per domain** on both counters: `dailyQuotaUnits`
+  (`src/mcp/quota-units.ts`) for the tools in `PER_DOMAIN_QUOTA_TOOLS`
+  (`batch_scan`, `batch_scan_start`, `compare_domains`,
+  `prioritize_portfolio_leads`). The units are counted together or not at all,
+  and the total is peeked at first (`tool-daily-peek`), so a refused batch spends
+  nothing. A call the tool's schema refuses counts as one. A new tool with a
+  `domains` list must join the set or the exemption in
+  `test/per-domain-quota.spec.ts`. ⚠️ `/internal/*` calls have no daily counters,
+  so bv-web's batches are not metered here.
 - **Gate order for `tools/call`** (`executeMcpRequest`, SQ-560): a missing (400)
   or unknown (404) session is rejected before any counter moves. One exception:
   an anonymous call to an auth-required, paid-only or zero-allowance tool skips the session
