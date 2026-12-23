@@ -21,6 +21,7 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 - **The automatic second pass of a brand audit can no longer lose a good result.** If it fails, stops or comes back worse, the first result stays, its PDF is made and the audit is not counted twice.
 - **Subdomain takeover sweeps limit how many DNS lookups run at once.** A sweep with names it could not look up is marked partial, lists them in one note, and a direct check no longer reads as Clean.
 - **The weekly portfolio alert no longer reports findings as lost, then gained, when a check could not run.** Changes in other checks are still sent.
+- **`check_dnssec_chain` matches the parent DS record to a published key** by key tag, algorithm and digest, so a stale DS is a broken chain. **`check_nsec_walkability` no longer rates the NSEC3 setup RFC 9276 recommends (0 iterations, no salt) as a fault**, and rates iterations and salt as `check_dnssec` does.
 
 ### Removed
 
