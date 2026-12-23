@@ -843,7 +843,8 @@ function dateFindings(domain: string, creationDate: string | null, expirationDat
 				'Domain registration expired',
 				'high',
 				`The expiry date for ${domain} passed ${days(-daysUntilExpiration)} ago (${expirationDate}). It may be in a renewal grace period, or the record may not yet show a renewal. A registration that is not renewed can stop resolving and be registered by someone else.`,
-				metadata,
+				// The expiry date was read, so nothing is missing; the domain's own name must not suggest it.
+				{ ...metadata, missingControl: false },
 			),
 		);
 	} else if (daysUntilExpiration !== undefined && daysUntilExpiration <= 30) {
