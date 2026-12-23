@@ -573,7 +573,7 @@ describe('executeMcpRequest — authenticated tier daily limits', () => {
 		);
 
 		// First arg to checkToolDailyRateLimit should be keyHash, not IP
-		expect(checkToolSpy).toHaveBeenCalledWith('myhashxyz', 'scan_domain', expect.any(Number), undefined, undefined);
+		expect(checkToolSpy).toHaveBeenCalledWith('myhashxyz', 'scan_domain', expect.any(Number), undefined, undefined, undefined, { units: 1 });
 	});
 });
 
@@ -1590,7 +1590,7 @@ describe('executeMcpRequest — authenticated per-key daily total across tools',
 			toolCall('scan_domain', { isAuthenticated: true, tierAuthResult: { authenticated: true, tier: 'enterprise', keyHash: 'ent-key' } }),
 		);
 
-		expect(checkToolSpy).toHaveBeenNthCalledWith(1, 'ent-key', 'scan_domain', 10_000, undefined, undefined);
+		expect(checkToolSpy).toHaveBeenNthCalledWith(1, 'ent-key', 'scan_domain', 10_000, undefined, undefined, undefined, { units: 1 });
 		expect(checkToolSpy).toHaveBeenNthCalledWith(
 			2,
 			'ent-key',
@@ -1598,6 +1598,8 @@ describe('executeMcpRequest — authenticated per-key daily total across tools',
 			TIER_AGGREGATE_DAILY_LIMITS.enterprise,
 			undefined,
 			undefined,
+			undefined,
+			{ units: 1 },
 		);
 	});
 

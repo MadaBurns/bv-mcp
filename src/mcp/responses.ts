@@ -88,7 +88,7 @@ export function buildTierQuotaExceededResponse(
 		limitType: 'daily_tool',
 		toolName: denial.counter,
 		limit: denial.limit,
-		remaining: 0,
+		remaining: denial.result.remaining,
 		country: options.country,
 		authTier: denial.tier,
 	});

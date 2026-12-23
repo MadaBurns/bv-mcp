@@ -162,14 +162,14 @@ Brand audits have a [separate monthly budget](src/lib/brand-audit-quota.ts) of *
 - **Developer** — 500 per tool, 5,000 across all tools
 - **Enterprise** — 10,000+ per tool, 50,000 across all tools
 
-The Enterprise default is 10,000 per tool. Individual tools can have higher or lower limits on any plan. BlackVeil does not currently issue free or agent keys on request. Without a key, a best-effort limit of 12 distinct domains per IP per day also applies. For IPv6, one IP means one /64 network.
+A multi-domain scan counts once per domain: a `batch_scan` of 10 domains uses 10. The Enterprise default is 10,000 per tool. Individual tools can have higher or lower limits on any plan. BlackVeil does not currently issue free or agent keys on request. Without a key, a best-effort limit of 12 distinct domains per IP per day also applies. For IPv6, one IP means one /64 network.
 
 </details>
 
 <details>
 <summary>Quota enforcement and access errors</summary>
 
-Agent, developer and enterprise keys also have a daily total across all tools combined (2,000, 5,000 and 50,000 calls respectively). See `TIER_AGGREGATE_DAILY_LIMITS` and the [per-tool limits](src/lib/config.ts).
+Agent, developer and enterprise keys also have a daily total across all tools combined (2,000, 5,000 and 50,000 calls respectively). [Multi-domain scans](docs/client-setup.md#how-multi-domain-scans-count) count once per domain on both limits. See `TIER_AGGREGATE_DAILY_LIMITS` and the [per-tool limits](src/lib/config.ts).
 
 A paid tool can trigger a `401` OAuth challenge on the hosted server. An authenticated caller on an insufficient tier receives `403`. A `429` response indicates a rate or quota limit. Some job reports require the identity that created the job. See the [integrator guide](docs/integrator-guide.md) for retries, storage and ownership.
 

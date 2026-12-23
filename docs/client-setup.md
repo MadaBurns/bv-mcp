@@ -333,6 +333,21 @@ Static API keys via `Authorization: Bearer` authenticate as a specific tier:
 | developer | 500 scans/day per tool, 5,000 tool calls/day in total, 10 concurrent | OAuth + Developer plan | [Request Developer access](https://www.blackveilsecurity.com/contact?service=mcp-developer) |
 | enterprise | 10,000 scans/day per tool, 50,000 tool calls/day in total, 25 concurrent | OAuth + Enterprise plan | [Discuss Enterprise](https://www.blackveilsecurity.com/contact?service=mcp-enterprise) |
 
+#### How multi-domain scans count
+
+A call that scans several domains counts as one request for each domain, on both the per-tool limit and the daily total:
+
+| Tool | Counts as |
+|---|---|
+| `batch_scan`, `batch_scan_start` | The number of domains listed (1 to 10) |
+| `compare_domains` | The number of domains listed (2 to 5) |
+| `prioritize_portfolio_leads` | The number of `domains` listed (1 to 10), or 10 for a `brand` call |
+
+- Every entry in the list counts, including a repeated or invalid name.
+- A call is counted in full or refused. If fewer requests are left than the call needs, it gets HTTP 429, nothing is scanned and nothing is used up. The message says how many are left, so you can send a shorter list.
+- Repeating `batch_scan_start` with the same `idempotency_key` counts again, although it returns the existing job without scanning. Use `batch_scan_status` to poll; it counts as one.
+- `brand_audit_batch_start` counts as one call here. Its targets are charged to the separate monthly brand audit budget.
+
 Free hosted usage keeps core DNS and email checks open for trial traffic, while private-probe tools have per-tool unauthenticated limits: `check_authoritative_dns_infra`, `check_subdomain_takeover`, and `check_root_server_set` at 25/day. `check_fast_flux`, `check_lookalikes` and `check_shadow_domains` are paid-only (developer tier or higher): an unauthenticated call gets HTTP 401 with a `WWW-Authenticate` challenge pointing at the OAuth protected-resource metadata (Claude shows its Connect card), while a caller with a free or agent key gets an HTTP 403 upgrade-required response (`-32003`). Self-hosts without OAuth enabled keep the 403 for unauthenticated callers. The full brand-discovery surface — `discover_brand_domains` and the async `brand_audit_*` tools — requires an authenticated paid tier; their status and report pollers (`brand_audit_status`, `brand_audit_get_report`, `discover_brand_domains_status`, `discover_brand_domains_findings`) have no unauthenticated allowance: without a key the hosted server answers HTTP 401 with the same `WWW-Authenticate` challenge (`-32001`), and self-hosts without OAuth answer HTTP 403.
 
 BlackVeil does not currently issue free or agent keys on request. Without a paid plan, connect without a key.
