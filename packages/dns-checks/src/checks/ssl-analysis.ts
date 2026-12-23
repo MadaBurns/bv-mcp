@@ -83,14 +83,19 @@ export function getHttpsFindings(domain: string, responseUrl: string | undefined
 	const maxAge = parseInt(maxAgeMatch[1] ?? maxAgeMatch[2], 10);
 	if (maxAge < 31536000) {
 		findings.push(
-			createFinding(
-				'ssl',
-				'HSTS max-age too short',
-				'low',
-				maxAge === 0
-					? `HSTS is switched off: max-age=0 tells browsers to discard any stored HSTS policy for ${domain}. Recommended minimum is 31536000 (1 year).`
-					: `HSTS max-age is ${maxAge} seconds (${Math.round(maxAge / 86400)} days). Recommended minimum is 31536000 (1 year).`,
-			),
+			maxAge === 0
+				? createFinding(
+						'ssl',
+						'HSTS max-age too short',
+						'low',
+						`HSTS is switched off: max-age=0 tells browsers to discard any stored HSTS policy for ${domain}. Recommended minimum is 31536000 (1 year).`,
+					)
+				: createFinding(
+						'ssl',
+						'HSTS max-age too short',
+						'low',
+						`HSTS max-age is ${maxAge} seconds (${Math.round(maxAge / 86400)} days). Recommended minimum is 31536000 (1 year).`,
+					),
 		);
 	}
 
