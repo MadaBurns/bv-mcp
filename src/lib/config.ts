@@ -410,7 +410,6 @@ export const FREE_TOOL_DAILY_LIMITS: Record<string, number> = {
 	check_rbl: 5,
 	cymru_asn: 5,
 	rdap_lookup: 5,
-	check_realtime_threat_feed: 0,
 	check_nsec_walkability: 10,
 	check_dnssec_chain: 10,
 	check_agent_discovery: 10,
@@ -549,6 +548,14 @@ export const INTERNAL_ONLY_TOOLS: ReadonlySet<string> = new Set<ToolName>([
 	'query_ual',
 	'get_ca_policies',
 	'assess_coverage',
+
+	// ── realtime threat feed ──────────────────────────────────────────────────
+	// Withdrawn from the public catalog while the recon backend does not serve the
+	// lookup route. It stays registered for the internal path. To list it again:
+	// drop this name, restore `check_realtime_threat_feed: 0` in
+	// FREE_TOOL_DAILY_LIMITS, then run `npm run generate:tool-surface` and add it
+	// back to the README tool list.
+	'check_realtime_threat_feed',
 ]);
 
 /** True when a tool is internal-only (hidden from + rejected on the public /mcp surface). */

@@ -86,6 +86,8 @@ export async function checkRealtimeThreatFeed(domain: string, options: RealtimeT
 			score: 0,
 			passed: false,
 			checkStatus: 'error',
+			// A failing backend is transient, so keep it out of the cache. An absent binding is not.
+			...(options.reconBinding ? { partial: true } : {}),
 		});
 	}
 

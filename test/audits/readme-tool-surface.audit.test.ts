@@ -39,7 +39,7 @@ describe('README tool surface', () => {
 
 	it('keeps MCP resources and VS Code extension metadata aligned with the tool registry', () => {
 		const toolCount = PUBLIC_TOOL_COUNT;
-		const checkToolCount = TOOLS.filter((tool) => tool.name.startsWith('check_')).length;
+		const checkToolCount = TOOLS.filter((tool) => tool.name.startsWith('check_') && !INTERNAL_ONLY_TOOLS.has(tool.name)).length;
 		const vscodePackage = JSON.parse(vscodePackageText) as { description: string };
 
 		expect(resourcesSource).toContain('TOOLS.length');

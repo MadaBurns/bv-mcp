@@ -217,16 +217,7 @@ export const TOOL_REGISTRY: Record<string, ToolRegistryEntry> = {
 	check_caa: { cacheKey: () => 'caa', execute: (d, _args, ro) => checkCaa(d, buildDnsOptions(ro)) },
 	check_bimi: { cacheKey: () => 'bimi', execute: (d, _args, ro) => checkBimi(d, buildDnsOptions(ro)) },
 	check_tlsrpt: { cacheKey: () => 'tlsrpt', execute: (d, _args, ro) => checkTlsrpt(d, buildDnsOptions(ro)) },
-	check_lookalikes: {
-		cacheKey: (_a, ro) => (ro?.reconBinding ? 'lookalikes:recon' : 'lookalikes'),
-		execute: (d, _args, ro) =>
-			checkLookalikes(d, {
-				reconBinding: ro?.reconBinding,
-				reconAuthToken: ro?.reconAuthToken,
-				onBindingDegradation: ro?.onBindingDegradation,
-			}),
-		cacheTtlSeconds: 3600,
-	},
+	check_lookalikes: { cacheKey: () => 'lookalikes', execute: (d) => checkLookalikes(d), cacheTtlSeconds: 3600 },
 	check_shadow_domains: {
 		cacheKey: () => 'shadow_domains',
 		execute: (d, _args, ro) => checkShadowDomains(d, buildDnsOptions(ro)),
@@ -257,16 +248,7 @@ export const TOOL_REGISTRY: Record<string, ToolRegistryEntry> = {
 	check_zone_hygiene: { cacheKey: () => 'zone_hygiene', execute: (d, _args, ro) => checkZoneHygiene(d, buildDnsOptions(ro)) },
 	check_subdomailing: { cacheKey: () => 'subdomailing', execute: (d, _args, ro) => checkSubdomailing(d, buildDnsOptions(ro)) },
 	check_rbl: { cacheKey: () => 'rbl', execute: (d, _args, ro) => checkRbl(d, buildDnsOptions(ro)), cacheTtlSeconds: 3600 },
-	cymru_asn: {
-		cacheKey: (_a, ro) => (ro?.reconBinding ? 'asn:recon' : 'asn'),
-		execute: (d, _args, ro) =>
-			checkCymruAsn(d, buildDnsOptions(ro), {
-				reconBinding: ro?.reconBinding,
-				reconAuthToken: ro?.reconAuthToken,
-				onBindingDegradation: ro?.onBindingDegradation,
-			}),
-		cacheTtlSeconds: 3600,
-	},
+	cymru_asn: { cacheKey: () => 'asn', execute: (d, _args, ro) => checkCymruAsn(d, buildDnsOptions(ro)), cacheTtlSeconds: 3600 },
 	rdap_lookup: {
 		cacheKey: () => 'rdap',
 		execute: (d, _args, ro) =>
@@ -321,17 +303,11 @@ export const TOOL_REGISTRY: Record<string, ToolRegistryEntry> = {
 		// folded CLAMPED, mirroring `Math.max(3, Math.min(5, rounds ?? 3))` inside
 		// checkFastFlux, so an out-of-range request collides with the run it
 		// actually performs instead of minting unbounded keys.
-		cacheKey: (args, ro) => {
+		cacheKey: (args) => {
 			const rounds = Math.max(3, Math.min(5, typeof args.rounds === 'number' ? args.rounds : 3));
-			const base = ro?.reconBinding ? 'fast_flux:recon' : 'fast_flux';
-			return `${base}:r${rounds}`;
+			return `fast_flux:r${rounds}`;
 		},
-		execute: (d, args, ro) =>
-			checkFastFlux(d, (args.rounds as number | undefined) ?? 3, buildDnsOptions(ro), undefined, {
-				reconBinding: ro?.reconBinding,
-				reconAuthToken: ro?.reconAuthToken,
-				onBindingDegradation: ro?.onBindingDegradation,
-			}),
+		execute: (d, args, ro) => checkFastFlux(d, (args.rounds as number | undefined) ?? 3, buildDnsOptions(ro)),
 	},
 	check_subdomain_takeover: {
 		cacheKey: async (args) => {

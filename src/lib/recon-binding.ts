@@ -8,8 +8,8 @@
  * The async (investigation / bucket-scan) calls return a discriminated
  * `ReconOutcome<T>` rather than `T | null`, so a caller can tell "not provisioned"
  * from "no such id" from "upstream is down" — see `ReconFailureReason`. The
- * synchronous `callReconScan` keeps `T | null`: it has four call sites that only
- * ever ask "did I get intel?". A 404 there is a failure, not a no-match (SQ-502).
+ * synchronous `callReconScan` keeps `T | null`: its one caller (the realtime
+ * threat feed) only asks "did I get intel?". A 404 there is a failure, not a no-match (SQ-502).
  */
 import { z } from 'zod';
 
