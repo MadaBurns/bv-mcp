@@ -153,7 +153,10 @@ export function needsOlderScan(current: StoredScan, earlier: readonly StoredScan
 	const seenNow = sightings(current);
 	const countIn = (rows: FindingRow[], finding: FindingRow) => rows.filter((row) => sameFinding(row, finding)).length;
 	return seenNow.some(
-		(row) => !earlier.some((scan) => completed(ownNeeds(row), scan) || countIn(sightings(scan), row) >= countIn(seenNow, row)),
+		(row) =>
+			!earlier.some(
+				(scan) => completed(presenceNeeds(row.category, row.title), scan) || countIn(sightings(scan), row) >= countIn(seenNow, row),
+			),
 	);
 }
 

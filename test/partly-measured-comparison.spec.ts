@@ -235,6 +235,22 @@ describe('a check that was read only in part, week after week', () => {
 		}
 	});
 
+	it('does not call an old DANE fault new after weeks that failed in different ways', () => {
+		const fault = createFinding('dane', 'DANE without DNSSEC', 'high', 'x');
+		const seen = stored('dane', [fault, signedUnknown]);
+		const dnssecDown = { findings: stored('dane', [fault]).findings, unmeasured: new Set(['dnssec']) };
+		const bothDown = { findings: seen.findings, unmeasured: new Set([...seen.unmeasured, 'dnssec']) };
+		const read = stored('dane', [fault]);
+		for (const [now, recent] of [
+			[bothDown, [dnssecDown]],
+			[seen, [stored('dane', [signedUnknown]), dnssecDown]],
+		] as const) {
+			expect(needsOlderScan(now, recent)).toBe(true);
+			const { current, baseline } = comparableFindings(now, [...recent, read]);
+			expect(rowsOf(current)).toEqual(rowsOf(baseline));
+		}
+	});
+
 	it('keeps the points of a DKIM fix beside a selector that could not be read', () => {
 		const report = drift([weak('selector1'), weak('selector2')], [strong('selector1'), notRead('selector2')]);
 		expect(report.improvements.map((f) => f.title)).toEqual(['Weak RSA key: selector1']);
