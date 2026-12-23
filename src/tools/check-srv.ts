@@ -10,7 +10,7 @@
 
 import { type CheckResult, buildCheckResult, createFinding } from '../lib/scoring';
 import { buildDnsErrorResult } from '../lib/dns-error-result';
-import { querySrvRecords } from '../lib/dns';
+import { querySrvRecordsWithRcode } from '../lib/dns';
 import type { QueryDnsOptions } from '../lib/dns-types';
 import { SRV_PREFIXES, analyzeSrvResults } from './srv-analysis';
 import type { SrvProbeResult } from './srv-analysis';
@@ -28,22 +28,24 @@ import type { SrvProbeResult } from './srv-analysis';
 export async function checkSrv(domain: string, dnsOptions?: QueryDnsOptions): Promise<CheckResult> {
 	const probes = SRV_PREFIXES.map(async (prefix) => {
 		const name = `${prefix}.${domain}`;
-		const records = await querySrvRecords(name, dnsOptions);
+		const { records, inconclusive } = await querySrvRecordsWithRcode(name, dnsOptions);
+		// SERVFAIL/REFUSED is empty like "no record", but it answered nothing.
+		if (inconclusive) throw new Error(`DNS query for ${name} failed`);
 		return { prefix, records } as SrvProbeResult;
 	});
 
 	const settled = await Promise.allSettled(probes);
 
 	const successful: SrvProbeResult[] = [];
-	let failedCount = 0;
+	const failed: string[] = [];
 
-	for (const result of settled) {
+	settled.forEach((result, i) => {
 		if (result.status === 'fulfilled') {
 			successful.push(result.value);
 		} else {
-			failedCount++;
+			failed.push(SRV_PREFIXES[i]);
 		}
-	}
+	});
 
 	// If all probes failed, report a DNS error
 	if (successful.length === 0) {
@@ -52,18 +54,19 @@ export async function checkSrv(domain: string, dnsOptions?: QueryDnsOptions): Pr
 		return buildDnsErrorResult('srv', 'SRV', new Error(`DNS query failed: all ${SRV_PREFIXES.length} prefix queries for ${domain} errored`));
 	}
 
-	const findings = analyzeSrvResults(successful);
+	const findings = analyzeSrvResults(successful, new Set(failed));
 
-	// Note partial failures if some probes failed
-	if (failedCount > 0) {
+	// Name the lookups that failed, and keep the incomplete result out of the cache.
+	if (failed.length > 0) {
 		findings.push(
 			createFinding(
 				'srv',
 				'Some SRV queries failed',
 				'info',
-				`${failedCount} of ${SRV_PREFIXES.length} SRV prefix queries failed. Results may be incomplete.`,
+				`${failed.length} of ${SRV_PREFIXES.length} SRV prefix queries failed (${failed.join(', ')}). Results may be incomplete.`,
 			),
 		);
+		return { ...buildCheckResult('srv', findings), partial: true };
 	}
 
 	return buildCheckResult('srv', findings);

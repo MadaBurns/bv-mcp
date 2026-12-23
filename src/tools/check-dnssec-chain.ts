@@ -11,8 +11,8 @@
  * Workers-compatible: uses fetch API only (DNS-over-HTTPS).
  */
 
-import { parseDnssecAlgorithmToken } from '@blackveil/dns-checks';
-import { queryDns, queryDnsRecords } from '../lib/dns';
+import { DNS_RCODE, isConclusiveRcode, parseDnssecAlgorithmToken } from '@blackveil/dns-checks';
+import { queryDns, queryDnsRecordsWithRcode } from '../lib/dns';
 import type { QueryDnsOptions } from '../lib/dns-types';
 import { buildCheckResult, createFinding } from '../lib/scoring';
 import type { CheckResult, CheckCategory } from '../lib/scoring';
@@ -148,6 +148,28 @@ function determineLinkage(dsRecords: ParsedDs[], dnskeyRecords: ParsedDnskey[]):
 }
 
 // ---------------------------------------------------------------------------
+// Delegation lookups
+// ---------------------------------------------------------------------------
+
+/**
+ * Look up the DS or DNSKEY set of one zone, saying whether the lookup `failed` (so an
+ * empty set is not an observed absence). A thrown lookup is left to the caller.
+ *
+ * A validating resolver also answers SERVFAIL for a zone whose signatures do not
+ * validate. When the same question is answered with validation off, the SERVFAIL is a
+ * result about the zone, not a failed lookup, and the empty set stands.
+ */
+async function lookupDelegation(zone: string, type: 'DS' | 'DNSKEY', dnsOptions?: QueryDnsOptions) {
+	const outcome = await queryDnsRecordsWithRcode(zone, type, dnsOptions);
+	let failed = outcome.inconclusive;
+	if (outcome.rcode === DNS_RCODE.SERVFAIL) {
+		const unvalidated = await queryDns(zone, type, false, { ...dnsOptions, checkingDisabled: true });
+		failed = !isConclusiveRcode(unvalidated.Status);
+	}
+	return { records: outcome.records, failed };
+}
+
+// ---------------------------------------------------------------------------
 // Zone hierarchy builder
 // ---------------------------------------------------------------------------
 
@@ -189,7 +211,8 @@ export async function checkDnssecChain(domain: string, dnsOptions?: QueryDnsOpti
 		let dsQueryFailed = false;
 		if (zone !== '.') {
 			try {
-				const rawDs = await queryDnsRecords(zone, 'DS', dnsOptions);
+				const { records: rawDs, failed } = await lookupDelegation(zone, 'DS', dnsOptions);
+				dsQueryFailed = failed;
 				dsRecords = rawDs.map(parseDsRecord).filter((r): r is ParsedDs => r !== null);
 			} catch {
 				// DS query failed. `dsRecords` stays empty, which is indistinguishable
@@ -204,7 +227,8 @@ export async function checkDnssecChain(domain: string, dnsOptions?: QueryDnsOpti
 		let dnskeyRecords: ParsedDnskey[] = [];
 		let dnskeyQueryFailed = false;
 		try {
-			const rawDnskey = await queryDnsRecords(zone, 'DNSKEY', dnsOptions);
+			const { records: rawDnskey, failed } = await lookupDelegation(zone, 'DNSKEY', dnsOptions);
+			dnskeyQueryFailed = failed;
 			dnskeyRecords = rawDnskey.map(parseDnskeyRecord).filter((r): r is ParsedDnskey => r !== null);
 		} catch {
 			// DNSKEY query failed. Like the DS probe above, a thrown lookup is NOT a

@@ -26,6 +26,7 @@ export {
 	queryMxRecordsWithRcode,
 	queryPtrRecords,
 	querySrvRecords,
+	querySrvRecordsWithRcode,
 	queryTxtRecords,
 	queryTxtRecordsWithRcode,
 } from './dns-records';
