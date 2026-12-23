@@ -11,7 +11,8 @@
  * earns no bonus, it is not penalised as a missing control.
  */
 
-import { buildRcodeAbstentionResult, parseDnskeyAlgorithm } from '@blackveil/dns-checks';
+import { buildRcodeAbstentionResult, parseDnskeyAlgorithm, type ZoneContext } from '@blackveil/dns-checks';
+import { inheritedZoneFinding, resolveZoneApex } from '../lib/zone-apex';
 import { queryDnsRecordsWithRcode, DnsQueryError } from '../lib/dns';
 import type { QueryDnsOptions } from '../lib/dns-types';
 import { buildDnsErrorResult } from '../lib/dns-error-result';
@@ -40,15 +41,44 @@ const DNSKEY_ALGORITHMS: Record<number, { name: string; deprecated?: boolean; no
 	16: { name: 'Ed448', modern: true },
 };
 
+const NO_DNSKEY_TITLE = 'No DNSKEY records published';
+
 /**
  * Check DNSKEY algorithm strength for a domain.
  * Queries the DNSKEY RRset and grades each distinct signing algorithm per RFC 8624.
  *
  * @param domain - Domain to inspect.
  * @param dnsOptions - Optional DNS query options (timeout, secondary DoH).
+ * @param scan - Set by `scan_domain`. There a name inside a larger zone is told which zone
+ *   holds its keys but is not graded on them, so the scan score does not move.
  * @returns CheckResult under the `dnskey_strength` category.
  */
-export async function checkDnskeyStrength(domain: string, dnsOptions?: QueryDnsOptions): Promise<CheckResult> {
+export async function checkDnskeyStrength(
+	domain: string,
+	dnsOptions?: QueryDnsOptions,
+	scan?: { zone?: ZoneContext },
+): Promise<CheckResult> {
+	if (scan) {
+		const result = await gradeDnskeys(domain, dnsOptions);
+		const zone = scan.zone;
+		// Only the answer that would otherwise advise signing is replaced; both score 100.
+		if (zone?.delegationStatus !== 'inherited' || result.findings[0]?.title !== NO_DNSKEY_TITLE) return result;
+		return buildCheckResult('dnskey_strength', [inheritedZoneFinding('dnskey_strength', domain, zone.zoneApex)]);
+	}
+
+	// Keys belong to a zone. A name that is not one is answered for by its zone.
+	const zone = await resolveZoneApex(domain, dnsOptions, { ownedNsOnly: true });
+	if (zone.delegationStatus === 'unknown') {
+		return buildDnsErrorResult('dnskey_strength', 'DNSKEY strength', new Error(`DNS query for the zone of ${domain} failed`));
+	}
+	if (zone.delegationStatus !== 'inherited') return gradeDnskeys(domain, dnsOptions);
+
+	const result = await gradeDnskeys(zone.zoneApex, dnsOptions);
+	return { ...result, findings: [inheritedZoneFinding('dnskey_strength', domain, zone.zoneApex), ...result.findings] };
+}
+
+/** Grade the DNSKEY RRset published at `domain`. */
+async function gradeDnskeys(domain: string, dnsOptions?: QueryDnsOptions): Promise<CheckResult> {
 	try {
 		const { records, rcode, inconclusive } = await queryDnsRecordsWithRcode(domain, 'DNSKEY', dnsOptions);
 
@@ -64,7 +94,7 @@ export async function checkDnskeyStrength(domain: string, dnsOptions?: QueryDnsO
 			return buildCheckResult('dnskey_strength', [
 				createFinding(
 					'dnskey_strength',
-					'No DNSKEY records published',
+					NO_DNSKEY_TITLE,
 					'info',
 					`${domain} publishes no DNSKEY records, so DNSKEY algorithm strength cannot be assessed. Deploy DNSSEC with a modern algorithm (ECDSA P-256 / Ed25519) to earn this hardening credit.`,
 					{ confidence: 'deterministic' },

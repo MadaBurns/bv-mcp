@@ -14,7 +14,9 @@
  * resolved `ZoneContext` is injected into its checks.
  */
 
-import type { ZoneContext } from '@blackveil/dns-checks';
+import { isInconclusiveRcode, type ZoneContext } from '@blackveil/dns-checks';
+import { SUBJECT_TERMS_METADATA_KEY } from '@blackveil/dns-checks/scoring';
+import { createFinding, type CheckCategory, type Finding } from './scoring';
 import { getRegistrableDomain } from './public-suffix';
 import { queryDns, RecordType } from './dns';
 import type { QueryDnsOptions } from './dns-types';
@@ -66,16 +68,40 @@ function ancestorsToFloor(label: string, floor: string): string[] {
 	return chain;
 }
 
+/** A DNS owner name in the form names are compared in: lower case, no trailing dot. */
+export function normalizeOwner(name: string): string {
+	return name.replace(/\.$/, '').toLowerCase();
+}
+
+/**
+ * Info note for a result that was evaluated at `zone` because `domain` is not a zone of
+ * its own. Carries no penalty, so it never moves a score.
+ */
+export function inheritedZoneFinding(category: CheckCategory, domain: string, zone: string): Finding {
+	return createFinding(
+		category,
+		`Result is for the zone ${zone}`,
+		'info',
+		`${domain} is not a zone of its own: its DNSSEC is that of the zone ${zone}, and the rest of this result describes ${zone}.`,
+		{ inheritedFromApex: zone, [SUBJECT_TERMS_METADATA_KEY]: [domain, zone] },
+	);
+}
+
 /**
  * Query NS records at a name. Returns `{ records }` on a clean NOERROR answer
  * (possibly empty), or `{ error: true }` on a resolver failure/timeout so the
  * caller can distinguish "no NS here" from "could not tell".
  */
-async function queryNsRecords(name: string, dnsOptions?: QueryDnsOptions): Promise<{ records: string[]; error: boolean }> {
+async function queryNsRecords(
+	name: string,
+	dnsOptions?: QueryDnsOptions,
+	ownedNsOnly = false,
+): Promise<{ records: string[]; error: boolean }> {
 	try {
 		const resp = await queryDns(name, 'NS', false, { ...dnsOptions, timeoutMs: WALK_QUERY_TIMEOUT_MS });
-		const records = normalizeNs((resp.Answer ?? []).filter((a) => a.type === RecordType.NS).map((a) => a.data));
-		return { records, error: false };
+		const answers = (resp.Answer ?? []).filter((a) => a.type === RecordType.NS && (!ownedNsOnly || normalizeOwner(a.name) === name));
+		const records = normalizeNs(answers.map((a) => a.data));
+		return { records, error: ownedNsOnly && isInconclusiveRcode(resp.Status) };
 	} catch {
 		return { records: [], error: true };
 	}
@@ -89,8 +115,16 @@ async function queryNsRecords(name: string, dnsOptions?: QueryDnsOptions): Promi
  * - `inherited`: not delegated; an ancestor (<= registrable floor) owns NS.
  * - `undelegated_broken`: no NS anywhere up to the registrable apex.
  * - `unknown`: a resolver error made the classification indeterminate.
+ *
+ * `ownedNsOnly` counts an NS answer only when the queried name owns it (a CNAME answer
+ * carries the target's NS set, which does not make the alias a zone) and reads a
+ * SERVFAIL/REFUSED as indeterminate. Off by default.
  */
-export async function resolveZoneApex(domain: string, dnsOptions?: QueryDnsOptions): Promise<ZoneContext> {
+export async function resolveZoneApex(
+	domain: string,
+	dnsOptions?: QueryDnsOptions,
+	{ ownedNsOnly = false }: { ownedNsOnly?: boolean } = {},
+): Promise<ZoneContext> {
 	const label = domain.replace(/\.$/, '').toLowerCase();
 	const floor = getRegistrableDomain(label);
 
@@ -109,7 +143,7 @@ export async function resolveZoneApex(domain: string, dnsOptions?: QueryDnsOptio
 
 	const walk = async (): Promise<ZoneContext> => {
 		// The label sits below the registrable floor. Does it own its own NS RRset?
-		const own = await queryNsRecords(label, dnsOptions);
+		const own = await queryNsRecords(label, dnsOptions, ownedNsOnly);
 		if (own.error) {
 			return unknownResult(label, floor);
 		}
@@ -128,7 +162,7 @@ export async function resolveZoneApex(domain: string, dnsOptions?: QueryDnsOptio
 		// Not delegated — walk ancestors (excluding the label itself) up to the floor.
 		const ancestors = ancestorsToFloor(label, floor).slice(1);
 		for (const ancestor of ancestors) {
-			const anc = await queryNsRecords(ancestor, dnsOptions);
+			const anc = await queryNsRecords(ancestor, dnsOptions, ownedNsOnly);
 			if (anc.error) {
 				return unknownResult(label, floor);
 			}
