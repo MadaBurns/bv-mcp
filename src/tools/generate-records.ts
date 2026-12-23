@@ -112,6 +112,21 @@ export async function generateSpfRecord(
 	// is irrelevant and must not be appended.
 	const hasRedirect = mechanisms.some((m) => /^redirect=/i.test(m));
 
+	const leftAfterAll = (existing.ignoredAfterAll ?? []).filter((term) => !mechanisms.includes(term));
+	if (leftAfterAll.length > 0) {
+		warnings.push(
+			`Left out ${leftAfterAll.join(', ')}: receivers stop reading at the "all" term, so these terms after it never ` +
+				'applied. If one of them is a real sender, add it before "all".',
+		);
+	}
+	if (existing.unrecognized) {
+		const { count, named } = existing.unrecognized;
+		warnings.push(
+			`Left out ${count} term(s) of the current record that this draft cannot carry over${named.length > 0 ? `, including ${named.join(', ')}` : ''}. ` +
+				'Each may be a mistyped sender. Correct it and regenerate before publishing.',
+		);
+	}
+
 	// HARD GUARD: never introduce a bare "v=spf1 -all" (one already published is kept).
 	// Publishing an SPF record with no authorizing mechanisms and a hard fail (-all) rejects ALL of the domain's mail.
 	// This is the safety net the detection step backstops — detection can fail
@@ -164,13 +179,7 @@ export async function generateSpfRecord(
 				'so carrying it over without that term would activate it.',
 		);
 	}
-	if (existing.ignoredAfterAll) {
-		warnings.push(
-			`Left out ${existing.ignoredAfterAll.join(', ')}: receivers stop reading at the "all" term, so these terms after it never ` +
-				'applied. If one of them is a real sender, add it before "all".',
-		);
-	}
-	const broad = mechanisms.filter((mechanism) => checkBroadIpRanges(mechanism, {}).length > 0);
+	const broad = mechanisms.filter((mechanism) => !/^[-~?]/.test(mechanism) && checkBroadIpRanges(mechanism, {}).length > 0);
 	if (broad.length > 0) {
 		warnings.push(`Kept ${broad.join(', ')}, which lets a very large range of addresses send as ${domain}. Replace it with the addresses you use.`);
 	}
@@ -218,6 +227,8 @@ interface ExistingSpfMechanisms {
 	ignoredRedirect?: string;
 	/** Mechanisms that receivers never reach because they come after the "all" term. */
 	ignoredAfterAll?: string[];
+	/** Terms before "all" that are not a known mechanism, or hold characters SPF does not allow. Only plain ones are named. */
+	unrecognized?: { count: number; named: string[] };
 	/** Why no draft can be made: the record was not read, is not valid SPF, or there is more than one. */
 	hold?: string;
 }
@@ -277,9 +288,14 @@ async function detectExistingSpfMechanisms(
 	const all = allTerm === 'all' ? '+all' : allTerm;
 	const mechanisms: string[] = [];
 	const ignoredAfterAll: string[] = [];
+	const unrecognized: string[] = [];
 	let ignoredRedirect: string | undefined;
 	for (const [index, token] of tokens.entries()) {
-		if (!isPlain(token)) continue;
+		const reached = allIndex < 0 || index < allIndex;
+		if (!isPlain(token)) {
+			if (reached) unrecognized.push(token);
+			continue;
+		}
 		// redirect= has no effect beside an "all" term (RFC 7208 §6.1).
 		if (all && /^redirect=/i.test(token)) {
 			ignoredRedirect = token;
@@ -288,13 +304,33 @@ async function detectExistingSpfMechanisms(
 		// Keep authorizing/policy mechanisms only; the terminating 'all' is re-added by the caller.
 		if (/^([+?~-]?)(ip4:|ip6:|a([:/]|$)|mx([:/]|$)|include:|exists:|ptr|redirect=)/i.test(token)) {
 			// Copying a term from behind "all" to in front of it would switch it on (RFC 7208 §5.1).
-			(allIndex >= 0 && index > allIndex ? ignoredAfterAll : mechanisms).push(token);
+			(reached ? mechanisms : ignoredAfterAll).push(token);
+		} else if (reached && !/^exp=/i.test(token)) {
+			unrecognized.push(token);
 		}
 	}
 
 	const effective = allIndex >= 0 ? tokens.slice(0, allIndex) : tokens;
 	const noSend = all === '-all' && effective.every((token) => /^(redirect=.*|exp=.*)$/i.test(token));
-	return { mechanisms, present: true, noSend, all, ignoredRedirect, ...(ignoredAfterAll.length > 0 ? { ignoredAfterAll } : {}) };
+	return {
+		mechanisms,
+		present: true,
+		noSend,
+		all,
+		ignoredRedirect,
+		...(ignoredAfterAll.length > 0 ? { ignoredAfterAll } : {}),
+		...(unrecognized.length > 0
+			? {
+					unrecognized: {
+						count: unrecognized.length,
+						named: unrecognized
+							.filter(isPlain)
+							.slice(0, 5)
+							.map((term) => `"${term.slice(0, 60)}"`),
+					},
+				}
+			: {}),
+	};
 }
 
 // ─── DMARC Record Generator ──────────────────────────────────────────

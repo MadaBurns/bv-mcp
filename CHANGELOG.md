@@ -42,11 +42,11 @@ A monitored domain can send a change alert after this release, because some find
 
 - `check_nsec_walkability`, `check_dnssec_chain`, `check_caa`, `check_srv` and `check_ns` no longer report a failed DNS lookup as a missing record. `check_ns` reports a name that only has IPv6 addresses as resolving.
 - `check_txt_hygiene`, `check_mx_reputation`, `check_subdomailing` and the `check_dmarc` report authorisation say a lookup was not checked when the resolver could not answer (SERVFAIL, REFUSED), instead of reporting a clean result or a takeover risk. An IPv6-only mail host is no longer called unreachable.
-- `check_dnssec_chain`, `check_nsec_walkability` and `check_dnskey_strength` no longer report a name below a signed registered domain as unsigned. They answer for the zone and name it.
+- `check_dnssec_chain`, `check_nsec_walkability` and `check_dnskey_strength` no longer report a name inside a signed zone as unsigned when it is not a zone of its own. They answer for the zone and name it.
 - The nameserver check says how many delegated nameservers were asked directly, and names those that refused or failed the query, those that could not be measured and those that were not asked. When asking them directly gave no result at all, it says that too. Scores, severities and finding titles of existing results are unchanged.
-- The SPF record that `generate` drafts no longer absorbs text from other TXT records. It is withheld when the current record cannot be read or is ambiguous, keeps a no-send policy, leaves out terms that receivers ignore, is withheld when the current record has a syntax error, and warns when it tightens to `-all` or keeps a very broad IP range.
+- The SPF record that `generate` drafts no longer absorbs text from other TXT records. It is withheld when the current record cannot be read or is ambiguous, keeps a no-send policy, leaves out terms that receivers ignore, is withheld when it finds a syntax error in the current record, and warns when it leaves out a term it does not recognise, tightens to `-all` or keeps a very broad IP range.
 - `prioritize_portfolio_leads` no longer reports DNSSEC as enabled for unsigned zones or zones without a parent DS record.
-- `analyze_drift` reports the loss of a control as regressing instead of mixed.
+- `analyze_drift` reports the loss of SPF, DMARC, DNSSEC or CAA as regressing instead of mixed.
 - The username and email investigation tools need the enterprise tier. A developer or partner caller is now refused before any quota is spent, and the refusal names enterprise in its text and in `tier_required`, not developer.
 - `@blackveil/dns-checks` 2.15.0 and scoring model 2.10.0 carry the lookup fixes. Names whose lookups fail, and names without NS records that resolve over IPv6 only, can score higher or lower. The population impact is unmeasured. Web consumers need the matching package.
 

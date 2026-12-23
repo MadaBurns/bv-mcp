@@ -242,6 +242,8 @@ export async function checkDnssecChain(domain: string, dnsOptions?: QueryDnsOpti
 	let nonZoneLabels = 0;
 	// False only when the walk broke off above the scanned name.
 	let walkedToTarget = true;
+	// True when a broken zone hid whether the scanned name is a zone of its own.
+	let targetZoneUnknown = false;
 
 	for (const zone of zones) {
 		// Query DS (skip for root — root has no parent to hold DS)
@@ -284,7 +286,10 @@ export async function checkDnssecChain(domain: string, dnsOptions?: QueryDnsOpti
 			if (kind === 'absent') break;
 			if (kind === 'inside' && ++nonZoneLabels <= NON_ZONE_LABEL_BUDGET) continue;
 			// Below a broken zone every validating lookup fails. The break is the answer.
-			if (kind !== 'zone' && chainBroken) break;
+			if (kind !== 'zone' && chainBroken) {
+				targetZoneUnknown = true;
+				break;
+			}
 			if (kind !== 'zone') {
 				return buildDnsErrorResult(
 					CATEGORY,
@@ -442,7 +447,7 @@ export async function checkDnssecChain(domain: string, dnsOptions?: QueryDnsOpti
 
 	// --- Findings ---
 
-	if (subject !== domain) findings.push(inheritedZoneFinding(CATEGORY, domain, subject));
+	if (subject !== domain && !targetZoneUnknown) findings.push(inheritedZoneFinding(CATEGORY, domain, subject));
 
 	// Root trust-anchor retrieval failure (informational — NOT a chain break).
 	// The root zone is always signed, so an empty DNSKEY result means a transient

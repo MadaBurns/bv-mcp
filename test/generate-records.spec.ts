@@ -164,6 +164,37 @@ describe('generateSpfRecord', () => {
 		expect((await run()).value).toBe('v=spf1 -all');
 	});
 
+	it.each([
+		['v=spf1 mx exist:%{i}._spf.example.net -all', 'exist:%{i}._spf.example.net'],
+		['v=spf1 mx include=_spf.google.com -all', 'include=_spf.google.com'],
+		['v=spf1 mx include:spf.prot\u00e9ction.example -all', '1 term(s)'],
+	])('says so when it leaves out a term before "all" (%s)', async (spf, named) => {
+		mockTxtRecords([spf]);
+		const record = await run();
+		expect(record.value).toBe('v=spf1 mx -all');
+		expect(record.warnings.join(' ')).toContain('cannot carry over');
+		expect(record.warnings.join(' ')).toContain(named);
+	});
+
+	it('names a left-out term when there is no draft either', async () => {
+		mockTxtRecords(['v=spf1 ~all include:_spf.google.com']);
+		const record = await run();
+		expect(record.value).toBe('');
+		expect(record.warnings.join(' ')).toContain('Left out include:_spf.google.com');
+	});
+
+	it('does not call a term left out when it was requested as a provider', async () => {
+		mockTxtRecords(['v=spf1 mx -all include:_spf.google.com']);
+		const record = await run('example.com', ['google']);
+		expect(record.value).toBe('v=spf1 mx include:_spf.google.com -all');
+		expect(record.warnings.join(' ')).not.toContain('Left out');
+	});
+
+	it('does not say that a refused range can send', async () => {
+		mockTxtRecords(['v=spf1 ip4:192.0.2.1 -ip4:0.0.0.0/0 -all']);
+		expect((await run()).warnings.join(' ')).not.toMatch(/very large range/);
+	});
+
 	it('warns about a very broad range that it keeps', async () => {
 		mockTxtRecords(['v=spf1 ip4:0.0.0.0/0 -all']);
 		const record = await run();

@@ -126,6 +126,8 @@ describe('check_dnssec_chain labels that are not zones', () => {
 		expect(brokenTitle).toContain('example.com');
 		expect(result.checkStatus).not.toBe('error');
 		expect(result.findings.map((f) => f.title)).toContain(brokenTitle);
+		// The break hides whether the name is a zone of its own, so the result does not say.
+		expect(result.findings.map((f) => f.title)).not.toContain(ZONE_NOTE);
 	});
 
 	it('costs one NS query per label without records, and none on a signed apex', async () => {

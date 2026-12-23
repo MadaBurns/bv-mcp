@@ -22,7 +22,7 @@ import { isGraded } from '../lib/scoring';
 import { displayGradeFor, UNGRADED_DISPLAY } from '../lib/ungraded-display';
 
 /** Absences that are graded instead of zeroing the category, so they do not declare `missingControl`. */
-const ABSENT_CONTROL_TITLES: ReadonlySet<string> = new Set(['DNSSEC not enabled', 'No CAA records']);
+const ABSENT_CONTROL_TITLES: ReadonlySet<string> = new Set(['DNSSEC not enabled', 'DNSSEC island of trust', 'No CAA records']);
 
 /** Overall drift direction classification. */
 export type DriftClassification = 'improving' | 'stable' | 'regressing' | 'mixed' | 'inconclusive';

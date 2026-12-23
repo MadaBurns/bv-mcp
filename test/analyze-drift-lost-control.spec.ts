@@ -84,8 +84,9 @@ describe.each(['v=spf1 mx -all', 'v=spf1 mx ~all'])('analyze_drift on losing and
 // These two absences are graded, not zeroed, so they do not declare `missingControl`.
 describe.each([
 	['dnssec', 'DNSSEC not enabled', 'high'],
+	['dnssec', 'DNSSEC island of trust', 'high'],
 	['caa', 'No CAA records', 'medium'],
-])('losing %s', (category, title, severity) => {
+])('losing %s (%s)', (category, title, severity) => {
 	it('does not list the weakness that went with it as resolved', async () => {
 		const { computeDrift } = await import('../src/tools/analyze-drift');
 		const side = (overall: number, score: number, found: [string, string]) =>
