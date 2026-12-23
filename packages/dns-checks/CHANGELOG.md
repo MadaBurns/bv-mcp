@@ -4,6 +4,22 @@ All notable changes to `@blackveil/dns-checks` are documented here. The format i
 
 ## [Unreleased]
 
+## [2.12.1]
+
+This is scoring model 2.7.1. It is made from dns-checks 2.12.0 and carries nothing from dns-checks 2.13.0 or later. In particular, the second lookup for a wildcard record (dns-checks 2.13.0) is not in this version, so one failed lookup can still turn a wildcard revocation beside a real key into one "Revoked DKIM key" finding per probed selector.
+
+### Fixed
+
+- `checkDKIM` and `analyzeKeyStrength` read the exact RSA key size from the key, in either public key encoding. Before, a key of 1816 to 2047 bits was reported as 2048 bits and raised no finding, and most keys of 656 to 1023 bits were reported as 1024. In the test cases the `dkim` category score falls from 100 to 85 for the first group and from 85 to 60 for the second. Keys of exactly 1024, 2048, 3072 and 4096 bits score as before.
+- A key without one of the five standard headers is reported as truncated when its text ends before its modulus does. Keys with a standard header keep the existing 70% rule.
+- An RSA key that declares more than 16384 bits is a `high` "Malformed DKIM key" finding that says the key could not be read. The declared size is not printed, and `metadata.dkimKeys` lists it as `unparseable-key`.
+
+### Changed
+
+- Short keys found while probing selectors are grouped by severity and title, and the smallest key is kept, so two short keys of different sizes in the same group are penalized once. The note's title is unchanged and its text now says so. `metadata.dkimKeys` still lists every key.
+
+The affected population has not been measured.
+
 ## [2.12.0]
 
 ### Fixed

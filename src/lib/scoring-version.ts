@@ -932,8 +932,17 @@
  *   revoked-key findings; no DKIM category score fell in the cases tested, and overall scan scores
  *   were not compared. Population impact is UNMEASURED against the corpus. No scoring weights,
  *   severity penalties, thresholds or profile rules changed.
+ * - 2.7.1 — DKIM reads the exact RSA key size from the key itself (dns-checks 2.12.1). A key of
+ *   1816 to 2047 bits was read as 2048; it now raises the medium short-key finding and the
+ *   synthetic DKIM category score falls from 100 to 85. Most keys of 656 to 1023 bits were read as
+ *   1024; they now raise the critical weak-key finding and the score falls from 85 to 60. A key
+ *   without a standard header whose text ends inside its modulus is high (score 75). Short keys
+ *   are grouped by severity and title rather than by size, so two sizes in the same group count
+ *   once, which can raise a score. Population impact is UNMEASURED against the corpus. No scoring
+ *   weights, severity penalties, thresholds or profile rules changed. The number is a patch because
+ *   2.8.0 was already in use when this was made from the 2.7.0 line.
  */
-export const SCORING_MODEL_VERSION = '2.7.0';
+export const SCORING_MODEL_VERSION = '2.7.1';
 
 /** Marker returned for an unset / default (un-overridden) scoring config. */
 const DEFAULT_CONFIG_MARKER = 'default';

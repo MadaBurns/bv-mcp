@@ -192,6 +192,21 @@ describe('checkDKIM — several short RSA keys', () => {
 		expect(note.detail).toContain('smallest key');
 		expect(note.detail).not.toMatch(/identical|duplicate/);
 	});
+
+	it('counts two short keys once beside a wildcard revocation record', async () => {
+		const keys: Record<string, string[]> = {
+			'selector1._domainkey.example.com': [`v=DKIM1; k=rsa; p=${spkiOf(2044)}`],
+			'selector2._domainkey.example.com': [`v=DKIM1; k=rsa; p=${spkiOf(2046)}`],
+		};
+		const result = await checkDKIM('example.com', async (name, type) => (type === 'TXT' ? (keys[name] ?? ['v=DKIM1; p=']) : []));
+		expect(result.findings.map((f) => [f.severity, f.title])).toEqual([
+			['medium', 'Below recommended RSA key: selector1'],
+			['info', 'Wildcard DKIM revocation record'],
+			['info', 'Similar DKIM key-strength findings consolidated'],
+		]);
+		expect((result.metadata?.dkimKeys as Array<{ bits: number }>).map((k) => k.bits)).toEqual([2044, 2046]);
+		expect(result.score).toBe(85);
+	});
 });
 
 describe('checkDKIM — an RSA key that declares an impossible size', () => {
