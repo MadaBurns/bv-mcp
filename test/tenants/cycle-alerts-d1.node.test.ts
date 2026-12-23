@@ -252,7 +252,108 @@ describe('Tenant cycle lifecycle against real D1', () => {
 			await week(2, [['spf', 'critical', 'Permissive SPF: +all']], ['dmarc', 'bimi']);
 			await week(3, [['spf', 'critical', 'No SPF record found'], ...dmarc], []);
 			expect(await alertFor(2)).toEqual(['gained spf Permissive SPF: +all']);
-			expect(await alertFor(3)).toEqual(['gained spf No SPF record found', 'lost spf Permissive SPF: +all']);
+			// The plain SPF finding rests on the DMARC policy too, so its loss waits for week 3.
+			expect(await alertFor(3)).toEqual([
+				'gained spf No SPF record found',
+				'lost spf Permissive SPF: +all',
+				'lost spf SPF record configured',
+			]);
+		});
+
+		const noDmarc: Row[] = [['dmarc', 'high', 'No DMARC record found'], bimiReworded];
+		const dmarcRemoved = [
+			'lost dmarc DMARC policy set to none',
+			'gained dmarc No DMARC record found',
+			'lost dmarc No aggregate reporting',
+			'lost bimi No BIMI record (DMARC not enforcing)',
+			'gained bimi No BIMI record found',
+		].sort();
+
+		it('sends a real change once, in the first week that measures the check again', async () => {
+			await week(1, [spf, ...dmarc], []);
+			await week(2, [spf, bimiReworded], ['dmarc']);
+			await week(3, [spf, ...noDmarc], []);
+			await week(4, [spf, ...noDmarc], []);
+			expect(await alertFor(2)).toEqual([]);
+			expect((await alertFor(3)).sort()).toEqual(dmarcRemoved);
+			expect(await alertFor(4)).toEqual([]);
+		});
+
+		it('looks back past several failed weeks, each with its own failed checks', async () => {
+			await week(1, [spf, ...dmarc], []);
+			await week(2, [spf, bimiReworded], ['dmarc']);
+			await week(3, [spf], ['dmarc', 'bimi']);
+			await scan('w3-ungraded', 'a.example.com', 'cycle-ungraded', 3500, ['Failure'], null);
+			await week(4, [spf, dmarc[0], dmarc[1]], ['bimi']);
+			await week(5, [spf, ...noDmarc], []);
+			for (const n of [2, 3, 4]) expect(await alertFor(n)).toEqual([]);
+			expect((await alertFor(5)).sort()).toEqual(dmarcRemoved);
+		});
+
+		it('sends nothing for a check that no earlier scan measured', async () => {
+			await week(1, [spf], ['dmarc', 'bimi']);
+			await week(2, [spf, ...dmarc], []);
+			expect(await alertFor(2)).toEqual([]);
+		});
+
+		it('sends nothing for a scan whose findings were not all stored, also after a failed week', async () => {
+			await week(1, [spf, ...dmarc], []);
+			await week(2, [spf], ['dmarc']);
+			await week(3, [spf], []);
+			await tenant.prepare("UPDATE scans SET finding_count = 9 WHERE id = 'w3'").run();
+			await cycle('cycle-3', 3000, 1);
+			await registry.prepare("UPDATE tenant_cycles SET completed_total = 1 WHERE id = 'cycle-3'").run();
+			await handleTenantCycleAlerts(environment(), ctx, {
+				now: () => 3500,
+				sendAlert: async () => expect.unreachable('no alert expected'),
+			});
+			expect(await registry.prepare("SELECT alert_outcome FROM tenant_cycles WHERE id = 'cycle-3'").first()).toEqual({
+				alert_outcome: 'no_diff',
+			});
+		});
+
+		describe('a takeover sweep that missed names', () => {
+			const partial = ['subdomain_takeover'];
+			const dangling: Row = ['subdomain_takeover', 'high', 'Dangling CNAME: shop.a.example.com'];
+			const clean: Row = ['subdomain_takeover', 'info', 'No dangling aliases among 115 names'];
+			const missed = (n: number): Row => ['subdomain_takeover', 'info', `${n} of 115 names were not checked`];
+
+			it('reports neither the note about missed names nor a finding whose own lookup failed', async () => {
+				await week(1, [spf, dangling], []);
+				await week(2, [spf, missed(1)], partial);
+				await week(3, [spf, dangling, missed(4)], partial);
+				await week(4, [spf, dangling], []);
+				for (const n of [2, 3, 4]) expect(await alertFor(n)).toEqual([]);
+			});
+
+			it('sends a dangling alias it did see, once, and its repair when a full sweep confirms it', async () => {
+				await week(1, [spf, clean], []);
+				await week(2, [spf, dangling, missed(1)], partial);
+				await week(3, [spf, dangling, missed(2)], partial);
+				await week(4, [spf, missed(3)], partial);
+				await week(5, [spf, clean], []);
+				expect(await alertFor(2)).toEqual(['gained subdomain_takeover Dangling CNAME: shop.a.example.com']);
+				expect(await alertFor(3)).toEqual([]);
+				expect(await alertFor(4)).toEqual([]);
+				expect(await alertFor(5)).toEqual(['lost subdomain_takeover Dangling CNAME: shop.a.example.com']);
+			});
+
+			it('does not report a second alias under the same title that one partial sweep missed', async () => {
+				const signal: Row = ['subdomain_takeover', 'high', 'Subdomain possible takeover signal (Heroku)'];
+				await week(1, [spf, signal, signal], []);
+				await week(2, [spf, signal, missed(1)], partial);
+				await week(3, [spf, signal, signal, missed(2)], partial);
+				await week(4, [spf, signal, signal], []);
+				for (const n of [2, 3, 4]) expect(await alertFor(n)).toEqual([]);
+			});
+
+			it('still sends a dangling alias for a domain whose sweep misses a name every week', async () => {
+				await week(1, [spf, missed(1)], partial);
+				await week(2, [spf, dangling, missed(1)], partial);
+				await week(3, [spf, dangling, missed(1)], partial);
+				expect(await alertFor(2)).toEqual(['gained subdomain_takeover Dangling CNAME: shop.a.example.com']);
+				expect(await alertFor(3)).toEqual([]);
+			});
 		});
 
 		it('honours the list of a compared week that stored no findings at all', async () => {
@@ -303,6 +404,9 @@ describe('Tenant cycle lifecycle against real D1', () => {
 		await scan('a-old', 'a.example.com', 'cycle-baseline', 100, ['Old finding']);
 		await scan('a-current', 'a.example.com', 'cycle-current', 10_001, ['Current finding']);
 		await scan('b-current', 'b.example.com', 'cycle-current', 10_001, []);
+		// An unmeasured check in the latest earlier scan makes the sweep read the one before it too.
+		await scan('a-older', 'a.example.com', 'cycle-older', 50, ['Old finding']);
+		await tenant.prepare('UPDATE scans SET result_json = ? WHERE id = ?').bind('{"unmeasured":["dmarc"]}', 'a-old').run();
 
 		const statements: string[] = [];
 		const recordingTenant = {
@@ -324,8 +428,8 @@ describe('Tenant cycle lifecycle against real D1', () => {
 		).toEqual({ completed_total: 2, alert_outcome: 'sent' });
 
 		const findingsStatements = [...new Set(statements.filter((sql) => /\bfindings\s+\w+/.test(sql)))];
-		// Completion count, current-cycle findings, and baseline findings.
-		expect(findingsStatements.length).toBeGreaterThanOrEqual(3);
+		// Completion count, current-cycle findings, baseline findings, unmeasured checks, and the two look-back reads.
+		expect(findingsStatements).toHaveLength(6);
 		for (const sql of findingsStatements) {
 			const aliases = [...sql.matchAll(/\bfindings\s+(?!WHERE\b)(\w+)/g)].map((m) => m[1]);
 			const placeholders = (sql.match(/\?/g) ?? []).length;

@@ -45,10 +45,26 @@ export interface TenantScanSnapshot {
 	/**
 	 * Categories whose check did not complete (timed out or errored). Their findings are left
 	 * out of `findings`, so without this list "could not look" reads as "problem gone" in the
-	 * cycle comparison. Absent on rows written before the field existed: such a scan is
-	 * compared as if every check had completed.
+	 * cycle comparison. `subdomain_takeover` is also listed when its sweep completed only in
+	 * part; what that sweep did find stays in `findings`. Absent on rows written before the
+	 * field existed: such a scan is compared as if every check had completed.
 	 */
 	unmeasured?: string[];
+}
+
+/**
+ * True for a takeover sweep that counts as completed but could not look everywhere this time:
+ * a name's lookup failed, a fingerprint request was cut short, or the certificate index did not
+ * answer. A target DNS can never judge does not count, because no later sweep judges it either.
+ */
+function isPartialTakeoverSweep(check: ScanDomainResult['checks'][number]): boolean {
+	return (
+		check.category === 'subdomain_takeover' &&
+		check.findings.some(
+			({ metadata }) =>
+				metadata?.reason === 'names_not_checked' || metadata?.errorKind === 'timeout' || metadata?.ctIndexFallback === 'failed',
+		)
+	);
 }
 
 /**
@@ -79,7 +95,7 @@ export function toTenantScanSnapshot(result: ScanDomainResult): TenantScanSnapsh
 		maturityStage:
 			result.score.overall === null || result.maturity?.indeterminate === true ? null : (result.maturity?.stage ?? null),
 		findings: result.score.findings ?? [],
-		unmeasured: result.checks.filter((check) => !isCompletedCheck(check)).map((check) => check.category),
+		unmeasured: result.checks.filter((check) => !isCompletedCheck(check) || isPartialTakeoverSweep(check)).map((check) => check.category),
 	};
 }
 

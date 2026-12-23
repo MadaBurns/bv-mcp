@@ -75,11 +75,18 @@ async function storedScan(): Promise<TenantScanSnapshot> {
 	return stored!;
 }
 
-async function changes(before: TenantScanSnapshot, after: TenantScanSnapshot, unmeasured?: Set<string>): Promise<string[]> {
-	const { computeCycleDiff } = await import('../../../src/tenants/alerts/diff');
-	const rows = (scan: TenantScanSnapshot) =>
-		scan.findings.map(({ category, severity, title }) => ({ domain: DOMAIN, category, severity, title }));
-	return computeCycleDiff(rows(after), rows(before), {
+const toStored = (scan: TenantScanSnapshot) => ({
+	findings: scan.findings.map(({ category, severity, title }) => ({ domain: DOMAIN, category, severity, title })),
+	unmeasured: new Set(scan.unmeasured),
+});
+
+/** What the alert would list for `after`, given the earlier scans newest first; `plain` ignores the unmeasured checks. */
+async function changes(after: TenantScanSnapshot, earlier: TenantScanSnapshot[], plain = false): Promise<string[]> {
+	const { comparableFindings, computeCycleDiff } = await import('../../../src/tenants/alerts');
+	const sides = plain
+		? { current: toStored(after).findings, baseline: toStored(earlier[0]).findings }
+		: comparableFindings(toStored(after), earlier.map(toStored));
+	return computeCycleDiff(sides.current, sides.baseline, {
 		currentCycleId: 'after',
 		baselineCycleId: 'before',
 		superTenantId: 'super-1',
@@ -87,11 +94,8 @@ async function changes(before: TenantScanSnapshot, after: TenantScanSnapshot, un
 		domainsScanned: 1,
 		scanAt: 1,
 		webhookUrl: 'https://hooks.example.com/x',
-		...(unmeasured && { unmeasured: new Map([[DOMAIN, unmeasured]]) }),
 	}).highlights.map((h) => `${h.delta} ${h.category} ${h.title}`);
 }
-
-const unmeasuredIn = (...scans: TenantScanSnapshot[]) => new Set(scans.flatMap((scan) => scan.unmeasured ?? []));
 
 describe('a failed lookup against unchanged DNS', () => {
 	it.each<[failed: string, dependent: string, lookup: string, zone: Zone, failure?: 'throw']>([
@@ -124,10 +128,11 @@ describe('a failed lookup against unchanged DNS', () => {
 		expect(partial.unmeasured).toContain(failed);
 		expect(partial.unmeasured).not.toContain(dependent);
 
-		expect((await changes(good, partial)).filter((change) => change.split(' ')[1] === dependent)).not.toEqual([]);
-		const unmeasured = unmeasuredIn(good, partial);
-		expect(await changes(good, partial, unmeasured)).toEqual([]);
-		expect(await changes(partial, good, unmeasured)).toEqual([]);
+		expect((await changes(partial, [good], true)).filter((change) => change.split(' ')[1] === dependent)).not.toEqual([]);
+		expect(await changes(partial, [good])).toEqual([]);
+		// The week after, with and without an older scan that measured everything.
+		expect(await changes(good, [partial, good])).toEqual([]);
+		expect(await changes(good, [partial])).toEqual([]);
 	});
 
 	it('still reports a real SPF and DKIM change made in the week the DMARC lookup failed', async () => {
@@ -136,10 +141,31 @@ describe('a failed lookup against unchanged DNS', () => {
 		zone = { ...zone, 'example.com TXT': ['"v=spf1 +all"'], 'google._domainkey.example.com TXT': ['"v=DKIM1; p="'] };
 		failing = '_dmarc.example.com TXT';
 		const changed = await storedScan();
-		const reported = await changes(good, changed, unmeasuredIn(good, changed));
+		const reported = await changes(changed, [good]);
 		expect(reported).toContain('gained spf Permissive SPF: +all');
 		expect(reported.some((change) => change.startsWith('gained dkim'))).toBe(true);
 		expect(reported.filter((change) => /^\S+ (dmarc|bimi) /.test(change))).toEqual([]);
+		// Once DMARC answers again, only what had to wait for it is left to report.
+		failing = null;
+		const later = await changes(await storedScan(), [changed, good]);
+		expect(later).toContain('lost spf SPF soft fail (~all) during DMARC monitoring');
+		expect(later.filter((change) => reported.includes(change))).toEqual([]);
+	});
+
+	it('reports a DMARC change made in the week its lookup failed once it answers again, with the checks that rest on it', async () => {
+		zone = { ...MAIL, '_dmarc.example.com TXT': ['"v=DMARC1; p=reject"'] };
+		const good = await storedScan();
+		zone = MAIL;
+		failing = '_dmarc.example.com TXT';
+		const failed = await storedScan();
+		failing = null;
+		const removed = await storedScan();
+		expect(await changes(failed, [good])).toEqual([]);
+		const reported = await changes(removed, [failed, good]);
+		expect(reported).toEqual(await changes(removed, [good]));
+		expect(reported).toContain('gained dmarc No DMARC record found');
+		expect(reported.some((change) => change.split(' ')[1] === 'bimi')).toBe(true);
+		expect(await changes(removed, [removed, failed, good])).toEqual([]);
 	});
 
 	it('still reports a DMARC record removed in the week the MX lookup failed', async () => {
@@ -149,6 +175,33 @@ describe('a failed lookup against unchanged DNS', () => {
 		failing = 'example.com MX';
 		const changed = await storedScan();
 		expect(changed.unmeasured).toContain('mx');
-		expect(await changes(good, changed, unmeasuredIn(good, changed))).toContain('gained dmarc No DMARC record found');
+		expect(await changes(changed, [good])).toContain('gained dmarc No DMARC record found');
+	});
+
+	it('reports a dangling alias once when the sweep cannot look up its name, or another one, in some weeks', async () => {
+		zone = { ...MAIL, 'www.example.com CNAME': ['gone-site.azurewebsites.net.'] };
+		const dangling = 'subdomain_takeover Dangling CNAME: www.example.com → gone-site.azurewebsites.net';
+		const good = await storedScan();
+		expect(good.unmeasured).not.toContain('subdomain_takeover');
+		failing = 'www.example.com CNAME';
+		const missedIt = await storedScan();
+		failing = 'mail.example.com CNAME';
+		const missedAnother = await storedScan();
+		for (const scan of [missedIt, missedAnother]) {
+			expect(scan.unmeasured).toContain('subdomain_takeover');
+			expect(scan.findings.some((f) => /names were not checked/.test(f.title))).toBe(true);
+		}
+
+		expect(await changes(missedIt, [good], true)).toContain(`lost ${dangling}`);
+		expect(await changes(missedIt, [good])).toEqual([]);
+		expect(await changes(missedAnother, [missedIt, good])).toEqual([]);
+		expect(await changes(good, [missedAnother, missedIt, good])).toEqual([]);
+
+		zone = MAIL;
+		failing = null;
+		const clean = await storedScan();
+		expect(await changes(missedAnother, [clean])).toEqual([`gained ${dangling}`]);
+		expect(await changes(missedIt, [missedAnother, clean])).toEqual([]);
+		expect(await changes(clean, [missedIt, missedAnother, clean])).toEqual([`lost ${dangling}`]);
 	});
 });
