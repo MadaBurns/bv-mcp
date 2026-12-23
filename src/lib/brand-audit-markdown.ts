@@ -26,7 +26,7 @@ type RelationshipType =
 const BUCKET_HEADINGS: Record<Bucket, string> = {
 	consolidated: 'Consolidated (owned/operated by the brand)',
 	shadowIt: 'Registrar Sprawl / Real Shadow IT (owned off-primary registrar)',
-	indeterminate: 'Indeterminate (insufficient evidence — review)',
+	indeterminate: 'Indeterminate (not counted as owned — review)',
 	impersonation: 'Impersonation candidates (low confidence, likely typo-squat)',
 	impersonationSurface: 'Impersonation surface (tier-4 lookalikes)',
 };
@@ -160,7 +160,9 @@ export function formatBrandAuditMarkdown(result: CheckResult): string {
 			const signals = signalArr.length > 0 ? sanitizeOutputText(signalArr.join(', '), 200) : '—';
 			const note = f.metadata?.note ? ` _(${sanitizeOutputText(String(f.metadata.note), 100)})_` : '';
 			const defensive = defensiveSuffix(f);
-			lines.push(`- **${domain}**${note}${defensive} — registrar: ${registrar} (${source}) · confidence ${conf} · signals: ${signals}`);
+			const reasons = bucket === 'indeterminate' && Array.isArray(f.metadata?.reasons) ? (f.metadata.reasons as string[]) : [];
+			const why = reasons.length > 0 ? ` · why: ${sanitizeOutputText(reasons.join('; '), 400)}` : '';
+			lines.push(`- **${domain}**${note}${defensive} — registrar: ${registrar} (${source}) · confidence ${conf} · signals: ${signals}${why}`);
 		}
 		lines.push('');
 	}
@@ -168,7 +170,8 @@ export function formatBrandAuditMarkdown(result: CheckResult): string {
 	appendVendorDependencies(lines, result.findings.filter(isVendorDependency));
 
 	// T9 — Tiered mode adds two top-level sections after the legacy buckets:
-	//   `## Owned Portfolio` (four sub-buckets by tier provenance)
+	//   `## Owned Portfolio` (four sub-buckets by tier provenance). Indeterminate
+	//   rows are not owned, so they stay under their own heading above.
 	//   `## Impersonation Surface` (tier-4 lookalikes)
 	//
 	// `discoveryMode === 'tiered'` is pipeline-stamped; in classic mode the
@@ -191,26 +194,23 @@ function appendOwnedPortfolio(lines: string[], byBucket: Record<Bucket, Finding[
 		(f) => f.metadata?.tier === undefined || f.metadata?.tier === 3,
 	);
 	const inferredShadowIt = byBucket.shadowIt.filter((f) => relationshipType(f) === 'owned_off_primary_registrar');
-	const inferredIndeterminate = byBucket.indeterminate.filter((f) => !isVendorDependency(f));
 	const total =
 		tenantDeclared.length +
 		graphSurfaced.length +
 		declaredEvidence.length +
 		inferredConsolidated.length +
-		inferredShadowIt.length +
-		inferredIndeterminate.length;
+		inferredShadowIt.length;
 
 	lines.push(`## Owned Portfolio (${total})`);
 	lines.push('');
 	appendPortfolioSubsection(lines, 'Tenant-declared (tier 0)', tenantDeclared);
 	appendPortfolioSubsection(lines, 'Graph-surfaced (tier 1)', graphSurfaced);
 	appendPortfolioSubsection(lines, 'Declared evidence (tier 2)', declaredEvidence);
-	const inferredTotal = inferredConsolidated.length + inferredShadowIt.length + inferredIndeterminate.length;
+	const inferredTotal = inferredConsolidated.length + inferredShadowIt.length;
 	lines.push(`### Inferred (tier 3) — ${inferredTotal}`);
 	lines.push('');
 	appendPortfolioSubsection(lines, 'Consolidated', inferredConsolidated, '#### ');
 	appendPortfolioSubsection(lines, 'Shadow IT', inferredShadowIt, '#### ');
-	appendPortfolioSubsection(lines, 'Indeterminate', inferredIndeterminate, '#### ');
 }
 
 function appendVendorDependencies(lines: string[], items: Finding[]): void {

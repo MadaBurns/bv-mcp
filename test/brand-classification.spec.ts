@@ -63,9 +63,9 @@ describe('#1037: Rule 8 (low-confidence fallback) reachability', () => {
 	});
 
 	it('does NOT fire when an earlier rule already matches (Rule 8 is a fallback, not a priority path)', () => {
-		// Same confidence band as the first case, but same registrar family as the
-		// target with 2+ corroborating signals — Rule 4 intercepts before Rule 8 is
-		// ever reached, proving Rule 8 is strictly the last resort.
+		// Same confidence band as the first case, but with ties to the brand — the
+		// review rule intercepts before Rule 8 is ever reached, proving Rule 8 is
+		// strictly the last resort.
 		const result = classifyCandidate(
 			candidate({
 				domain: 'fabpay-support.example',
@@ -75,7 +75,7 @@ describe('#1037: Rule 8 (low-confidence fallback) reachability', () => {
 			}),
 			TARGET,
 		);
-		expect(result.bucket).toBe('consolidated');
+		expect(result.bucket).toBe('indeterminate');
 		expect(result.reasons.join(' ')).not.toMatch(/low confidence, no strong infra signal/);
 	});
 });

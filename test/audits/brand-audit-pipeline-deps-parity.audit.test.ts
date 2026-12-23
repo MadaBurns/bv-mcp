@@ -83,6 +83,11 @@ const REQUIRED_DEPS: Array<{ name: string; queuePattern: RegExp; handlerPattern:
 		handlerPattern: /whoisBinding:\s*ro\?\.whoisBinding/,
 	},
 	{
+		name: 'infraProbe',
+		queuePattern: /\.\.\.\(deps\.infraProbe\s*\?\s*\{\s*infraProbe:\s*deps\.infraProbe\s*\}\s*:\s*\{\}\),?/,
+		handlerPattern: /infraProbe:\s*ro\?\.infraProbe/,
+	},
+	{
 		name: 'tier0Lookup',
 		queuePattern: /\.\.\.\(deps\.tier0Lookup\s*\?\s*\{\s*tier0Lookup:\s*deps\.tier0Lookup\s*\}\s*:\s*\{\}\),?/,
 		handlerPattern: /\.\.\.\(ro\?\.tier0Lookup\s*\?\s*\{\s*tier0Lookup:\s*ro\.tier0Lookup\s*\}\s*:\s*\{\}\),?/,

@@ -4,7 +4,7 @@ import type { DelegationConsistencyEvidence } from './delegation-types';
 import type { AuthoritativeDnsInfraEvidence, RootServerSetEvidence } from './types';
 import { disposeUnreadResponseBody, readJsonResponseCapped } from '../response-body';
 
-const INFRA_PROBE_TIMEOUT_MS = 5_000;
+export const INFRA_PROBE_TIMEOUT_MS = 5_000;
 const INFRA_PROBE_MAX_BODY_BYTES = 256 * 1024;
 
 export interface InfraProbeBinding {

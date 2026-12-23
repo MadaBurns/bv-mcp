@@ -192,6 +192,28 @@ describe('FINDING #8: /discover domain validation', () => {
 		expect(tenantCalls.some((c) => c.sql.includes('INSERT INTO domains'))).toBe(false);
 	});
 
+	it.each([
+		['missing', 0],
+		['confirmed', 1],
+	])('imports a DMARC report address only when the domain confirms it too (%s)', async (externalAuthorization, imported) => {
+		const { customEnv } = buildEnv();
+		vi.spyOn(discovery, 'discoverBrandDomains').mockResolvedValue({
+			findings: [
+				{
+					metadata: {
+						candidate: 'candidate.com',
+						combinedConfidence: 0.97,
+						signals: ['dkim_key_reuse', 'dmarc_rua'],
+						evidenceObservations: [{ signal: 'dmarc_rua', metadata: { classification: 'related', externalAuthorization } }],
+					},
+				},
+			],
+		} as unknown as Awaited<ReturnType<typeof discovery.discoverBrandDomains>>);
+		const res = await send(makeReq({ seed_domains: ['example.com'], auto_import: true }), customEnv);
+		expect(res.status).toBe(200);
+		expect(((await res.json()) as { imported: number }).imported).toBe(imported);
+	});
+
 	it('keeps the brand-published signal when another seed scored the candidate higher', async () => {
 		const { customEnv } = buildEnv();
 		const finding = (combinedConfidence: number, signals: string[]) =>

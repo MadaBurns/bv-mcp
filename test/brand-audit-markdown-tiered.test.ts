@@ -98,10 +98,14 @@ describe('formatBrandAuditMarkdown Owned Portfolio exact output', () => {
 			]),
 		);
 		const portfolio = md.slice(md.indexOf('## Owned Portfolio'), md.indexOf('## Impersonation Surface'));
+		// Not owned: listed under its own heading, outside the portfolio and its count.
+		expect(md.slice(0, md.indexOf('## Owned Portfolio'))).toMatch(
+			/## Indeterminate \(not counted as owned — review\) \(1\)\n\n- \*\*indet\.example\*\*/,
+		);
 
 		expect(portfolio).toBe(
 			[
-				'## Owned Portfolio (6)',
+				'## Owned Portfolio (5)',
 				'',
 				'### Tenant-declared (tier 0) (1)',
 				'',
@@ -115,7 +119,7 @@ describe('formatBrandAuditMarkdown Owned Portfolio exact output', () => {
 				'',
 				'- **two.example** _(defensive registration)_ — registrar: Example Registrar (rdap) · confidence —',
 				'',
-				'### Inferred (tier 3) — 3',
+				'### Inferred (tier 3) — 2',
 				'',
 				'#### Consolidated (1)',
 				'',
@@ -124,10 +128,6 @@ describe('formatBrandAuditMarkdown Owned Portfolio exact output', () => {
 				'#### Shadow IT (1)',
 				'',
 				'- **shadow.example** — registrar: Example Registrar (rdap) · confidence 0.90',
-				'',
-				'#### Indeterminate (1)',
-				'',
-				'- **indet.example** — registrar: Example Registrar (rdap) · confidence 0.50',
 				'',
 				'',
 			].join('\n'),
@@ -139,6 +139,6 @@ describe('formatBrandAuditMarkdown Owned Portfolio exact output', () => {
 		expect(md).toContain(
 			['### Graph-surfaced (tier 1) (0)', '', '_No candidates in this tier._', '', '### Declared evidence (tier 2) (0)'].join('\n'),
 		);
-		expect(md).toContain(['#### Shadow IT (0)', '', '_No candidates in this tier._', '', '#### Indeterminate (0)'].join('\n'));
+		expect(md).toContain(['#### Shadow IT (0)', '', '_No candidates in this tier._'].join('\n'));
 	});
 });

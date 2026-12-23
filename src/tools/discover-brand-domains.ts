@@ -68,7 +68,7 @@ import { buildBrandCandidateUniverse, type BrandAuditDepth, type CandidateSeedSo
 import { planBrandDiscoverySignals, type BrandDiscoverySignalPlan } from '../lib/brand-discovery-planner';
 import { domainLabelSimilarity as defaultDomainLabelSimilarity } from '../lib/domain-similarity';
 import { checkLookalikes as defaultCheckLookalikes } from './check-lookalikes';
-import { clearsOwnershipGate, type BrandEvidenceObservation } from '../lib/brand-evidence';
+import { clearsReviewGate, type BrandEvidenceObservation } from '../lib/brand-evidence';
 import { detectAppLinks } from '../tenants/discovery/app-links-detector';
 import { detectBountyScope, type BountyPlatform } from '../tenants/discovery/bounty-scope-detector';
 import { generateVariants } from './check-shadow-domains';
@@ -598,7 +598,7 @@ const TIER1_GRAPH_SIGNAL_MAP: Partial<Record<string, DiscoverSignal>> = {
 };
 
 /**
- * Metadata keys that make up a tier-1 graph ownership CLAIM. `clearsTier1GraphEvidence()`
+ * Metadata keys that make up a tier-1 graph CLAIM. `clearsTier1GraphEvidence()`
  * (src/lib/brand-evidence.ts) reads exactly these to decide whether a tier-1 observation
  * may bypass N-of-M corroboration: `specificityScore` (lifted onto the observation by
  * `specificityFromSource()` above), `signalTypes` / `signalType`, and `numSharedSignals`.
@@ -619,7 +619,7 @@ const TIER1_GRAPH_CLAIM_KEYS: ReadonlySet<string> = new Set([
  * signal `markov_gen`.
  *
  * ⚠️ #1041 — THE DEGRADE MUST CARRY ITS METADATA WITH IT, and that is why
- * `tieredObservationEvidence()` below (not the ownership gate) owns the decision.
+ * `tieredObservationEvidence()` below (not the review gate) owns the decision.
  *
  * The gate CANNOT be taught to key on `observation.signal`: a LEGITIMATE deterministic
  * tier-1 graph observation is stored with the SAME seed signal (`markov_gen`) and carries
@@ -660,7 +660,7 @@ function withDegradedGraphClaim(metadata: Record<string, unknown>): Record<strin
  * Resolve the aggregator signal AND the evidence metadata for one tiered observation.
  * Both come from here because they are a single decision: a tier-1 graph observation that
  * degrades to the weak seed signal must not keep asserting the graph specificity that the
- * ownership gate reads, or the degrade is inert (#1041). See the WHY note on
+ * review gate reads, or the degrade is inert (#1041). See the WHY note on
  * `graphSignalForTieredObservation()` above. Exported for unit tests.
  */
 export function tieredObservationEvidence(obs: { tier: 0 | 1 | 2 | 4; metadata: Record<string, unknown> }): {
@@ -1111,14 +1111,14 @@ export async function discoverBrandDomains(
 		// Land tiered observations in the aggregator BEFORE the Tier 3 decision,
 		// so the signal sweep (if it runs) corroborates rather than duplicates.
 		// Tenant-declared and declared/witnessed evidence stay caller-asserted.
-		// Tier 1 graph candidates must clear the shared graph-quality ownership
+		// Tier 1 graph candidates must clear the shared graph-quality review
 		// gate instead of bypassing corroboration solely because the graph saw them.
 		for (const obs of tieredObservations) {
 			if (obs.tier === 0 || obs.tier === 2) {
 				callerAssertedDomains.add(obs.candidate.trim().toLowerCase().replace(/\.$/, ''));
 			}
 			// Tier 1 graph observations preserve their supported signal type while
-			// retaining graph provenance in metadata for the ownership gate. An
+			// retaining graph provenance in metadata for the review gate. An
 			// unmapped signal type degrades to the weak seed signal AND surrenders
 			// its graph claim, so the degrade is not inert at the gate (#1041).
 			const tieredEvidence = tieredObservationEvidence(obs);
@@ -1145,14 +1145,14 @@ export async function discoverBrandDomains(
 					(observation) => observation.tier === 0 || observation.tier === 1 || observation.tier === 2,
 				);
 				if (!hasTieredOwnershipObservation) continue;
-				if (clearsOwnershipGate(observations, { callerAsserted: callerAssertedDomains.has(entry.domain) })) return true;
+				if (clearsReviewGate(observations, { callerAsserted: callerAssertedDomains.has(entry.domain) })) return true;
 			}
 			return false;
 		};
 
 		// ---- Tier 3 decision ----
 		// Run the legacy live sweep when the tiered pre-pass is stale, when it
-		// did not produce at least one candidate that can clear the ownership
+		// did not produce at least one candidate that can clear the review
 		// gate, or when caller-supplied candidates remain uncovered.
 		const tier1FreshnessStaleness =
 			tieredState.tier1Freshness && typeof tieredState.tier1Freshness.overallStaleness === 'string'
@@ -1778,9 +1778,9 @@ export async function discoverBrandDomains(
 			continue;
 		}
 
-		// Corroboration Requirement: delegated to the shared evidence policy so
-		// discovery and classification use the same ownership threshold.
-		if (!clearsOwnershipGate(evidenceObservations, { callerAsserted: callerAssertedDomains.has(entry.domain) })) {
+		// Corroboration Requirement: delegated to the shared evidence policy.
+		// Clearing it lists the candidate; it does not say the brand owns it.
+		if (!clearsReviewGate(evidenceObservations, { callerAsserted: callerAssertedDomains.has(entry.domain) })) {
 			dropCounts.corroborationGate++;
 			continue;
 		}

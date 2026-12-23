@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { CheckResult, Finding } from '../src/lib/scoring';
 import { createMemoryBrandAuditStepStore } from '../src/lib/brand-audit-step-store';
 import { runBrandAuditPipeline } from '../src/lib/brand-audit-pipeline';
+import { CLASSIFICATION_RULE_VERSION } from '../src/lib/brand-classification';
 
 function summaryFinding(seedDomain: string, surfaced: number): Finding {
 	return {
@@ -249,8 +250,12 @@ describe('runBrandAuditPipeline', () => {
 		const candidate = discovery.findings.find((f) => f.metadata?.candidate === 'example.net');
 		candidate!.metadata = {
 			...candidate!.metadata,
-			signals: ['ns', 'mx_overlap'],
+			signals: ['ns', 'dmarc_rua'],
 			combinedConfidence: 0.6,
+			evidenceObservations: [
+				{ signal: 'ns' },
+				{ signal: 'dmarc_rua', metadata: { classification: 'related', externalAuthorization: 'confirmed' } },
+			],
 		};
 		const checkRdapLookup = vi.fn(async (domain: string) => {
 			if (domain === 'example.com') return rdapResult('CSC Corporate Domains, Inc.', 'Target LLC', '299');
@@ -271,6 +276,183 @@ describe('runBrandAuditPipeline', () => {
 			registrarIanaId: '299',
 			registrar: 'Corporation Service Company',
 		});
+	});
+
+	describe('nameserver evidence', () => {
+		async function auditWithProbe(infraProbe: { fetch: typeof fetch } | undefined, domain = 'candidate.net') {
+			const discovery = discoveryResult('example.com', [domain]);
+			const candidate = discovery.findings.find((f) => f.metadata?.candidate === domain)!;
+			candidate.metadata = { ...candidate.metadata, evidenceObservations: [{ signal: 'ns', metadata: { matchType: 'in_bailiwick' } }] };
+			const checkRdapLookup = vi.fn(async (name: string) =>
+				name === 'example.com' ? rdapResult('Registrar One', 'Target', '1') : rdapResult('Registrar Two', 'Candidate', '2'),
+			);
+			const result = await runBrandAuditPipeline(
+				'example.com',
+				{ auditId: 'aud-ns' },
+				{ discoverBrandDomains: vi.fn().mockResolvedValue(discovery), checkRdapLookup, infraProbe },
+			);
+			return {
+				summary: result.findings.find((f) => f.metadata?.summary === true)!.metadata!,
+				candidate: result.findings.find((f) => f.metadata?.candidate === domain)!.metadata!,
+			};
+		}
+
+		function delegation(aaFlag: boolean) {
+			const ns = ['ns1.example.com', 'ns2.example.com'];
+			return {
+				fetch: vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) =>
+					Response.json({
+						hostname: (JSON.parse(String(init?.body)) as { hostname: string }).hostname,
+						parentZone: 'net',
+						checkedAt: '2026-01-01T00:00:00.000Z',
+						parentNameservers: [],
+						parentDelegationNs: ns,
+						parentObservations: [],
+						childObservations: ns.map((nameserver) => ({ nameserver, aaFlag, publishedNs: ns, rcode: 0 })),
+						glue: [],
+					}),
+				),
+			};
+		}
+
+		it.each([
+			['candidate.net', 'consolidated'],
+			['example.net', 'shadowIt'],
+		])('%s is %s when the parent delegates it to the brand nameservers and they answer for it', async (domain, bucket) => {
+			const { candidate, summary } = await auditWithProbe(delegation(true), domain);
+			expect(candidate.bucket).toBe(bucket);
+			expect(summary[bucket]).toBe(1);
+			expect(summary.classificationRuleVersion).toBe(CLASSIFICATION_RULE_VERSION);
+		});
+
+		it('is in review when the brand nameservers do not answer with authority', async () => {
+			const { candidate } = await auditWithProbe(delegation(false));
+			expect(candidate).toMatchObject({ bucket: 'indeterminate', relationshipType: 'manual_review' });
+			expect(candidate.reasons).toContain('the nameserver delegation is not confirmed at its source');
+		});
+
+		it.each<[string, { fetch: typeof fetch } | undefined]>([
+			['is not bound', undefined],
+			['fails', { fetch: async () => Promise.reject(new Error('probe down')) }],
+		])('is in review with the reason when the probe %s', async (_name, infraProbe) => {
+			const { candidate, summary } = await auditWithProbe(infraProbe);
+			expect(candidate).toMatchObject({ bucket: 'indeterminate', relationshipType: 'manual_review' });
+			expect(candidate.reasons).toContain('the nameserver delegation could not be checked at its source');
+			expect(summary).toMatchObject({ consolidated: 0, shadowIt: 0, indeterminate: 1, impersonation: 0 });
+		});
+	});
+
+	describe('service calls of one audit', () => {
+		async function auditWithWhois(claims: number, others: number) {
+			const calls = { whois: 0, probe: 0, tiers: 0 };
+			const names = (prefix: string, count: number) => Array.from({ length: count }, (_, index) => `${prefix}${index}.net`);
+			const claiming = names('claim', claims);
+			const discovery = discoveryResult('example.com', [...claiming, ...names('other', others)]);
+			for (const f of discovery.findings) {
+				if (claiming.includes(f.metadata?.candidate as string)) {
+					f.metadata = { ...f.metadata, evidenceObservations: [{ signal: 'ns', metadata: { matchType: 'in_bailiwick' } }] };
+				}
+			}
+			const tier = async () => {
+				calls.tiers++;
+				return { observations: [], status: 'ok', optedOut: false };
+			};
+			const deps = {
+				discoverBrandDomains: async (_seed: string, _options: unknown, tiers?: Record<string, (domain: string) => Promise<unknown>>) => {
+					await Promise.all([tiers?.tier0Lookup?.('example.com'), tiers?.tier1Lookup?.('example.com'), tiers?.tier2Lookup?.('example.com')]);
+					return discovery;
+				},
+				tier0Lookup: tier,
+				tier1Lookup: tier,
+				tier2Lookup: tier,
+				checkRdapLookup: async (_domain: string, options?: { whoisBinding?: { fetch: typeof fetch } }) => {
+					await options?.whoisBinding?.fetch('https://bv-whois/lookup');
+					return rdapResult('Registrar One', 'Example');
+				},
+				whoisBinding: {
+					fetch: async () => {
+						calls.whois++;
+						return new Response('{}');
+					},
+				},
+				infraProbe: {
+					fetch: async (_url: RequestInfo | URL, init?: RequestInit) => {
+						calls.probe++;
+						const ns = ['ns1.example.com'];
+						return Response.json({
+							hostname: (JSON.parse(String(init?.body)) as { hostname: string }).hostname,
+							parentNameservers: [],
+							parentDelegationNs: ns,
+							parentObservations: [],
+							childObservations: ns.map((nameserver) => ({ nameserver, aaFlag: true, publishedNs: ns, rcode: 0 })),
+							glue: [],
+						});
+					},
+				},
+			} as unknown as Parameters<typeof runBrandAuditPipeline>[2];
+			await runBrandAuditPipeline('example.com', { auditId: 'aud-calls' }, deps);
+			return calls;
+		}
+
+		it('leaves the probes only what the other calls and the webhooks do not need', async () => {
+			// One WHOIS call per domain and one for the brand, plus three tier lookups: 28 calls stay below the reserve of 4.
+			expect(await auditWithWhois(20, 0)).toEqual({ tiers: 3, whois: 21, probe: 4 });
+			expect(await auditWithWhois(3, 0)).toEqual({ tiers: 3, whois: 4, probe: 3 });
+		});
+
+		it('makes no probe when the registrar step already used the request up', async () => {
+			expect((await auditWithWhois(3, 30)).probe).toBe(0);
+		});
+
+		it('probes only the domains whose bucket depends on it', async () => {
+			const infraProbe = { fetch: vi.fn(async () => new Response('unavailable', { status: 502 })) };
+			const discovery = discoveryResult('example.com', ['declared.net', 'tenant.net', 'sub.example.com', 'open.net']);
+			const observation = { signal: 'ns', metadata: { matchType: 'in_bailiwick' } };
+			const evidence: Record<string, { signals: string[]; evidenceObservations: unknown[] }> = {
+				'declared.net': { signals: ['ns', 'app_links'], evidenceObservations: [observation, { signal: 'app_links' }] },
+				'tenant.net': { signals: ['ns'], evidenceObservations: [{ ...observation, metadata: { ...observation.metadata, tier: 0 } }] },
+				'sub.example.com': { signals: ['ns'], evidenceObservations: [observation] },
+				'open.net': { signals: ['ns'], evidenceObservations: [observation] },
+			};
+			for (const f of discovery.findings) {
+				const extra = evidence[f.metadata?.candidate as string];
+				if (extra) f.metadata = { ...f.metadata, ...extra };
+			}
+			const result = await runBrandAuditPipeline(
+				'example.com',
+				{ auditId: 'aud-depends' },
+				{
+					discoverBrandDomains: vi.fn().mockResolvedValue(discovery),
+					checkRdapLookup: vi.fn().mockResolvedValue(rdapResult('Registrar One', 'Example')),
+					infraProbe,
+				},
+			);
+			const checks = result.findings.filter((f) => f.metadata?.nameserverCheck).map((f) => [f.metadata?.candidate, f.metadata?.nameserverCheck]);
+			expect(checks).toEqual([['open.net', 'unavailable']]);
+			expect(infraProbe.fetch).toHaveBeenCalledTimes(2);
+		});
+	});
+
+	it.each<[string, string, string[], unknown[], string]>([
+		['a tenant-declared domain', 'tenant.net', ['ns'], [{ signal: 'ns', metadata: { tier: 0 } }], 'consolidated'],
+		['a tenant-declared domain without any other signal', 'tenant.net', [], [{ signal: 'markov_gen', metadata: { tier: 0 } }], 'consolidated'],
+		['a name under the brand domain', 'shop.example.com', [], [], 'consolidated'],
+		['a domain the brand declares', 'declared.net', ['app_links'], [{ signal: 'app_links' }], 'consolidated'],
+		['a domain with unproven evidence only', 'copy.net', ['dkim_key_reuse'], [{ signal: 'dkim_key_reuse' }], 'indeterminate'],
+	])('registrar step past its deadline: %s', async (_name, domain, signals, evidenceObservations, bucket) => {
+		const discovery = discoveryResult('example.com', [domain]);
+		const candidate = discovery.findings.find((f) => f.metadata?.candidate === domain)!;
+		candidate.metadata = { ...candidate.metadata, signals, evidenceObservations };
+		const result = await runBrandAuditPipeline(
+			'example.com',
+			{ auditId: 'aud-deadline', now: () => 2_000, deadlineMs: 1_000 },
+			{
+				discoverBrandDomains: vi.fn().mockResolvedValue(discovery),
+				checkRdapLookup: vi.fn().mockResolvedValue(rdapResult('Registrar One', 'Example')),
+			},
+		);
+		const finding = result.findings.find((f) => f.metadata?.candidate === domain);
+		expect(finding?.metadata).toMatchObject({ bucket, registrarEnrichmentStatus: 'skipped_deadline' });
 	});
 
 	it('passes evidence observations into classification for replayed weak-only discovery results', async () => {
