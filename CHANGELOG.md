@@ -8,6 +8,15 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.135.0] - 2026-12-23
+
+This release fixes existing features. Results now say what could not be measured instead of reading a failed lookup as clean, as a fault or as a change. A monitored domain can send a change alert after this release, because some findings have a new name. One score can move: a subdomain takeover sweep in which no name could be checked is left out of the score, where it counted as 100 before (scoring model 2.11.0, dns-checks 2.16.0).
+
+### Added
+
+- The MCP Registry entry lists the `blackveil-dns` npm package (local stdio) beside the hosted endpoint, so registry clients can offer both.
+- `npx blackveil-dns` starts the stdio server (a `blackveil-dns` bin alias for `blackveil-dns-mcp`).
+
 ### Fixed
 
 - **A brand audit no longer reports a clean result when discovery could not run.** If the certificate search failed and nothing else surfaced a candidate, the audit read the failure as "no candidates" and passed. It now says discovery could not complete and leaves the category unscored.
