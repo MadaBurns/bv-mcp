@@ -9,6 +9,7 @@
 
 import { buildRcodeAbstentionResult } from '@blackveil/dns-checks';
 import { queryDnsRecordsWithRcode } from '../lib/dns';
+import { inheritedZoneFinding, resolveZoneApex } from '../lib/zone-apex';
 import type { QueryDnsOptions, DnsAuthority, DohResponse } from '../lib/dns-types';
 import { DNS_TIMEOUT_MS } from '../lib/config';
 import { buildCheckResult, createFinding } from '../lib/scoring';
@@ -204,6 +205,19 @@ async function isZoneSigned(domain: string, dnsOptions?: QueryDnsOptions): Promi
  * @returns CheckResult with NSEC3 walkability findings
  */
 export async function checkNsecWalkability(domain: string, dnsOptions?: QueryDnsOptions): Promise<CheckResult> {
+	// NSEC/NSEC3 belong to a zone. A name that is not one is answered for by its zone.
+	const zone = await resolveZoneApex(domain, dnsOptions, { ownedNsOnly: true });
+	if (zone.delegationStatus === 'unknown') {
+		return buildDnsErrorResult(CATEGORY, 'NSEC walkability', new Error(`DNS query for the zone of ${domain} failed`)) as CheckResult;
+	}
+	if (zone.delegationStatus !== 'inherited') return assessZone(domain, dnsOptions);
+
+	const result = await assessZone(zone.zoneApex, dnsOptions);
+	return { ...result, findings: [inheritedZoneFinding(CATEGORY, domain, zone.zoneApex), ...result.findings] };
+}
+
+/** Assess one zone. */
+async function assessZone(domain: string, dnsOptions?: QueryDnsOptions): Promise<CheckResult> {
 	let nsec3Records: string[] = [];
 	try {
 		const outcome = await queryDnsRecordsWithRcode(domain, 'NSEC3PARAM', dnsOptions);

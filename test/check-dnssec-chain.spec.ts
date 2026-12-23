@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { setupFetchMock, createDohResponse } from './helpers/dns-mock';
+import { setupFetchMock, createDohResponse, nsResponse } from './helpers/dns-mock';
 import { RecordType } from '../src/lib/dns-types';
 
 const { restore } = setupFetchMock();
@@ -207,6 +207,8 @@ describe('checkDnssecChain', () => {
 			// example.com (ANCESTOR of the target) has no DS and no DNSKEY → unsigned
 			'example.com:DS': emptyDsResponse('example.com'),
 			'example.com:DNSKEY': emptyDnskeyResponse('example.com'),
+			// ...and is a zone of its own, which is what makes its empties mean "unsigned".
+			'example.com:NS': nsResponse('example.com', ['ns1.example.net.']),
 			'www.example.com:A': adResponse('www.example.com', false),
 		});
 

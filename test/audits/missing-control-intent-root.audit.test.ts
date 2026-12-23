@@ -862,6 +862,7 @@ describe('missing-control intent (root tree) — computed metadata keys are hand
 				'lib/authoritative-dns-infra/delegation-analysis.ts',
 				'lib/dns-error-result.ts',
 				'lib/tls-probe-binding.ts',
+				'lib/zone-apex.ts',
 				'tools/check-agent-discovery.ts',
 				'tools/check-agent-discovery.ts',
 				'tools/check-dnskey-strength.ts',
