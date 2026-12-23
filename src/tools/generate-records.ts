@@ -112,7 +112,7 @@ export async function generateSpfRecord(
 	// is irrelevant and must not be appended.
 	const hasRedirect = mechanisms.some((m) => /^redirect=/i.test(m));
 
-	const leftAfterAll = (existing.ignoredAfterAll ?? []).filter((term) => !mechanisms.includes(term));
+	const leftAfterAll = (existing.ignoredAfterAll ?? []).filter((term) => !seen.has(term.toLowerCase()));
 	if (leftAfterAll.length > 0) {
 		warnings.push(
 			`Left out ${leftAfterAll.join(', ')}: receivers stop reading at the "all" term, so these terms after it never ` +

@@ -46,7 +46,7 @@ A monitored domain can send a change alert after this release, because some find
 - The nameserver check says how many delegated nameservers were asked directly, and names those that refused or failed the query, those that could not be measured and those that were not asked. When asking them directly gave no result at all, it says that too. Scores, severities and finding titles of existing results are unchanged.
 - The SPF record that `generate` drafts no longer absorbs text from other TXT records. It is withheld when the current record cannot be read or is ambiguous, keeps a no-send policy, leaves out terms that receivers ignore, is withheld when it finds a syntax error in the current record, and warns when it leaves out a term it does not recognise, tightens to `-all` or keeps a very broad IP range.
 - `prioritize_portfolio_leads` no longer reports DNSSEC as enabled for unsigned zones or zones without a parent DS record.
-- `analyze_drift` reports the loss of SPF, DMARC, DNSSEC or CAA as regressing instead of mixed.
+- `analyze_drift` no longer lists the weaknesses of a lost SPF, DMARC, DNSSEC or CAA control as resolved.
 - The username and email investigation tools need the enterprise tier. A developer or partner caller is now refused before any quota is spent, and the refusal names enterprise in its text and in `tier_required`, not developer.
 - `@blackveil/dns-checks` 2.15.0 and scoring model 2.10.0 carry the lookup fixes. Names whose lookups fail, and names without NS records that resolve over IPv6 only, can score higher or lower. The population impact is unmeasured. Web consumers need the matching package.
 

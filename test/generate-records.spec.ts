@@ -183,8 +183,8 @@ describe('generateSpfRecord', () => {
 		expect(record.warnings.join(' ')).toContain('Left out include:_spf.google.com');
 	});
 
-	it('does not call a term left out when it was requested as a provider', async () => {
-		mockTxtRecords(['v=spf1 mx -all include:_spf.google.com']);
+	it.each(['include:_spf.google.com', 'include:_SPF.Google.com'])('does not call %s left out when it was requested as a provider', async (term) => {
+		mockTxtRecords([`v=spf1 mx -all ${term}`]);
 		const record = await run('example.com', ['google']);
 		expect(record.value).toBe('v=spf1 mx include:_spf.google.com -all');
 		expect(record.warnings.join(' ')).not.toContain('Left out');

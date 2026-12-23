@@ -103,6 +103,19 @@ describe.each([
 	});
 });
 
+it('publishing DNSSEC keys before the DS record is not a loss', async () => {
+	const { computeDrift } = await import('../src/tools/analyze-drift');
+	const side = (title: string) =>
+		({
+			overall: 70,
+			grade: 'B',
+			categoryScores: { dnssec: 60 },
+			findings: [{ category: 'dnssec', title, severity: 'high', detail: 'x' }],
+			summary: '',
+		}) as never;
+	expect(computeDrift(DOMAIN, side('DNSSEC not enabled'), side('DNSSEC island of trust')).classification).toBe('mixed');
+});
+
 describe('analyze_drift states the age of the baseline', () => {
 	const spf = 'v=spf1 mx -all';
 

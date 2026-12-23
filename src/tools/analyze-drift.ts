@@ -239,8 +239,12 @@ export function computeDrift(domain: string, baseline: ScanScore, current: ScanS
 			if (!notComparable.has(f.category)) currentMap.set(findingKey(f), f);
 		}
 
+		// Going from one of these absences to another loses nothing, e.g. publishing keys before the DS record.
+		const wasAbsent = new Set<string>((baseline.findings ?? []).filter((f) => ABSENT_CONTROL_TITLES.has(f.title)).map((f) => f.category));
 		const controlAbsent = new Set<string>(
-			(current.findings ?? []).filter((f) => declaredMissingControl(f) === true || ABSENT_CONTROL_TITLES.has(f.title)).map((f) => f.category),
+			(current.findings ?? [])
+				.filter((f) => declaredMissingControl(f) === true || (ABSENT_CONTROL_TITLES.has(f.title) && !wasAbsent.has(f.category)))
+				.map((f) => f.category),
 		);
 
 		// Issues in baseline but not in current → improvements (resolved)
