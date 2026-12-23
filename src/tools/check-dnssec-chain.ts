@@ -6,7 +6,7 @@
  * DS/DNSKEY records and linkage at each zone level.
  *
  * Limitations (disclosed in output):
- * - No cryptographic RRSIG verification. Reports structure and linkage only.
+ * - No cryptographic RRSIG verification. A DS is matched to a DNSKEY by key tag, algorithm and digest.
  *
  * Workers-compatible: uses fetch API only (DNS-over-HTTPS).
  */
@@ -16,6 +16,7 @@ import { queryDns, RecordType } from '../lib/dns';
 import { getRegistrableDomain } from '../lib/public-suffix';
 import { inheritedZoneFinding, normalizeOwner } from '../lib/zone-apex';
 import type { QueryDnsOptions } from '../lib/dns-types';
+import { anyDsMatchesDnskey } from '../lib/dnssec-ds-match';
 import { buildCheckResult, createFinding } from '../lib/scoring';
 import type { CheckResult, CheckCategory } from '../lib/scoring';
 import { buildDnsErrorResult } from '../lib/dns-error-result';
@@ -139,17 +140,11 @@ function parseDnskeyRecord(data: string): ParsedDnskey | null {
 // Linkage determination
 // ---------------------------------------------------------------------------
 
-function determineLinkage(dsRecords: ParsedDs[], dnskeyRecords: ParsedDnskey[]): LinkageStatus {
+async function determineLinkage(zone: string, dsRecords: ParsedDs[], dnskeyRecords: ParsedDnskey[]): Promise<LinkageStatus> {
 	if (dsRecords.length === 0) return 'no_ds';
 	if (dnskeyRecords.length === 0) return 'no_dnskey';
 
-	// Check if any DS algorithm matches any DNSKEY algorithm
-	const dsAlgs = new Set(dsRecords.map((ds) => ds.algorithm));
-	const keyAlgs = new Set(dnskeyRecords.map((k) => k.algorithm));
-	for (const alg of dsAlgs) {
-		if (keyAlgs.has(alg)) return 'linked';
-	}
-	return 'broken';
+	return (await anyDsMatchesDnskey(zone, dsRecords, dnskeyRecords)) ? 'linked' : 'broken';
 }
 
 // ---------------------------------------------------------------------------
@@ -302,7 +297,7 @@ export async function checkDnssecChain(domain: string, dnsOptions?: QueryDnsOpti
 		// Determine linkage. The root has no parent DS; an empty root DNSKEY means
 		// the trust anchor could not be retrieved (transient), NOT a broken chain.
 		const linkage: LinkageStatus =
-			zone === '.' ? (dnskeyRecords.length > 0 ? 'linked' : 'unverified') : determineLinkage(dsRecords, dnskeyRecords);
+			zone === '.' ? (dnskeyRecords.length > 0 ? 'linked' : 'unverified') : await determineLinkage(zone, dsRecords, dnskeyRecords);
 
 		// Collect algorithm names
 		const allAlgs = new Set<number>();
@@ -326,7 +321,7 @@ export async function checkDnssecChain(domain: string, dnsOptions?: QueryDnsOpti
 		// 'no_dnskey' means the DS is present but the DNSKEY set came back empty —
 		// which `determineLinkage()` also returns when that lookup threw. Only a
 		// MEASURED empty is a bogus delegation; an unanswered probe is reported as
-		// unassessable below instead of scored. 'broken' (algorithm mismatch) needs
+		// unassessable below instead of scored. 'broken' (no DS matches a key) needs
 		// records on both sides, so it is always a measurement.
 		if (linkage === 'broken' || (linkage === 'no_dnskey' && !dnskeyQueryFailed)) {
 			chainBroken = true;
@@ -499,7 +494,7 @@ export async function checkDnssecChain(domain: string, dnsOptions?: QueryDnsOpti
 		// The SHALLOWEST break is the causal one — everything below it is downstream
 		// consequence, not an independent deficiency worth its own penalty.
 		const bz = brokenZones[0]!;
-		const reason = bz.linkage === 'no_dnskey' ? 'DS record exists but no DNSKEY found' : 'DS and DNSKEY algorithm mismatch';
+		const reason = bz.linkage === 'no_dnskey' ? 'DS record exists but no DNSKEY found' : 'the DS at the parent does not match any published DNSKEY';
 		// `penaltyOverride: 55` (→ 45), NOT the default high −25 (→ 75) this finding
 		// carried until #851. The termination findings were given a decoupled −40 (→ 60)
 		// to match check_dnssec's unsigned posture, but this one kept the raw severity
@@ -627,7 +622,7 @@ export async function checkDnssecChain(domain: string, dnsOptions?: QueryDnsOpti
 				CATEGORY,
 				'DNSSEC chain links, but the resolver did not flag it authenticated',
 				'info',
-				`The chain of trust for ${subject} links structurally from the root anchor, but the resolver did not set the AD (Authenticated Data) flag on its answer. This is reported, not scored: the AD flag also depends on which resolver and cache answered, and validating resolvers routinely return it unset for sound zones. Treat it as a prompt to verify signature freshness and that the DS digest at the parent still matches the current KSK — not as evidence the zone is bogus. This tool reports structure and linkage and does not verify RRSIGs.`,
+				`The chain of trust for ${subject} links structurally from the root anchor, but the resolver did not set the AD (Authenticated Data) flag on its answer. This is reported, not scored: the AD flag also depends on which resolver and cache answered, and validating resolvers routinely return it unset for sound zones. Treat it as a prompt to verify signature freshness — not as evidence the zone is bogus. This tool reports structure and linkage and does not verify RRSIGs.`,
 				{ confidence: 'heuristic', adFlag: false },
 			),
 		);

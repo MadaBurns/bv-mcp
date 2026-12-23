@@ -2,6 +2,7 @@
 
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { setupFetchMock, createDohResponse, nsResponse } from './helpers/dns-mock';
+import { dnskeyRecord, dsRecord } from './helpers/dnssec-fixtures';
 import { RecordType } from '../src/lib/dns-types';
 
 const { restore } = setupFetchMock();
@@ -79,13 +80,13 @@ describe('checkDnssecChain', () => {
 	it('fully signed chain reports chainComplete=true', async () => {
 		mockDnsFetch({
 			// Root zone — DNSKEY only (no DS for root)
-			'.:DNSKEY': dnskeyResponse('.', ['257 3 8 AwEAAagAI...']),
+			'.:DNSKEY': dnskeyResponse('.', [dnskeyRecord('8')]),
 			// com zone
-			'com:DS': dsResponse('com', ['12345 8 2 AABBCCDD']),
-			'com:DNSKEY': dnskeyResponse('com', ['257 3 8 AwEAAcom...']),
+			'com:DS': dsResponse('com', [await dsRecord('com', dnskeyRecord('8'), 2)]),
+			'com:DNSKEY': dnskeyResponse('com', [dnskeyRecord('8')]),
 			// example.com zone
-			'example.com:DS': dsResponse('example.com', ['54321 8 2 DDEEFF00']),
-			'example.com:DNSKEY': dnskeyResponse('example.com', ['257 3 8 AwEAAexample...']),
+			'example.com:DS': dsResponse('example.com', [await dsRecord('example.com', dnskeyRecord('8'), 2)]),
+			'example.com:DNSKEY': dnskeyResponse('example.com', [dnskeyRecord('8')]),
 			// AD flag query
 			'example.com:A': adResponse('example.com', true),
 		});
@@ -108,13 +109,13 @@ describe('checkDnssecChain', () => {
 		// every record → the walk falsely reports "stopped at com — not signed".
 		mockDnsFetch({
 			// Root zone — DNSKEY only, mnemonic algorithm (no DS for root)
-			'.:DNSKEY': dnskeyResponse('.', ['257 3 RSASHA256 AwEAAroot...']),
+			'.:DNSKEY': dnskeyResponse('.', [dnskeyRecord('RSASHA256')]),
 			// com zone — DS + DNSKEY both mnemonic ECDSAP256SHA256 (alg 13)
-			'com:DS': dsResponse('com', ['19718 ECDSAP256SHA256 2 ABCDEF0123456789']),
-			'com:DNSKEY': dnskeyResponse('com', ['257 3 ECDSAP256SHA256 AwEAAcom...']),
+			'com:DS': dsResponse('com', [await dsRecord('com', dnskeyRecord('ECDSAP256SHA256'), 2)]),
+			'com:DNSKEY': dnskeyResponse('com', [dnskeyRecord('ECDSAP256SHA256')]),
 			// example.com zone — DS + DNSKEY mnemonic ECDSAP256SHA256
-			'example.com:DS': dsResponse('example.com', ['54321 ECDSAP256SHA256 2 FEDCBA9876543210']),
-			'example.com:DNSKEY': dnskeyResponse('example.com', ['256 3 ECDSAP256SHA256 AwEAAexample...']),
+			'example.com:DS': dsResponse('example.com', [await dsRecord('example.com', dnskeyRecord('ECDSAP256SHA256', 256))]),
+			'example.com:DNSKEY': dnskeyResponse('example.com', [dnskeyRecord('ECDSAP256SHA256', 256)]),
 			'example.com:A': adResponse('example.com', true),
 		});
 
@@ -135,11 +136,50 @@ describe('checkDnssecChain', () => {
 		expect(target!.linkage).toBe('linked');
 	});
 
+	it.each([
+		['names a key the zone does not publish', async () => dsRecord('example.com', dnskeyRecord('8', 257, 'retired-key'))],
+		['carries the wrong digest for the key tag', async () => (await dsRecord('example.com', dnskeyRecord('8'))).replace(/\w+$/, '00'.repeat(32))],
+	])('reports a broken link when the parent DS %s, at the same algorithm', async (_label, staleDs) => {
+		mockDnsFetch({
+			'.:DNSKEY': dnskeyResponse('.', [dnskeyRecord('8')]),
+			'com:DS': dsResponse('com', [await dsRecord('com', dnskeyRecord('8'))]),
+			'com:DNSKEY': dnskeyResponse('com', [dnskeyRecord('8')]),
+			'example.com:DS': dsResponse('example.com', [await staleDs()]),
+			'example.com:DNSKEY': dnskeyResponse('example.com', [dnskeyRecord('8')]),
+			'example.com:A': adResponse('example.com', false),
+		});
+
+		const result = await run();
+
+		expect(result.findings.find((f) => f.severity === 'high')?.title).toBe('Broken DNSSEC chain at example.com');
+		expect(result.score).toBe(45);
+		expect(result.findings.find((f) => f.title === 'DNSSEC chain summary')?.metadata?.chainComplete).toBe(false);
+	});
+
+	it('links the chain when one of several DS records matches a key (rollover)', async () => {
+		const key = dnskeyRecord('8');
+		mockDnsFetch({
+			'.:DNSKEY': dnskeyResponse('.', [key]),
+			'com:DS': dsResponse('com', [await dsRecord('com', key, 4)]),
+			'com:DNSKEY': dnskeyResponse('com', [key]),
+			'example.com:DS': dsResponse('example.com', [
+				await dsRecord('example.com', dnskeyRecord('8', 257, 'retired-key')),
+				await dsRecord('example.com', key),
+			]),
+			'example.com:DNSKEY': dnskeyResponse('example.com', [key]),
+			'example.com:A': adResponse('example.com', true),
+		});
+
+		const result = await run();
+
+		expect(result.findings.find((f) => f.title === 'DNSSEC chain summary')?.metadata?.chainComplete).toBe(true);
+	});
+
 	it('unsigned domain reports no DS', async () => {
 		mockDnsFetch({
-			'.:DNSKEY': dnskeyResponse('.', ['257 3 8 AwEAAagAI...']),
-			'com:DS': dsResponse('com', ['12345 8 2 AABBCCDD']),
-			'com:DNSKEY': dnskeyResponse('com', ['257 3 8 AwEAAcom...']),
+			'.:DNSKEY': dnskeyResponse('.', [dnskeyRecord('8')]),
+			'com:DS': dsResponse('com', [await dsRecord('com', dnskeyRecord('8'), 2)]),
+			'com:DNSKEY': dnskeyResponse('com', [dnskeyRecord('8')]),
 			// example.com has no DS and no DNSKEY → unsigned
 			'example.com:DS': emptyDsResponse('example.com'),
 			'example.com:DNSKEY': emptyDnskeyResponse('example.com'),
@@ -157,9 +197,9 @@ describe('checkDnssecChain', () => {
 
 	it('unsigned domain scores 60 with a real high finding (#810) — not an accidental 100 pass', async () => {
 		mockDnsFetch({
-			'.:DNSKEY': dnskeyResponse('.', ['257 3 8 AwEAAagAI...']),
-			'com:DS': dsResponse('com', ['12345 8 2 AABBCCDD']),
-			'com:DNSKEY': dnskeyResponse('com', ['257 3 8 AwEAAcom...']),
+			'.:DNSKEY': dnskeyResponse('.', [dnskeyRecord('8')]),
+			'com:DS': dsResponse('com', [await dsRecord('com', dnskeyRecord('8'), 2)]),
+			'com:DNSKEY': dnskeyResponse('com', [dnskeyRecord('8')]),
 			// example.com has no DS and no DNSKEY → unsigned
 			'example.com:DS': emptyDsResponse('example.com'),
 			'example.com:DNSKEY': emptyDnskeyResponse('example.com'),
@@ -201,9 +241,9 @@ describe('checkDnssecChain', () => {
 		// The chain of trust is broken at the unsigned ancestor — even a DNSKEY
 		// published below it would be an unreachable island of trust.
 		mockDnsFetch({
-			'.:DNSKEY': dnskeyResponse('.', ['257 3 8 AwEAAagAI...']),
-			'com:DS': dsResponse('com', ['12345 8 2 AABBCCDD']),
-			'com:DNSKEY': dnskeyResponse('com', ['257 3 8 AwEAAcom...']),
+			'.:DNSKEY': dnskeyResponse('.', [dnskeyRecord('8')]),
+			'com:DS': dsResponse('com', [await dsRecord('com', dnskeyRecord('8'), 2)]),
+			'com:DNSKEY': dnskeyResponse('com', [dnskeyRecord('8')]),
 			// example.com (ANCESTOR of the target) has no DS and no DNSKEY → unsigned
 			'example.com:DS': emptyDsResponse('example.com'),
 			'example.com:DNSKEY': emptyDnskeyResponse('example.com'),
@@ -244,12 +284,12 @@ describe('checkDnssecChain', () => {
 		// neither chainBroken nor the walk break, and the tool reported
 		// chainComplete: true / score 100 with no high finding.
 		mockDnsFetch({
-			'.:DNSKEY': dnskeyResponse('.', ['257 3 8 AwEAAagAI...']),
-			'com:DS': dsResponse('com', ['12345 8 2 AABBCCDD']),
-			'com:DNSKEY': dnskeyResponse('com', ['257 3 8 AwEAAcom...']),
+			'.:DNSKEY': dnskeyResponse('.', [dnskeyRecord('8')]),
+			'com:DS': dsResponse('com', [await dsRecord('com', dnskeyRecord('8'), 2)]),
+			'com:DNSKEY': dnskeyResponse('com', [dnskeyRecord('8')]),
 			// example.com: DS empty at the parent, DNSKEY populated → island of trust
 			'example.com:DS': emptyDsResponse('example.com'),
-			'example.com:DNSKEY': dnskeyResponse('example.com', ['257 3 8 AwEAAexample...']),
+			'example.com:DNSKEY': dnskeyResponse('example.com', [dnskeyRecord('8')]),
 			'example.com:A': adResponse('example.com', false),
 		});
 
@@ -291,12 +331,12 @@ describe('checkDnssecChain', () => {
 		// record a delegation NOBODY MEASURED as a confident deficiency (the #638 law:
 		// `inconclusive` + `errorKind`, never a scored absence).
 		mockDnsFetch({
-			'.:DNSKEY': dnskeyResponse('.', ['257 3 8 AwEAAagAI...']),
-			'com:DS': dsResponse('com', ['12345 8 2 AABBCCDD']),
-			'com:DNSKEY': dnskeyResponse('com', ['257 3 8 AwEAAcom...']),
+			'.:DNSKEY': dnskeyResponse('.', [dnskeyRecord('8')]),
+			'com:DS': dsResponse('com', [await dsRecord('com', dnskeyRecord('8'), 2)]),
+			'com:DNSKEY': dnskeyResponse('com', [dnskeyRecord('8')]),
 			// The DS probe never completed; the DNSKEY probe did.
 			'example.com:DS': 'REJECT',
-			'example.com:DNSKEY': dnskeyResponse('example.com', ['257 3 8 AwEAAexample...']),
+			'example.com:DNSKEY': dnskeyResponse('example.com', [dnskeyRecord('8')]),
 			'example.com:A': adResponse('example.com', false),
 		});
 
@@ -386,7 +426,7 @@ describe('checkDnssecChain', () => {
 			const type = u.searchParams.get('type') ?? '';
 			if (type === 'DS' || type === 'DNSKEY') probedZones.add(name);
 			if (type === 'DNSKEY') return Promise.reject(new Error('network timeout'));
-			if (type === 'DS') return Promise.resolve(dsResponse(name, ['12345 8 2 AABBCCDD']));
+			if (type === 'DS') return dsRecord(name, dnskeyRecord('8')).then((ds) => dsResponse(name, [ds]));
 			return Promise.resolve(createDohResponse([{ name, type: 1 }], []));
 		});
 
@@ -409,11 +449,11 @@ describe('checkDnssecChain', () => {
 		// the HIGH "DS record exists but no DNSKEY found" verdict (#638 law: an
 		// unmeasured absence is inconclusive, never a scored deficiency).
 		mockDnsFetch({
-			'.:DNSKEY': dnskeyResponse('.', ['257 3 8 AwEAAagAI...']),
-			'com:DS': dsResponse('com', ['12345 8 2 AABBCCDD']),
+			'.:DNSKEY': dnskeyResponse('.', [dnskeyRecord('8')]),
+			'com:DS': dsResponse('com', [await dsRecord('com', dnskeyRecord('8'), 2)]),
 			'com:DNSKEY': 'REJECT',
-			'example.com:DS': dsResponse('example.com', ['54321 8 2 DDEEFF00']),
-			'example.com:DNSKEY': dnskeyResponse('example.com', ['257 3 8 AwEAAexample...']),
+			'example.com:DS': dsResponse('example.com', [await dsRecord('example.com', dnskeyRecord('8'), 2)]),
+			'example.com:DNSKEY': dnskeyResponse('example.com', [dnskeyRecord('8')]),
 			'example.com:A': adResponse('example.com', true),
 		});
 
@@ -438,7 +478,7 @@ describe('checkDnssecChain', () => {
 		// published by com". The measured NODATA at `example.com` is the zone that is
 		// actually unsigned, and it is the only one this run may name.
 		mockDnsFetch({
-			'.:DNSKEY': dnskeyResponse('.', ['257 3 8 AwEAAagAI...']),
+			'.:DNSKEY': dnskeyResponse('.', [dnskeyRecord('8')]),
 			'com:DS': 'REJECT',
 			'com:DNSKEY': 'REJECT',
 			'example.com:DS': emptyDsResponse('example.com'),
@@ -460,11 +500,11 @@ describe('checkDnssecChain', () => {
 
 	it('broken linkage (DS exists but no DNSKEY) produces high severity', async () => {
 		mockDnsFetch({
-			'.:DNSKEY': dnskeyResponse('.', ['257 3 8 AwEAAagAI...']),
-			'com:DS': dsResponse('com', ['12345 8 2 AABBCCDD']),
-			'com:DNSKEY': dnskeyResponse('com', ['257 3 8 AwEAAcom...']),
+			'.:DNSKEY': dnskeyResponse('.', [dnskeyRecord('8')]),
+			'com:DS': dsResponse('com', [await dsRecord('com', dnskeyRecord('8'), 2)]),
+			'com:DNSKEY': dnskeyResponse('com', [dnskeyRecord('8')]),
 			// example.com has DS but NO DNSKEY → broken
-			'example.com:DS': dsResponse('example.com', ['54321 8 2 DDEEFF00']),
+			'example.com:DS': dsResponse('example.com', [await dsRecord('example.com', dnskeyRecord('8'), 2)]),
 			'example.com:DNSKEY': emptyDnskeyResponse('example.com'),
 			'example.com:A': adResponse('example.com', false),
 		});
@@ -484,10 +524,10 @@ describe('checkDnssecChain', () => {
 		// the chain (com, example.com) is fully signed here.
 		mockDnsFetch({
 			'.:DNSKEY': emptyDnskeyResponse('.'),
-			'com:DS': dsResponse('com', ['12345 8 2 AABBCCDD']),
-			'com:DNSKEY': dnskeyResponse('com', ['257 3 8 AwEAAcom...']),
-			'example.com:DS': dsResponse('example.com', ['54321 8 2 DDEEFF00']),
-			'example.com:DNSKEY': dnskeyResponse('example.com', ['257 3 8 AwEAAexample...']),
+			'com:DS': dsResponse('com', [await dsRecord('com', dnskeyRecord('8'), 2)]),
+			'com:DNSKEY': dnskeyResponse('com', [dnskeyRecord('8')]),
+			'example.com:DS': dsResponse('example.com', [await dsRecord('example.com', dnskeyRecord('8'), 2)]),
+			'example.com:DNSKEY': dnskeyResponse('example.com', [dnskeyRecord('8')]),
 			'example.com:A': adResponse('example.com', true),
 		});
 
@@ -514,11 +554,11 @@ describe('checkDnssecChain', () => {
 
 	it('maps algorithm 8 to RSA-SHA256', async () => {
 		mockDnsFetch({
-			'.:DNSKEY': dnskeyResponse('.', ['257 3 8 AwEAAagAI...']),
-			'com:DS': dsResponse('com', ['12345 8 2 AABBCCDD']),
-			'com:DNSKEY': dnskeyResponse('com', ['257 3 8 AwEAAcom...']),
-			'example.com:DS': dsResponse('example.com', ['54321 8 2 DDEEFF00']),
-			'example.com:DNSKEY': dnskeyResponse('example.com', ['257 3 8 AwEAAexample...']),
+			'.:DNSKEY': dnskeyResponse('.', [dnskeyRecord('8')]),
+			'com:DS': dsResponse('com', [await dsRecord('com', dnskeyRecord('8'), 2)]),
+			'com:DNSKEY': dnskeyResponse('com', [dnskeyRecord('8')]),
+			'example.com:DS': dsResponse('example.com', [await dsRecord('example.com', dnskeyRecord('8'), 2)]),
+			'example.com:DNSKEY': dnskeyResponse('example.com', [dnskeyRecord('8')]),
 			'example.com:A': adResponse('example.com', true),
 		});
 
@@ -534,11 +574,11 @@ describe('checkDnssecChain', () => {
 
 	it('weak algorithm (algo 5 → RSA-SHA1) produces medium severity', async () => {
 		mockDnsFetch({
-			'.:DNSKEY': dnskeyResponse('.', ['257 3 5 AwEAAagAI...']),
-			'com:DS': dsResponse('com', ['12345 5 1 AABBCCDD']),
-			'com:DNSKEY': dnskeyResponse('com', ['257 3 5 AwEAAcom...']),
-			'example.com:DS': dsResponse('example.com', ['54321 5 1 DDEEFF00']),
-			'example.com:DNSKEY': dnskeyResponse('example.com', ['257 3 5 AwEAAexample...']),
+			'.:DNSKEY': dnskeyResponse('.', [dnskeyRecord('5')]),
+			'com:DS': dsResponse('com', [await dsRecord('com', dnskeyRecord('5'), 1)]),
+			'com:DNSKEY': dnskeyResponse('com', [dnskeyRecord('5')]),
+			'example.com:DS': dsResponse('example.com', [await dsRecord('example.com', dnskeyRecord('5'), 1)]),
+			'example.com:DNSKEY': dnskeyResponse('example.com', [dnskeyRecord('5')]),
 			'example.com:A': adResponse('example.com', true),
 		});
 
@@ -552,13 +592,13 @@ describe('checkDnssecChain', () => {
 
 	it('deep subdomain walks root→com→example.com→sub.example.com', async () => {
 		mockDnsFetch({
-			'.:DNSKEY': dnskeyResponse('.', ['257 3 8 AwEAAagAI...']),
-			'com:DS': dsResponse('com', ['12345 8 2 AABBCCDD']),
-			'com:DNSKEY': dnskeyResponse('com', ['257 3 8 AwEAAcom...']),
-			'example.com:DS': dsResponse('example.com', ['54321 8 2 DDEEFF00']),
-			'example.com:DNSKEY': dnskeyResponse('example.com', ['257 3 8 AwEAAexample...']),
-			'sub.example.com:DS': dsResponse('sub.example.com', ['11111 8 2 11223344']),
-			'sub.example.com:DNSKEY': dnskeyResponse('sub.example.com', ['257 3 8 AwEAAsub...']),
+			'.:DNSKEY': dnskeyResponse('.', [dnskeyRecord('8')]),
+			'com:DS': dsResponse('com', [await dsRecord('com', dnskeyRecord('8'), 2)]),
+			'com:DNSKEY': dnskeyResponse('com', [dnskeyRecord('8')]),
+			'example.com:DS': dsResponse('example.com', [await dsRecord('example.com', dnskeyRecord('8'), 2)]),
+			'example.com:DNSKEY': dnskeyResponse('example.com', [dnskeyRecord('8')]),
+			'sub.example.com:DS': dsResponse('sub.example.com', [await dsRecord('sub.example.com', dnskeyRecord('8'), 2)]),
+			'sub.example.com:DNSKEY': dnskeyResponse('sub.example.com', [dnskeyRecord('8')]),
 			'sub.example.com:A': adResponse('sub.example.com', true),
 		});
 
@@ -582,11 +622,11 @@ describe('checkDnssecChain', () => {
 		// chain validating resolvers SERVFAIL on ABOVE an unanchored-but-working zone.
 		// Intended ordering: bogus < island = unsigned < validating.
 		mockDnsFetch({
-			'.:DNSKEY': dnskeyResponse('.', ['257 3 8 AwEAAagAI...']),
-			'com:DS': dsResponse('com', ['12345 8 2 AABBCCDD']),
-			'com:DNSKEY': dnskeyResponse('com', ['257 3 8 AwEAAcom...']),
+			'.:DNSKEY': dnskeyResponse('.', [dnskeyRecord('8')]),
+			'com:DS': dsResponse('com', [await dsRecord('com', dnskeyRecord('8'), 2)]),
+			'com:DNSKEY': dnskeyResponse('com', [dnskeyRecord('8')]),
 			// Parent publishes a DS, child publishes NO DNSKEY → genuinely bogus.
-			'example.com:DS': dsResponse('example.com', ['54321 8 2 DDEEFF00']),
+			'example.com:DS': dsResponse('example.com', [await dsRecord('example.com', dnskeyRecord('8'), 2)]),
 			'example.com:DNSKEY': emptyDnskeyResponse('example.com'),
 			'example.com:A': adResponse('example.com', false),
 		});
@@ -613,12 +653,12 @@ describe('checkDnssecChain', () => {
 		// far below the 45 floor the ordering fix exists to establish, and below the
 		// island 60 it is meant to sit just under. Nothing caps this category.
 		mockDnsFetch({
-			'.:DNSKEY': dnskeyResponse('.', ['257 3 8 AwEAAagAI...']),
-			'com:DS': dsResponse('com', ['12345 8 2 AABBCCDD']),
-			'com:DNSKEY': dnskeyResponse('com', ['257 3 8 AwEAAcom...']),
+			'.:DNSKEY': dnskeyResponse('.', [dnskeyRecord('8')]),
+			'com:DS': dsResponse('com', [await dsRecord('com', dnskeyRecord('8'), 2)]),
+			'com:DNSKEY': dnskeyResponse('com', [dnskeyRecord('8')]),
 			// example.com: DS at the parent, no DNSKEY → broken. The walk does NOT stop
 			// (that needs BOTH record sets empty), so it continues to the subdomain...
-			'example.com:DS': dsResponse('example.com', ['54321 8 2 DDEEFF00']),
+			'example.com:DS': dsResponse('example.com', [await dsRecord('example.com', dnskeyRecord('8'), 2)]),
 			'example.com:DNSKEY': emptyDnskeyResponse('example.com'),
 			// ...where both are empty, making `targetSigned` false as well.
 			'www.example.com:DS': emptyDsResponse('www.example.com'),
@@ -637,12 +677,12 @@ describe('checkDnssecChain', () => {
 		// Two -55 penalties summed to 110 → score 0, which collapses the very ordering
 		// the fix establishes (bogus must sit at 45, above nothing-measured).
 		mockDnsFetch({
-			'.:DNSKEY': dnskeyResponse('.', ['257 3 8 AwEAAagAI...']),
+			'.:DNSKEY': dnskeyResponse('.', [dnskeyRecord('8')]),
 			// com: DS present, no DNSKEY → broken (shallowest)
-			'com:DS': dsResponse('com', ['12345 8 2 AABBCCDD']),
+			'com:DS': dsResponse('com', [await dsRecord('com', dnskeyRecord('8'), 2)]),
 			'com:DNSKEY': emptyDnskeyResponse('com'),
 			// example.com: DS present, no DNSKEY → broken as well
-			'example.com:DS': dsResponse('example.com', ['54321 8 2 DDEEFF00']),
+			'example.com:DS': dsResponse('example.com', [await dsRecord('example.com', dnskeyRecord('8'), 2)]),
 			'example.com:DNSKEY': emptyDnskeyResponse('example.com'),
 			'example.com:A': adResponse('example.com', false),
 		});
@@ -664,11 +704,11 @@ describe('checkDnssecChain', () => {
 		// reported so it is not silently discarded, and scored at 0 because that is
 		// what the signal supports.
 		mockDnsFetch({
-			'.:DNSKEY': dnskeyResponse('.', ['257 3 8 AwEAAagAI...']),
-			'com:DS': dsResponse('com', ['12345 8 2 AABBCCDD']),
-			'com:DNSKEY': dnskeyResponse('com', ['257 3 8 AwEAAcom...']),
-			'example.com:DS': dsResponse('example.com', ['54321 8 2 DDEEFF00']),
-			'example.com:DNSKEY': dnskeyResponse('example.com', ['257 3 8 AwEAAexample...']),
+			'.:DNSKEY': dnskeyResponse('.', [dnskeyRecord('8')]),
+			'com:DS': dsResponse('com', [await dsRecord('com', dnskeyRecord('8'), 2)]),
+			'com:DNSKEY': dnskeyResponse('com', [dnskeyRecord('8')]),
+			'example.com:DS': dsResponse('example.com', [await dsRecord('example.com', dnskeyRecord('8'), 2)]),
+			'example.com:DNSKEY': dnskeyResponse('example.com', [dnskeyRecord('8')]),
 			'example.com:A': adResponse('example.com', false),
 		});
 
@@ -689,11 +729,11 @@ describe('checkDnssecChain', () => {
 		// probe was indistinguishable from a measured AD=false — and the summary printed
 		// `AD flag: false` in the very run the check could not assess it.
 		mockDnsFetch({
-			'.:DNSKEY': dnskeyResponse('.', ['257 3 8 AwEAAagAI...']),
-			'com:DS': dsResponse('com', ['12345 8 2 AABBCCDD']),
-			'com:DNSKEY': dnskeyResponse('com', ['257 3 8 AwEAAcom...']),
-			'example.com:DS': dsResponse('example.com', ['54321 8 2 DDEEFF00']),
-			'example.com:DNSKEY': dnskeyResponse('example.com', ['257 3 8 AwEAAexample...']),
+			'.:DNSKEY': dnskeyResponse('.', [dnskeyRecord('8')]),
+			'com:DS': dsResponse('com', [await dsRecord('com', dnskeyRecord('8'), 2)]),
+			'com:DNSKEY': dnskeyResponse('com', [dnskeyRecord('8')]),
+			'example.com:DS': dsResponse('example.com', [await dsRecord('example.com', dnskeyRecord('8'), 2)]),
+			'example.com:DNSKEY': dnskeyResponse('example.com', [dnskeyRecord('8')]),
 			'example.com:A': 'REJECT',
 		});
 

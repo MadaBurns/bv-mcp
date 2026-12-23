@@ -619,7 +619,7 @@ export const EXPLANATIONS: Record<string, ExplanationTemplate> = {
 		impact: 'Attackers can discover all hostnames in the zone without brute-forcing, exposing internal infrastructure.',
 		adverseConsequences: 'Complete zone enumeration reveals the attack surface — internal hosts, staging environments, and service names.',
 		recommendation:
-			'Deploy NSEC3 with at least algorithm 1 (SHA-1) and consider using salt. RFC 9276 recommends 0 iterations with no salt as the minimum.',
+			'Deploy NSEC3 (hash algorithm 1) with 0 iterations and an empty salt, as RFC 9276 recommends. Extra iterations or a salt add cost without preventing offline guessing.',
 		references: ['https://datatracker.ietf.org/doc/html/rfc5155', 'https://datatracker.ietf.org/doc/html/rfc9276'],
 	},
 	// ── Severity-keyed entries ───────────────────────────────────────────
