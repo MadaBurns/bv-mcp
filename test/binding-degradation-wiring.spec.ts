@@ -16,6 +16,7 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { IN_MEMORY_CACHE } from '../src/lib/cache';
 import { TLS_VERSION_ENRICHMENT_ENABLED } from '../src/lib/tls-probe-binding';
 import type { AnalyticsClient } from '../src/lib/analytics';
+import type { BindingDegradationSink } from '../src/lib/binding-degradation';
 
 afterEach(() => {
 	vi.restoreAllMocks();
@@ -33,6 +34,7 @@ function fakeAnalytics(): { client: AnalyticsClient; emit: ReturnType<typeof vi.
 		emitRateLimitEvent: noop,
 		emitSessionEvent: noop,
 		emitDegradationEvent: emit,
+		emitBindingCallEvent: noop,
 		emitUngradedNotCachedEvent: noop,
 		emitDohPrimarySummary: noop,
 		emitQuotaShardEvent: noop,
@@ -48,13 +50,7 @@ function fakeAnalytics(): { client: AnalyticsClient; emit: ReturnType<typeof vi.
  * so the test exercises the production wiring rather than a hand-rolled sink.
  */
 function sinkFromAnalytics(client: AnalyticsClient | undefined) {
-	return client
-		? (e: {
-				degradationType: 'binding_unavailable' | 'binding_5xx' | 'binding_timeout' | 'binding_route_absent';
-				component: string;
-				domain?: string;
-			}) => client.emitDegradationEvent(e)
-		: undefined;
+	return client ? (e: Parameters<BindingDegradationSink>[0]) => client.emitDegradationEvent(e) : undefined;
 }
 
 /** A recon binding whose fetch resolves with a given status / body. */

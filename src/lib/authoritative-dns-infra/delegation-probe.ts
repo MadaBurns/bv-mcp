@@ -15,6 +15,14 @@ import type {
 const MAX_PARENT_NAMESERVERS = 2;
 const MAX_CHILD_NAMESERVERS = 4;
 const DIRECT_QUERY_TIMEOUT_MS = 1200;
+/**
+ * Wall-clock limit for the whole probe. The caller gives up after 5 s
+ * (`INFRA_PROBE_TIMEOUT_MS`) and then has no evidence at all. The per-query
+ * timeouts do not bound that: the stages run one after another, and socket
+ * close and secondary DoH confirmation fall outside them. 500 ms is left for
+ * the service-binding hop and the response.
+ */
+export const PROBE_DEADLINE_MS = 4_500;
 
 export type RecursiveDnsQuery = (name: string, type: RecordTypeName) => Promise<string[]>;
 
@@ -22,6 +30,7 @@ export interface DelegationProbeDependencies {
 	directQuery?: DirectDnsQuery;
 	recursiveQuery?: RecursiveDnsQuery;
 	now?: () => Date;
+	deadlineMs?: number;
 }
 
 function normalizeName(name: string): string {
@@ -142,10 +151,39 @@ async function observeGlue(
 	};
 }
 
+/** One deadline shared by every lookup of a probe run. */
+function startDeadline(ms: number) {
+	let passed = false;
+	let cut = false;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const expired = new Promise<void>((resolve) => {
+		timer = setTimeout(() => {
+			passed = true;
+			resolve();
+		}, ms);
+	});
+	return {
+		/** Run a lookup, or give `unanswered` when the deadline comes first. Nothing starts after it. */
+		within<T>(lookup: () => Promise<T>, unanswered: T): Promise<T> {
+			const giveUp = () => {
+				cut = true;
+				return unanswered;
+			};
+			return passed ? Promise.resolve(giveUp()) : Promise.race([lookup(), expired.then(giveUp)]);
+		},
+		wasCut: () => cut,
+		clear: () => clearTimeout(timer),
+	};
+}
+
 /**
  * Query the parent directly for its referral, then query each delegated child
  * server directly with RD=0. Every fan-out is hard-capped and every individual
  * failure remains explicit evidence rather than becoming a false finding.
+ *
+ * At the deadline the answers already in are returned with `partial: true`.
+ * A server that was not heard from keeps its entry, with an `error`: leaving
+ * it out would let a reader take it for absent or healthy.
  */
 export async function probeDelegationConsistency(
 	domain: string,
@@ -156,10 +194,13 @@ export async function probeDelegationConsistency(
 	const recursiveQuery = dependencies.recursiveQuery ?? defaultRecursiveQuery;
 	const directQuery = dependencies.directQuery ?? directDnsQuery;
 	const errors: string[] = [];
+	const deadline = startDeadline(dependencies.deadlineMs ?? PROBE_DEADLINE_MS);
 
 	let parentNameservers: string[] = [];
 	try {
-		parentNameservers = uniqueSorted(await recursiveQuery(parentZone, 'NS'));
+		const found = await deadline.within<string[] | null>(() => recursiveQuery(parentZone, 'NS'), null);
+		if (found === null) errors.push('parent_ns_lookup_failed');
+		else parentNameservers = uniqueSorted(found);
 	} catch {
 		errors.push('parent_ns_lookup_failed');
 	}
@@ -167,8 +208,12 @@ export async function probeDelegationConsistency(
 	const parentObservations = await Promise.all(
 		parentNameservers
 			.slice(0, MAX_PARENT_NAMESERVERS)
-			.map((nameserver) => observeParent(nameserver, hostname, directQuery)),
+			.map((nameserver) =>
+				deadline.within(() => observeParent(nameserver, hostname, directQuery), { nameserver, error: 'parent_query_failed' }),
+			),
 	);
+	// A parent that was not heard from may have supplied the glue, so none of it can be judged.
+	const parentWasCut = deadline.wasCut();
 	const parentDelegationNs = uniqueSorted(parentObservations.flatMap((observation) => observation.delegationNs ?? []));
 	if (parentNameservers.length === 0) errors.push('parent_nameservers_unavailable');
 	if (parentObservations.length > 0 && parentDelegationNs.length === 0) errors.push('parent_delegation_unavailable');
@@ -176,14 +221,23 @@ export async function probeDelegationConsistency(
 	const childObservations = await Promise.all(
 		parentDelegationNs
 			.slice(0, MAX_CHILD_NAMESERVERS)
-			.map((nameserver) => observeChild(nameserver, hostname, directQuery)),
+			.map((nameserver) =>
+				deadline.within(() => observeChild(nameserver, hostname, directQuery), { nameserver, error: 'child_query_failed' }),
+			),
 	);
 	const glue = await Promise.all(
-		parentDelegationNs
+		(parentWasCut ? [] : parentDelegationNs)
 			.filter((nameserver) => isInBailiwick(nameserver, hostname))
 			.slice(0, MAX_CHILD_NAMESERVERS)
-			.map((nameserver) => observeGlue(nameserver, parentObservations, recursiveQuery)),
+			.map((nameserver) =>
+				deadline.within(() => observeGlue(nameserver, parentObservations, recursiveQuery), {
+					nameserver,
+					parentIpv4: aggregateGlue(parentObservations, 'glueIpv4', nameserver),
+					parentIpv6: aggregateGlue(parentObservations, 'glueIpv6', nameserver),
+				}),
+			),
 	);
+	deadline.clear();
 
 	return {
 		hostname,
@@ -195,5 +249,6 @@ export async function probeDelegationConsistency(
 		childObservations,
 		glue,
 		...(errors.length > 0 ? { errors } : {}),
+		...(deadline.wasCut() ? { partial: true } : {}),
 	};
 }

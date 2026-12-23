@@ -19,6 +19,10 @@ import type { QueryDnsOptions } from '../lib/dns-types';
 import { buildCheckResult, type CheckResult, type Finding } from '../lib/scoring';
 
 const HEALTHY_TITLE = 'Nameservers properly configured';
+const NO_RESULT_NOTE =
+	'Asking the delegated nameservers directly gave no result this time, so whether each one answers authoritatively was not measured.';
+const CUT_SHORT_NOTE =
+	'The direct check of the delegated nameservers was cut short at its time limit, so it is incomplete: a nameserver that was not heard from was not measured.';
 
 export interface NsCheckOptions {
 	/** Optional service binding that can query parent and child authoritative servers directly over TCP/53. */
@@ -29,12 +33,12 @@ export interface NsCheckOptions {
  * Say on the healthy summary that the direct check gave no result. It goes in the detail,
  * not in a finding of its own: an outage comes and goes, and the title must not.
  */
-function withDirectCheckNote(findings: Finding[]): Finding[] {
+function withDirectCheckNote(findings: Finding[], note = NO_RESULT_NOTE): Finding[] {
 	return findings.map((finding) =>
 		finding.title === HEALTHY_TITLE
 			? {
 					...finding,
-					detail: `${finding.detail} Asking the delegated nameservers directly gave no result this time, so whether each one answers authoritatively was not measured.`,
+					detail: `${finding.detail} ${note}`,
 				}
 			: finding,
 	);
@@ -75,6 +79,29 @@ export async function checkNs(
 	try {
 		const evidence = await fetchDelegationConsistencyEvidence(resolvedZone.zoneApex, options.infraProbe);
 		const analysis = analyzeDelegationConsistency(evidence);
+		const riskFindings = analysis.findings.filter((finding) => finding.severity !== 'info');
+		// The analyzer draws nothing from a server that did not answer, so a defect it finds in a
+		// cut-short probe was proved and is scored. Its info findings are not kept: they would
+		// be a clean verdict on servers nobody heard from.
+		if (evidence.partial) {
+			const answered = evidence.childObservations.filter((observation) => !observation.error).map((observation) => observation.nameserver);
+			const outcome =
+				riskFindings.length > 0
+					? buildCheckResult('ns', [...base.findings.filter((finding) => finding.title !== HEALTHY_TITLE), ...riskFindings])
+					: { findings: withDirectCheckNote(base.findings, CUT_SHORT_NOTE) };
+			return {
+				...base,
+				...outcome,
+				metadata: {
+					...base.metadata,
+					delegationEvidenceMode: 'partial',
+					delegationCheckedAt: evidence.checkedAt,
+					delegationAnswered: answered,
+					delegationUnanswered: evidence.parentDelegationNs.filter((nameserver) => !answered.includes(nameserver)),
+					...(riskFindings.length > 0 ? { delegationFailedChecks: analysis.failedChecks } : {}),
+				},
+			};
+		}
 		if (analysis.findings.length === 0) {
 			return {
 				...base,
@@ -83,7 +110,7 @@ export async function checkNs(
 			};
 		}
 
-		const hasRiskFinding = analysis.findings.some((finding) => finding.severity !== 'info');
+		const hasRiskFinding = riskFindings.length > 0;
 		// No server answered authoritatively and nothing was found wrong: report who was
 		// asked without recomputing the core result.
 		if (!hasRiskFinding && !analysis.conclusive) {

@@ -34,6 +34,7 @@
  * HTTP failures (mcp_http_error): blob1=method category, blob2=clientType, blob3=reason, double1=HTTP status.
  */
 
+import { DELEGATION_PROBE_COMPONENT } from './binding-degradation';
 import { LONG_RUNNING_TOOLS } from './config';
 
 /**
@@ -506,6 +507,24 @@ WHERE index1 = 'degradation'
   AND timestamp > NOW() - INTERVAL '${minutes}' MINUTE
 GROUP BY component, degradation_type
 ORDER BY event_count DESC`;
+}
+
+/**
+ * Calls of the delegation probe: the denominator for its timeout and cut-short rate.
+ * `withInfraProbeTelemetry` records one event per call at the point where it also records
+ * the failures, so both sides cover the same callers: direct checks, scans and brand
+ * audits, through every door and queue. The other BV_INFRA_PROBE routes are in neither.
+ *
+ * Blob positions (binding_call): blob1=component.
+ */
+export function queryDelegationProbeCalls(minutes: string, dataset?: string): string {
+	minutes = safeInterval(minutes);
+	return `SELECT
+  SUM(_sample_interval) AS probe_calls
+FROM ${resolveAnalyticsDataset(dataset)}
+WHERE index1 = 'binding_call'
+  AND blob1 = '${DELEGATION_PROBE_COMPONENT}'
+  AND timestamp > NOW() - INTERVAL '${minutes}' MINUTE`;
 }
 
 /**
