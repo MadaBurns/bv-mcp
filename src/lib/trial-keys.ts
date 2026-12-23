@@ -19,6 +19,7 @@ import type { TrialKeyRecord } from '../schemas/auth';
 import { sealKv, openKv, isSealed } from './kv-envelope';
 import {
 	hasMarkerWithCoordinator,
+	peekBudgetWithCoordinator,
 	reserveBudgetWithCoordinator,
 	setMarkerWithCoordinator,
 	type QuotaCoordinator,
@@ -113,6 +114,17 @@ export async function createTrialKey(
 	return { rawKey, hash, record };
 }
 
+/** Parse a stored record, sealed or legacy plaintext. Null when it cannot be read. */
+async function decodeTrialRecord(raw: string, kvEnvelopeKey?: Uint8Array): Promise<TrialKeyRecord | null> {
+	try {
+		const json = kvEnvelopeKey && isSealed(raw) ? await openKv(raw, kvEnvelopeKey) : raw;
+		const result = TrialKeyRecordSchema.safeParse(JSON.parse(json));
+		return result.success ? result.data : null;
+	} catch {
+		return null;
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Key resolution (called from resolveTier cascade)
 // ---------------------------------------------------------------------------
@@ -153,27 +165,8 @@ export async function resolveTrialKey(
 	}
 	if (!raw) return null;
 
-	let record: TrialKeyRecord;
-	try {
-		// Migration read-fallback: try decrypt if key present and value looks sealed;
-		// fall back to legacy plaintext JSON for existing records.
-		let jsonStr: string;
-		if (kvEnvelopeKey && isSealed(raw)) {
-			try {
-				jsonStr = await openKv(raw, kvEnvelopeKey);
-			} catch {
-				return null;
-			}
-		} else {
-			jsonStr = raw;
-		}
-		const parsed = JSON.parse(jsonStr);
-		const result = TrialKeyRecordSchema.safeParse(parsed);
-		if (!result.success) return null;
-		record = result.data;
-	} catch {
-		return null;
-	}
+	const record = await decodeTrialRecord(raw, kvEnvelopeKey);
+	if (!record) return null;
 
 	// Check time expiry
 	if (Date.now() >= record.expiresAt) {
@@ -243,6 +236,34 @@ export async function resolveTrialKey(
 	};
 }
 
+/**
+ * The verdict `resolveTrialKey` would give, without spending a use or writing anything.
+ * Null when no trial key exists for this hash. Throws when KV cannot be read.
+ */
+export async function peekTrialKey(
+	kv: KVNamespace,
+	tokenHash: string,
+	kvEnvelopeKey?: Uint8Array,
+	quotaCoordinator?: DurableObjectNamespace<QuotaCoordinator>,
+): Promise<{ authenticated: true; tier: McpApiKeyTier } | TrialExpired | null> {
+	const raw = await kv.get(`trial:${tokenHash}`);
+	if (!raw) return null;
+	const record = await decodeTrialRecord(raw, kvEnvelopeKey);
+	if (!record) return { authenticated: false, reason: 'unavailable' };
+	if (Date.now() >= record.expiresAt) return { authenticated: false, reason: 'expired' };
+	try {
+		const revocation = await hasMarkerWithCoordinator(trialRevocationMarkerKey(tokenHash), quotaCoordinator, true);
+		if (!revocation || typeof revocation.present !== 'boolean') return { authenticated: false, reason: 'unavailable' };
+		if (revocation.present) return { authenticated: false, reason: 'revoked' };
+		const budget = await peekBudgetWithCoordinator(`trial:${tokenHash}`, quotaCoordinator);
+		if (!budget || (budget.used !== null && !Number.isSafeInteger(budget.used))) return { authenticated: false, reason: 'unavailable' };
+		if ((budget.used ?? record.currentUses) >= record.maxUses) return { authenticated: false, reason: 'exhausted' };
+	} catch {
+		return { authenticated: false, reason: 'unavailable' };
+	}
+	return { authenticated: true, tier: record.tier };
+}
+
 // ---------------------------------------------------------------------------
 // Management helpers
 // ---------------------------------------------------------------------------
@@ -252,19 +273,7 @@ export async function getTrialKeyStatus(kv: KVNamespace, hash: string, kvEnvelop
 	try {
 		const raw = await kv.get(`trial:${hash}`);
 		if (!raw) return null;
-		let jsonStr: string;
-		if (kvEnvelopeKey && isSealed(raw)) {
-			try {
-				jsonStr = await openKv(raw, kvEnvelopeKey);
-			} catch {
-				return null;
-			}
-		} else {
-			jsonStr = raw;
-		}
-		const parsed = JSON.parse(jsonStr);
-		const result = TrialKeyRecordSchema.safeParse(parsed);
-		return result.success ? result.data : null;
+		return await decodeTrialRecord(raw, kvEnvelopeKey);
 	} catch {
 		return null;
 	}

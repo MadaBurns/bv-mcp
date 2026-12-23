@@ -8,23 +8,25 @@ const secret = 'a'.repeat(32);
 const readonly = { readOnly: true };
 
 describe('read-only authentication', () => {
-	it('missing and unresolved opaque credentials never access cache, trial, or remote validation', async () => {
+	it('missing credentials touch nothing, and an opaque one behind unreadable stores is unavailable without a write', async () => {
 		const { resolveTier } = await import('../src/lib/tier-auth');
-		const get = vi.fn(() => {
-			throw new Error('forbidden read');
+		const get = vi.fn(async () => {
+			throw new Error('store down');
 		});
-		const fetch = vi.fn(() => {
-			throw new Error('forbidden remote');
+		const write = vi.fn();
+		const fetch = vi.fn(async () => {
+			throw new Error('service down');
 		});
 		const options = {
-			RATE_LIMIT: { get } as unknown as KVNamespace,
+			RATE_LIMIT: { get, put: write, delete: write } as unknown as KVNamespace,
 			BV_WEB: { fetch } as unknown as Fetcher,
 			BV_WEB_INTERNAL_KEY: 'internal',
 		};
 		expect(await resolveTier(null, options, undefined, issuer, readonly)).toEqual({ authenticated: false });
-		expect(await resolveTier('unknown', options, undefined, issuer, readonly)).toEqual({ authenticated: false, storageUnavailable: true });
 		expect(get).not.toHaveBeenCalled();
 		expect(fetch).not.toHaveBeenCalled();
+		expect(await resolveTier('unknown', options, undefined, issuer, readonly)).toEqual({ authenticated: false, storageUnavailable: true });
+		expect(write).not.toHaveBeenCalled();
 	});
 
 	it('static owner authentication preserves allowlist downgrade and principal identity', async () => {

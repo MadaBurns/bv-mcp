@@ -6,7 +6,7 @@ const credential = 'synthetic-access-context-owner';
 const metadata = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_access_context', arguments: {} } };
 
 describe('read-only access context HTTP boundary', () => {
-	async function call(body: unknown, options: { token?: string; ip?: string; path?: string; rawBody?: string } = {}) {
+	async function call(body: unknown, options: { token?: string; ip?: string; path?: string; rawBody?: string; kv?: KVNamespace } = {}) {
 		const touched = vi.fn(() => {
 			throw new Error('Unexpected side effect');
 		});
@@ -17,7 +17,8 @@ describe('read-only access context HTTP boundary', () => {
 			OWNER_ALLOW_IPS: '192.0.2.10',
 			OAUTH_SIGNING_SECRET: undefined,
 			REQUIRE_AUTH: 'true',
-			RATE_LIMIT: unavailable,
+			RATE_LIMIT: options.kv ?? unavailable,
+			BV_WEB: undefined,
 			SESSION_STORE: unavailable,
 			SCAN_CACHE: unavailable,
 			QUOTA_COORDINATOR: unavailable,
@@ -66,9 +67,17 @@ describe('read-only access context HTTP boundary', () => {
 		expect(result.response.status).toBe(200);
 		expect(result.body.result.structuredContent).toMatchObject({ authenticated: true, ownerVerified: false });
 	});
-	it('does not treat unresolved credentials as free access', async () => {
-		const result = await call(metadata, { token: 'synthetic-unresolved-token' });
-		expect(result.response.status).toBe(503);
+	// A key store that answers "nothing" and offers no way to write.
+	const emptyStore = { get: async () => null } as unknown as KVNamespace;
+
+	it('does not treat a rejected credential as free access', async () => {
+		const result = await call(metadata, { token: 'synthetic-unknown-token', kv: emptyStore });
+		expect(result.response.status).toBe(200);
+		expect(result.body.result.structuredContent).toMatchObject({
+			authenticated: false,
+			effectiveTier: null,
+			reason: 'credential_rejected',
+		});
 	});
 	it('reports missing authentication without dispatching a free tool', async () => {
 		const result = await call(metadata, { token: '' });
@@ -97,16 +106,16 @@ describe('read-only access context HTTP boundary', () => {
 		expect(result.response.status).toBe(400);
 		expect(result.body.error.code).toBe(-32700);
 	});
-	it('limits repeated diagnostics per client address without touching storage or authentication', async () => {
+	it('limits repeated diagnostics per client address without counting in storage', async () => {
 		// 60 per minute is the control-plane budget; the address is unique to this case.
-		const options = { token: 'synthetic-unresolved-token', ip: '192.0.2.77' };
-		for (let i = 0; i < 60; i++) expect((await call(metadata, options)).response.status).toBe(503);
+		const options = { token: 'synthetic-unknown-token', ip: '192.0.2.77', kv: emptyStore };
+		for (let i = 0; i < 60; i++) expect((await call(metadata, options)).response.status).toBe(200);
 		const limited = await call(metadata, options);
 		expect(limited.response.status).toBe(429);
 		expect(limited.body.error).toMatchObject({ code: -32029, message: expect.stringMatching(/^Rate limit exceeded/) });
 		expect(Number(limited.response.headers.get('retry-after'))).toBeGreaterThan(0);
 		// Another address is unaffected.
-		expect((await call(metadata, { token: 'synthetic-unresolved-token', ip: '192.0.2.78' })).response.status).toBe(503);
+		expect((await call(metadata, { ...options, ip: '192.0.2.78' })).response.status).toBe(200);
 	});
 	it('uses the same read-only boundary on the legacy POST path', async () => {
 		const result = await call(metadata, { path: '/mcp/messages' });
