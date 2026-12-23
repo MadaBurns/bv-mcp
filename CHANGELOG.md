@@ -17,6 +17,8 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 - **`rdap_lookup` says when it could not look.** A lookup no source answered reads as not measured, a subdomain is looked up as its registered domain, a past expiry date raises a warning, and WHOIS answers with dates give age and expiry.
 - **`check_shadow_domains` no longer fails your domain for a domain that is not attributed to you.** An alternate-extension domain with mail but no SPF or DMARC is still reported as information; the same gap on a domain attributed to you still fails.
 - **`check_lookalikes` and `check_shadow_domains` no longer say Clean when only part of the check finished.** A partial run that found nothing reads "Not assessed", says how many names it checked, and is not cached. A complete clean run still reads Clean.
+- **A brand watch no longer reports domains as removed and then added because a lookup failed.** A run that could not measure sends nothing and keeps the last baseline. An audit whose certificate search failed says it is incomplete and gives no score.
+- **The automatic second pass of a brand audit can no longer lose a good result.** If it fails, stops or comes back worse, the first result stays, its PDF is made and the audit is not counted twice.
 
 ### Removed
 
