@@ -15,7 +15,7 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ### Changed
 
-- `check_spf` now reports SPF syntax errors, an include or redirect target that publishes no SPF or could not be read, and a redirect to a record that allows any sender. These are low findings and change no score. `resolve_spf_chain` reports a missing record, duplicate records and an open redirect.
+- `check_spf` now reports SPF syntax errors, an include or redirect target that publishes no SPF, and a redirect to a record that refuses nobody. These are low findings and change no score. A target that could not be read is named in the detail of the existing finding. `resolve_spf_chain` reports a missing record, duplicate records and an open redirect.
 - The certificate index is read only with `BV_CERTSTREAM_ADMIN_KEY`. `BV_INTERNAL_DEV_KEY` is no longer sent in its place. Self-hosted deployments that relied on it must set `BV_CERTSTREAM_ADMIN_KEY` before the deploy.
 - Brand audits call a domain owned only on evidence from the brand, from the brand's own nameservers or from the tenant's declared portfolio. App-association files, a published bounty scope and a DMARC report address that both sides confirm count. Nameserver evidence counts when the parent zone delegates the domain to the brand's nameservers and one of them answers for it. Other shared records send the domain to review, with a reason that names them.
 - Brand audit reports list indeterminate domains under their own heading and leave them out of the owned portfolio. JSON keys and bucket names are unchanged. The summary metadata gains `classificationRuleVersion`.

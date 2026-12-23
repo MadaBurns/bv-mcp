@@ -48,11 +48,6 @@ const CASES: { label: string; zone: Record<string, string[] | 'SERVFAIL'>; title
 		zone: { 'example.com': ['v=spf1 include:empty.t.com -all'] },
 		titles: ['SPF include points to a name without SPF'],
 	},
-	{
-		label: 'an include that answers SERVFAIL',
-		zone: { 'example.com': ['v=spf1 include:broken.t.com -all'], 'broken.t.com': 'SERVFAIL' },
-		titles: ['SPF include target could not be read'],
-	},
 ];
 
 const isDefect = (f: CheckResult['findings'][number]) => f.metadata?.spfDefect === true;
@@ -91,6 +86,17 @@ describe('check_spf records that do not work as published', () => {
 		for (const profile of ['mail_enabled', 'non_mail', 'web_only']) {
 			expect(isCategoryNonApplicable(result, 'spf', profile, 100)).toBe(isCategoryNonApplicable(before, 'spf', profile, 100));
 		}
+	});
+
+	it('says in the detail, under the same title, that an include target could not be read', async () => {
+		mockTxt({ ...DMARC, 'example.com': ['v=spf1 include:broken.t.com -all'], 'broken.t.com': 'SERVFAIL' });
+		const { checkSpf } = await import('../src/tools/check-spf');
+		const result = await checkSpf('example.com');
+		expect(result.findings.map((f) => f.title)).toEqual(['SPF record configured']);
+		expect(result.findings[0].severity).toBe('info');
+		expect(result.findings[0].detail).toContain('did not complete for broken.t.com');
+		expect(result.findings[0].detail).not.toContain('properly configured');
+		expect(result.score).toBe(100);
 	});
 
 	it('accepts valid terms, macros and unknown modifiers', async () => {

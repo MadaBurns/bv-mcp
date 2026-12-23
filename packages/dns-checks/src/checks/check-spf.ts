@@ -25,6 +25,7 @@ import {
 	findSpfDefects,
 	isNoSendPolicy,
 	type RecursiveState,
+	unreadableSpfTargets,
 } from './spf-analysis';
 import { analyzeTrustSurface } from './spf-trust-surface';
 
@@ -377,13 +378,17 @@ export async function checkSPF(domain: string, queryDNS: DNSQueryFunction, optio
 	} else if (defects.length > 0) {
 		findings.push(...defects);
 	} else if (issueFindings.length === 0) {
+		const shown = `${spf.substring(0, 100)}${spf.length > 100 ? '...' : ''}`;
+		const unread = unreadableSpfTargets(state.targets!);
 		findings.push(
 			createFinding(
 				'spf',
 				'SPF record configured',
 				'info',
-				`SPF record found and properly configured: ${spf.substring(0, 100)}${spf.length > 100 ? '...' : ''}`,
-				spfMetadata,
+				unread.length === 0
+					? `SPF record found and properly configured: ${shown}`
+					: `SPF record found: ${shown}. What it authorizes was only partly checked, because the DNS lookup did not complete for ${unread.join(', ')}.`,
+				unread.length === 0 ? spfMetadata : { ...spfMetadata, unreadableTargets: unread },
 			),
 		);
 	}

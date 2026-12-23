@@ -361,6 +361,14 @@ function defectMetadata(metadata: Record<string, unknown>): Record<string, unkno
 }
 
 /**
+ * Include/redirect targets whose lookup did not complete. A note, not a finding: a failed lookup
+ * comes and goes between runs, and a finding that does reads as a change. Macro targets are skipped.
+ */
+export function unreadableSpfTargets(targets: Map<string, SpfTargetObservation>): string[] {
+	return [...targets].filter(([target, observed]) => observed.status === 'unreadable' && !target.includes('%')).map(([target]) => target);
+}
+
+/**
  * Syntax errors, unusable include/redirect targets and a redirect that lands on a permissive
  * record. Reads only what the lookup walk already observed; a target the walk never queried
  * (query budget) is not judged.
@@ -413,16 +421,6 @@ export function findSpfDefects(
 					defectMetadata(metadata),
 				),
 			);
-		} else if (observed.status === 'unreadable') {
-			findings.push(
-				createFinding(
-					'spf',
-					`SPF ${term} target could not be read`,
-					'low',
-					`The DNS lookup for the SPF ${term} target ${target} did not complete, so what it authorizes was not checked.`,
-					{ ...defectMetadata(metadata), errorKind: 'dns_error' },
-				),
-			);
 		}
 	}
 
@@ -442,7 +440,7 @@ export function findSpfDefects(
 						'spf',
 						`SPF redirect target allows any sender: ${qualifier}`,
 						'low',
-						`The SPF record redirects to ${next}, whose record ends in "${qualifier}". That policy applies to this domain, so any server is allowed to send as it.`,
+						`The SPF record redirects to ${next}, whose record ends in "${qualifier}". That policy applies to this domain, so ${qualifier === '+all' ? 'any server is allowed to send as it' : 'no server is refused'}.`,
 						defectMetadata(metadata),
 					),
 				);

@@ -221,7 +221,7 @@ async function resolveNode(
 				issues.push({
 					type: 'open_redirect',
 					severity: 'low',
-					detail: `${normalized} redirects to ${child.domain}, whose record ends in "${childAll}": any server is allowed to send.`,
+					detail: `${normalized} redirects to ${child.domain}, whose record ends in "${childAll}": ${childAll.startsWith('?') ? 'no server is refused' : 'any server is allowed to send'}.`,
 				});
 			}
 		}
