@@ -11,8 +11,9 @@
  * Workers-compatible: uses fetch API only (DNS-over-HTTPS).
  */
 
+import { isInconclusiveRcode } from '@blackveil/dns-checks';
 import { queryDns } from '../lib/dns';
-import type { DnsAnswer, QueryDnsOptions } from '../lib/dns-types';
+import type { QueryDnsOptions } from '../lib/dns-types';
 import { buildDnsErrorResult } from '../lib/dns-error-result';
 import { buildCheckResult, createFinding } from '../lib/scoring';
 import type { CheckResult, CheckCategory, Finding } from '../lib/scoring';
@@ -25,16 +26,22 @@ const TYPE_A = 1;
 /** AAAA-record type code */
 const TYPE_AAAA = 28;
 
-interface RoundResult {
-	ips: string[];
-	minTtl: number;
-	/**
-	 * True when at least one of this round's queries completed, so `ips` is an
-	 * observation. A round whose queries all REJECTED carries `ips: []` too, and
-	 * conflating the two is what made this tool report a clean pass on a dead
-	 * resolver (#900).
-	 */
-	measured: boolean;
+/** More distinct addresses of one record type than this, while changing, is flux; two is ordinary load balancing. */
+const LOAD_BALANCER_MAX_ADDRESSES = 2;
+
+/** One A or AAAA lookup. `null` means it failed, which is not the same as an empty answer. */
+type Lookup = { ips: string[]; minTtl: number } | null;
+
+async function lookup(domain: string, type: 'A' | 'AAAA', dnsOptions?: QueryDnsOptions): Promise<Lookup> {
+	try {
+		const response = await queryDns(domain, type, false, dnsOptions);
+		// SERVFAIL/REFUSED arrives as a successful HTTP response with no answers.
+		if (isInconclusiveRcode(response.Status)) return null;
+		const answers = (response.Answer ?? []).filter((a) => a.type === (type === 'A' ? TYPE_A : TYPE_AAAA));
+		return { ips: answers.map((a) => a.data).sort(), minTtl: Math.min(Infinity, ...answers.map((a) => a.TTL)) };
+	} catch {
+		return null;
+	}
 }
 
 /**
@@ -46,14 +53,9 @@ interface RoundResult {
  * @param delayMs - Delay between rounds in ms (default 2000; tests can pass 0)
  * @returns CheckResult with fast-flux findings
  */
-export async function checkFastFlux(
-	domain: string,
-	rounds?: number,
-	dnsOptions?: QueryDnsOptions,
-	delayMs = 2000,
-): Promise<CheckResult> {
+export async function checkFastFlux(domain: string, rounds?: number, dnsOptions?: QueryDnsOptions, delayMs = 2000): Promise<CheckResult> {
 	const effectiveRounds = Math.max(3, Math.min(5, rounds ?? 3));
-	const roundResults: RoundResult[] = [];
+	const roundResults: [Lookup, Lookup][] = [];
 
 	for (let i = 0; i < effectiveRounds; i++) {
 		// Delay between rounds (not before the first)
@@ -61,43 +63,26 @@ export async function checkFastFlux(
 			await new Promise((resolve) => setTimeout(resolve, delayMs));
 		}
 
-		try {
-			// Query A + AAAA in parallel
-			const [aResult, aaaaResult] = await Promise.allSettled([
-				queryDns(domain, 'A', false, dnsOptions),
-				queryDns(domain, 'AAAA', false, dnsOptions),
-			]);
-
-			const answers: DnsAnswer[] = [];
-
-			if (aResult.status === 'fulfilled' && aResult.value.Answer) {
-				answers.push(...aResult.value.Answer.filter((a) => a.type === TYPE_A));
-			}
-			if (aaaaResult.status === 'fulfilled' && aaaaResult.value.Answer) {
-				answers.push(...aaaaResult.value.Answer.filter((a) => a.type === TYPE_AAAA));
-			}
-
-			const ips = answers.map((a) => a.data).sort();
-			const minTtl = answers.length > 0 ? Math.min(...answers.map((a) => a.TTL)) : Infinity;
-
-			// `allSettled` above means a rejecting query never reaches the `catch`;
-			// the settled status is the only record of whether this round observed anything.
-			roundResults.push({ ips, minTtl, measured: aResult.status === 'fulfilled' || aaaaResult.status === 'fulfilled' });
-		} catch {
-			// Round failed entirely — record empty result
-			roundResults.push({ ips: [], minTtl: Infinity, measured: false });
-		}
+		roundResults.push(await Promise.all([lookup(domain, 'A', dnsOptions), lookup(domain, 'AAAA', dnsOptions)]));
 	}
 
-	// Nothing was observed on any round: this is a resolver failure, not a measurement.
-	// Returning a scored result here would report `passed: true` for a control that never
-	// ran and cache the non-answer for the check's whole TTL (see CLAUDE.md #900).
-	if (roundResults.every((r) => !r.measured)) {
-		return buildDnsErrorResult(CATEGORY, 'Fast-flux', new Error(`DNS query failed: all ${effectiveRounds} rounds`));
+	const lookups = roundResults.flat();
+	const completed = lookups.filter((l) => l !== null);
+	const failedLookups = lookups.length - completed.length;
+	const successfulRounds = completed.filter((l) => l.ips.length > 0);
+	// Rotation can only be judged on a record type that returned addresses at least twice.
+	const comparable = [0, 1].some((type) => roundResults.filter((round) => (round[type]?.ips.length ?? 0) > 0).length >= 2);
+
+	// Too little was observed: this is a resolver failure, not a measurement. Returning a scored
+	// result here would report `passed: true` for a control that never ran (#900).
+	if (completed.length === 0 || (failedLookups > 0 && !comparable)) {
+		return buildDnsErrorResult(
+			CATEGORY,
+			'Fast-flux',
+			new Error(`DNS query failed: ${failedLookups} of ${lookups.length} A/AAAA lookups across ${effectiveRounds} rounds`),
+		);
 	}
 
-	// Rounds that resolved to at least one address — the only ones that can bound the TTL.
-	const successfulRounds = roundResults.filter((r) => r.ips.length > 0);
 	if (successfulRounds.length === 0) {
 		// Every round answered, and every answer was empty: the domain has no addresses,
 		// so it cannot be rotating them. That is a genuine non-flux measurement.
@@ -119,29 +104,37 @@ export async function checkFastFlux(
 		]) as CheckResult;
 	}
 
-	// Collect all unique IPs across all rounds
+	// Compare each record type with its own last completed lookup, so a failed one is never a change.
 	const allUniqueIps = new Set<string>();
-	for (const round of roundResults) {
-		for (const ip of round.ips) {
-			allUniqueIps.add(ip);
-		}
+	const changedRounds = new Set<number>();
+	let manyAddressRotation = false;
+	for (const type of [0, 1]) {
+		const seen = new Set<string>();
+		let previous = '';
+		let changed = false;
+		roundResults.forEach((round, i) => {
+			const current = round[type];
+			if (!current || current.ips.length === 0) return;
+			for (const ip of current.ips) {
+				seen.add(ip);
+				allUniqueIps.add(ip);
+			}
+			const joined = current.ips.join(',');
+			if (previous && previous !== joined) {
+				changed = true;
+				changedRounds.add(i);
+			}
+			previous = joined;
+		});
+		if (changed && seen.size > LOAD_BALANCER_MAX_ADDRESSES) manyAddressRotation = true;
 	}
-
-	// Count IP set changes between consecutive rounds
-	let ipSetChanges = 0;
-	for (let i = 1; i < roundResults.length; i++) {
-		const prev = roundResults[i - 1].ips.join(',');
-		const curr = roundResults[i].ips.join(',');
-		if (prev !== curr && roundResults[i - 1].ips.length > 0 && roundResults[i].ips.length > 0) {
-			ipSetChanges++;
-		}
-	}
+	const ipSetChanges = changedRounds.size;
 
 	// Find minimum TTL across all rounds
-	const overallMinTtl = Math.min(...successfulRounds.map((r) => r.minTtl));
+	const overallMinTtl = Math.min(...successfulRounds.map((l) => l.minTtl));
 
-	// Detect flux: low TTL AND IP changes
-	const fluxDetected = overallMinTtl < 300 && ipSetChanges > 0;
+	// Detect flux: low TTL AND many addresses rotating
+	const fluxDetected = overallMinTtl < 300 && manyAddressRotation;
 
 	const findings: Finding[] = [];
 
@@ -167,9 +160,13 @@ export async function checkFastFlux(
 		findings.push(
 			createFinding(
 				CATEGORY,
-				'Stable resolution — no fast-flux indicators',
+				ipSetChanges > 0 ? 'Address rotation without fast-flux indicators' : 'Stable resolution — no fast-flux indicators',
 				'info',
-				`${domain} resolved consistently across ${effectiveRounds} rounds: ${allUniqueIps.size} unique IP(s), ${ipSetChanges} IP set change(s), minimum TTL ${overallMinTtl === Infinity ? 'N/A' : `${overallMinTtl}s`}. No fast-flux behavior detected.`,
+				`${domain}: ${allUniqueIps.size} unique IP(s) and ${ipSetChanges} IP set change(s) across ${effectiveRounds} rounds, minimum TTL ${overallMinTtl === Infinity ? 'N/A' : `${overallMinTtl}s`}. No fast-flux behavior detected${
+					ipSetChanges > 0
+						? `: ordinary load balancing and CDNs change answers too, and fast-flux is flagged only when more than ${LOAD_BALANCER_MAX_ADDRESSES} addresses of one type rotate with a TTL under 300s`
+						: ''
+				}.`,
 				{
 					domain,
 					flux_detected: false,
@@ -178,6 +175,18 @@ export async function checkFastFlux(
 					min_ttl: overallMinTtl === Infinity ? null : overallMinTtl,
 					rounds: effectiveRounds,
 				},
+			),
+		);
+	}
+
+	if (failedLookups > 0) {
+		findings.push(
+			createFinding(
+				CATEGORY,
+				'Some DNS lookups failed',
+				'info',
+				`${failedLookups} of ${lookups.length} A/AAAA lookups failed. They were not counted as address changes, so rotation may be under-observed.`,
+				{ domain, failed_lookups: failedLookups, total_lookups: lookups.length },
 			),
 		);
 	}
@@ -192,5 +201,7 @@ export async function checkFastFlux(
 		),
 	);
 
-	return buildCheckResult(CATEGORY, findings) as CheckResult;
+	const result = buildCheckResult(CATEGORY, findings) as CheckResult;
+	// An incomplete run is not cached.
+	return failedLookups > 0 ? { ...result, partial: true } : result;
 }
