@@ -21,7 +21,7 @@ One failed DNS lookup is no longer reported as a fault. Scores can move up, or a
 - **A DNSSEC lookup that gets no answer no longer reads as "DANE without DNSSEC"** for a mail host or a web host. The result says DNSSEC status was not determined.
 - **A takeover sweep lists an alias whose target address lookup was not answered as not checked**, instead of dangling. A target that answers NXDOMAIN or an empty answer is still dangling.
 - A lookup the resolver does not answer (SERVFAIL, REFUSED) is asked once more in these three places when that reply came within half a second, and is not reused from the scan's lookup cache.
-- **`analyze_drift` and the weekly portfolio alert do not call an issue resolved because its lookup failed** in a DKIM, DANE or takeover check that read the rest. Drift no longer calls a domain improving or regressing only because a check could not run.
+- **`analyze_drift` and the weekly portfolio alert do not call an issue resolved because its lookup failed** in a DKIM or takeover check that read the rest, or because the DNSSEC status of a DANE record was unknown. Drift no longer calls a domain improving or regressing only because a check could not run.
 - `check_dane` says when the certificate record of some mail servers could not be looked up.
 
 ## [3.135.0] - 2026-12-23

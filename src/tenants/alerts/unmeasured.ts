@@ -59,15 +59,17 @@ const DEPENDENCIES: readonly Dependency[] = [
 	...['dkim', 'mta_sts'].map((check) => ({ on: ['spf'], check, titles: [] })),
 ];
 
-/** DKIM rows that only describe the probe. They come and go with a failed selector lookup. */
-const DKIM_PROBE_NOTES: ReadonlySet<string> = new Set([
+/** Rows that only describe the probe. They come and go with a failed lookup. */
+const PROBE_NOTES: ReadonlySet<string> = new Set([
 	'Some DKIM selectors could not be looked up',
 	'Similar DKIM key-strength findings consolidated',
+	'DNSSEC status not determined',
+	'Some mail servers could not be checked for DANE',
 ]);
 
 /**
  * One stored scan of a domain: its findings, and what it did not measure. An entry is a category,
- * or `dkim:<selector>` for one selector of a DKIM check that read the others.
+ * or `<category>:<part>` for one part of a check that read the others: a DKIM selector or a DANE finding.
  */
 export interface StoredScan {
 	findings: readonly FindingRow[];
@@ -76,23 +78,23 @@ export interface StoredScan {
 
 const dependenciesOf = (category: string) => DEPENDENCIES.filter(({ check }) => check === category);
 
-/** What else a finding of the DKIM check rests on: its own selector, and for one selector the check itself. */
-function selectorNeeds(category: string, title: string): string[] {
-	if (category.startsWith('dkim:')) return ['dkim'];
-	const subject = category === 'dkim' ? splitTitle(title).subject : null;
-	return subject === null ? [] : [`dkim:${subject}`];
+/** What else a finding rests on: the part of its check that it is about, and for one part the check itself. */
+function partNeeds(category: string, title: string): string[] {
+	if (category.includes(':')) return [category.slice(0, category.indexOf(':'))];
+	const subject = category === 'dkim' ? splitTitle(title).subject : title;
+	return subject === null ? [] : [`${category}:${subject}`];
 }
 
 /** The checks that must have completed for a scan to say whether this finding is there. */
 function presenceNeeds(category: string, title: string): string[] {
 	const moving = dependenciesOf(category).filter(({ titles }) => titles === undefined || titles.some((prefix) => title.startsWith(prefix)));
-	return [category, ...selectorNeeds(category, title), ...moving.flatMap(({ on }) => on)];
+	return [category, ...partNeeds(category, title), ...moving.flatMap(({ on }) => on)];
 }
 
 /** The checks that must have completed for a scan to say how severe a finding of `category` is. */
 const severityNeeds = (category: string, title = ''): string[] => [
 	category,
-	...selectorNeeds(category, title),
+	...partNeeds(category, title),
 	...dependenciesOf(category).flatMap(({ on }) => on),
 ];
 
@@ -161,7 +163,7 @@ export function comparableFindings(current: StoredScan, earlier: readonly Stored
 	const findings = new Map<string, FindingRow>();
 	for (const scan of [current, ...earlier]) {
 		for (const row of scan.findings) {
-			if (row.category === 'dkim' && DKIM_PROBE_NOTES.has(row.title)) continue;
+			if (row.severity === 'info' && PROBE_NOTES.has(row.title)) continue;
 			findings.set(JSON.stringify([row.category, row.title]), row);
 		}
 	}
@@ -169,9 +171,10 @@ export function comparableFindings(current: StoredScan, earlier: readonly Stored
 		let before: Known | undefined = earlier.length === 0 ? { rows: [], graded: true } : undefined;
 		for (const scan of [...earlier].reverse()) before = learn(before, scan, finding);
 		// A selector no earlier scan could read, beside others that were read: a fault first seen there is news.
-		const selector = selectorNeeds(finding.category, finding.title);
+		const selector = partNeeds(finding.category, finding.title);
 		if (
 			!before &&
+			finding.category === 'dkim' &&
 			finding.severity !== 'info' &&
 			earlier.some((scan) => !completed(selector, scan) && completed([finding.category], scan))
 		) {

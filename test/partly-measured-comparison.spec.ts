@@ -160,6 +160,63 @@ describe('a real change beside an unread selector or name', () => {
 	});
 });
 
+describe('a check that was read only in part, week after week', () => {
+	const indexDown = createFinding('subdomain_takeover', 'No dangling CNAME records found', 'info', 'x', { ctIndexFallback: 'failed' });
+	const mailUnread = createFinding('dane', 'Some mail servers could not be checked for DANE', 'info', 'x', unread);
+	const signedUnknown = dnssecUnread('dane');
+	const weeklyDane = (now: Finding[], ...before: Finding[][]) => {
+		const { current, baseline } = comparableFindings(
+			stored('dane', now),
+			before.map((findings) => stored('dane', findings)),
+		);
+		return { now: rowsOf(current), before: rowsOf(baseline) };
+	};
+
+	it('reports a fix on a built-in name while the certificate index does not answer', () => {
+		const run = (host: string) =>
+			computeDrift(
+				'example.com',
+				score('subdomain_takeover', 80, 75, [dangling(host), indexDown]),
+				score('subdomain_takeover', 85, 100, [indexDown]),
+			);
+		expect(run('app').improvements.map((f) => f.title)).toEqual([dangling('app').title]);
+		expect(run('app').categoryDeltas).toHaveProperty('subdomain_takeover');
+		expect(run('shop').improvements).toEqual([]);
+	});
+
+	it('reports a DANE fix while another mail server cannot be read', () => {
+		const fault = createFinding('dane', 'DANE without DNSSEC', 'high', 'x');
+		const [before, after] = [[fault, mailUnread], [mailUnread]];
+		const report = computeDrift('example.com', score('dane', 80, 70, before), score('dane', 85, 95, after));
+		expect(report.improvements.map((f) => f.title)).toEqual([fault.title]);
+		expect(weeklyDane(after, before)).toEqual({ now: [], before: ['high DANE without DNSSEC'] });
+	});
+
+	it('reports a pin published while its DNSSEC status is unknown, and no note as a change', () => {
+		const none = createFinding('dane', 'No DANE TLSA for MX servers', 'medium', 'x');
+		const report = computeDrift('example.com', score('dane', 80, 85, [none]), score('dane', 85, 100, [signedUnknown]));
+		expect(report.improvements.map((f) => f.title)).toEqual([none.title]);
+		expect(weeklyDane([signedUnknown], [none])).toEqual({ now: [], before: ['medium No DANE TLSA for MX servers'] });
+	});
+
+	it('does not call an unsigned pin new or fixed around a week in which its DNSSEC status was unknown', () => {
+		const fault = createFinding('dane', 'DANE without DNSSEC', 'high', 'x');
+		for (const { now, before } of [
+			weeklyDane([signedUnknown], [fault]),
+			weeklyDane([fault], [signedUnknown], [fault]),
+			weeklyDane([fault], [signedUnknown]),
+		]) {
+			expect(now).toEqual(before);
+		}
+	});
+
+	it('keeps the points of a DKIM fix beside a selector that could not be read', () => {
+		const report = drift([weak('selector1'), weak('selector2')], [strong('selector1'), notRead('selector2')]);
+		expect(report.improvements.map((f) => f.title)).toEqual(['Weak RSA key: selector1']);
+		expect(report.classification).toBe('improving');
+	});
+});
+
 describe('drift when part of the score change was not measured', () => {
 	const scan = (overall: number, categoryScores: Record<string, number>, findings: Finding[]) =>
 		({ overall, grade: 'B', categoryScores, findings, summary: '' }) as unknown as ScanScore;

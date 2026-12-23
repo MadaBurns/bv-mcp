@@ -46,19 +46,33 @@ export interface TenantScanSnapshot {
 	/**
 	 * Categories whose check did not complete (timed out or errored). Their findings are left
 	 * out of `findings`, so without this list "could not look" reads as "problem gone" in the
-	 * cycle comparison. A check that completed only in part is also listed; what it did find
-	 * stays in `findings`. For DKIM the entries are the selectors not read (`dkim:selector1`). Absent on rows written before the
-	 * field existed: such a scan is compared as if every check had completed.
+	 * cycle comparison. A takeover sweep that completed only in part is also listed; what it did
+	 * find stays in `findings`. DKIM and DANE list the part not read: a selector (`dkim:selector1`)
+	 * or a finding that could not be judged (`dane:DANE without DNSSEC`). Absent on rows written
+	 * before the field existed: such a scan is compared as if every check had completed.
 	 */
 	unmeasured?: string[];
 }
 
-/** What `unmeasured` says about one check: nothing, the check, or for DKIM the selectors it could not read. */
+/**
+ * True for a takeover sweep that counts as completed but could not look everywhere this time:
+ * a name's lookup failed, a fingerprint request was cut short, or the certificate index did not
+ * answer. A target DNS can never judge does not count, because no later sweep judges it either.
+ */
+function isPartialTakeoverSweep(check: ScanDomainResult['checks'][number]): boolean {
+	return (
+		check.category === 'subdomain_takeover' &&
+		check.findings.some(
+			({ metadata }) =>
+				metadata?.reason === 'names_not_checked' || metadata?.errorKind === 'timeout' || metadata?.ctIndexFallback === 'failed',
+		)
+	);
+}
+
+/** What `unmeasured` says about one check: nothing, the check, or the parts of it that were not read. */
 function unmeasuredEntries(check: ScanDomainResult['checks'][number]): string[] {
-	if (!isCompletedCheck(check)) return [check.category];
-	const parts = unreadParts(check.findings).get(check.category);
-	if (parts === undefined) return [];
-	return check.category === 'dkim' && parts !== 'all' ? parts.map((selector) => `dkim:${selector}`) : [check.category];
+	if (!isCompletedCheck(check) || isPartialTakeoverSweep(check)) return [check.category];
+	return (unreadParts(check.findings).get(check.category) ?? []).map((part) => `${check.category}:${part}`);
 }
 
 /**

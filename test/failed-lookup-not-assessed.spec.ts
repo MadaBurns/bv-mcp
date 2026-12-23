@@ -73,8 +73,7 @@ describe('DKIM selector lookup failure', () => {
 	});
 
 	it.each(FAULTS)('reads the key when the lookup fails once by %s and then answers', async (fault) => {
-		const zone: Zone = (name, _type, attempt) =>
-			name === selector('google') ? (attempt === 1 ? { fault } : { data: [KEY] }) : undefined;
+		const zone: Zone = (name, _type, attempt) => (name === selector('google') ? (attempt === 1 ? { fault } : { data: [KEY] }) : undefined);
 		stubDns(zone);
 		const result = await dkim();
 		expect(result.checkStatus).toBeUndefined();
@@ -84,7 +83,10 @@ describe('DKIM selector lookup failure', () => {
 
 	it.each<[string, Zone]>([
 		['one selector is revoked', (name) => (name === selector('google') ? { data: ['v=DKIM1; p='] } : undefined)],
-		['a wildcard revokes every name', (name, type) => (type === 'TXT' && name.endsWith(`._domainkey.${DOMAIN}`) ? { data: ['v=DKIM1; p='] } : undefined)],
+		[
+			'a wildcard revokes every name',
+			(name, type) => (type === 'TXT' && name.endsWith(`._domainkey.${DOMAIN}`) ? { data: ['v=DKIM1; p='] } : undefined),
+		],
 	])('does not call the keys revoked when %s and another selector could not be read', async (_label, revoked) => {
 		stubDns((name, type, attempt) => (name === selector('k1') ? { fault: 'servfail' } : revoked(name, type, attempt)));
 		const unread = await dkim();
@@ -145,12 +147,14 @@ describe('DKIM selector lookup failure', () => {
 });
 
 /** A signed mail host and web host, each publishing a TLSA record. */
-const signed = (aReply: (attempt: number) => Reply): Zone => (name, type, attempt) => {
-	if (type === 'MX' && name === DOMAIN) return { data: [`10 mx.${DOMAIN}.`] };
-	if (type === 'TLSA') return { data: [`3 1 1 ${'ab'.repeat(32)}`] };
-	if (type === 'A' && (name === DOMAIN || name === `mx.${DOMAIN}`)) return aReply(attempt);
-	return undefined;
-};
+const signed =
+	(aReply: (attempt: number) => Reply): Zone =>
+	(name, type, attempt) => {
+		if (type === 'MX' && name === DOMAIN) return { data: [`10 mx.${DOMAIN}.`] };
+		if (type === 'TLSA') return { data: [`3 1 1 ${'ab'.repeat(32)}`] };
+		if (type === 'A' && (name === DOMAIN || name === `mx.${DOMAIN}`)) return aReply(attempt);
+		return undefined;
+	};
 const WITHOUT_DNSSEC = /without DNSSEC/i;
 
 describe.each([
@@ -186,19 +190,19 @@ it('says when the certificate record of one of several mail servers could not be
 		return type === 'A' ? { data: ['192.0.2.1'], ad: true } : undefined;
 	});
 	const { checkDane } = await import('../src/tools/check-dane');
-	const { unreadParts } = await import('../src/lib/partly-measured');
 	const result = await checkDane(DOMAIN);
 	expect(titles(result)).toContain('Some mail servers could not be checked for DANE');
 	expect(result.partial).toBe(true);
-	expect(unreadParts(result.findings).get('dane')).toBe('all');
 });
 
 const TARGET = 'gone.herokuapp.com';
-const aliased = (target: (attempt: number) => Reply): Zone => (name, type, attempt) => {
-	if (type === 'CNAME' && name === `app.${DOMAIN}`) return { data: [`${TARGET}.`] };
-	if (type === 'A' && name === TARGET) return target(attempt);
-	return undefined;
-};
+const aliased =
+	(target: (attempt: number) => Reply): Zone =>
+	(name, type, attempt) => {
+		if (type === 'CNAME' && name === `app.${DOMAIN}`) return { data: [`${TARGET}.`] };
+		if (type === 'A' && name === TARGET) return target(attempt);
+		return undefined;
+	};
 
 async function takeover() {
 	const { checkSubdomainTakeover } = await import('../src/tools/check-subdomain-takeover');
@@ -231,17 +235,19 @@ describe('takeover alias target lookup failure', () => {
 });
 
 describe('in a scan', () => {
-	const zone = (fail: boolean): Zone => (name, type, attempt) => {
-		const once = fail && attempt === 1;
-		if (name === selector('google')) return once ? { fault: 'servfail' } : { data: [KEY] };
-		if (type === 'NS' && name === DOMAIN) return { data: [`ns1.${DOMAIN}.`, `ns2.${DOMAIN}.`] };
-		if (type === 'MX' && name === DOMAIN) return { data: [`10 mx.${DOMAIN}.`] };
-		if (type === 'TLSA') return { data: [`3 1 1 ${'ab'.repeat(32)}`] };
-		if (type === 'CNAME' && name === `app.${DOMAIN}`) return { data: [`${TARGET}.`] };
-		if (type === 'A' && name === TARGET) return once ? { fault: 'servfail' } : { data: ['192.0.2.2'] };
-		if (type === 'A') return once && name === `mx.${DOMAIN}` ? { fault: 'servfail' } : { data: ['192.0.2.1'], ad: true };
-		return undefined;
-	};
+	const zone =
+		(fail: boolean): Zone =>
+		(name, type, attempt) => {
+			const once = fail && attempt === 1;
+			if (name === selector('google')) return once ? { fault: 'servfail' } : { data: [KEY] };
+			if (type === 'NS' && name === DOMAIN) return { data: [`ns1.${DOMAIN}.`, `ns2.${DOMAIN}.`] };
+			if (type === 'MX' && name === DOMAIN) return { data: [`10 mx.${DOMAIN}.`] };
+			if (type === 'TLSA') return { data: [`3 1 1 ${'ab'.repeat(32)}`] };
+			if (type === 'CNAME' && name === `app.${DOMAIN}`) return { data: [`${TARGET}.`] };
+			if (type === 'A' && name === TARGET) return once ? { fault: 'servfail' } : { data: ['192.0.2.2'] };
+			if (type === 'A') return once && name === `mx.${DOMAIN}` ? { fault: 'servfail' } : { data: ['192.0.2.1'], ad: true };
+			return undefined;
+		};
 
 	async function scan(fail: boolean) {
 		IN_MEMORY_CACHE.clear();

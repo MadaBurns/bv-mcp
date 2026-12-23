@@ -6,6 +6,10 @@ All notable changes to `@blackveil/dns-checks` are documented here. The format i
 
 ## [2.17.0]
 
+### Added
+
+- `KNOWN_SUBDOMAINS`, the names every default takeover sweep covers, is exported.
+
 ### Fixed
 
 - `checkDKIM` is not assessed (`checkStatus: 'error'`, `partial: true`) when any selector lookup failed and no working key was seen, revoked keys included. With a working key, the score is unchanged, an info finding names the unanswered selectors and the result is `partial`.

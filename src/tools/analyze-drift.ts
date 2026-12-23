@@ -258,14 +258,15 @@ export function computeDrift(domain: string, baseline: ScanScore, current: ScanS
 		const hasCategories = Object.keys(baseScores).length > 0 && Object.keys(curScores).length > 0;
 		pointsUncertain = hasCategories && (notComparable.size > 0 || unreadNow.size > 0 || unreadBefore.size > 0);
 
+		const heldBack = new Set<string>();
+
 		// Issues in baseline but not in current → improvements (resolved)
 		for (const [key, f] of baselineMap) {
 			const cur = currentMap.get(key);
 			if (!cur) {
 				if (f.severity === 'info' || controlAbsent.has(f.category)) continue;
 				if (isUnread(f, unreadNow, domain)) {
-					// The points it cost came back for the same reason.
-					if ((categoryDeltas[f.category]?.delta ?? 0) > 0) delete categoryDeltas[f.category];
+					heldBack.add(f.category);
 					continue;
 				}
 				improvements.push({ category: f.category, title: f.title, severity: f.severity, detail: f.detail });
@@ -278,6 +279,11 @@ export function computeDrift(domain: string, baseline: ScanScore, current: ScanS
 					previousSeverity: f.severity,
 				});
 			}
+		}
+
+		// The points an unread issue cost came back only because it was not read.
+		for (const cat of heldBack) {
+			if ((categoryDeltas[cat]?.delta ?? 0) > 0 && !improvements.some((f) => f.category === cat)) delete categoryDeltas[cat];
 		}
 
 		// Issues in current but not in baseline → regressions (new issues)

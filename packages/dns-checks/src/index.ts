@@ -167,6 +167,9 @@ export type { CaaParameters } from './checks/caa-analysis';
 // SPF record helpers. Not in the `./checks` barrel, where every `check*` export is a whole check.
 export { checkBroadIpRanges, findSpfSyntaxErrors } from './checks/spf-analysis';
 
+// The names every default takeover sweep covers, so a caller can tell which of them were read.
+export { KNOWN_SUBDOMAINS } from './checks/subdomain-takeover-analysis';
+
 // cert_posture (NON-SCORING): host-injected certificate vs expiry / key strength / CAA-allowed CAs.
 export { checkCertPosture, effectiveCaaIssuers, identifyIssuingCa, CA_PROFILES } from './checks';
 export type { CheckCertPostureOptions, EffectiveCaa, CaProfile } from './checks';

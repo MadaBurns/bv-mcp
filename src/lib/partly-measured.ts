@@ -6,41 +6,39 @@
  * that finding resolved, and must still report what the check did read.
  */
 
+import { KNOWN_SUBDOMAINS } from '@blackveil/dns-checks';
 import type { Finding } from '@blackveil/dns-checks/scoring';
 
-/** The selectors or names a check could not read, or `'all'` when it does not say which. */
-export type UnreadParts = 'all' | readonly string[];
+/** Stands for the names a takeover sweep takes from the certificate index. The built-in names are swept without it. */
+const INDEX_NAMES = '*';
 
 type Observation = Pick<Finding, 'category' | 'title' | 'metadata'>;
 
-const namesIn = (value: unknown): UnreadParts => (Array.isArray(value) ? value.filter((name) => typeof name === 'string') : 'all');
+const namesIn = (value: unknown): string[] => (Array.isArray(value) ? value.filter((name) => typeof name === 'string') : []);
 
-/** What one note says was not read this time, or null when it says nothing of the kind. */
-function unreadBy({ category, metadata }: Observation): UnreadParts | null {
+/** The selectors, swept names or finding titles that one note says could not be judged this time. */
+function unreadBy({ category, title, metadata }: Observation): string[] {
 	switch (category) {
 		case 'subdomain_takeover':
-			// A target DNS can never judge does not count, because no later sweep judges it either.
-			if (metadata?.errorKind === 'timeout' || metadata?.ctIndexFallback === 'failed') return 'all';
-			return metadata?.reason === 'names_not_checked' ? namesIn(metadata.uncheckedNames) : null;
+			if (metadata?.reason === 'names_not_checked') return namesIn(metadata.uncheckedNames);
+			return metadata?.ctIndexFallback === 'failed' ? [INDEX_NAMES] : [];
 		case 'dkim':
-			return metadata?.inconclusive === true && metadata.selectorsUnmeasured !== undefined ? namesIn(metadata.selectorsUnmeasured) : null;
+			return metadata?.inconclusive === true ? namesIn(metadata.selectorsUnmeasured) : [];
 		case 'dane':
 		case 'dane_https':
-			// These titles do not name the host.
-			return metadata?.inconclusive === true && metadata.errorKind === 'dns_error' ? 'all' : null;
+			// Whether a pin is signed is all that this lookup decides; every other DANE finding was read.
+			return title === 'DNSSEC status not determined' ? ['DANE without DNSSEC'] : [];
 		default:
-			return null;
+			return [];
 	}
 }
 
 /** What each check of a scan could not read, by category. A check that read everything has no entry. */
-export function unreadParts(findings: readonly Observation[]): Map<string, UnreadParts> {
-	const parts = new Map<string, UnreadParts>();
+export function unreadParts(findings: readonly Observation[]): Map<string, string[]> {
+	const parts = new Map<string, string[]>();
 	for (const finding of findings) {
 		const found = unreadBy(finding);
-		if (found === null || found.length === 0) continue;
-		const known = parts.get(finding.category) ?? [];
-		parts.set(finding.category, found === 'all' || known === 'all' ? 'all' : [...known, ...found]);
+		if (found.length > 0) parts.set(finding.category, [...new Set([...(parts.get(finding.category) ?? []), ...found])]);
 	}
 	return parts;
 }
@@ -57,11 +55,13 @@ export function splitTitle(title: string): { issue: string; subject: string | nu
  */
 export function isUnread(
 	{ category, title }: Pick<Finding, 'category' | 'title'>,
-	parts: ReadonlyMap<string, UnreadParts>,
+	parts: ReadonlyMap<string, readonly string[]>,
 	domain: string,
 ): boolean {
-	const names = parts.get(category);
-	if (names === undefined || names === 'all') return names === 'all';
 	const name = splitTitle(title).subject?.split(' → ')[0];
-	return name !== undefined && names.some((unread) => name === unread || name === `${unread}.${domain}`);
+	const inDomain = (label: string) => name === `${label}.${domain}`;
+	return (parts.get(category) ?? []).some((unread) => {
+		if (unread === INDEX_NAMES) return name !== undefined && !KNOWN_SUBDOMAINS.some(inDomain);
+		return title === unread || name === unread || inDomain(unread);
+	});
 }

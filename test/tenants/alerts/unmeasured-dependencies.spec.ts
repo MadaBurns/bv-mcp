@@ -127,7 +127,9 @@ describe('a failed lookup against unchanged DNS', () => {
 		expect(good.unmeasured).not.toContain(failed);
 		expect(partial.unmeasured).toContain(failed);
 		// The web DANE check asks for that same A record, so it is read only in part itself.
-		expect(partial.unmeasured?.includes(dependent)).toBe(dependent === 'dane_https');
+		expect(partial.unmeasured?.filter((entry) => entry.startsWith(`${dependent}:`) || entry === dependent)).toEqual(
+			dependent === 'dane_https' ? ['dane_https:DANE without DNSSEC'] : [],
+		);
 
 		expect((await changes(partial, [good], true)).filter((change) => change.split(' ')[1] === dependent)).not.toEqual([]);
 		expect(await changes(partial, [good])).toEqual([]);
