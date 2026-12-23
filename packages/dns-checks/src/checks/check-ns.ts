@@ -225,23 +225,45 @@ export async function checkNS(
 	}
 
 	if (nsRecords.length === 0) {
-		// Check if domain still resolves (e.g. delegation-only zones like govt.nz)
+		// Check if domain still resolves (e.g. delegation-only zones like govt.nz), over either
+		// address family. "Does not resolve" zeroes the category, so it needs both lookups to
+		// have answered.
 		let domainResolves = false;
-		if (rawQueryDNS) {
+		const failedLookups: string[] = [];
+		for (const family of ['A', 'AAAA'] as const) {
 			try {
-				const aResp = await rawQueryDNS(domain, 'A', false, { timeout });
-				domainResolves = (aResp.Answer ?? []).length > 0;
+				let answers: unknown[];
+				let rcode: number | undefined;
+				if (rawQueryDNS) {
+					const resp = await rawQueryDNS(domain, family, false, { timeout });
+					answers = resp.Answer ?? [];
+					rcode = resp.Status;
+				} else {
+					// Fallback: try resolving via queryDNS
+					const outcome = await queryWithRcode(queryDNS, domain, family, timeout);
+					answers = outcome.records;
+					rcode = outcome.rcode;
+				}
+				if (answers.length > 0) {
+					domainResolves = true;
+					break;
+				}
+				if (isInconclusiveRcode(rcode)) failedLookups.push(family);
 			} catch {
-				/* ignore */
+				failedLookups.push(family);
 			}
-		} else {
-			// Fallback: try resolving A records via queryDNS
-			try {
-				const aRecords = await queryDNS(domain, 'A', { timeout });
-				domainResolves = aRecords.length > 0;
-			} catch {
-				/* ignore */
-			}
+		}
+
+		if (!domainResolves && failedLookups.length > 0) {
+			return buildNotAssessedResult(
+				'ns',
+				createFinding(
+					'ns',
+					'Nameserver configuration not assessed',
+					'info',
+					`The NS lookup for ${domain} came back empty and the ${failedLookups.join(' and ')} lookup failed, so it is unknown whether the domain resolves; this control was not assessed.`,
+				),
+			);
 		}
 
 		findings.push(getNsVisibilityFinding(domain, domainResolves));
