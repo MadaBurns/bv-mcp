@@ -385,20 +385,16 @@ describe('checkDKIM', () => {
 			expect(result.findings[0].metadata?.selectorsUnmeasured).toEqual(['myselector']);
 		});
 
-		it('still emits the high finding when only SOME probes throw, narrowed to what answered', async () => {
+		it('is not assessed when only SOME probes throw and no key was found', async () => {
 			const queryDNS: DNSQueryFunction = vi.fn(async (name: string) => {
 				if (name.startsWith('default.')) throw new Error('SERVFAIL');
 				return [];
 			});
 			const result = await checkDKIM('example.com', queryDNS);
-			expect(result.checkStatus).toBeUndefined();
-			const notFound = result.findings.find((f) => f.title === 'No DKIM records found among tested selectors');
-			expect(notFound).toBeDefined();
-			expect(notFound?.severity).toBe('high');
-			expect(result.score).toBe(50);
-			expect(notFound?.metadata?.selectorsUnmeasured).toEqual(['default']);
-			expect(notFound?.metadata?.selectorsChecked).not.toContain('default');
-			expect((notFound?.metadata?.selectorsChecked as string[]).length).toBeGreaterThan(1);
+			expect(result.checkStatus).toBe('error');
+			expect(result.partial).toBe(true);
+			expect(result.findings.map((f) => f.title)).toEqual(['DKIM not assessed — a selector lookup failed']);
+			expect(result.findings[0].metadata?.selectorsUnmeasured).toEqual(['default']);
 		});
 
 		it('returns a completed result when a key is found despite sibling probe failures', async () => {

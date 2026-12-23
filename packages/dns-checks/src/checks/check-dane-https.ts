@@ -10,7 +10,13 @@
 
 import type { CheckResult, DNSQueryFunction, Finding, RawDNSQueryFunction, RawDNSResponse } from '../types';
 import { buildCheckResult, buildNotAssessedResult, createFinding } from '../check-utils';
-import { buildRcodeAbstentionResult, isConclusiveRcode, isInconclusiveRcode, queryWithRcode } from '../dns-rcode';
+import {
+	buildRcodeAbstentionResult,
+	isConclusiveRcode,
+	isInconclusiveRcode,
+	queryWithRcode,
+	rawQueryWithRetry,
+} from '../dns-rcode';
 import { analyzeTlsaRecords, DANE_PIN_NOT_ASSESSED_REASONS, isTransientDanePinReason } from './dane-analysis';
 import type { TlsaVerificationContext } from './dane-analysis';
 
@@ -44,7 +50,7 @@ export async function checkDANEHTTPS(domain: string, queryDNS: DNSQueryFunction,
 	const rawQueryDNS = options?.rawQueryDNS;
 	const findings: Finding[] = [];
 	let hasDnssec = false;
-	// True when the AD lookup THREW (transport error / timeout): DNSSEC status was never measured.
+	// True when the AD lookup threw or was not answered: DNSSEC status was never measured.
 	let dnssecLookupFailed = false;
 	// The answered raw A lookup, kept to decide whether the domain has any web address.
 	let aResponse: RawDNSResponse | undefined;
@@ -52,8 +58,10 @@ export async function checkDANEHTTPS(domain: string, queryDNS: DNSQueryFunction,
 	// Step 1: Check DNSSEC status for the domain
 	if (rawQueryDNS) {
 		try {
-			aResponse = await rawQueryDNS(domain, 'A', true, { timeout });
+			aResponse = await rawQueryWithRetry(rawQueryDNS, domain, 'A', true, timeout);
 			hasDnssec = aResponse.AD === true;
+			// SERVFAIL and the like say nothing about signing, the same as a thrown lookup below.
+			dnssecLookupFailed = isInconclusiveRcode(aResponse.Status);
 		} catch {
 			// A THROWN AD lookup never got a resolver's answer, so DNSSEC status is UNKNOWN — not
 			// "unsigned". It must not reach `analyzeTlsaRecords` as `hasDnssec: false`, which would
@@ -88,7 +96,7 @@ export async function checkDANEHTTPS(domain: string, queryDNS: DNSQueryFunction,
 					'dane_https',
 					'DNSSEC status not determined',
 					'info',
-					`The DNSSEC (AD) lookup for ${domain} failed before any resolver answered, so whether the TLSA record at ${tlsaName} is DNSSEC-validated could not be determined. This is not evidence that ${domain} is unsigned — no DNSSEC penalty is applied. Re-run the check once name resolution is working.`,
+					`The DNSSEC (AD) lookup for ${domain} got no answer, so whether the TLSA record at ${tlsaName} is DNSSEC-validated could not be determined. This is not evidence that ${domain} is unsigned — no DNSSEC penalty is applied. Re-run the check once name resolution is working.`,
 					{ inconclusive: true, errorKind: 'dns_error' },
 				),
 			);

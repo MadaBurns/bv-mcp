@@ -8,6 +8,15 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+One failed DNS lookup is no longer reported as a fault. Scores can move up, or a category can be left out of the score, for a domain whose lookup failed (scoring model 2.12.0, dns-checks 2.17.0).
+
+### Fixed
+
+- **DKIM is "not assessed" when a selector lookup failed and no key was found**, instead of "No DKIM records found". When a key was found, the score is the same and the result names the selectors that could not be looked up.
+- **A DNSSEC lookup that gets no answer no longer reads as "DANE without DNSSEC"** for a mail host or a web host. The result says DNSSEC status was not determined.
+- **A takeover sweep lists an alias whose target address lookup was not answered as not checked**, instead of dangling. A target that answers NXDOMAIN or an empty answer is still dangling.
+- A lookup the resolver does not answer (SERVFAIL, REFUSED) is asked once more in these three places, and is not reused from the scan's lookup cache.
+
 ## [3.135.0] - 2026-12-23
 
 This release fixes existing features. Results now say what could not be measured instead of reading a failed lookup as clean, as a fault or as a change. A monitored domain can send a change alert after this release, because some findings have a new name. One score can move: a subdomain takeover sweep in which no name could be checked is left out of the score, where it counted as 100 before (scoring model 2.11.0, dns-checks 2.16.0).
