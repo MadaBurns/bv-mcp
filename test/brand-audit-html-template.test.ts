@@ -166,3 +166,17 @@ describe('citation links (byte-pinned)', () => {
 		expect(cell).toContain('https://dns.google/resolve?name=a%20b.example.com&amp;type=NS');
 	});
 });
+
+describe('indeterminate rows', () => {
+	it('sit under their own heading, which says they are not counted as owned', () => {
+		const html = renderBrandAuditHtml({
+			...baseInput,
+			candidates: [consolidatedRow, { ...consolidatedRow, domain: 'review.example.net', bucket: 'indeterminate', relationshipType: 'manual_review' }],
+		});
+		const heading = html.indexOf('Indeterminate (not counted as owned)');
+		const row = html.indexOf('review.example.net', heading);
+		expect(heading).toBeGreaterThan(-1);
+		expect(row).toBeGreaterThan(heading);
+		expect(html.slice(heading, row)).not.toContain('</section>');
+	});
+});

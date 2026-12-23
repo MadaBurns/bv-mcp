@@ -50,6 +50,70 @@ export async function computeClassificationHash(result: CheckResult): Promise<st
 		.join('');
 }
 
+/**
+ * Version of the ownership rules a stored result was classified with, or null for a result written before
+ * results carried one. Read from the summary finding, which is where the pipeline stamps it.
+ */
+export function classificationRuleVersion(result: CheckResult | null): number | null {
+	const summary = result?.findings.find((f) => f?.metadata?.summary === true);
+	const version = summary?.metadata?.classificationRuleVersion;
+	return typeof version === 'number' ? version : null;
+}
+
+const OWNED_BUCKETS: ReadonlySet<unknown> = new Set<BrandAuditBucket>(['consolidated', 'shadowIt']);
+
+function candidateFindings(result: CheckResult): Map<string, Finding> {
+	return new Map(
+		(result.findings as Finding[]).filter((f) => typeof f?.metadata?.candidate === 'string').map((f) => [f.metadata!.candidate as string, f]),
+	);
+}
+
+/**
+ * Take the nameserver check out of a watch comparison, so that a check that could not run never looks like a
+ * change. `nameserverCheck` is on a finding only when that check decides its bucket.
+ *
+ * - `current`: a domain whose check is unavailable now keeps its baseline finding when a verified check made it
+ *   owned, or when its bucket is the same. An outage of any length then leaves the baseline as it was, and the
+ *   first settled answer is compared with the last settled one. A domain that was owned on other evidence has
+ *   lost that evidence, which is a change.
+ * - `baseline`: a domain whose baseline was taken while its check was unavailable takes over the bucket of a
+ *   check that has verified it since. Any other difference stays visible.
+ * - `settled`: a domain now rests on something else than in the baseline: its check has an answer it did not have,
+ *   or its bucket no longer depends on the check. The baseline needs storing even when no bucket moved, because the
+ *   next outage is read against it.
+ */
+export function reconcileNameserverChecks(
+	baseline: CheckResult,
+	current: CheckResult,
+): { baseline: CheckResult; current: CheckResult; settled: boolean } {
+	const before = candidateFindings(baseline);
+	const after = candidateFindings(current);
+	const isOpen = (f: Finding | undefined): boolean => f?.metadata?.nameserverCheck === 'unavailable';
+	return {
+		current: {
+			...current,
+			findings: current.findings.map((f) => {
+				const previous = isOpen(f) ? before.get(f.metadata!.candidate as string) : undefined;
+				if (!previous || isOpen(previous)) return f;
+				const { bucket, nameserverCheck } = previous.metadata ?? {};
+				const ownedByCheck = OWNED_BUCKETS.has(bucket) && nameserverCheck === 'verified';
+				return ownedByCheck || bucket === f.metadata!.bucket ? previous : f;
+			}),
+		},
+		baseline: {
+			...baseline,
+			findings: baseline.findings.map((f) => {
+				const next = isOpen(f) ? after.get(f.metadata!.candidate as string) : undefined;
+				return next?.metadata?.nameserverCheck === 'verified' ? { ...f, metadata: { ...f.metadata, bucket: next.metadata.bucket } } : f;
+			}),
+		},
+		settled: [...before].some(([domain, f]) => {
+			const next = after.get(domain);
+			return next !== undefined && !isOpen(next) && next.metadata?.nameserverCheck !== f.metadata?.nameserverCheck;
+		}),
+	};
+}
+
 export interface ClassificationDiff {
 	added: BrandAuditWatchDiffEntry[];
 	removed: BrandAuditWatchDiffEntry[];

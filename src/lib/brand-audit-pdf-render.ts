@@ -50,7 +50,7 @@ const COLOR_BADGE_LOW = rgb(1, 0.3, 0.3);
 const BUCKET_ORDER: Array<{ bucket: BrandAuditBucket; title: string }> = [
 	{ bucket: 'consolidated', title: 'Consolidated Infrastructure' },
 	{ bucket: 'shadowIt', title: 'Registrar Sprawl / Real Shadow IT' },
-	{ bucket: 'indeterminate', title: 'Indeterminate' },
+	{ bucket: 'indeterminate', title: 'Indeterminate (not counted as owned)' },
 	{ bucket: 'impersonation', title: 'Impersonation Signals' },
 ];
 
@@ -301,16 +301,12 @@ function drawOwnedPortfolio(ctx: DrawContext, candidates: TieredRow[]): void {
 	const declaredEvidence = consolidated.filter((c) => c.tier === 2);
 	const inferredConsolidated = consolidated.filter((c) => c.tier === undefined || c.tier === 3);
 	const inferredShadowIt = candidates.filter((c) => c.bucket === 'shadowIt' && c.relationshipType === 'owned_off_primary_registrar');
-	const inferredIndeterminate = candidates.filter(
-		(c) => c.bucket === 'indeterminate' && c.relationshipType !== 'authorized_vendor_dependency',
-	);
 	const total =
 		tenantDeclared.length +
 		graphSurfaced.length +
 		declaredEvidence.length +
 		inferredConsolidated.length +
-		inferredShadowIt.length +
-		inferredIndeterminate.length;
+		inferredShadowIt.length;
 
 	sectionHeader(ctx, 'Owned Portfolio', total);
 	drawSubsectionHeader(ctx, 'Tenant-declared (tier 0)', tenantDeclared.length);
@@ -319,8 +315,8 @@ function drawOwnedPortfolio(ctx: DrawContext, candidates: TieredRow[]): void {
 	drawSubsectionRows(ctx, graphSurfaced);
 	drawSubsectionHeader(ctx, 'Declared evidence (tier 2)', declaredEvidence.length);
 	drawSubsectionRows(ctx, declaredEvidence);
-	drawSubsectionHeader(ctx, 'Inferred (tier 3)', inferredConsolidated.length + inferredShadowIt.length + inferredIndeterminate.length);
-	drawSubsectionRows(ctx, [...inferredConsolidated, ...inferredShadowIt, ...inferredIndeterminate]);
+	drawSubsectionHeader(ctx, 'Inferred (tier 3)', inferredConsolidated.length + inferredShadowIt.length);
+	drawSubsectionRows(ctx, [...inferredConsolidated, ...inferredShadowIt]);
 }
 
 function drawImpersonationSurface(ctx: DrawContext, candidates: TieredRow[]): void {
@@ -457,7 +453,8 @@ export async function renderBrandAuditPdf(result: CheckResult, target: string, o
 	drawVendorDependencies(ctx, candidates);
 
 	// T9 — Tiered-mode reports append two top-level sections after the legacy
-	// buckets: Owned Portfolio (4 sub-buckets by tier) + Impersonation Surface
+	// buckets: Owned Portfolio (4 sub-buckets by tier; indeterminate rows stay in
+	// their own section above because they are not owned) + Impersonation Surface
 	// (tier-4 lookalikes). Classic-mode runs skip this block — byte-identical
 	// PDF output for `discoveryMode !== 'tiered'`.
 	if (isTieredMode(result)) {

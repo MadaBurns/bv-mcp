@@ -49,6 +49,13 @@ function validItem(overrides: Partial<SprawlItemLike> = {}): SprawlItemLike {
 }
 
 describe('validateSprawlItem (pure invariants)', () => {
+	it('accepts one signal only when the brand side proves the domain', () => {
+		const item = validItem({ signals: ['app_links'] });
+		expect(validateSprawlItem(item).ok).toBe(false);
+		expect(validateSprawlItem({ ...item, provenByBrand: true }).ok).toBe(true);
+		expect(validateSprawlItem({ ...item, signals: [], provenByBrand: true }).ok).toBe(false);
+	});
+
 	it('accepts a canonical valid sprawl item', () => {
 		expect(validateSprawlItem(validItem())).toEqual({ ok: true });
 		expect(() => assertSprawlInvariants(validItem())).not.toThrow();

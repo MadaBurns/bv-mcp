@@ -141,12 +141,12 @@ describe('runBrandAuditPipeline with view=registrar_complement', () => {
 		const { runBrandAuditPipeline } = await import('../src/lib/brand-audit-pipeline');
 
 		// Discovery stub: returns CheckResult with 2 candidates.
-		// contoso.co.uk → will classify as shadowIt (GoDaddy, off-primary registrar, strong dkim signal)
-		// contoso.com.au → will classify as consolidated (same corporate-domains registrar family, strong dkim signal)
+		// contoso.co.uk → will classify as shadowIt (GoDaddy, off-primary registrar, brand app-link declaration)
+		// contoso.com.au → will classify as consolidated (same corporate-domains registrar family, brand app-link declaration)
 		const discoverBrandDomains = async () =>
 			makeDiscoveryResult('contoso.com', [
-				{ domain: 'contoso.co.uk', signals: ['dkim_key_reuse', 'san'] },
-				{ domain: 'contoso.com.au', signals: ['dkim_key_reuse', 'ns'] },
+				{ domain: 'contoso.co.uk', signals: ['app_links', 'san'] },
+				{ domain: 'contoso.com.au', signals: ['app_links', 'ns'] },
 			]);
 
 		// RDAP stubs: target contoso.com → corporate-domains registrar; contoso.co.uk → GoDaddy; contoso.com.au → corporate-domains registrar.

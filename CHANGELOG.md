@@ -16,6 +16,11 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 ### Changed
 
 - The certificate index is read only with `BV_CERTSTREAM_ADMIN_KEY`. `BV_INTERNAL_DEV_KEY` is no longer sent in its place. Self-hosted deployments that relied on it must set `BV_CERTSTREAM_ADMIN_KEY` before the deploy.
+- Brand audits call a domain owned only on evidence from the brand, from the brand's own nameservers or from the tenant's declared portfolio. App-association files, a published bounty scope and a DMARC report address that both sides confirm count. Nameserver evidence counts when the parent zone delegates the domain to the brand's nameservers and one of them answers for it. Other shared records send the domain to review, with a reason that names them.
+- Brand audit reports list indeterminate domains under their own heading and leave them out of the owned portfolio. JSON keys and bucket names are unchanged. The summary metadata gains `classificationRuleVersion`.
+- A brand audit watch takes its first result under new classification rules as the baseline without an alert. Later changes alert as before.
+- A brand audit watch does not alert because a nameserver check could not run. Findings that depend on the check carry `nameserverCheck`.
+- Tenant discovery adds a DMARC report address to a portfolio only when that domain confirms it accepts the reports.
 - Brand audit watches of people who sign in through one organization share the limit of 20 active watches. Other callers keep a limit of their own.
 - Each scheduled brand audit watch run uses one unit of the monthly brand audit budget. When the budget is spent, the watch pauses and starts again next month, and `list_brand_audit_watches` shows the pause. Watches registered before this release keep running and are not charged. Watches set up on the BlackVeil website use no budget.
 - `register_brand_audit_watch` refuses a watch when the plan has no monthly brand audit budget. Self-hosted deployments apply `scripts/brand-audit/sql/0002_watch_quota_identity.sql` once before the deploy.

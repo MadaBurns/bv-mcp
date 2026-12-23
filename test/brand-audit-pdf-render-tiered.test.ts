@@ -71,7 +71,7 @@ function tieredResult(): CheckResult {
 			candidate('shadow-owned.example', { bucket: 'shadowIt' }),
 			// shadowIt that is NOT owned_off_primary_registrar -> excluded by the predicate
 			candidate('shadow-manual.example', { bucket: 'shadowIt', relationshipType: 'manual_review' }),
-			// indeterminate (non-vendor) -> inferred
+			// indeterminate (non-vendor) -> own section, not owned
 			candidate('indeterminate-open.example', { bucket: 'indeterminate' }),
 			// indeterminate vendor dependency -> excluded from owned portfolio
 			candidate('indeterminate-vendor.example', { bucket: 'indeterminate', relationshipType: 'authorized_vendor_dependency' }),
@@ -98,8 +98,12 @@ describe('renderBrandAuditPdf tiered Owned Portfolio', () => {
 		expect(text).toContain('Inferred (tier 3)');
 		expect(text).toContain('1 candidate');
 		expect(text).toContain('0 candidates');
-		// Tier 3 bucket: undefined-tier consolidated + tier 3 + owned shadowIt + non-vendor indeterminate = 4.
-		expect(text).toContain('4 candidates');
+		// Tier 3 bucket: undefined-tier consolidated + tier 3 + owned shadowIt = 3.
+		expect(text).toContain('3 candidates');
+		// Indeterminate rows have their own section and never appear in the portfolio.
+		const portfolioAt = text.indexOf('Owned Portfolio');
+		expect(text.slice(0, portfolioAt)).toContain('Indeterminate (not counted as owned)');
+		expect(text.slice(portfolioAt)).not.toContain('indeterminate-open.example');
 		// drawSubsectionRows: empty subsection (tier 1) -> empty marker; populated -> candidate rows.
 		expect(text).toContain('No candidates in this tier.');
 		for (const d of [
@@ -112,8 +116,8 @@ describe('renderBrandAuditPdf tiered Owned Portfolio', () => {
 		]) {
 			expect(text, `missing ${d}`).toContain(d);
 		}
-		// Filter predicates: the non-owned shadowIt row and the vendor-dependency indeterminate row are
-		// excluded from the tier-3 count above (4, not 6) and from the Owned Portfolio header total (6, not 8).
-		expect(text).toContain('6 candidates');
+		// Filter predicates: the non-owned shadowIt row and both indeterminate rows are excluded from the
+		// tier-3 count above (3, not 6) and from the Owned Portfolio header total (5, not 8).
+		expect(text).toContain('5 candidates');
 	});
 });

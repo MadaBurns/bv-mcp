@@ -48,6 +48,11 @@ export interface SprawlItemLike {
 	signals?: unknown;
 	combinedConfidence?: unknown;
 	reasons?: unknown;
+	/**
+	 * True when the brand published the domain or its nameservers were verified at their source. One such
+	 * signal carries the claim, so the corroboration count does not apply.
+	 */
+	provenByBrand?: unknown;
 }
 
 export type SprawlValidationResult = { ok: true } | { ok: false; reason: string };
@@ -108,7 +113,7 @@ function describeSignals(signals: unknown): string {
 }
 
 const checkSignals: SprawlCheck = (item) =>
-	isStringArray(item.signals) && item.signals.length >= MIN_SIGNALS
+	isStringArray(item.signals) && item.signals.length >= (item.provenByBrand === true ? 1 : MIN_SIGNALS)
 		? null
 		: `signals must be a string[] with length >= ${MIN_SIGNALS} (got ${describeSignals(item.signals)})`;
 

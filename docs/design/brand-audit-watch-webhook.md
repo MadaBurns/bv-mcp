@@ -61,6 +61,27 @@ check for arming a watch lives in bv-web-prod (G1), at the call site — not in
 - A stale concurrent delivery can still reach a receiver, but its CAS cannot
   overwrite a newer stored classification. Receivers should treat `detectedAt`
   and `currentHash` as ordering/idempotency inputs rather than arrival order.
+- Does NOT fire when the stored baseline came from other classification rules.
+  Every result carries `classificationRuleVersion` in its summary metadata. When
+  the baseline has another version, or none, the first measured result becomes
+  the new baseline and the consumer logs `watch_baseline_reset_for_rule_version`.
+  This happens once per version, and later changes fire as before. A webhook
+  that was already pending is still delivered first. Raise
+  `CLASSIFICATION_RULE_VERSION` (`src/lib/brand-classification.ts`) when a rule
+  change can move a domain between buckets.
+- Does NOT fire because a nameserver check could not run. A candidate whose
+  bucket depends on that check carries `nameserverCheck`: `verified`,
+  `not_confirmed` or `unavailable`. While the check is unavailable, a domain
+  owned on a verified check keeps its stored baseline, so the hash and the diff
+  do not move. A domain owned on other evidence, such as an app-association
+  file, fires when that evidence goes, unless the check verifies the domain in
+  the same run. When the baseline itself was taken without the check, the first
+  verified answer updates it without a webhook. A `not_confirmed` answer on an
+  owned domain is a change and fires. That includes a name that every parent
+  server asked says does not exist. The baseline also records, without a
+  webhook, when a domain stays in its bucket but rests on other evidence than
+  before. The audit report shows the result as measured
+  (`reconcileNameserverChecks`, `src/lib/brand-audit-classification-diff.ts`).
 
 ---
 
@@ -232,4 +253,4 @@ to get new secrets.
 | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `test/contracts/brand-audit-watch-webhook.contract.test.ts` | Schema accepts/rejects correct shape and the exact 200/201 boundary; **emitter round-trip**: real `processBrandAuditMessage` produces a `BrandAuditWatchWebhookPayloadSchema`-valid payload for both drift and first-ever delivery                      |
 | `test/audits/brand-audit-watch-webhook.audit.test.ts`       | Every documented top-level field exists; `schemaVersion` is literal 1                                                                                                                                                                                   |
-| `test/chaos/brand-audit-webhook-delivery.chaos.test.ts`     | Failure modes: durable failed→unchanged and failed-H1→current-H2 ordered replay, 200-row pending recovery, stale-parent exact-hash recovery, concurrent stale CAS, no-url watch, cross-owner spoof, no-drift suppression, first-ever `added` population |
+| `test/chaos/brand-audit-webhook-delivery.chaos.test.ts`     | Failure modes: durable failed→unchanged and failed-H1→current-H2 ordered replay, 200-row pending recovery, stale-parent exact-hash recovery, concurrent stale CAS, no-url watch, cross-owner spoof, no-drift suppression, first-ever `added` population, baseline reset on a new classification rule version |

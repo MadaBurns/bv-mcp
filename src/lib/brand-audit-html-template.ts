@@ -309,7 +309,7 @@ td:last-child { border-right: 1px solid #111111; border-radius: 0 4px 4px 0; col
 </div>
 ${renderTableSection('Consolidated Infrastructure', 'consolidated', by.consolidated, 'Zero internal assets detected.', 'badge-high', 'Signal Strength', signalSummary, stateFor('consolidated'))}
 ${renderTableSection('Registrar Sprawl / Real Shadow IT', 'shadowIt', by.shadowIt, 'Zero off-primary owned domains detected.', 'badge-med', 'Risk Level', () => 'Owned Off-Registrar', stateFor('shadowIt'))}
-${renderTableSection('Indeterminate', 'indeterminate', by.indeterminate, 'Zero indeterminate candidates.', 'badge-gray', 'Reason', reasonOrInsufficient, stateFor('indeterminate'))}
+${renderTableSection('Indeterminate (not counted as owned)', 'indeterminate', by.indeterminate, 'Zero indeterminate candidates.', 'badge-gray', 'Reason', reasonOrInsufficient, stateFor('indeterminate'))}
 ${renderTableSection('Impersonation Vectors', 'impersonation', by.impersonation, 'Zero impersonation risks detected.', 'badge-low', 'Signal Origin', signalSummary, stateFor('impersonation'))}
 <div class="footer"><div>&copy; ${new Date(input.dateIso).getFullYear()} Blackveil Security</div><div>Deep Intelligence Engine v${esc(input.serverVersion)}</div><div>Ref: ${refHex}</div></div>
 </body></html>`;

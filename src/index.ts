@@ -1882,6 +1882,7 @@ export default {
 					watchWebhookSigningSecret: resolveWatchWebhookSigningSecret(env),
 					discoveryModeDefault,
 					whoisBinding: env.BV_WHOIS,
+					infraProbe: env.BV_INFRA_PROBE,
 					...ctSourceOptions(env),
 					internalCall,
 					...tierLookups,

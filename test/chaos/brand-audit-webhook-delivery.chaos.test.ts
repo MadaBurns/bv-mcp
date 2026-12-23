@@ -13,11 +13,14 @@
  *   4. Cross-owner spoofing (message.ownerId != watch.owner_id) is rejected.
  *   5. Same classification (no drift) does NOT fire the webhook even when
  *      webhook_url is set.
+ *   6. A baseline stored under other classification rules is replaced once,
+ *      without a webhook; the next real change fires as before.
  */
 
 import { describe, it, expect, vi } from 'vitest';
 import type { BrandAuditConsumerDeps } from '../../src/queue/brand-audit-consumer';
 import { computeClassificationHash } from '../../src/lib/brand-audit-classification-diff';
+import { CLASSIFICATION_RULE_VERSION } from '../../src/lib/brand-classification';
 import type { CheckResult } from '../../src/lib/scoring';
 
 interface D1Call {
@@ -351,6 +354,124 @@ describe('chaos: brand-audit watch webhook delivery', () => {
 		expect(state.getPersistedHash()).toBe(h2);
 		expect(state.getPendingWebhook()).toBeNull();
 		expect(JSON.parse(state.getPersistedBaseline() ?? '{}')).toEqual(h2Result);
+	});
+
+	describe('classification rule version', () => {
+		const versioned = (domains: Array<{ domain: string; bucket: string }>): CheckResult => {
+			const result = makeBrandAuditResult(domains);
+			return {
+				...result,
+				findings: [
+					{
+						category: 'brand_discovery',
+						title: 'Brand audit',
+						severity: 'info',
+						detail: '',
+						metadata: { summary: true, classificationRuleVersion: CLASSIFICATION_RULE_VERSION },
+					},
+					...result.findings,
+				],
+			};
+		};
+
+		async function watchState(baseline: CheckResult, pendingWebhook: string | null = null) {
+			return makeMockD1({
+				target: { status: 'queued', completed_at: null },
+				auditAfter: { completed_targets: 1, total_targets: 1 },
+				watch: {
+					id: 'w-rules',
+					owner_id: 'owner-1',
+					domain: 'example.com',
+					interval: 'daily',
+					webhook_url: 'https://hooks.example.com/rules',
+					last_classification_hash: await computeClassificationHash(baseline),
+					last_classification_result_json: JSON.stringify(baseline),
+					pending_webhook_json: pendingWebhook,
+				},
+			});
+		}
+
+		async function tick(
+			state: Awaited<ReturnType<typeof watchState>>,
+			result: CheckResult,
+			deliverWebhook: ReturnType<typeof vi.fn>,
+			auditId = 'aud-rules',
+		) {
+			const { processBrandAuditMessage } = await import('../../src/queue/brand-audit-consumer');
+			await processBrandAuditMessage({ auditId, target: 'example.com', format: 'json', watchId: 'w-rules', ownerId: 'owner-1' }, {
+				db: state.db,
+				brandAuditSingle: vi.fn().mockResolvedValue(result),
+				now: () => 1_750_000_000_004,
+				deliverWebhook,
+			} as BrandAuditConsumerDeps);
+		}
+
+		it('takes the first result under new rules as the baseline without an alert, then alerts on a real change', async () => {
+			const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+			const state = await watchState(makeBrandAuditResult([{ domain: 'a.example', bucket: 'consolidated' }]));
+			const deliverWebhook = vi.fn().mockResolvedValue(true);
+
+			const underNewRules = versioned([{ domain: 'a.example', bucket: 'indeterminate' }]);
+			await tick(state, underNewRules, deliverWebhook);
+			const logged = log.mock.calls.map((call) => String(call[0]));
+			log.mockRestore();
+			expect(deliverWebhook).not.toHaveBeenCalled();
+			expect(state.getPersistedHash()).toBe(await computeClassificationHash(underNewRules));
+			expect(JSON.parse(state.getPersistedBaseline() ?? '{}')).toEqual(underNewRules);
+			expect(logged.filter((line) => line.includes('watch_baseline_reset_for_rule_version'))).toHaveLength(1);
+
+			await tick(
+				state,
+				versioned([
+					{ domain: 'a.example', bucket: 'indeterminate' },
+					{ domain: 'b.example', bucket: 'impersonation' },
+				]),
+				deliverWebhook,
+				'aud-change',
+			);
+			expect(deliverWebhook).toHaveBeenCalledTimes(1);
+			expect(deliverWebhook.mock.calls[0]?.[1]).toMatchObject({
+				auditId: 'aud-change',
+				changes: { added: [expect.objectContaining({ domain: 'b.example' })], removed: [] },
+			});
+		});
+
+		it('stamps the version on an unchanged classification too, so the next change alerts', async () => {
+			const rows = [{ domain: 'a.example', bucket: 'impersonation' }];
+			const state = await watchState(makeBrandAuditResult(rows));
+			const deliverWebhook = vi.fn().mockResolvedValue(true);
+			await tick(state, versioned(rows), deliverWebhook);
+			expect(deliverWebhook).not.toHaveBeenCalled();
+			await tick(state, versioned([]), deliverWebhook, 'aud-change');
+			expect(deliverWebhook).toHaveBeenCalledTimes(1);
+		});
+
+		it('delivers a webhook that was already pending, then takes the new baseline without a second one', async () => {
+			const before = makeBrandAuditResult([]);
+			const staged = makeBrandAuditResult([{ domain: 'staged.example', bucket: 'impersonation' }]);
+			const state = await watchState(before);
+			const failing = vi.fn().mockResolvedValue(false);
+			// Staged by a run under the old rules whose delivery failed.
+			await tick(state, staged, failing, 'aud-staged');
+			expect(state.getPendingWebhook()).not.toBeNull();
+
+			const deliverWebhook = vi.fn().mockResolvedValue(true);
+			const current = versioned([{ domain: 'staged.example', bucket: 'indeterminate' }]);
+			await tick(state, current, deliverWebhook);
+			expect(deliverWebhook).toHaveBeenCalledTimes(1);
+			expect(deliverWebhook.mock.calls[0]?.[1]).toEqual(failing.mock.calls[0]?.[1]);
+			expect(state.getPendingWebhook()).toBeNull();
+			expect(JSON.parse(state.getPersistedBaseline() ?? '{}')).toEqual(current);
+		});
+
+		it('keeps the old baseline when the first run under new rules measured nothing', async () => {
+			const baseline = makeBrandAuditResult([{ domain: 'a.example', bucket: 'consolidated' }]);
+			const state = await watchState(baseline);
+			const deliverWebhook = vi.fn().mockResolvedValue(true);
+			await tick(state, { ...versioned([]), checkStatus: 'error' }, deliverWebhook);
+			expect(deliverWebhook).not.toHaveBeenCalled();
+			expect(JSON.parse(state.getPersistedBaseline() ?? '{}')).toEqual(baseline);
+		});
 	});
 
 	it('replays a bounded 200-row pending payload without poisoning later delivery', async () => {

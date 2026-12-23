@@ -53,7 +53,8 @@ ignored and merged into `wrangler.production.jsonc` by
 		"consumers": [
 			{
 				"queue": "<brand-audit-queue-name>",
-				"max_batch_size": 5,
+				// One audit per invocation: all messages of a batch share the limit of 32 service-binding calls.
+				"max_batch_size": 1,
 				"max_batch_timeout": 30,
 				"max_retries": 3,
 			},

@@ -5,19 +5,34 @@
  * Extracted from `scripts/brand-audit-brand-audit.spec.ts` so the bucketing logic
  * can be unit-tested independently from the live discovery/registrar I/O.
  *
+ * A domain is owned (`consolidated` / `shadowIt`) only on evidence from the brand, from its own nameservers,
+ * or from the tenant's declaration. `BRAND_PUBLISHED_SIGNALS` in `brand-evidence.ts` records which signals
+ * those are and why the others are not. Anything else the scan sees sends the candidate to review.
+ *
  * Rule order (first match wins):
+ *   0. Tenant-declared (tier 0) → consolidated or shadowIt; only tier-4 evidence → impersonationSurface
  *   1. Subdomain of target → consolidated, 'Organizational Subdomain'
- *   2. Strong deterministic ownership signal (DKIM, redirect, SPF, CNAME, recursive SAN, app/bounty declarations) → consolidated
- *   3. High-confidence dmarc_rua alone → consolidated
- *   4. Same normalized registrar family + ≥2 non-generated corroborating signals → consolidated
- *   5. Registrar source is redacted/notfound + no strong signals → indeterminate
- *   6. High confidence + mail-policy delegation on different registrar → shadowIt
- *   7. Medium confidence + no strong signals → indeterminate
- *   8. Low confidence + no strong signals → impersonation
+ *   2. App-link or bounty-scope declaration, or nameservers verified at their source → consolidated
+ *   3. High-confidence dmarc_rua the brand authorised → consolidated
+ *   4. Same normalized registrar family + ≥2 signals, one of them brand-published → consolidated
+ *   4.5 The brand's SPF names the domain → vendor dependency, or shadowIt when it is the brand's own label
+ *   4.55 Any other tie, in any number → indeterminate / manual_review
+ *   4.6 Lookalike or combosquat with no tie at all → impersonation
+ *   5. Registrar source is redacted/notfound → indeterminate
+ *   6. High confidence + authorised dmarc_rua on a different registrar → vendor dependency or shadowIt
+ *   7. Medium confidence → indeterminate
+ *   8. Low confidence → impersonation
  */
 
 import { sameRegistrarFamily } from './registrar-identity';
-import { clearsOwnershipGate, clearsTier1GraphEvidence, type BrandEvidenceObservation } from './brand-evidence';
+import {
+	brandPublishedEvidence,
+	clearsReviewGate,
+	clearsTier1GraphEvidence,
+	namedInBrandSpf,
+	type BrandEvidenceObservation,
+	type NameserverVerification,
+} from './brand-evidence';
 import type { BrandDiscoveryTier } from './brand-discovery-tiers';
 import { extractBrandName } from './public-suffix';
 import { combosquatMatch } from './domain-similarity';
@@ -58,13 +73,13 @@ export interface CandidateInput {
 	 * present on BOTH the candidate and the target. Sharing such a token is
 	 * deterministic evidence that the same operator controls both zones — even
 	 * when DNS / certs / DKIM are hosted disjointly (shopify, marketing SaaS).
-	 * Empty/undefined → no shared TXT signal. Driver of the shadowIt branch.
+	 * Empty/undefined → no shared TXT signal. A tie for review, not ownership proof.
 	 */
 	sharedTxtVerifications?: string[];
 	/**
 	 * Identifier for a mail platform when the candidate's MX RR set points at
 	 * the same provider as the target (e.g. `google_workspace`, `m365`, `proofpoint`).
-	 * null/undefined → no shared MX platform. Driver of the shadowIt branch.
+	 * null/undefined → no shared MX platform. A tie for review, not ownership proof.
 	 */
 	sharedMxPlatform?: string | null;
 	/**
@@ -76,8 +91,10 @@ export interface CandidateInput {
 	lookalikeScore?: number;
 	/** True when the caller explicitly supplied this candidate for corroboration. */
 	callerAsserted?: boolean;
-	/** Optional normalized evidence observations used to apply shared ownership-gate policy. */
+	/** Optional normalized evidence observations: signal metadata, and the shared review-gate policy. */
 	evidenceObservations?: BrandEvidenceObservation[];
+	/** Result of checking the candidate's nameservers at their source. Set only when they were worth checking. */
+	nameserverVerification?: NameserverVerification;
 }
 
 export interface TargetContext {
@@ -104,17 +121,14 @@ export interface Classification {
 	tier?: BrandDiscoveryTier;
 }
 
-/** Strong ownership signals — sharing any of these is near-deterministic operational control evidence. */
-const STRONG_INFRA_SIGNALS = new Set([
-	'san_recursive',
-	'dkim_key_reuse',
-	'http_redirect',
-	'spf_include',
-	'cname_alignment',
-	'app_links',
-	'bounty_scope',
-]);
+/**
+ * Version of the ownership rules, stamped on every audit result. Raise it when a rule change can move a
+ * domain between buckets without anything changing on the network: a watch then takes the new result as its
+ * baseline instead of alerting on the rule change.
+ */
+export const CLASSIFICATION_RULE_VERSION = 2;
 
+/** Signals that tie a candidate to the brand's infrastructure. They rule out impersonation; they do not prove ownership. */
 const SHARED_INFRA_SIGNALS = new Set([
 	'ns',
 	'mx_overlap',
@@ -213,8 +227,35 @@ export function isSubdomainOf(candidate: string, target: string): boolean {
 	return candidate.endsWith('.' + target);
 }
 
-function hasStrongInfraSignal(signals: string[]): string[] {
-	return signals.filter((s) => STRONG_INFRA_SIGNALS.has(s));
+/** Reason text for a nameserver check that did not prove ownership, or null when there is nothing to add. */
+function nameserverReason(verification: NameserverVerification | undefined): string | null {
+	if (verification?.status === 'unavailable') return 'the nameserver delegation could not be checked at its source';
+	if (verification?.status === 'not_confirmed') return 'the nameserver delegation is not confirmed at its source';
+	return null;
+}
+
+/**
+ * Everything that ties the candidate to the brand without being ownership proof, in words. Empty when nothing does.
+ */
+function unprovenTies(c: CandidateInput, t: TargetContext): string[] {
+	// `isShadowIt` below names the shared TXT tokens themselves when they are known.
+	const namesTokens = (c.sharedTxtVerifications ?? []).length > 0;
+	const ties = c.signals
+		.filter((signal) => SHARED_INFRA_SIGNALS.has(signal) || signal === 'dmarc_rua')
+		.filter((signal) => !(namesTokens && signal === 'txt_verification'))
+		.map(signalLabel);
+	const candidateRegistrant = normalizeRegistrant(c.registrant);
+	if (candidateRegistrant && candidateRegistrant === normalizeRegistrant(t.registrant)) ties.push('registrant name match');
+	const graph = (c.evidenceObservations ?? []).find((o) => o.tier === 1 && clearsTier1GraphEvidence(o));
+	if (graph) ties.push('infrastructure graph match');
+	return [...ties, ...isShadowIt(c)];
+}
+
+/** `note` and reason for a registrar lookup that gave no registrar, shared by the review rules. */
+function registrarGap(source: RegistrarSource | undefined): { note: string; reason: string } | null {
+	if (source === 'lookup_failed') return { note: 'needs_retry', reason: 'registrar lookup failed transiently — retry pending' };
+	if (source === 'redacted' || source === 'notfound') return { note: source, reason: `registrar source: ${source}` };
+	return null;
 }
 
 function hasSharedInfrastructureSignal(c: CandidateInput): boolean {
@@ -274,11 +315,10 @@ function vendorDependency(tier: ConfidenceTier, reasons: string[]): Classificati
 }
 
 /**
- * Pure shadowIt predicate: candidate is plausibly operated by the brand but
- * sits on disjoint DNS/cert infrastructure, with cross-channel evidence
- * (shared TXT verification token, shared mail platform) pointing back at
- * the target. Deterministic ownership signals are handled by the earlier
- * consolidated rules — this branch fires only when those are absent.
+ * Cross-channel ties: the candidate sits on disjoint DNS/cert infrastructure but
+ * shares a TXT verification token or a mail platform with the target. Both are
+ * read from the candidate's own records, so they support `shadowIt` only next
+ * to brand-published evidence and otherwise send the candidate to review.
  *
  * Returns the reason strings that drove the match (empty when no match).
  */
@@ -317,7 +357,7 @@ export function isShadowIt(c: CandidateInput): string[] {
  * similarity ≥ IMPERSONATION_LOOKALIKE_THRESHOLD), the registrar family does
  * NOT match the target's (rules out defensive registration), and there is no
  * shared-infrastructure evidence whatsoever. Caller must have already
- * eliminated consolidated and shadowIt branches.
+ * eliminated the ownership and review branches.
  */
 export function isImpersonation(c: CandidateInput, t: TargetContext): string[] {
 	const score = c.lookalikeScore ?? 0;
@@ -331,7 +371,7 @@ export function isImpersonation(c: CandidateInput, t: TargetContext): string[] {
 	);
 	if (sameFamily) return [];
 
-	// No shared cross-channel signal — those should have already routed to shadowIt;
+	// No shared cross-channel signal — those should have already routed to review;
 	// belt-and-braces here so the predicate is callable in isolation.
 	const sharedTxt = (c.sharedTxtVerifications ?? []).length > 0;
 	const sharedMx = !!c.sharedMxPlatform;
@@ -352,8 +392,8 @@ export function isImpersonation(c: CandidateInput, t: TargetContext): string[] {
  * `isImpersonation` cannot see them — this is a distinct check on token
  * containment (`combosquatMatch`). Gated identically to impersonation: a
  * registrar-family match signals a defensive registration (not abuse), and any
- * shared-infrastructure / cross-channel signal should have routed to shadowIt
- * earlier. Caller must have eliminated the consolidated/shadowIt branches first.
+ * shared-infrastructure / cross-channel signal should have routed to review
+ * earlier. Caller must have eliminated the ownership and review branches first.
  */
 export function isCombosquat(c: CandidateInput, t: TargetContext): string[] {
 	const brandToken = extractBrandName(t.domain);
@@ -378,7 +418,7 @@ export function isCombosquat(c: CandidateInput, t: TargetContext): string[] {
 	);
 	if (sameFamily) return [];
 
-	// Any shared cross-channel signal should have routed to shadowIt already;
+	// Any shared cross-channel signal should have routed to review already;
 	// belt-and-braces so the predicate is callable in isolation.
 	const sharedTxt = (c.sharedTxtVerifications ?? []).length > 0;
 	const sharedMx = !!c.sharedMxPlatform;
@@ -416,6 +456,10 @@ function signalLabel(s: string): string {
 			return 'brand-declared bug bounty scope';
 		case 'dmarc_rua':
 			return 'DMARC RUA reports to target';
+		case 'mx_overlap':
+			return 'MX overlap';
+		case 'txt_verification':
+			return 'shared TXT verification token';
 		default:
 			return s.toUpperCase().replace(/_/g, ' ');
 	}
@@ -429,7 +473,7 @@ export function classifyCandidate(c: CandidateInput, t: TargetContext): Classifi
 	//
 	// When ANY observation carries a `tier` field, route by tier provenance
 	// BEFORE the legacy classifier rules. Mutual-exclusion rule: Owned tiers
-	// (0/1/2) beat the impersonation surface (4), so a candidate with both a
+	// (0/2) beat the impersonation surface (4), so a candidate with both a
 	// tier-2 dmarc_rua AND a tier-4 active_lookalike obs routes to
 	// `consolidated`, never to `impersonationSurface`.
 	//
@@ -445,14 +489,7 @@ export function classifyCandidate(c: CandidateInput, t: TargetContext): Classifi
 			return realShadowItClassification(c, t, tier, reasons, { tier: 0 }) ??
 				classification('consolidated', tier, 'owned_primary', reasons, { tier: 0 });
 		}
-		const tier1 = observations.find((o) => o.tier === 1 && clearsTier1GraphEvidence(o));
-		if (tier1) {
-			reasons.push(
-				`tier 1 (graph-surfaced) via ${tier1.signal}, specificity=${(tier1.specificityScore ?? 0).toFixed(2)}`,
-			);
-			return realShadowItClassification(c, t, tier, reasons, { tier: 1 }) ??
-				classification('consolidated', tier, 'owned_primary', reasons, { tier: 1 });
-		}
+		// Tier 1 (infrastructure graph) is no route to ownership: it falls through to the rules below.
 		const tier2 = observations.find((o) => o.tier === 2);
 		if (tier2) {
 			reasons.push(`tier 2 (declared/witnessed) via ${tier2.signal}`);
@@ -465,7 +502,7 @@ export function classifyCandidate(c: CandidateInput, t: TargetContext): Classifi
 			reasons.push(`tier 4 (impersonation surface) via ${sample?.signal ?? 'unknown'}`);
 			return classification('impersonationSurface', tier, 'impersonation_surface', reasons, { tier: 4 });
 		}
-		// Mixed tier 3-only or tier-3-with-tier-4: fall through to legacy rules.
+		// Tier 1, tier 3-only or tier-3-with-tier-4: fall through to the rules below.
 	}
 
 	// Rule 1: Subdomain of target — DNS managed by parent zone, always organizational.
@@ -474,21 +511,14 @@ export function classifyCandidate(c: CandidateInput, t: TargetContext): Classifi
 		return classification('consolidated', tier, 'owned_primary', reasons, { note: 'Organizational Subdomain' });
 	}
 
-	// Rule 1.5: Registrant organization match — when both sides expose registrant via
-	// RDAP entities and they normalize to the same string, treat as consolidated.
-	// More authoritative than registrar family because MarkMonitor manages many brands
-	// but Apple's registrant is always 'Apple Inc.'.
-	const candRegistrant = normalizeRegistrant(c.registrant);
-	const targetRegistrant = normalizeRegistrant(t.registrant);
-	if (candRegistrant && targetRegistrant && candRegistrant === targetRegistrant) {
-		reasons.push(`registrant match: ${c.registrant}`);
-		return realShadowItClassification(c, t, tier, reasons) ?? classification('consolidated', tier, 'owned_primary', reasons);
+	// Rule 2: The brand declares the domain, or its nameservers are verified at their source.
+	const brandPublished = brandPublishedEvidence(c.signals, c.evidenceObservations);
+	const proof = brandPublished.filter((signal) => signal !== 'dmarc_rua').map(signalLabel);
+	if (c.nameserverVerification?.status === 'verified') {
+		proof.push(`delegated to the brand's nameservers, which answer for it (${c.nameserverVerification.nameservers.join(', ')})`);
 	}
-
-	// Rule 2: Strong deterministic ownership signal.
-	const strongSignals = hasStrongInfraSignal(c.signals);
-	if (strongSignals.length > 0) {
-		reasons.push(...strongSignals.map(signalLabel));
+	if (proof.length > 0) {
+		reasons.push(...proof);
 		if (isExactBrandPortfolioDomain(c.domain, t.domain)) {
 			const realShadow = realShadowItClassification(c, t, tier, reasons);
 			if (realShadow) return realShadow;
@@ -497,7 +527,8 @@ export function classifyCandidate(c: CandidateInput, t: TargetContext): Classifi
 	}
 
 	// Rule 3: High-confidence DMARC RUA alone — seed receives DMARC reports for this domain.
-	if (c.signals.includes('dmarc_rua') && c.confidence >= DMARC_CONSOLIDATION_THRESHOLD) {
+	const authorisedReportAddress = brandPublished.includes('dmarc_rua');
+	if (authorisedReportAddress && c.confidence >= DMARC_CONSOLIDATION_THRESHOLD) {
 		reasons.push(signalLabel('dmarc_rua'));
 		if (isExactBrandPortfolioDomain(c.domain, t.domain)) {
 			const realShadow = realShadowItClassification(c, t, tier, reasons);
@@ -512,13 +543,23 @@ export function classifyCandidate(c: CandidateInput, t: TargetContext): Classifi
 
 	const candFamily = normalizeRegistrar(c.registrar);
 
-	if (c.evidenceObservations && !clearsOwnershipGate(c.evidenceObservations, { callerAsserted: c.callerAsserted })) {
+	const ties = unprovenTies(c, t);
+	const gap = registrarGap(c.registrarSource);
+
+	if (
+		c.evidenceObservations &&
+		(ties.length === 0 || authorisedReportAddress) &&
+		!clearsReviewGate(c.evidenceObservations, { callerAsserted: c.callerAsserted })
+	) {
 		reasons.push('weak evidence did not clear ownership gate');
 		return classification('indeterminate', tier, 'manual_review', reasons);
 	}
 
-	// Rule 4: Same normalized registrar family + ≥2 non-generated corroborating signals.
+	// Rule 4: Same normalized registrar family + ≥2 non-generated signals, one of them published by the brand.
+	const exactBrandLabel = isExactBrandPortfolioDomain(c.domain, t.domain);
+	const brandLabelInBrandSpf = exactBrandLabel && namedInBrandSpf(c.evidenceObservations);
 	if (
+		(authorisedReportAddress || brandLabelInBrandSpf) &&
 		sameRegistrarFamily(
 			{ name: c.registrar, ianaId: c.registrarIanaId },
 			{ name: t.registrar, ianaId: t.registrarIanaId },
@@ -529,23 +570,40 @@ export function classifyCandidate(c: CandidateInput, t: TargetContext): Classifi
 		return classification('consolidated', tier, 'owned_primary', reasons);
 	}
 
-	// Rule 4.5: Cross-channel shadowIt — disjoint provider but shared TXT verification
-	// token or shared MX platform pointing back at the target. Must beat Rule 5
-	// (redacted → indeterminate) and Rule 4.6 (impersonation), per the task spec:
-	// a typosquat with shared evidence is more interesting as shadowIt.
-	const shadowReasons = isShadowIt(c);
+	// Rule 4.5: The brand's SPF chain authorises the domain to send mail. That is a vendor, unless the
+	// brand's own record names a domain with the brand's own label.
 	if (c.confidence >= SHADOW_IT_CONFIDENCE_THRESHOLD && c.signals.includes('spf_include_seed')) {
 		reasons.push(signalLabel('spf_include_seed'));
-		if (isExactBrandPortfolioDomain(c.domain, t.domain)) {
+		if (brandLabelInBrandSpf) {
 			const realShadow = realShadowItClassification(c, t, tier, reasons);
 			if (realShadow) return realShadow;
 		}
 		reasons.push('authorized vendor dependency via seed SPF delegation');
 		return vendorDependency(tier, reasons);
 	}
+
+	// Rule 4.55: Ties without proof. None of them comes from the brand, so no number of them makes the domain
+	// owned, and none of them makes it impersonation. It goes to review with what was seen.
+	const shadowReasons = isShadowIt(c);
+	// A caller-supplied domain whose only tie is a shared mail platform stays listed as a vendor.
+	const callerNamedMailVendor =
+		c.callerAsserted === true &&
+		!exactBrandLabel &&
+		!!c.sharedMxPlatform &&
+		!c.sharedTxtVerifications?.length &&
+		ties.length === shadowReasons.length;
+	if (ties.length > 0 && !authorisedReportAddress && !callerNamedMailVendor) {
+		reasons.push(`seen: ${ties.join(', ')}; the brand side does not confirm ownership`);
+		const checked = nameserverReason(c.nameserverVerification);
+		if (checked) reasons.push(checked);
+		if (gap) reasons.push(gap.reason);
+		return classification('indeterminate', tier, 'manual_review', reasons, gap ? { note: gap.note } : {});
+	}
+
+	// Next to an authorised report address, a shared TXT token or mail platform supports `shadowIt`.
 	if (shadowReasons.length > 0) {
 		reasons.push(...shadowReasons);
-		if (isExactBrandPortfolioDomain(c.domain, t.domain)) {
+		if (exactBrandLabel) {
 			const realShadow = realShadowItClassification(c, t, tier, reasons);
 			if (realShadow) return realShadow;
 		}
@@ -581,19 +639,14 @@ export function classifyCandidate(c: CandidateInput, t: TargetContext): Classifi
 	//   - lookup_failed → transient; should retry before re-classifying
 	//   - redacted     → registry policy hides registrar; ownership unverifiable
 	//   - notfound     → registry has no record; usually expired / never registered
-	const src = c.registrarSource ?? 'unknown';
-	if (src === 'lookup_failed' && strongSignals.length === 0) {
-		reasons.push('registrar lookup failed transiently — retry pending');
-		return classification('indeterminate', tier, 'manual_review', reasons, { note: 'needs_retry' });
-	}
-	if ((src === 'redacted' || src === 'notfound') && strongSignals.length === 0) {
-		reasons.push(`registrar source: ${src}`);
-		return classification('indeterminate', tier, 'manual_review', reasons, { note: src });
+	if (gap) {
+		reasons.push(gap.reason);
+		return classification('indeterminate', tier, 'manual_review', reasons, { note: gap.note });
 	}
 
 	// Rule 6: High confidence + dmarc_rua-only on different registrar → genuine sprawl candidate.
 	// (Third-party operating on behalf of the brand, or weak coincidence — flag for review.)
-	if (c.confidence >= SHADOW_IT_CONFIDENCE_THRESHOLD && c.signals.includes('dmarc_rua')) {
+	if (authorisedReportAddress && c.confidence >= SHADOW_IT_CONFIDENCE_THRESHOLD) {
 		reasons.push(`DMARC RUA on non-aligned registrar (${candFamily})`);
 		if (isExactBrandPortfolioDomain(c.domain, t.domain)) {
 			const realShadow = realShadowItClassification(c, t, tier, reasons);
