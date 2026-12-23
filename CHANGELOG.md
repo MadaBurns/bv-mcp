@@ -8,7 +8,9 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
-One failed DNS lookup is no longer reported as a fault. Scores can move up, or a category can be left out of the score, for a domain whose lookup failed (scoring model 2.12.0, dns-checks 2.17.0).
+## [3.136.0] - 2026-12-23
+
+A DNS lookup that gets no answer is no longer reported as a fault, and one slow nameserver no longer loses a whole check. Two kinds of score change are possible (scoring model 2.12.0, dns-checks 2.17.0). A domain whose lookup failed can score higher, or have a category left out of the score. A domain whose direct nameserver check used to time out can score lower, when the answers it now keeps prove a defect.
 
 ### Changed
 
