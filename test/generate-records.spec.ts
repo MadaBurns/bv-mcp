@@ -88,12 +88,71 @@ describe('generateSpfRecord', () => {
 		expect(record.warnings.join(' ')).toMatch(/REJECT ALL mail|no.*senders.*detected/i);
 	});
 
-	it('refuses bare -all even when SPF lookup fails (detection failure → loud warning)', async () => {
-		globalThis.fetch = vi.fn().mockRejectedValue(new Error('DNS timeout'));
+	it.each([
+		['times out', () => Promise.reject(new Error('DNS timeout'))],
+		['answers SERVFAIL', () => Promise.resolve(createDohResponse([], [], { status: 2 }))],
+	])('gives no record when the SPF lookup %s, even with providers supplied', async (_label, answer) => {
+		globalThis.fetch = vi.fn().mockImplementation(answer);
+		const { formatGeneratedRecord } = await import('../src/tools/generate-records');
+		const record = await run('example.com', ['google']);
+		expect(record.value).toBe('');
+		expect(record.warnings.join(' ')).toMatch(/could not be read/i);
+		expect(formatGeneratedRecord(record, 'compact')).not.toContain('v=spf1');
+	});
+
+	it.each([
+		['v=spf1 ip4:192.0.2.1 include:_spf.google.com', 'MS=ms123', 'v=spf1 ip4:192.0.2.1 include:_spf.google.com -all'],
+		['v=spf1 redirect=_spf.google.com', 'google-site-verification=abc', 'v=spf1 redirect=_spf.google.com'],
+	])('takes no text from another TXT record (%s)', async (spf, other, expected) => {
+		globalThis.fetch = vi.fn().mockImplementation(() =>
+			Promise.resolve(
+				createDohResponse(
+					[],
+					[spf, other].map((data) => ({ name: 'example.com', type: 16, TTL: 300, data: `"${data}"` })),
+				),
+			),
+		);
+		expect((await run()).value).toBe(expected);
+	});
+
+	it('gives no record when the domain publishes two SPF records', async () => {
+		mockTxtRecords(['v=spf1 ip4:192.0.2.1 -all', 'v=spf1 include:_spf.google.com -all']);
 		const record = await run();
-		expect(record.value).not.toBe('v=spf1 -all');
-		expect(record.value).toContain('?all');
-		expect(record.warnings.length).toBeGreaterThan(0);
+		expect(record.value).toBe('');
+		expect(record.warnings.join(' ')).toMatch(/2 SPF records/);
+	});
+
+	it('keeps a no-send policy and does not say the record is missing', async () => {
+		mockTxtRecords(['v=spf1 -all']);
+		const record = await run();
+		expect(record.value).toBe('v=spf1 -all');
+		expect(record.warnings).toEqual([]);
+		expect(record.instructions.join(' ')).toMatch(/sends no mail/i);
+		expect(record.instructions.join(' ')).not.toMatch(/no existing SPF record/i);
+	});
+
+	it.each([
+		['v=spf1 -all redirect=_old.example.net', 'v=spf1 -all'],
+		['v=spf1 ip4:192.0.2.1 -all redirect=_old.example.net', 'v=spf1 ip4:192.0.2.1 -all'],
+	])('leaves an ignored redirect out (%s)', async (spf, expected) => {
+		mockTxtRecords([spf]);
+		const record = await run();
+		expect(record.value).toBe(expected);
+		expect(record.warnings.join(' ')).toContain('redirect=_old.example.net');
+	});
+
+	it.each(['~all', '?all', '+all'])('warns that %s becomes -all', async (all) => {
+		mockTxtRecords([`v=spf1 ip4:192.0.2.1 ${all}`]);
+		const record = await run();
+		expect(record.value).toBe('v=spf1 ip4:192.0.2.1 -all');
+		expect(record.warnings.join(' ')).toContain(`ends in "${all}"`);
+	});
+
+	it('gives no record, and does not say none exists, when the current record names no sender', async () => {
+		mockTxtRecords(['v=spf1 ~all']);
+		const record = await run();
+		expect(record.value).toBe('');
+		expect(record.warnings.join(' ')).toMatch(/current SPF record names no sender/i);
 	});
 
 	it('never emits a double space', async () => {
