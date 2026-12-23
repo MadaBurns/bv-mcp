@@ -16,6 +16,7 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 - **`explain_finding` explains the email finding it is given.** It keeps the severity it was given and no longer describes a missing record as present, or the reverse.
 - **`rdap_lookup` says when it could not look.** A lookup no source answered reads as not measured, a subdomain is looked up as its registered domain, a past expiry date raises a warning, and WHOIS answers with dates give age and expiry.
 - **`check_shadow_domains` no longer fails your domain for a domain that is not attributed to you.** An alternate-extension domain with mail but no SPF or DMARC is still reported as information; the same gap on a domain attributed to you still fails.
+- **`check_lookalikes` and `check_shadow_domains` no longer say Clean when only part of the check finished.** A partial run that found nothing reads "Not assessed", says how many names it checked, and is not cached. A complete clean run still reads Clean.
 
 ### Removed
 
