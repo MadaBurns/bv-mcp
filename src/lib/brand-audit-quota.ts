@@ -14,7 +14,7 @@
  */
 
 import type { McpApiKeyTier } from './config';
-import { reserveBudgetWithCoordinator, type QuotaCoordinator } from './quota-coordinator';
+import { BUDGET_MARKER_GRACE_MS, reserveBudgetWithCoordinator, type QuotaCoordinator } from './quota-coordinator';
 
 /** Monthly per-tier brand-audit target budgets. */
 export const BRAND_AUDIT_QUOTAS: Record<McpApiKeyTier, number> = {
@@ -35,6 +35,13 @@ export interface BrandAuditQuotaCheck {
 	limit: number;
 	/** Milliseconds until the window resets. Only populated when `allowed=false`. */
 	retryAfterMs?: number;
+	/** The budget could not be read or reserved, so nothing is known about it: retry soon. Absent when it is spent. */
+	unavailable?: true;
+}
+
+/** Fail-closed refusal for a counter that could not answer. */
+function counterUnavailable(limit: number): BrandAuditQuotaCheck {
+	return { allowed: false, remaining: 0, limit, retryAfterMs: 60_000, unavailable: true };
 }
 
 /** Compute the UTC month-start timestamp (ms) for the window the given moment belongs to. */
@@ -63,6 +70,49 @@ export interface EnforceBrandAuditQuotaArgs {
 	count: number;
 	/** Override for tests; defaults to `Date.now()`. */
 	now?: number;
+	/**
+	 * The one piece of work this pays for. Asking again for the same `id` is
+	 * allowed without a second charge. `startedAt` (epoch ms) stays the same on
+	 * every retry and finds the month a previous attempt may have charged.
+	 */
+	run?: { id: string; startedAt: number };
+}
+
+/** Counter key of the monthly window that `at` belongs to. */
+function windowKey(principalId: string, at: number): string {
+	return `brand_audit:${principalId}:${monthStart(at)}`;
+}
+
+/**
+ * Was this run already paid for in the month it started, now that a later month
+ * has begun? Null when that month was not charged, so the current month is due.
+ */
+async function checkEarlierWindow(
+	args: EnforceBrandAuditQuotaArgs,
+	run: { id: string; startedAt: number },
+	limit: number,
+	now: number,
+): Promise<BrandAuditQuotaCheck | null> {
+	const closedAt = nextMonthStart(run.startedAt);
+	if (now < closedAt) return null;
+	// The marker may be gone by now. Never charge a run twice: let it pass. Half
+	// the grace leaves room for clock differences with the coordinator.
+	if (now >= closedAt + BUDGET_MARKER_GRACE_MS / 2) return { allowed: true, remaining: 0, limit };
+	try {
+		const paid = await reserveBudgetWithCoordinator(
+			windowKey(args.principalId, run.startedAt),
+			args.count,
+			limit,
+			closedAt,
+			args.quotaCoordinator,
+			0,
+			run.id,
+		);
+		if (!paid) return counterUnavailable(limit);
+		return paid.allowed ? { allowed: true, remaining: paid.remaining, limit } : null;
+	} catch {
+		return counterUnavailable(limit);
+	}
 }
 
 /**
@@ -72,7 +122,7 @@ export interface EnforceBrandAuditQuotaArgs {
  * state is unavailable. KV is a non-authoritative observability mirror only.
  */
 export async function enforceBrandAuditQuota(args: EnforceBrandAuditQuotaArgs): Promise<BrandAuditQuotaCheck> {
-	const { kv, principalId, tier, count } = args;
+	const { kv, principalId, tier, count, run } = args;
 	const limit = BRAND_AUDIT_QUOTAS[tier] ?? 0;
 	if (!Number.isFinite(limit)) {
 		return { allowed: true, remaining: Number.POSITIVE_INFINITY, limit };
@@ -83,34 +133,35 @@ export async function enforceBrandAuditQuota(args: EnforceBrandAuditQuotaArgs): 
 	}
 
 	const now = args.now ?? Date.now();
-	const window = monthStart(now);
-	const key = `brand_audit:${principalId}:${window}`;
+	const key = windowKey(principalId, now);
 	if (!Number.isSafeInteger(count) || count < 1) {
 		return { allowed: false, remaining: 0, limit };
 	}
 
-	if (!kv) return { allowed: false, remaining: 0, limit, retryAfterMs: 60_000 };
+	const earlier = run ? await checkEarlierWindow(args, run, limit, now) : null;
+	if (earlier) return earlier;
+
+	if (!kv) return counterUnavailable(limit);
 	let initialUsed: number;
 	try {
 		const raw = await kv.get(key);
 		const parsed = raw === null ? 0 : Number.parseInt(raw, 10);
-		if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > limit) {
-			return { allowed: false, remaining: 0, limit, retryAfterMs: 60_000 };
-		}
-		initialUsed = parsed;
+		if (!Number.isSafeInteger(parsed) || parsed < 0) return counterUnavailable(limit);
+		// More used than this tier allows (the identity also spends under a higher tier): spent, not broken.
+		// A run may already be paid for, so only the coordinator can refuse it.
+		if (parsed > limit && !run) return { allowed: false, remaining: 0, limit, retryAfterMs: nextMonthStart(now) - now };
+		initialUsed = Math.min(parsed, limit);
 	} catch {
-		return { allowed: false, remaining: 0, limit, retryAfterMs: 60_000 };
+		return counterUnavailable(limit);
 	}
 
 	let reservation;
 	try {
-		reservation = await reserveBudgetWithCoordinator(key, count, limit, nextMonthStart(now), args.quotaCoordinator, initialUsed);
+		reservation = await reserveBudgetWithCoordinator(key, count, limit, nextMonthStart(now), args.quotaCoordinator, initialUsed, run?.id);
 	} catch {
-		return { allowed: false, remaining: 0, limit, retryAfterMs: 60_000 };
+		return counterUnavailable(limit);
 	}
-	if (!reservation) {
-		return { allowed: false, remaining: 0, limit, retryAfterMs: 60_000 };
-	}
+	if (!reservation) return counterUnavailable(limit);
 	if (!reservation.allowed) {
 		return { allowed: false, remaining: reservation.remaining, limit, retryAfterMs: nextMonthStart(now) - now };
 	}

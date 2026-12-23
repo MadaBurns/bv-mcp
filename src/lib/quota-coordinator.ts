@@ -331,6 +331,20 @@ export type QuotaCoordinatorRequest =
 			initialUsed?: number;
 	  }
 	| {
+			/**
+			 * `reserve-budget` at most once per idempotency key. A wire kind of its own, so a coordinator
+			 * still on the previous version rejects it instead of counting it without a marker.
+			 */
+			kind: 'reserve-budget-once';
+			coordinationKey: string;
+			/** Names the work being paid for; scoped to `coordinationKey`. */
+			idempotencyCoordinationKey: string;
+			amount: number;
+			limit: number;
+			expiresAt: number;
+			initialUsed?: number;
+	  }
+	| {
 			kind: 'claim-once';
 			coordinationKey: string;
 			expiresAt: number;
@@ -442,6 +456,7 @@ type SecurityStatePayload = Extract<
 	{
 		kind:
 			| 'reserve-budget'
+			| 'reserve-budget-once'
 			| 'claim-once'
 			| 'marker-set'
 			| 'marker-has'
@@ -459,6 +474,7 @@ type SecurityStatePayload = Extract<
 
 const SECURITY_STATE_KINDS: ReadonlySet<string> = new Set<SecurityStatePayload['kind']>([
 	'reserve-budget',
+	'reserve-budget-once',
 	'claim-once',
 	'marker-set',
 	'marker-has',
@@ -672,7 +688,18 @@ export async function checkOAuthDcrBudgetWithCoordinator(
 	});
 }
 
-/** Atomically reserve units from a bounded, expiring budget. Undefined means no binding. */
+/**
+ * How long a paid-for marker outlives its budget window. A retry after the
+ * window has closed can then still learn that the closed window was charged.
+ */
+export const BUDGET_MARKER_GRACE_MS = 48 * 60 * 60 * 1000;
+
+/**
+ * Atomically reserve units from a bounded, expiring budget. Undefined means no binding.
+ *
+ * With an `idempotencyKey`, repeating the call never reserves twice: it answers
+ * `allowed` again, also when the budget is spent or its window has closed.
+ */
 export async function reserveBudgetWithCoordinator(
 	coordinationKey: string,
 	amount: number,
@@ -680,15 +707,15 @@ export async function reserveBudgetWithCoordinator(
 	expiresAt: number,
 	namespace?: DurableObjectNamespace<QuotaCoordinator>,
 	initialUsed = 0,
+	idempotencyKey?: string,
 ): Promise<BudgetReservationResult | undefined> {
-	return callCoordinator<BudgetReservationResult>(namespace, {
-		kind: 'reserve-budget',
-		coordinationKey,
-		amount,
-		limit,
-		expiresAt,
-		initialUsed,
-	});
+	const reservation = { coordinationKey, amount, limit, expiresAt, initialUsed };
+	return callCoordinator<BudgetReservationResult>(
+		namespace,
+		idempotencyKey === undefined
+			? { kind: 'reserve-budget', ...reservation }
+			: { kind: 'reserve-budget-once', idempotencyCoordinationKey: idempotencyKey, ...reservation },
+	);
 }
 
 /** Atomically claim an expiring key once. Undefined means no binding. */
@@ -1064,7 +1091,7 @@ function oauthDcrGlobalDailyKey(now: number): string {
 	return `${KEY_PREFIX}oauth:dcr:global:day:${Math.floor(now / 86_400_000)}`;
 }
 
-function coordinatedCounterKey(kind: 'budget' | 'claim' | 'marker', coordinationKey: string): string {
+function coordinatedCounterKey(kind: 'budget' | 'budget-paid' | 'claim' | 'marker', coordinationKey: string): string {
 	return `${KEY_PREFIX}strong:${kind}:${coordinationKey}`;
 }
 
@@ -1087,6 +1114,7 @@ const VALID_KINDS = new Set<string>([
 	'session-create',
 	'oauth-dcr-write',
 	'reserve-budget',
+	'reserve-budget-once',
 	'claim-once',
 	'marker-set',
 	'marker-has',
@@ -1263,6 +1291,7 @@ export function validateQuotaPayload(raw: unknown): { valid: true; payload: Quot
 		'session-create': ['ip', 'limit', 'windowMs'],
 		'oauth-dcr-write': ['sourceFingerprint', 'sourceDailyLimit', 'globalHourlyLimit', 'globalDailyLimit'],
 		'reserve-budget': ['coordinationKey', 'amount', 'limit', 'expiresAt'],
+		'reserve-budget-once': ['coordinationKey', 'idempotencyCoordinationKey', 'amount', 'limit', 'expiresAt'],
 		'claim-once': ['coordinationKey', 'expiresAt'],
 		'marker-set': ['coordinationKey', 'expiresAt'],
 		'marker-has': ['coordinationKey'],
@@ -1290,14 +1319,11 @@ export function validateQuotaPayload(raw: unknown): { valid: true; payload: Quot
 	if (kind === 'scoped-rate' && obj.scope !== 'tools' && obj.scope !== 'control') {
 		return { valid: false, error: 'Invalid scope' };
 	}
-	if (kind === 'reserve-budget' && (obj.amount as number) < 1) {
+	const reservesBudget = kind === 'reserve-budget' || kind === 'reserve-budget-once';
+	if (reservesBudget && (obj.amount as number) < 1) {
 		return { valid: false, error: 'Invalid amount: must be at least 1' };
 	}
-	if (
-		kind === 'reserve-budget' &&
-		(obj.initialUsed as number | undefined) !== undefined &&
-		(obj.initialUsed as number) > (obj.limit as number)
-	) {
+	if (reservesBudget && (obj.initialUsed as number | undefined) !== undefined && (obj.initialUsed as number) > (obj.limit as number)) {
 		return { valid: false, error: 'Invalid initialUsed: cannot exceed limit' };
 	}
 	if (
@@ -1624,16 +1650,48 @@ export class QuotaCoordinator extends DurableObject<Env> {
 		if (payload.expiresAt <= now) {
 			return { allowed: false, remaining: 0, limit: payload.limit, used: 0 };
 		}
+		const result = await this.ctx.storage.transaction((txn: DurableObjectTransaction) => this.reserveBudgetTxn(txn, payload, now));
+		await this.ensureCleanupAlarm();
+		return result;
+	}
+
+	/** Budget counter logic operating inside an existing transaction, shared by both reserve kinds. */
+	private async reserveBudgetTxn(
+		txn: DurableObjectTransaction,
+		payload: Extract<QuotaCoordinatorRequest, { kind: 'reserve-budget' | 'reserve-budget-once' }>,
+		now: number,
+	): Promise<BudgetReservationResult> {
 		const key = coordinatedCounterKey('budget', payload.coordinationKey);
-		const result = await this.ctx.storage.transaction(async (txn: DurableObjectTransaction) => {
-			const record = await this.getCounter(txn, key, now);
-			const used = record?.count ?? payload.initialUsed ?? 0;
-			if (payload.amount > payload.limit - used) {
-				return { allowed: false, remaining: Math.max(payload.limit - used, 0), limit: payload.limit, used };
+		const record = await this.getCounter(txn, key, now);
+		const used = record?.count ?? payload.initialUsed ?? 0;
+		if (payload.amount > payload.limit - used) {
+			return { allowed: false, remaining: Math.max(payload.limit - used, 0), limit: payload.limit, used };
+		}
+		const next = used + payload.amount;
+		await txn.put(key, { count: next, expiresAt: payload.expiresAt });
+		return { allowed: true, remaining: payload.limit - next, limit: payload.limit, used: next };
+	}
+
+	/**
+	 * Reserve once per idempotency key. The marker commits with the count, so a
+	 * lost answer can be asked for again. Only a granted reservation leaves a
+	 * marker, which bounds them by the budget; the cleanup alarm removes them.
+	 */
+	private async handleReserveBudgetOnce(
+		payload: Extract<QuotaCoordinatorRequest, { kind: 'reserve-budget-once' }>,
+	): Promise<BudgetReservationResult> {
+		const now = Date.now();
+		const markerKey = coordinatedCounterKey('budget-paid', `${payload.coordinationKey}:${payload.idempotencyCoordinationKey}`);
+		const result = await this.ctx.storage.transaction(async (txn: DurableObjectTransaction): Promise<BudgetReservationResult> => {
+			if (await this.getCounter(txn, markerKey, now)) {
+				const record = await this.getCounter(txn, coordinatedCounterKey('budget', payload.coordinationKey), now);
+				const used = record?.count ?? payload.initialUsed ?? 0;
+				return { allowed: true, remaining: Math.max(payload.limit - used, 0), limit: payload.limit, used };
 			}
-			const next = used + payload.amount;
-			await txn.put(key, { count: next, expiresAt: payload.expiresAt });
-			return { allowed: true, remaining: payload.limit - next, limit: payload.limit, used: next };
+			if (payload.expiresAt <= now) return { allowed: false, remaining: 0, limit: payload.limit, used: 0 };
+			const reservation = await this.reserveBudgetTxn(txn, payload, now);
+			if (reservation.allowed) await txn.put(markerKey, { count: 1, expiresAt: payload.expiresAt + BUDGET_MARKER_GRACE_MS });
+			return reservation;
 		});
 		await this.ensureCleanupAlarm();
 		return result;
@@ -1872,6 +1930,7 @@ export class QuotaCoordinator extends DurableObject<Env> {
 		'session-create': (self, payload) => self.handleSessionCreate(payload),
 		'oauth-dcr-write': (self, payload) => self.handleOAuthDcrWrite(payload),
 		'reserve-budget': (self, payload) => self.handleReserveBudget(payload),
+		'reserve-budget-once': (self, payload) => self.handleReserveBudgetOnce(payload),
 		'claim-once': (self, payload) => self.handleClaimOnce(payload),
 		'marker-set': (self, payload) => self.handleMarkerSet(payload),
 		'marker-has': (self, payload) => self.handleMarkerHas(payload),
