@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { CheckResult, Finding } from '../src/lib/scoring';
 import { createMemoryBrandAuditStepStore } from '../src/lib/brand-audit-step-store';
 import { runBrandAuditPipeline } from '../src/lib/brand-audit-pipeline';
+import { CLASSIFICATION_RULE_VERSION } from '../src/lib/brand-classification';
 
 function summaryFinding(seedDomain: string, surfaced: number): Finding {
 	return {
@@ -249,8 +250,12 @@ describe('runBrandAuditPipeline', () => {
 		const candidate = discovery.findings.find((f) => f.metadata?.candidate === 'example.net');
 		candidate!.metadata = {
 			...candidate!.metadata,
-			signals: ['ns', 'mx_overlap'],
+			signals: ['ns', 'dmarc_rua'],
 			combinedConfidence: 0.6,
+			evidenceObservations: [
+				{ signal: 'ns' },
+				{ signal: 'dmarc_rua', metadata: { classification: 'related', externalAuthorization: 'confirmed' } },
+			],
 		};
 		const checkRdapLookup = vi.fn(async (domain: string) => {
 			if (domain === 'example.com') return rdapResult('CSC Corporate Domains, Inc.', 'Target LLC', '299');
@@ -270,6 +275,70 @@ describe('runBrandAuditPipeline', () => {
 			bucket: 'consolidated',
 			registrarIanaId: '299',
 			registrar: 'Corporation Service Company',
+		});
+	});
+
+	describe('nameserver evidence', () => {
+		async function auditWithProbe(infraProbe: { fetch: typeof fetch } | undefined, domain = 'candidate.net') {
+			const discovery = discoveryResult('example.com', [domain]);
+			const candidate = discovery.findings.find((f) => f.metadata?.candidate === domain)!;
+			candidate.metadata = { ...candidate.metadata, evidenceObservations: [{ signal: 'ns', metadata: { matchType: 'in_bailiwick' } }] };
+			const checkRdapLookup = vi.fn(async (name: string) =>
+				name === 'example.com' ? rdapResult('Registrar One', 'Target', '1') : rdapResult('Registrar Two', 'Candidate', '2'),
+			);
+			const result = await runBrandAuditPipeline(
+				'example.com',
+				{ auditId: 'aud-ns' },
+				{ discoverBrandDomains: vi.fn().mockResolvedValue(discovery), checkRdapLookup, infraProbe },
+			);
+			return {
+				summary: result.findings.find((f) => f.metadata?.summary === true)!.metadata!,
+				candidate: result.findings.find((f) => f.metadata?.candidate === domain)!.metadata!,
+			};
+		}
+
+		function delegation(aaFlag: boolean) {
+			const ns = ['ns1.example.com', 'ns2.example.com'];
+			return {
+				fetch: vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) =>
+					Response.json({
+						hostname: (JSON.parse(String(init?.body)) as { hostname: string }).hostname,
+						parentZone: 'net',
+						checkedAt: '2026-01-01T00:00:00.000Z',
+						parentNameservers: [],
+						parentDelegationNs: ns,
+						parentObservations: [],
+						childObservations: ns.map((nameserver) => ({ nameserver, aaFlag, publishedNs: ns, rcode: 0 })),
+						glue: [],
+					}),
+				),
+			};
+		}
+
+		it.each([
+			['candidate.net', 'consolidated'],
+			['example.net', 'shadowIt'],
+		])('%s is %s when the parent delegates it to the brand nameservers and they answer for it', async (domain, bucket) => {
+			const { candidate, summary } = await auditWithProbe(delegation(true), domain);
+			expect(candidate.bucket).toBe(bucket);
+			expect(summary[bucket]).toBe(1);
+			expect(summary.classificationRuleVersion).toBe(CLASSIFICATION_RULE_VERSION);
+		});
+
+		it('is in review when the brand nameservers do not answer with authority', async () => {
+			const { candidate } = await auditWithProbe(delegation(false));
+			expect(candidate).toMatchObject({ bucket: 'indeterminate', relationshipType: 'manual_review' });
+			expect(candidate.reasons).toContain('the nameserver delegation is not confirmed at its source');
+		});
+
+		it.each<[string, { fetch: typeof fetch } | undefined]>([
+			['is not bound', undefined],
+			['fails', { fetch: async () => Promise.reject(new Error('probe down')) }],
+		])('is in review with the reason when the probe %s', async (_name, infraProbe) => {
+			const { candidate, summary } = await auditWithProbe(infraProbe);
+			expect(candidate).toMatchObject({ bucket: 'indeterminate', relationshipType: 'manual_review' });
+			expect(candidate.reasons).toContain('the nameserver delegation could not be checked at its source');
+			expect(summary).toMatchObject({ consolidated: 0, shadowIt: 0, indeterminate: 1, impersonation: 0 });
 		});
 	});
 

@@ -174,7 +174,9 @@ describe('brand-discovery tier mutual-exclusion invariant (Task 8)', () => {
 		expect(result.bucket).toBe('indeterminate');
 	});
 
-	it('routes deterministic tier-1 graph evidence to consolidated', () => {
+	// Rule change: this used to pin `consolidated`. The graph lists domains whose crawled records share a value
+	// with the brand, and those records are the candidate's own, so a match is a reason to review it.
+	it('routes deterministic tier-1 graph evidence to review, never to an owned bucket', () => {
 		const candidate = makeCandidate('candidate.example', [
 			{
 				signal: 'markov_gen',
@@ -190,6 +192,6 @@ describe('brand-discovery tier mutual-exclusion invariant (Task 8)', () => {
 
 		const result = classifyCandidate(candidate, makeTarget());
 
-		expect(result.bucket).toBe('consolidated');
+		expect(result.bucket).toBe('indeterminate');
 	});
 });

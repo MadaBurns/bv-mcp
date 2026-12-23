@@ -74,8 +74,8 @@ function extractSidecarMetrics(sidecar) {
 	const ownedPortfolioTotal =
 		typeof sidecar.ownedPortfolio?.total === 'number'
 			? sidecar.ownedPortfolio.total
-			: typeof counts?.consolidated === 'number' || typeof counts?.shadowIt === 'number' || typeof counts?.indeterminate === 'number'
-				? (counts?.consolidated ?? 0) + (counts?.shadowIt ?? 0) + (counts?.indeterminate ?? 0)
+			: typeof counts?.consolidated === 'number' || typeof counts?.shadowIt === 'number'
+				? (counts?.consolidated ?? 0) + (counts?.shadowIt ?? 0)
 				: null;
 	return {
 		target: typeof sidecar.target === 'string' ? sidecar.target : null,

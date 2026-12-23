@@ -47,6 +47,7 @@ import { brandAuditGetReport } from '../tools/brand-audit-get-report';
 import { discoverBrandDomainsStart, discoverBrandDomainsFindings } from '../tools/discover-brand-domains-start';
 import { registerBrandAuditWatch, listBrandAuditWatches, deleteBrandAuditWatch } from '../tools/brand-audit-watch';
 import { createD1BrandAuditStepStore } from '../lib/brand-audit-step-store';
+import { CLASSIFICATION_RULE_VERSION } from '../lib/brand-classification';
 import { extractDkimSelector } from './tool-args';
 import type { ToolName } from '../schemas/tool-definitions';
 import type { DirectToolName } from './direct-dispatch';
@@ -549,7 +550,9 @@ export const TOOL_REGISTRY: Record<string, ToolRegistryEntry> = {
 			const aliasHash = await hashListForCacheKey(aliases);
 			const candHash = await hashListForCacheKey(candDomains);
 			const view = typeof args.view === 'string' ? args.view : 'standard';
-			return `brand_audit_single:${fmt}:d${depth}:p${plannerMode}:dm${discoveryMode}:a${aliasHash}:c${candHash}:m${minConf}:vw${view}`;
+			// The rule version and the nameserver probe both decide which bucket a domain lands in.
+			const rules = `rv${CLASSIFICATION_RULE_VERSION}${ro?.infraProbe ? ':ns-probe' : ''}`;
+			return `brand_audit_single:${fmt}:d${depth}:p${plannerMode}:dm${discoveryMode}:a${aliasHash}:c${candHash}:m${minConf}:vw${view}:${rules}`;
 		},
 		execute: (d, args, ro) => {
 			const deadlineMs = Date.now() + BRAND_AUDIT_SINGLE_SYNC_HANDOFF_MS;
@@ -576,6 +579,7 @@ export const TOOL_REGISTRY: Record<string, ToolRegistryEntry> = {
 					certstreamAuthToken: ro?.certstreamAuthToken,
 					...(ro?.certspotterToken ? { certspotterToken: ro.certspotterToken } : {}),
 					whoisBinding: ro?.whoisBinding,
+					infraProbe: ro?.infraProbe,
 					enforceQuota: buildMonthlyEnforceQuota(ro),
 					// The brand-audit queue binding doubles as the registrar fast→full
 					// deep-scan trigger in the pipeline (brand-audit-pipeline.ts:1061).

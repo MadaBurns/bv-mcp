@@ -25,7 +25,7 @@
  * `format ∈ {markdown, both}` requests a PDF rendering. v2.19.0 only stores the
  * result_json blob.
  */
-import { logError } from '../lib/log';
+import { logError, logEvent } from '../lib/log';
 import { disposeUnreadResponseBody } from '../lib/response-body';
 
 import { z } from 'zod';
@@ -43,7 +43,8 @@ import { decideRetryEnqueue } from '../lib/registrar-retry';
 import type { Tier0Result } from '../lib/brand-tier0-enterprise';
 import type { Tier1Result } from '../lib/brand-tier1-graph';
 import type { Tier2Result } from '../lib/brand-tier2-evidence';
-import { computeClassificationHash, computeDiff } from '../lib/brand-audit-classification-diff';
+import { classificationRuleVersion, computeClassificationHash, computeDiff } from '../lib/brand-audit-classification-diff';
+import { isCompletedCheck } from '../lib/ungraded-display';
 import { WATCH_WEBHOOK_SIGNATURE_HEADER, signWatchWebhookBody } from '../lib/watch-webhook-signing';
 import { BLACKVEIL_BRAND_DRIFT_RECEIVER, isBrandDriftReceiverTarget } from '../lib/brand-drift-receiver';
 import {
@@ -262,6 +263,8 @@ export interface BrandAuditConsumerDeps {
 	tier2Lookup?: (domain: string) => Promise<Tier2Result>;
 	/** Optional service binding for registrar WHOIS fallback in queued audits. */
 	whoisBinding?: { fetch: typeof fetch };
+	/** Optional `BV_INFRA_PROBE` binding: checks nameserver evidence at its source in queued audits. */
+	infraProbe?: { fetch: typeof fetch };
 	/**
 	 * Optional bv-certstream-worker service binding. Threaded into the
 	 * SAN-signal path of `discoverBrandDomains` (via the pipeline) so queued
@@ -451,6 +454,7 @@ export async function processBrandAuditMessage(rawBody: unknown, deps: BrandAudi
 		...(deps.tier1Lookup ? { tier1Lookup: deps.tier1Lookup } : {}),
 		...(deps.tier2Lookup ? { tier2Lookup: deps.tier2Lookup } : {}),
 		...(deps.whoisBinding ? { whoisBinding: deps.whoisBinding } : {}),
+		...(deps.infraProbe ? { infraProbe: deps.infraProbe } : {}),
 		...(deps.certstream ? { certstream: deps.certstream } : {}),
 		...(deps.certstreamAuthToken ? { certstreamAuthToken: deps.certstreamAuthToken } : {}),
 		...(deps.certspotterToken ? { certspotterToken: deps.certspotterToken } : {}),
@@ -472,6 +476,7 @@ export async function processBrandAuditMessage(rawBody: unknown, deps: BrandAudi
 		deps.tier1Lookup ||
 		deps.tier2Lookup ||
 		deps.whoisBinding ||
+		deps.infraProbe ||
 		deps.certstream ||
 		deps.certstreamAuthToken ||
 		deps.certspotterToken ||
@@ -1151,7 +1156,6 @@ async function deliverWatchWebhookIfShifted(args: DeliverWatchWebhookArgs): Prom
 		if (!(await args.deliverWebhook(watch.webhook_url, pending.payload))) return;
 		const finalized = await finalizePendingWebhookCas(args.db, watch, watch.pending_webhook_json, pending);
 		if (!finalized) return;
-		if (currentHash === pending.payload.currentHash) return;
 
 		// The recovery tick may already contain H2. Continue in the same invocation
 		// from the just-acknowledged H1 baseline so a monthly watch does not wait a
@@ -1163,6 +1167,26 @@ async function deliverWatchWebhookIfShifted(args: DeliverWatchWebhookArgs): Prom
 			pending_webhook_json: null,
 		};
 		recoveredPreviousResult = pending.currentResult;
+	}
+
+	// The stored baseline came from other classification rules, so a difference may come from the rules and not
+	// from the network. Take the new result as the baseline without a webhook. This runs before the drift check
+	// so that an unchanged classification gets the current version too, and the next change still alerts.
+	const baselineVersion = classificationRuleVersion(parsePersistedClassificationResult(effectiveWatch.last_classification_result_json));
+	const currentVersion = classificationRuleVersion(args.current);
+	if (effectiveWatch.last_classification_hash !== null && baselineVersion !== currentVersion) {
+		// An audit that measured nothing is not a baseline. Wait for one that did.
+		const measured = isCompletedCheck(args.current);
+		const stored = measured && (await persistClassificationStateCas(args.db, effectiveWatch, currentHash, currentResultJson));
+		logEvent({
+			timestamp: new Date(args.now).toISOString(),
+			severity: 'info',
+			category: 'brand_audit',
+			result: stored ? 'watch_baseline_reset_for_rule_version' : 'watch_baseline_reset_deferred',
+			domain: args.target,
+			details: { watchId: args.watchId, baselineVersion, currentVersion },
+		});
+		return;
 	}
 
 	// No drift. Existing rows created before the outbox migration may not yet

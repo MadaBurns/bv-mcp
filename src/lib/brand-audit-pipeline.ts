@@ -5,6 +5,7 @@ import { buildBrandAuditDepthSummary, type BrandAuditDepthInput, type CandidateU
 import { summarizeBrandAuditMetrics, type BrandAuditStepTiming } from './brand-audit-metrics';
 import { mapConcurrent } from './map-concurrent';
 import {
+	CLASSIFICATION_RULE_VERSION,
 	classifyCandidate,
 	normalizeRegistrar,
 	type Bucket,
@@ -15,7 +16,8 @@ import {
 } from './brand-classification';
 import { validateSprawlItem } from './sprawl-invariants';
 import { evaluateDefensiveRegistration } from './brand-defensive-registration';
-import type { BrandEvidenceObservation } from './brand-evidence';
+import { brandPublishedEvidence, type BrandEvidenceObservation } from './brand-evidence';
+import { claimsBrandNameservers, verifyBrandNameservers } from './brand-nameserver-verification';
 import {
 	discoverBrandDomains as defaultDiscoverBrandDomains,
 	signalCouldNotComplete,
@@ -63,8 +65,6 @@ const BUCKET_SEVERITY: Record<Bucket, Severity> = {
 	// `Bucket` includes the impersonation-surface variant.
 	impersonationSurface: 'high',
 };
-
-const STRONG_REGISTRAR_INDEPENDENT_SIGNALS = new Set(['san', 'ns', 'dkim_key_reuse']);
 
 export interface BrandAuditPipelineOptions {
 	/** Output format hint. The orchestrator always returns the full CheckResult; the formatter chooses what to surface. */
@@ -155,6 +155,11 @@ export interface BrandAuditPipelineDeps {
 	 */
 	certspotterToken?: string;
 	whoisBinding?: { fetch: typeof fetch };
+	/**
+	 * Optional `BV_INFRA_PROBE` binding: checks a candidate's nameserver delegation at the parent zone and at
+	 * the brand's nameservers. Without it that evidence stays unverified and never makes a domain owned.
+	 */
+	infraProbe?: { fetch: typeof fetch };
 	/**
 	 * Tier 0 (tenant-declared portfolio) lookup closure, wrapping the
 	 * `BV_ENTERPRISE` service binding. Provided at the production seam in
@@ -541,12 +546,6 @@ function unknownRegistrarLookup(): RegistrarLookup {
 	return { registrar: registrarDisplayLabel('unknown'), registrarIanaId: null, registrarSource: 'unknown', registrant: null };
 }
 
-function hasRegistrarIndependentEvidence(domain: string, seedDomain: string, signals: string[]): boolean {
-	return (
-		domain === seedDomain || domain.endsWith(`.${seedDomain}`) || signals.some((signal) => STRONG_REGISTRAR_INDEPENDENT_SIGNALS.has(signal))
-	);
-}
-
 function isRegistrarSource(value: unknown): value is RegistrarSource {
 	return (
 		value === 'rdap' ||
@@ -800,6 +799,22 @@ export async function runBrandAuditPipeline(
 		});
 		recordStep(stepTimings, 'registrar_enrichment', candidateLookups.partial ? 'partial' : 'completed', registrarStartedAtMs, now());
 	}
+	// Check nameserver evidence at its source, for the candidates whose ownership it can still settle.
+	throwIfAborted();
+	const nameserverVerifications = await verifyBrandNameservers(
+		candidateFindings
+			.filter((f) => {
+				const observations = readEvidenceObservations(f.metadata!.evidenceObservations);
+				const alreadyOwned =
+					observations?.some((o) => o.tier === 0) === true ||
+					brandPublishedEvidence((f.metadata!.signals as string[]) ?? [], observations).some((signal) => signal !== 'dmarc_rua');
+				return !alreadyOwned && claimsBrandNameservers(observations, seedDomain);
+			})
+			.map((f) => f.metadata!.candidate as string),
+		seedDomain,
+		{ infraProbe: deps.infraProbe, deadlineMs: options.deadlineMs, signal, now },
+	);
+	throwIfAborted();
 	const { targetLookup } = registrarEnrichment;
 	const lookupByCandidate = new Map(registrarEnrichment.candidates.map((entry) => [normalizeDomainKey(entry.candidate), entry]));
 	const buildPerformance = () =>
@@ -851,6 +866,7 @@ export async function runBrandAuditPipeline(
 					: `Discovery returned 0 candidates at confidence ≥ ${options.min_confidence ?? 0.5}. Discovery signalStatus: ${JSON.stringify(discoverySummary?.metadata?.signalStatus ?? {})}.`,
 				{
 					summary: true,
+					classificationRuleVersion: CLASSIFICATION_RULE_VERSION,
 					...(discoveryNeverRan ? { inconclusive: true, errorKind: 'dns_error' } : {}),
 					target: seedDomain,
 					consolidated: 0,
@@ -932,9 +948,12 @@ export async function runBrandAuditPipeline(
 			lookalikeScore,
 			callerAsserted,
 			evidenceObservations,
+			nameserverVerification: nameserverVerifications.get(domain),
 		};
+		const provenByBrand =
+			candidate.nameserverVerification?.status === 'verified' || brandPublishedEvidence(signals, evidenceObservations).length > 0;
 		let classification: Classification = classifyCandidate(candidate, targetCtx);
-		if (enrichmentEntry?.status === 'skipped_deadline' && !hasRegistrarIndependentEvidence(domain, seedDomain, signals)) {
+		if (enrichmentEntry?.status === 'skipped_deadline' && !provenByBrand) {
 			classification = {
 				bucket: 'indeterminate',
 				confidenceTier: classification.confidenceTier,
@@ -973,6 +992,7 @@ export async function runBrandAuditPipeline(
 				signals,
 				combinedConfidence: confidence,
 				reasons: classification.reasons,
+				provenByBrand,
 			};
 			const sprawlCheck = validateSprawlItem(projectedSprawlItem);
 			if (!sprawlCheck.ok) {
@@ -1055,6 +1075,7 @@ export async function runBrandAuditPipeline(
 		`consolidated=${bucketCounts.consolidated} shadowIt=${bucketCounts.shadowIt} indeterminate=${bucketCounts.indeterminate} impersonation=${bucketCounts.impersonation}`,
 		{
 			summary: true,
+			classificationRuleVersion: CLASSIFICATION_RULE_VERSION,
 			target: seedDomain,
 			total,
 			consolidated: bucketCounts.consolidated,

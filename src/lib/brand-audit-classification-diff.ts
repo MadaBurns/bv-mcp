@@ -50,6 +50,16 @@ export async function computeClassificationHash(result: CheckResult): Promise<st
 		.join('');
 }
 
+/**
+ * Version of the ownership rules a stored result was classified with, or null for a result written before
+ * results carried one. Read from the summary finding, which is where the pipeline stamps it.
+ */
+export function classificationRuleVersion(result: CheckResult | null): number | null {
+	const summary = result?.findings.find((f) => f?.metadata?.summary === true);
+	const version = summary?.metadata?.classificationRuleVersion;
+	return typeof version === 'number' ? version : null;
+}
+
 export interface ClassificationDiff {
 	added: BrandAuditWatchDiffEntry[];
 	removed: BrandAuditWatchDiffEntry[];

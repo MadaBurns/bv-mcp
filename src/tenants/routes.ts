@@ -37,7 +37,8 @@ import {
 	TENANT_ID_REGEX,
 	type ScanQueueMessage,
 } from '../schemas/tenant-internal';
-import { discoverBrandDomains, type DiscoverSignal } from '../tools/discover-brand-domains';
+import { discoverBrandDomains } from '../tools/discover-brand-domains';
+import { brandPublishedEvidence, type BrandEvidenceObservation } from '../lib/brand-evidence';
 import { certificateIndexOptions, ctSourceOptions, type CtSourceEnv } from '../worker/runtime-config';
 import { parseWebPostureEnabled } from '../tools/scan/web-posture';
 import { computeFingerprint, fingerprintsDiffer } from './dns-fingerprint';
@@ -100,11 +101,6 @@ const DEFAULT_SCAN_CONCURRENCY = 10;
 export const MAX_DEFAULT_SYNC_SCAN_DOMAINS = 50;
 const PORTFOLIO_UPSERT_SQL =
 	'INSERT INTO domains (domain, source, added_at) VALUES (?, ?, ?) ' + 'ON CONFLICT(domain) DO UPDATE SET source = excluded.source';
-/**
- * Signals the brand itself publishes about another domain. Every other signal can be produced by the
- * candidate's own records (a copied DKIM key, the brand's nameservers), so it never adds a domain to a portfolio.
- */
-const BRAND_PUBLISHED_SIGNALS: ReadonlySet<string> = new Set<DiscoverSignal>(['app_links', 'bounty_scope', 'dmarc_rua']);
 /** Default discovery seeds. A domain that discovery added is not a seed: one wrong match would vouch for the next. */
 const DISCOVERY_SEEDS_SQL = "SELECT domain FROM domains WHERE watch = 1 AND source <> 'discovery' LIMIT 10";
 const PORTFOLIO_PROBE_SQL = 'SELECT domain FROM domains WHERE domain = ? LIMIT 1';
@@ -1129,6 +1125,8 @@ tenantRoutes.post('/discover', async (c) => {
 
 		// Aggregate candidates across all seeds.
 		const candidatesMap = new Map<string, { domain: string; confidence: number; signals: string[] }>();
+		// Only a domain some seed brand itself publishes is ever added to a portfolio.
+		const brandPublished = new Set<string>();
 		for (const res of results) {
 			for (const f of res.findings) {
 				const cand = f.metadata?.candidate as string | undefined;
@@ -1136,6 +1134,9 @@ tenantRoutes.post('/discover', async (c) => {
 				const existing = candidatesMap.get(cand);
 				const conf = (f.metadata?.combinedConfidence as number) ?? 0;
 				const sigs = (f.metadata?.signals as string[]) ?? [];
+				if (brandPublishedEvidence(sigs, f.metadata?.evidenceObservations as BrandEvidenceObservation[] | undefined).length > 0) {
+					brandPublished.add(cand);
+				}
 				candidatesMap.set(cand, {
 					domain: cand,
 					confidence: Math.max(conf, existing?.confidence ?? 0),
@@ -1150,7 +1151,7 @@ tenantRoutes.post('/discover', async (c) => {
 		if (body.auto_import) {
 			const now = Date.now();
 			for (const cand of candidates) {
-				if (cand.confidence >= 0.85 && cand.signals.some((signal) => BRAND_PUBLISHED_SIGNALS.has(signal))) {
+				if (cand.confidence >= 0.85 && brandPublished.has(cand.domain)) {
 					// FINDING #8: discovery candidates are derived from external DNS / CT
 					// data and are NOT trusted — run the same SSRF / blocklist gate as
 					// /portfolio before persisting. An invalid candidate (IP literal,

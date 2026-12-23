@@ -5,15 +5,8 @@
  * TDD-first: these tests define the desired behaviour. The classifier
  * (`brand-classification.ts`) must satisfy each rule below.
  *
- * Rules in priority order (first match wins):
- *   1. Subdomain of target → consolidated, 'Organizational Subdomain'
- *   2. Strong deterministic ownership signal (DKIM, redirect, SPF, CNAME, recursive SAN, app/bounty declarations) → consolidated
- *   3. DMARC RUA reports to target's domain → consolidated
- *   4. Same registrar family AND ≥2 corroborating signals → consolidated
- *   5. Registrar source is redacted/notfound AND no strong signals → indeterminate
- *   6. High confidence (≥0.85) + dmarc_rua-only signal (no infra share) → shadowIt
- *   7. Medium confidence (0.5–0.85), no strong signals → indeterminate
- *   8. Low confidence (<0.5), no strong signals → impersonation
+ * The rules and their order are listed at the top of `brand-classification.ts`. Evidence that does not come
+ * from the brand no longer makes a domain owned; tests that used it for ownership now pin the review outcome.
  */
 
 import { describe, it, expect } from 'vitest';
@@ -45,6 +38,14 @@ function candidate(overrides: Partial<CandidateInput> = {}): CandidateInput {
 		...overrides,
 	};
 }
+
+/** The brand's own DMARC record names the domain, and the domain accepts the reports. */
+const AUTHORISED_REPORT_ADDRESS = {
+	signal: 'dmarc_rua' as const,
+	metadata: { classification: 'related', externalAuthorization: 'confirmed' },
+};
+
+const NOT_CONFIRMED = /the brand side does not confirm ownership/;
 
 describe('normalizeRegistrar', () => {
 	it('collapses MarkMonitor variants', () => {
@@ -159,24 +160,26 @@ describe('classifyCandidate', () => {
 			});
 			const result = classifyCandidate(c, target());
 			expect(result.bucket).toBe('indeterminate');
-			expect(result.reasons.join(' ')).toMatch(/medium confidence/i);
+			expect(result.reasons.join(' ')).toMatch(NOT_CONFIRMED);
 		});
 
 		it('NS signal alone is medium evidence, not an automatic consolidation shortcut', () => {
 			const c = candidate({ domain: 'apple.de', signals: ['ns'], confidence: 0.78 });
 			const result = classifyCandidate(c, target());
 			expect(result.bucket).toBe('indeterminate');
-			expect(result.reasons.join(' ')).toMatch(/medium confidence/i);
+			expect(result.reasons.join(' ')).toMatch(NOT_CONFIRMED);
 		});
 
-		it('DKIM key reuse → consolidated', () => {
+		it('DKIM key reuse → review', () => {
 			const c = candidate({ domain: 'apple.fr', signals: ['dkim_key_reuse'], confidence: 0.8 });
 			const result = classifyCandidate(c, target());
-			expect(result.bucket).toBe('consolidated');
+			expect(result.bucket).toBe('indeterminate');
+			expect(result.relationshipType).toBe('manual_review');
+			expect(result.reasons.join(' ')).toMatch(NOT_CONFIRMED);
 			expect(result.reasons.join(' ')).toMatch(/DKIM/i);
 		});
 
-		it('HTTP redirect to the seed → consolidated', () => {
+		it('HTTP redirect to the seed → review', () => {
 			const c = candidate({
 				domain: 'apple.co',
 				signals: ['http_redirect', 'markov_gen'],
@@ -186,21 +189,27 @@ describe('classifyCandidate', () => {
 				lookalikeScore: 0.96,
 			});
 			const result = classifyCandidate(c, target());
-			expect(result.bucket).toBe('consolidated');
+			expect(result.bucket).toBe('indeterminate');
+			expect(result.relationshipType).toBe('manual_review');
+			expect(result.reasons.join(' ')).toMatch(NOT_CONFIRMED);
 			expect(result.reasons.join(' ')).toMatch(/redirect/i);
 		});
 
-		it('CNAME alignment to the seed → consolidated', () => {
+		it('CNAME alignment to the seed → review', () => {
 			const c = candidate({ domain: 'appleapp.net', signals: ['cname_alignment'], confidence: 0.9 });
 			const result = classifyCandidate(c, target());
-			expect(result.bucket).toBe('consolidated');
+			expect(result.bucket).toBe('indeterminate');
+			expect(result.relationshipType).toBe('manual_review');
+			expect(result.reasons.join(' ')).toMatch(NOT_CONFIRMED);
 			expect(result.reasons.join(' ')).toMatch(/CNAME/i);
 		});
 
-		it('candidate SPF include of seed policy → consolidated', () => {
+		it('candidate SPF include of seed policy → review', () => {
 			const c = candidate({ domain: 'apple-mail.net', signals: ['spf_include'], confidence: 0.85 });
 			const result = classifyCandidate(c, target());
-			expect(result.bucket).toBe('consolidated');
+			expect(result.bucket).toBe('indeterminate');
+			expect(result.relationshipType).toBe('manual_review');
+			expect(result.reasons.join(' ')).toMatch(NOT_CONFIRMED);
 			expect(result.reasons.join(' ')).toMatch(/SPF/i);
 		});
 
@@ -228,7 +237,7 @@ describe('classifyCandidate', () => {
 		it('brand-label domain with ownership signals at a different registrar → real Shadow IT', () => {
 			const c = candidate({
 				domain: 'brandepsilon.cz',
-				signals: ['markov_gen', 'ns', 'spf_include'],
+				signals: ['markov_gen', 'ns', 'app_links'],
 				confidence: 1,
 				registrar: 'REG-IPMIRROR',
 				registrarSource: 'rdap',
@@ -249,7 +258,7 @@ describe('classifyCandidate', () => {
 		it('exact brand ccTLD with strong evidence and non-primary registrar is Shadow IT even if current rules would consolidate it', () => {
 			const c = candidate({
 				domain: 'brandalpha.ca',
-				signals: ['markov_gen', 'ns', 'spf_include'],
+				signals: ['markov_gen', 'ns', 'app_links'],
 				confidence: 1,
 				registrar: 'MarkMonitor International Canada Ltd.',
 				registrarSource: 'rdap',
@@ -266,10 +275,10 @@ describe('classifyCandidate', () => {
 			expect((result as { relationshipType?: string }).relationshipType).toBe('owned_off_primary_registrar');
 		});
 
-		it('strong signal wins even when registrarSource is redacted', () => {
+		it('a brand declaration wins even when registrarSource is redacted', () => {
 			const c = candidate({
 				domain: 'apple.de',
-				signals: ['dkim_key_reuse'],
+				signals: ['app_links'],
 				confidence: 0.95,
 				registrarSource: 'redacted',
 			});
@@ -284,7 +293,7 @@ describe('classifyCandidate', () => {
 		it('regional subsidiaries of one registrar family (regional-alpha.example.com AU ↔ primary-alpha.example.com US) are NOT shadowIt', () => {
 			const c = candidate({
 				domain: 'regional-alpha.example.com',
-				signals: ['markov_gen', 'ns', 'spf_include'],
+				signals: ['markov_gen', 'ns', 'app_links'],
 				confidence: 1,
 				registrar: 'Corporation Service Company (Aust) Pty Ltd',
 				registrarSource: 'rdap',
@@ -304,7 +313,7 @@ describe('classifyCandidate', () => {
 		it('two global subsidiaries of one registrar family (Malaysia ↔ US) classify as consolidated, not shadowIt', () => {
 			const c = candidate({
 				domain: 'regional-gamma-my.example.com',
-				signals: ['markov_gen', 'ns', 'spf_include'],
+				signals: ['markov_gen', 'ns', 'app_links'],
 				confidence: 1,
 				registrar: 'CSC Digital Brand Services Malaysia Sdn Bhd',
 				registrarSource: 'rdap',
@@ -322,8 +331,8 @@ describe('classifyCandidate', () => {
 	});
 
 	describe('Rule 3: DMARC RUA signal alone is consolidation evidence', () => {
-		it('high-confidence dmarc_rua alone → consolidated', () => {
-			const c = candidate({ domain: 'apple.es', signals: ['dmarc_rua'], confidence: 0.95 });
+		it('high-confidence authorised dmarc_rua alone → consolidated', () => {
+			const c = candidate({ domain: 'apple.es', signals: ['dmarc_rua'], confidence: 0.95, evidenceObservations: [AUTHORISED_REPORT_ADDRESS] });
 			const result = classifyCandidate(c, target());
 			expect(result.bucket).toBe('consolidated');
 			expect(result.reasons.join(' ')).toMatch(/DMARC/i);
@@ -346,13 +355,14 @@ describe('classifyCandidate', () => {
 			});
 			const result = classifyCandidate(c, target());
 			expect(result.bucket).toBe('indeterminate');
-			expect(result.reasons.join(' ')).toMatch(/medium confidence/i);
+			expect(result.reasons.join(' ')).toMatch(NOT_CONFIRMED);
 		});
 
-		it('matching family + 2 non-generated corroborating signals → consolidated', () => {
+		it('matching family + 2 non-generated signals, one published by the brand → consolidated', () => {
 			const c = candidate({
 				domain: 'apple.uk',
 				signals: ['ns', 'dmarc_rua'],
+				evidenceObservations: [{ signal: 'ns' }, AUTHORISED_REPORT_ADDRESS],
 				confidence: 0.84,
 				registrar: 'MarkMonitor Inc.',
 				registrarSource: 'rdap',
@@ -388,7 +398,8 @@ describe('classifyCandidate', () => {
 		it('same IANA registrar ID + 2 signals → consolidated even when registrar names differ', () => {
 			const c = candidate({
 				domain: 'apple.uk',
-				signals: ['ns', 'mx_overlap'],
+				signals: ['ns', 'dmarc_rua'],
+				evidenceObservations: [{ signal: 'ns' }, AUTHORISED_REPORT_ADDRESS],
 				confidence: 0.6,
 				registrar: 'Corporation Service Company',
 				registrarIanaId: '299',
@@ -408,7 +419,8 @@ describe('classifyCandidate', () => {
 		it('different IANA registrar IDs do not consolidate despite similar registrar names', () => {
 			const c = candidate({
 				domain: 'apple.uk',
-				signals: ['ns', 'mx_overlap'],
+				signals: ['ns', 'dmarc_rua'],
+				evidenceObservations: [{ signal: 'ns' }, AUTHORISED_REPORT_ADDRESS],
 				confidence: 0.6,
 				registrar: 'Example Corporate Domains LLC',
 				registrarIanaId: '146',
@@ -426,7 +438,8 @@ describe('classifyCandidate', () => {
 		it('absent IANA registrar IDs do not create false positive family matches from weak tokens', () => {
 			const c = candidate({
 				domain: 'apple.uk',
-				signals: ['ns', 'mx_overlap'],
+				signals: ['ns', 'dmarc_rua'],
+				evidenceObservations: [{ signal: 'ns' }, AUTHORISED_REPORT_ADDRESS],
 				confidence: 0.6,
 				registrar: 'Example Consumer Domains LLC',
 				registrarSource: 'rdap',
@@ -466,10 +479,11 @@ describe('classifyCandidate', () => {
 	});
 
 	describe('Rule 6: high-confidence non-infra signal → shadowIt', () => {
-		it('high confidence + only dmarc_rua on a non-brand apex → authorized vendor dependency, not Shadow IT', () => {
+		it('high confidence + authorised dmarc_rua on a non-brand apex → authorized vendor dependency, not Shadow IT', () => {
 			const c = candidate({
 				domain: 'qualtrics.com',
-				signals: ['dmarc_rua'],
+				signals: ['dmarc_rua', 'san'],
+				evidenceObservations: [AUTHORISED_REPORT_ADDRESS, { signal: 'san' }],
 				confidence: 0.78,
 				registrar: 'EuroDNS S.A.',
 				registrarSource: 'rdap',
@@ -517,7 +531,7 @@ describe('classifyCandidate', () => {
 			expect(result.reasons.join(' ')).toMatch(/weak evidence did not clear ownership gate/i);
 		});
 
-		it('same registrar plus generated lookalike, broad MX, and NS stays indeterminate when ownership gate fails', () => {
+		it('same registrar plus generated lookalike, broad MX, and NS stays indeterminate', () => {
 			const c = candidate({
 				domain: 'walmart.org',
 				signals: ['active_lookalike', 'mx_platform', 'ns'],
@@ -539,10 +553,10 @@ describe('classifyCandidate', () => {
 			const result = classifyCandidate(c, t);
 
 			expect(result.bucket).toBe('indeterminate');
-			expect(result.reasons.join(' ')).toMatch(/weak evidence did not clear ownership gate/i);
+			expect(result.reasons.join(' ')).toMatch(NOT_CONFIRMED);
 		});
 
-		it('shared MX platform becomes an authorized vendor dependency when corroborated by visual similarity', () => {
+		it('shared MX platform goes to review when corroborated by visual similarity', () => {
 			const c = candidate({
 				domain: 'examp1e-pay.com',
 				signals: ['markov_gen', 'mx_platform'],
@@ -556,8 +570,8 @@ describe('classifyCandidate', () => {
 
 			const result = classifyCandidate(c, t);
 			expect(result.bucket).toBe('indeterminate');
-			expect((result as { relationshipType?: string }).relationshipType).toBe('authorized_vendor_dependency');
-			expect(result.reasons).toContain('lookalike score 0.91 corroborates shared MX platform');
+			expect((result as { relationshipType?: string }).relationshipType).toBe('manual_review');
+			expect(result.reasons.join(' ')).toContain('lookalike score 0.91 corroborates shared MX platform');
 		});
 
 		it('shared MX platform becomes an authorized vendor dependency when the caller explicitly asserted the candidate', () => {
@@ -659,7 +673,7 @@ describe('classifyCandidate', () => {
 	});
 
 	describe('Signal 4: registrant organization match', () => {
-		it('exact registrant org match on a brand-label domain at a different registrar → real Shadow IT', () => {
+		it('a matching registrant name is text the registrant typed → review, not Shadow IT', () => {
 			const c = candidate({
 				domain: 'apple.uk',
 				signals: ['markov_gen'],
@@ -669,15 +683,17 @@ describe('classifyCandidate', () => {
 			});
 			const t = target({ registrant: 'Apple Inc.' });
 			const result = classifyCandidate(c, t);
-			expect(result.bucket).toBe('shadowIt');
-			expect((result as { relationshipType?: string }).relationshipType).toBe('owned_off_primary_registrar');
+			expect(result.bucket).toBe('indeterminate');
+			expect((result as { relationshipType?: string }).relationshipType).toBe('manual_review');
 			expect(result.reasons.join(' ')).toMatch(/registrant/i);
 		});
 
 		it('normalized registrant match (Inc/Ltd/Corp variants)', () => {
 			const c = candidate({ domain: 'apple.it', registrant: 'apple, inc' });
 			const t = target({ registrant: 'Apple Inc.' });
-			expect(classifyCandidate(c, t).bucket).toBe('consolidated');
+			const result = classifyCandidate(c, t);
+			expect(result.bucket).toBe('indeterminate');
+			expect(result.reasons.join(' ')).toMatch(/registrant name match/);
 		});
 
 		it('different registrants → no consolidation boost', () => {
@@ -727,13 +743,12 @@ describe('classifyCandidate', () => {
 			expect(result.reasons.join(' ').toLowerCase()).toMatch(/retry|lookup/);
 		});
 
-		it('lookup_failed with deterministic ownership signal → consolidated (Rule 2 still wins; retry is moot)', () => {
-			const c = candidate({
-				domain: 'redirected.com',
-				signals: ['http_redirect'],
-				registrarSource: 'lookup_failed',
-			});
-			expect(classifyCandidate(c, target()).bucket).toBe('consolidated');
+		it('lookup_failed: a brand declaration still wins, a redirect goes to review with note=needs_retry', () => {
+			const base = { domain: 'redirected.com', registrarSource: 'lookup_failed' as const };
+			expect(classifyCandidate(candidate({ ...base, signals: ['app_links'] }), target()).bucket).toBe('consolidated');
+			const redirect = classifyCandidate(candidate({ ...base, signals: ['http_redirect'] }), target());
+			expect(redirect.bucket).toBe('indeterminate');
+			expect(redirect.note).toBe('needs_retry');
 		});
 
 		it('lookup_failed with high lookalike score → impersonation (Rule 4.6 still fires before Rule 5)', () => {
@@ -802,7 +817,7 @@ describe('classifyCandidate', () => {
 			expect(result.tier).toBe(0);
 		});
 
-		it('routes deterministic tier 1 graph evidence to consolidated with tier=1', () => {
+		it('sends tier 1 graph evidence to review: the graph reads the candidate records too', () => {
 			const c = candidate({
 				domain: 'apple-graph.example',
 				confidence: 0.3,
@@ -818,8 +833,9 @@ describe('classifyCandidate', () => {
 				],
 			});
 			const result = classifyCandidate(c, target());
-			expect(result.bucket).toBe('consolidated');
-			expect(result.tier).toBe(1);
+			expect(result.bucket).toBe('indeterminate');
+			expect(result.tier).toBeUndefined();
+			expect(result.reasons.join(' ')).toMatch(/infrastructure graph match/);
 		});
 
 		it('does NOT route a DEGRADED tier 1 graph observation to consolidated (#1041)', () => {
@@ -929,14 +945,13 @@ describe('classifyCandidate', () => {
 			expect(result.tier).toBe(0);
 		});
 
-		it('preserves legacy classifier output for observations with no tier field (Tier 3 fallback)', () => {
+		it('classifies by the signal rules when no observation carries a tier (Tier 3 fallback)', () => {
 			// Without any tier-tagged observation, the new routing block is bypassed
-			// entirely and the existing rules apply unchanged. This is the byte-identical
-			// regression guard against the "do not change legacy paths" hard rule.
+			// entirely and the existing rules apply unchanged.
 			const c = candidate({
 				domain: 'apple.net',
 				confidence: 0.9,
-				signals: ['dkim_key_reuse'],
+				signals: ['app_links'],
 				registrar: 'MarkMonitor Inc.',
 				registrarSource: 'rdap',
 				// No evidenceObservations / no tier on them.
@@ -944,7 +959,7 @@ describe('classifyCandidate', () => {
 			const result = classifyCandidate(c, target());
 			expect(result.bucket).toBe('consolidated');
 			expect(result.tier).toBeUndefined();
-			expect(result.reasons).toContain('shared DKIM key');
+			expect(result.reasons).toContain('brand app-link declaration');
 		});
 	});
 });

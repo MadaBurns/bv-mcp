@@ -5,15 +5,20 @@
  * followups, item 1 (2026-07-27, "full match only" ruling).
  *
  * THE LOAD-BEARING SAFETY PROPERTY THIS AUDIT LOCKS: `correlateNs()`'s
- * confidence-1 / `matchType: 'in_bailiwick'` result — the near-deterministic
- * ownership signal that `evidenceTier()` (`src/lib/brand-evidence.ts`) grants
- * a single-observation `'strong'` tier, which `clearsOwnershipGate()` then
- * lets bypass N-of-M corroboration ENTIRELY — may only ever be produced for
+ * confidence-1 / `matchType: 'in_bailiwick'` result — the one NS match that
+ * `evidenceTier()` (`src/lib/brand-evidence.ts`) lets list a candidate alone,
+ * and the one the brand audit checks at its source — may only ever be produced for
  * a candidate whose own nameserver set is FULLY in-bailiwick to the seed
  * apex. A PARTIAL in-bailiwick subset (e.g. 1 of 5 nameservers under the
  * seed apex, 4 external) must fall through to the existing `set_overlap`
- * ratio/count math and be graded — or dropped — accordingly, never take the
- * free strong-tier bypass.
+ * ratio/count math and be graded — or dropped — accordingly.
+ *
+ * RULE CHANGE: this match used to be the `'strong'` tier and cleared an
+ * ownership gate alone. `correlateNs()` reads the candidate's own NS answers,
+ * so the match is now a `'lead'`: it lists the domain for review, and the
+ * domain is owned only when `verifyBrandNameservers()` confirms the parent
+ * delegation and an authoritative answer from the brand's nameservers. That
+ * half is locked by `brand-ownership-proof.audit.test.ts`.
  *
  * WHY A SIBLING AUDIT, NOT AN EXTENSION OF `ownership-severity-gate.audit.
  * test.ts`: that audit locks a DIFFERENT invariant (finding-severity
@@ -21,7 +26,7 @@
  * `ownershipVerdict`/`findingAxis` metadata) using a DoH-mock fixture idiom
  * built entirely around those two tools' finding shapes. This audit's
  * invariant lives one layer up the brand-discovery pipeline — the
- * `correlateNs()` → `evidenceTier()` → `clearsOwnershipGate()` →
+ * `correlateNs()` → `evidenceTier()` → `clearsReviewGate()` →
  * `discoverBrandDomains()` auto-include handoff — and needs its own
  * `dnsQuery`-injection + deps-injection fixtures. Bolting it onto the
  * existing file would mean two unrelated fixture idioms sharing one
@@ -44,7 +49,7 @@
 
 import { describe, it, expect, vi } from 'vitest';
 import { correlateNs } from '../../src/tenants/discovery/ns-correlator';
-import { evidenceTier, clearsOwnershipGate, type BrandEvidenceObservation } from '../../src/lib/brand-evidence';
+import { evidenceTier, clearsReviewGate, type BrandEvidenceObservation } from '../../src/lib/brand-evidence';
 import type { DohResponse } from '../../src/lib/dns-types';
 import type { DiscoverBrandDomainsDeps } from '../../src/tools/discover-brand-domains';
 import type { NsCorrelationResult } from '../../src/tenants/discovery/ns-correlator';
@@ -102,7 +107,7 @@ const SEED = 'bnz.co.nz';
 const SEED_NS = ['ns1.bnz.co.nz.', 'ns2.bnz.co.nz.'];
 
 describe('ns-in-bailiwick full-match audit (ownership-attribution followups, item 1)', () => {
-	it('FULL in-bailiwick match: correlateNs -> evidenceTier -> clearsOwnershipGate all agree this is a legitimate single-signal auto-include', async () => {
+	it('FULL in-bailiwick match: correlateNs -> evidenceTier -> clearsReviewGate agree one signal lists the domain, as a lead and not as proof', async () => {
 		const dnsQuery = dnsQueryFromMap({
 			[SEED]: SEED_NS,
 			'bnz-migrated.nz': ['ns1.bnz.co.nz.', 'ns2.bnz.co.nz.', 'ns3.bnz.co.nz.'],
@@ -113,8 +118,8 @@ describe('ns-in-bailiwick full-match audit (ownership-attribution followups, ite
 		const candidate = result.coOwnedDomains[0];
 		expect(candidate).toMatchObject({ matchType: 'in_bailiwick', confidence: 1 });
 
-		expect(evidenceTier('ns', { matchType: candidate.matchType })).toBe('strong');
-		expect(clearsOwnershipGate([nsObservation(candidate)])).toBe(true);
+		expect(evidenceTier('ns', { matchType: candidate.matchType })).toBe('lead');
+		expect(clearsReviewGate([nsObservation(candidate)])).toBe(true);
 	});
 
 	it('PARTIAL in-bailiwick match (1 in-bailiwick NS, 4 external): correlateNs must NOT emit matchType in_bailiwick / confidence 1', async () => {
@@ -140,7 +145,7 @@ describe('ns-in-bailiwick full-match audit (ownership-attribution followups, ite
 		}
 	});
 
-	it('PARTIAL in-bailiwick match must NEVER reach evidenceTier "strong" by any route, and must NOT clear the ownership gate alone', async () => {
+	it('PARTIAL in-bailiwick match must NEVER reach the single-signal tiers, and must NOT clear the review gate alone', async () => {
 		const dnsQuery = dnsQueryFromMap({
 			[SEED]: SEED_NS,
 			'bnz-partial.nz': [
@@ -162,10 +167,10 @@ describe('ns-in-bailiwick full-match audit (ownership-attribution followups, ite
 		expect(candidate!.confidence).toBe(0.5);
 
 		const tier = evidenceTier('ns', { matchType: candidate!.matchType });
-		expect(tier, 'a partial in-bailiwick match must never reach the strong tier by any route').not.toBe('strong');
+		expect(tier, 'a partial in-bailiwick match must not list a domain alone').toBe('medium');
 		expect(
-			clearsOwnershipGate([nsObservation(candidate!)]),
-			'a single medium-tier ns observation must not alone clear the ownership gate',
+			clearsReviewGate([nsObservation(candidate!)]),
+			'a single medium-tier ns observation must not alone clear the review gate',
 		).toBe(false);
 	});
 
@@ -180,7 +185,7 @@ describe('ns-in-bailiwick full-match audit (ownership-attribution followups, ite
 			'bnz-migrated.nz': ['ns1.bnz.co.nz.', 'ns2.bnz.co.nz.', 'ns3.bnz.co.nz.'],
 		});
 		// Deliberately NOT passed via `candidate_domains` — that would mark the
-		// domain caller-asserted and bypass `clearsOwnershipGate()`'s tier
+		// domain caller-asserted and bypass `clearsReviewGate()`'s tier
 		// check entirely (a different code path), which would make this test
 		// pass for the wrong reason. `correlateNs` is mocked, so it returns
 		// this fixed result regardless of what candidates the 'ns' job asks
@@ -210,7 +215,7 @@ describe('ns-in-bailiwick full-match audit (ownership-attribution followups, ite
 		const partialCandidateFinding = partialScan.findings.find((f) => f.metadata?.candidate === 'bnz-partial.nz');
 		expect(
 			partialCandidateFinding,
-			'a partial in-bailiwick match must NOT auto-include on the ns signal alone — a single medium-tier observation cannot clear the ownership gate',
+			'a partial in-bailiwick match must NOT auto-include on the ns signal alone — a single medium-tier observation cannot clear the review gate',
 		).toBeUndefined();
 	});
 });

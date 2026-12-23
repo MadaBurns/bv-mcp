@@ -1253,7 +1253,7 @@ describe('discoverBrandDomains — discovery_mode=tiered', () => {
 		expect(result.findings.some((f) => f.metadata?.candidate === 'regional-example.net')).toBe(true);
 	});
 
-	it('triggers tier3 fallback when fresh tier1 graph observations do not clear the ownership gate', async () => {
+	it('triggers tier3 fallback when fresh tier1 graph observations do not clear the review gate', async () => {
 		const { discoverBrandDomains } = await import('../src/tools/discover-brand-domains');
 		const detectDkimKeyReuse = vi.fn().mockResolvedValue(okDkim(['regional-example.net']));
 		const tieredDeps = {

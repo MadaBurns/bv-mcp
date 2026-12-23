@@ -4,9 +4,12 @@
  * NS-correlator (Phase-4 brand-discovery, tier-1 signal).
  *
  * Correlates a seed domain to a set of candidate domains by NS-record overlap.
- * A perfect overlap (confidence 1.0) is a near-deterministic ownership signal:
- * two domains delegating to the *exact* same nameserver hostnames are typically
- * managed in the same DNS account. Partial overlap (>=0.5) flags a shared
+ * Every match type here is a discovery lead, not ownership proof: it is read from
+ * the candidate's own NS answers. The brand audit confirms it at the parent zone
+ * and at the brand's nameservers (`src/lib/brand-nameserver-verification.ts`).
+ * A perfect overlap (confidence 1.0) is a strong lead: two domains delegating to
+ * the *exact* same nameserver hostnames are typically managed in the same DNS
+ * account. Partial overlap (>=0.5) flags a shared
  * infrastructure cluster — could be same owner OR same managed DNS provider
  * (Cloudflare, Route 53, AWS, etc.) with different accounts; downstream code
  * should weigh accordingly.
@@ -98,6 +101,14 @@ async function fetchNsSet(domain: string, dnsQuery: DnsQueryFn): Promise<NsOutco
 	}
 }
 
+/**
+ * True when `nsHost` is one of the brand's own nameservers: under the brand's apex, and not a hostname a DNS
+ * provider hands to its customers (#1040).
+ */
+export function isBrandNameserver(nsHost: string, brandApex: string): boolean {
+	return isInBailiwick(nsHost, brandApex) && !isProviderCustomerNsHost(nsHost) && !isSharedNsHost(nsHost);
+}
+
 /** Round to 2 decimals (avoids float drift creeping into test assertions). */
 function round2(n: number): number {
 	return Math.round(n * 100) / 100;
@@ -152,12 +163,12 @@ export async function correlateNs(seedDomain: string, options: NsCorrelationOpti
 		//
 		// Ruling (2026-07-27, ownership-attribution followups, item 1 —
 		// "full match only"): confidence 1 / matchType 'in_bailiwick' is a
-		// near-deterministic ownership signal ONLY when EVERY nameserver in
+		// lead that lists a candidate alone ONLY when EVERY nameserver in
 		// the candidate's own set is in-bailiwick. A candidate with, say, 1
 		// in-bailiwick NS and 4 external ones is NOT the same evidence as a
 		// fully-migrated domain — downstream (`brand-evidence.ts`'s
-		// `evidenceTier()`) grants matchType 'in_bailiwick' a single-signal
-		// 'strong' tier that bypasses N-of-M corroboration entirely, so a
+		// `evidenceTier()`) lets matchType 'in_bailiwick' list a candidate
+		// without a second signal, and the brand audit probes it, so a
 		// partial match must never take this branch. It falls through to the
 		// existing set_overlap ratio/count math below instead (which will
 		// correctly score/drop it based on literal overlap with the seed's own
@@ -170,13 +181,13 @@ export async function correlateNs(seedDomain: string, options: NsCorrelationOpti
 		// namespace (`lara.ns.cloudflare.com` under seed `cloudflare.com`) or on
 		// a shared-tenant apex (`ns01.one.com` under seed `one.com`) are what
 		// EVERY customer of that provider carries — typosquats of the provider's
-		// own brand included — so they must not grant the single-signal 'strong'
+		// own brand included — so they must not grant the single-signal
 		// in_bailiwick tier. Excluding them here breaks the full-match condition
 		// below and the candidate falls through to set_overlap, which judges it
 		// on literal overlap with the seed's own NS set.
 		const candidateNsList = Array.from(candidateOutcome.set);
 		const inBailiwick = candidateNsList
-			.filter((ns) => isInBailiwick(ns, seedApex) && !isProviderCustomerNsHost(ns) && !isSharedNsHost(ns))
+			.filter((ns) => isBrandNameserver(ns, seedApex))
 			.sort();
 		const isFullInBailiwickMatch = inBailiwick.length > 0 && inBailiwick.length === candidateNsList.length;
 		if (isFullInBailiwickMatch) {

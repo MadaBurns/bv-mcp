@@ -192,10 +192,10 @@ describe('brandAuditSingle', () => {
 	it('assigns severity by bucket (consolidated=info, indeterminate=low, shadowIt=medium, impersonation=high)', async () => {
 		const { brandAuditSingle } = await import('../src/tools/brand-audit-single');
 
-		// Two strong-infra candidates — both should land in `consolidated` with `info` severity.
+		// Two brand-declared candidates — both should land in `consolidated` with `info` severity.
 		const candidates = [
-			{ domain: 'apple.net', signals: ['ns'], conf: 0.95 },
-			{ domain: 'apple.org', signals: ['dkim_key_reuse'], conf: 0.97 },
+			{ domain: 'apple.net', signals: ['app_links'], conf: 0.95 },
+			{ domain: 'apple.org', signals: ['bounty_scope'], conf: 0.97 },
 		];
 		const deps = makeDeps({
 			discoverBrandDomains: vi.fn().mockResolvedValue(discoveryResult('apple.com', candidates)),
@@ -496,7 +496,7 @@ describe('brandAuditSingle', () => {
 			};
 		}
 
-		it('vendor dependency — candidate on disjoint provider but shares a TXT verification token', async () => {
+		it('review — candidate on disjoint provider but shares a TXT verification token', async () => {
 			const { brandAuditSingle } = await import('../src/tools/brand-audit-single');
 			const rdapSpy = vi.fn().mockImplementation((domain: string) => {
 				if (domain === 'example.com') return Promise.resolve(rdapResult('MarkMonitor Inc.', 'rdap', 'Example Inc.'));
@@ -517,7 +517,7 @@ describe('brandAuditSingle', () => {
 			const result = await brandAuditSingle('example.com', { min_confidence: 0.4 }, deps);
 			const cand = result.findings.find((f) => f.metadata?.candidate === 'example-shop.com');
 			expect(cand?.metadata?.bucket).toBe('indeterminate');
-			expect(cand?.metadata?.relationshipType).toBe('authorized_vendor_dependency');
+			expect(cand?.metadata?.relationshipType).toBe('manual_review');
 		});
 
 		it('indeterminate — candidate only points at the same broad mail platform as target', async () => {
