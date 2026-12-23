@@ -22,6 +22,7 @@ import {
 	countRecursiveLookups,
 	estimateTxtRrsetBytes,
 	extractSpfSignalDomains,
+	findSpfDefects,
 	isNoSendPolicy,
 	type RecursiveState,
 } from './spf-analysis';
@@ -321,6 +322,7 @@ export async function checkSPF(domain: string, queryDNS: DNSQueryFunction, optio
 		cache: new Map(),
 		findings: [],
 		circularDetected: false,
+		targets: new Map(),
 	};
 	const recursiveLookupCount = await countRecursiveLookups(spf, 0, state, queryDNS, timeout);
 
@@ -368,7 +370,13 @@ export async function checkSPF(domain: string, queryDNS: DNSQueryFunction, optio
 
 	// Informational trust-surface findings should not suppress the clean SPF status.
 	const issueFindings = findings.filter((f) => !(f.metadata?.trustSurface && f.severity === 'info'));
-	if (issueFindings.length === 0) {
+	const defects = findSpfDefects(spf, state.targets!, spfMetadata);
+	if (issueFindings.length === 0 && defects.length > 0) {
+		// These take the place of the clean status; applicability reads that from the marker.
+		findings.push(...defects.map((f) => ({ ...f, metadata: { ...f.metadata, spfRecordOtherwiseClean: true } })));
+	} else if (defects.length > 0) {
+		findings.push(...defects);
+	} else if (issueFindings.length === 0) {
 		findings.push(
 			createFinding(
 				'spf',

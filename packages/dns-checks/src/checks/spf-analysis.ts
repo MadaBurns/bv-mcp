@@ -11,6 +11,7 @@
 
 import type { DNSQueryFunction, Finding } from '../types';
 import { createFinding } from '../check-utils';
+import { isInconclusiveRcode, queryWithRcode } from '../dns-rcode';
 
 /** Known risky SPF mechanisms that allow broad sending. */
 export const RISKY_MECHANISMS = ['+all', '?all'];
@@ -64,7 +65,12 @@ export type SpfLookupAnalysis = {
 	mechanisms: string[];
 };
 
+/** What the include/redirect walk read at one target name. */
+export type SpfTargetObservation = { status: 'record'; record: string } | { status: 'no-record' } | { status: 'unreadable' };
+
 export type RecursiveState = {
+	/** Filled by the walk with what each queried target answered. */
+	targets?: Map<string, SpfTargetObservation>;
 	totalQueries: number;
 	visited: Set<string>;
 	cache: Map<string, SpfLookupAnalysis>;
@@ -198,7 +204,16 @@ export async function countRecursiveLookups(
 		state.totalQueries++;
 
 		try {
-			const txtRecords = await queryDNS(targetDomain, 'TXT', { timeout });
+			const { records: txtRecords, rcode } = await queryWithRcode(queryDNS, targetDomain, 'TXT', timeout ?? 5000);
+			const published = txtRecords.find((record) => /^v=spf1(\s|$)/i.test(record.trim()));
+			state.targets?.set(
+				targetDomain,
+				isInconclusiveRcode(rcode)
+					? { status: 'unreadable' }
+					: published === undefined
+						? { status: 'no-record' }
+						: { status: 'record', record: published },
+			);
 			const nestedSpf = txtRecords.find((record) => record.toLowerCase().startsWith('v=spf1'));
 
 			if (nestedSpf) {
@@ -207,6 +222,7 @@ export async function countRecursiveLookups(
 				totalCount += nestedCount;
 			}
 		} catch {
+			state.targets?.set(targetDomain, { status: 'unreadable' });
 			// DNS query failed for nested domain — local mechanism count already includes the lookup.
 		}
 
@@ -281,4 +297,160 @@ export function isNoSendPolicy(spf: string): boolean {
 	if (qualifier !== '-' && qualifier !== '~') return false;
 	const hasAuthorizing = /\b(include:|a[:/\s]|a$|mx[:/\s]|mx$|ptr[:/\s]|ptr$|ip4:|ip6:|redirect=|exists:)/i.test(spf);
 	return !hasAuthorizing;
+}
+
+/** `ip4` address: four decimal octets. */
+function isIp4Address(address: string): boolean {
+	const octets = address.split('.');
+	return octets.length === 4 && octets.every((octet) => /^\d{1,3}$/.test(octet) && Number(octet) <= 255);
+}
+
+/** `ip6` address, parsed by the URL standard's IPv6 parser. */
+function isIp6Address(address: string): boolean {
+	if (!/^[0-9a-f:.]+$/i.test(address)) return false;
+	try {
+		new URL(`http://[${address}]`);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/** One term against the RFC 7208 §12 grammar. Terms carrying macros are not judged. */
+function isValidSpfTerm(term: string): boolean {
+	if (term.includes('%')) return true;
+	// A modifier takes no qualifier; unknown modifiers are allowed (§6).
+	const modifier = term.match(/^([a-z][a-z0-9_.-]*)=(.*)$/i);
+	if (modifier) return !/^(redirect|exp)$/i.test(modifier[1]) || modifier[2] !== '';
+
+	const mechanism = term.replace(/^[+?~-]/, '');
+	if (/^all$/i.test(mechanism)) return true;
+	if (/^(include|exists):.+$/i.test(mechanism)) return true;
+	if (/^ptr(:.+)?$/i.test(mechanism)) return true;
+	if (/^(a|mx)(:[^/]+)?(\/(\d|[12]\d|3[0-2]))?(\/\/(\d|[1-9]\d|1[01]\d|12[0-8]))?$/i.test(mechanism)) return true;
+	const ip = mechanism.match(/^ip([46]):([^/]+)(?:\/(\d{1,3}))?$/i);
+	if (!ip) return false;
+	const [, family, address, prefix] = ip;
+	if (prefix !== undefined && Number(prefix) > (family === '4' ? 32 : 128)) return false;
+	return family === '4' ? isIp4Address(address) : isIp6Address(address);
+}
+
+/** Terms that make a receiver return PermError: malformed, unknown, or a repeated `redirect=`/`exp=`. */
+export function findSpfSyntaxErrors(spfRecord: string): string[] {
+	const seenModifiers = new Set<string>();
+	return spfRecord
+		.trim()
+		.split(/\s+/)
+		.slice(1)
+		.filter((term) => {
+			const name = term.match(/^(redirect|exp)=/i)?.[1].toLowerCase();
+			if (name !== undefined) {
+				if (seenModifiers.has(name)) return true;
+				seenModifiers.add(name);
+			}
+			return !isValidSpfTerm(term);
+		});
+}
+
+/**
+ * Metadata for a finding about a record that does not work as published. Advisory: it changes no
+ * score, and declares `missingControl: false` so its wording is never read as an absent control.
+ */
+function defectMetadata(metadata: Record<string, unknown>): Record<string, unknown> {
+	return { ...metadata, spfDefect: true, missingControl: false, penaltyOverride: 0 };
+}
+
+/**
+ * Syntax errors, unusable include/redirect targets and a redirect that lands on a permissive
+ * record. Reads only what the lookup walk already observed; a target the walk never queried
+ * (query budget) is not judged.
+ */
+export function findSpfDefects(
+	spfRecord: string,
+	targets: Map<string, SpfTargetObservation>,
+	metadata: Record<string, unknown>,
+): Finding[] {
+	const findings: Finding[] = [];
+
+	const errors = findSpfSyntaxErrors(spfRecord);
+	if (errors.length > 0) {
+		const listed = errors
+			.slice(0, 5)
+			.map((term) => `"${term.slice(0, 60)}"`)
+			.join(', ');
+		findings.push(
+			createFinding(
+				'spf',
+				'SPF syntax error',
+				'low',
+				`The SPF record contains terms that are not valid SPF: ${listed}. RFC 7208 has receivers return PermError for a record with a syntax error, so the policy is not applied as written.`,
+				defectMetadata(metadata),
+			),
+		);
+	}
+
+	const redirects = new Set<string>();
+	for (const observed of targets.values()) {
+		if (observed.status === 'record') {
+			const { redirect } = extractLookupDomains(withoutIgnoredRedirect(observed.record));
+			if (redirect) redirects.add(redirect);
+		}
+	}
+	const { redirect: apexRedirect } = extractLookupDomains(withoutIgnoredRedirect(spfRecord));
+	if (apexRedirect) redirects.add(apexRedirect);
+
+	for (const [target, observed] of targets) {
+		// A macro target is expanded per message, so the literal name says nothing.
+		if (target.includes('%')) continue;
+		const term = redirects.has(target) ? 'redirect' : 'include';
+		if (observed.status === 'no-record') {
+			findings.push(
+				createFinding(
+					'spf',
+					`SPF ${term} points to a name without SPF`,
+					'low',
+					`The SPF ${term} target ${target} publishes no SPF policy. RFC 7208 has receivers return PermError when evaluation reaches it.`,
+					defectMetadata(metadata),
+				),
+			);
+		} else if (observed.status === 'unreadable') {
+			findings.push(
+				createFinding(
+					'spf',
+					`SPF ${term} target could not be read`,
+					'low',
+					`The DNS lookup for the SPF ${term} target ${target} did not complete, so what it authorizes was not checked.`,
+					{ ...defectMetadata(metadata), errorKind: 'dns_error' },
+				),
+			);
+		}
+	}
+
+	// Follow the apex record's own redirect chain to the record that decides the result.
+	const followed = new Set<string>();
+	let next = apexRedirect;
+	while (next !== undefined && !followed.has(next)) {
+		followed.add(next);
+		const observed = targets.get(next);
+		if (observed?.status !== 'record') break;
+		const all = observed.record.split(/\s+/).find((term) => /^[+?~-]?all$/i.test(term));
+		if (all !== undefined) {
+			const qualifier = all.toLowerCase() === 'all' ? '+all' : all.toLowerCase();
+			if (RISKY_MECHANISMS.includes(qualifier)) {
+				findings.push(
+					createFinding(
+						'spf',
+						`SPF redirect target allows any sender: ${qualifier}`,
+						'low',
+						`The SPF record redirects to ${next}, whose record ends in "${qualifier}". That policy applies to this domain, so any server is allowed to send as it.`,
+						defectMetadata(metadata),
+					),
+				);
+			}
+			break;
+		}
+		next = extractLookupDomains(observed.record).redirect;
+	}
+
+	return findings;
 }

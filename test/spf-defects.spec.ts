@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: BUSL-1.1
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { buildCheckResult, computeScanScore, createFinding, type CheckResult } from '../src/lib/scoring';
+import { setupFetchMock, createDohResponse } from './helpers/dns-mock';
+
+const { restore } = setupFetchMock();
+
+afterEach(() => restore());
+
+/** TXT answers by name. `'SERVFAIL'` makes the resolver fail for that name. */
+function mockTxt(zone: Record<string, string[] | 'SERVFAIL'>) {
+	globalThis.fetch = vi.fn().mockImplementation(async (url: string | URL) => {
+		const name = new URL(url.toString()).searchParams.get('name') ?? '';
+		const entry = zone[name] ?? [];
+		if (entry === 'SERVFAIL') {
+			return new Response(JSON.stringify({ Status: 2, Question: [{ name, type: 16 }] }), {
+				headers: { 'content-type': 'application/dns-json' },
+			});
+		}
+		return createDohResponse(
+			[{ name, type: 16 }],
+			entry.map((data) => ({ name, type: 16, TTL: 300, data: `"${data}"` })),
+		);
+	});
+}
+
+const DMARC = { '_dmarc.example.com': ['v=DMARC1; p=reject'] };
+
+const CASES: { label: string; zone: Record<string, string[] | 'SERVFAIL'>; titles: string[] }[] = [
+	{
+		label: 'a redirect to an open record',
+		zone: { 'example.com': ['v=spf1 redirect=_spf.t.com'], '_spf.t.com': ['v=spf1 +all'] },
+		titles: ['SPF redirect target allows any sender: +all'],
+	},
+	{
+		label: 'a redirect chain ending open',
+		zone: { 'example.com': ['v=spf1 redirect=a.t.com'], 'a.t.com': ['v=spf1 redirect=b.t.com'], 'b.t.com': ['v=spf1 ?all'] },
+		titles: ['SPF redirect target allows any sender: ?all'],
+	},
+	{
+		label: 'syntax errors',
+		zone: { 'example.com': ['v=spf1 inlcude:_spf.google.com ip4:1.2.3 ip4:10.0.0.1/99 -all'] },
+		titles: ['SPF syntax error'],
+	},
+	{
+		label: 'an include with no SPF record',
+		zone: { 'example.com': ['v=spf1 include:empty.t.com -all'] },
+		titles: ['SPF include points to a name without SPF'],
+	},
+	{
+		label: 'an include that answers SERVFAIL',
+		zone: { 'example.com': ['v=spf1 include:broken.t.com -all'], 'broken.t.com': 'SERVFAIL' },
+		titles: ['SPF include target could not be read'],
+	},
+];
+
+const isDefect = (f: CheckResult['findings'][number]) => f.metadata?.spfDefect === true;
+
+/** The same result as it read before these findings existed: they are gone and the clean status is back. */
+function withoutDefects(result: CheckResult): CheckResult {
+	const kept = result.findings.filter((f) => !isDefect(f));
+	const findings = result.findings.some((f) => f.metadata?.spfRecordOtherwiseClean)
+		? [...kept, createFinding('spf', 'SPF record configured', 'info', 'SPF record found and properly configured')]
+		: kept;
+	return buildCheckResult('spf', findings);
+}
+
+describe('check_spf records that do not work as published', () => {
+	it.each(CASES)('names $label and moves no verdict', async ({ zone, titles }) => {
+		mockTxt({ ...DMARC, ...zone });
+		const { checkSpf } = await import('../src/tools/check-spf');
+		const { computeMaturityStage } = await import('../src/tools/scan/maturity-staging');
+		const { classifyControlSatisfaction } = await import('../src/lib/control-presence');
+		const { isCategoryNonApplicable } = await import('../src/tools/scan/format-report');
+		const result = await checkSpf('example.com');
+
+		const defects = result.findings.filter(isDefect);
+		expect(defects.map((f) => f.title)).toEqual(titles);
+		expect(defects[0].severity).toBe('low');
+		expect(defects[0].metadata).toMatchObject({ missingControl: false, penaltyOverride: 0 });
+		expect(defects[0].title).not.toMatch(/No SPF record/i);
+		expect(result.findings.some((f) => f.title === 'SPF record configured')).toBe(false);
+
+		const before = withoutDefects(result);
+		expect(result.score).toBe(before.score);
+		expect(result.passed).toBe(before.passed);
+		expect(computeScanScore([result]).overall).toBe(computeScanScore([before]).overall);
+		expect(computeMaturityStage([result]).stage).toBe(computeMaturityStage([before]).stage);
+		expect(classifyControlSatisfaction(result)).toBe(classifyControlSatisfaction(before));
+		for (const profile of ['mail_enabled', 'non_mail', 'web_only']) {
+			expect(isCategoryNonApplicable(result, 'spf', profile, 100)).toBe(isCategoryNonApplicable(before, 'spf', profile, 100));
+		}
+	});
+
+	it('accepts valid terms, macros and unknown modifiers', async () => {
+		mockTxt({
+			...DMARC,
+			'example.com': [
+				'v=spf1 a a:t.com/24 mx//64 a/24//64 ip4:192.0.2.0/24 ip6:2001:db8::/32 ip6:::ffff:192.0.2.1 exists:%{i}._spf.t.com ptr ra=t.com -all',
+			],
+		});
+		const { checkSpf } = await import('../src/tools/check-spf');
+		const result = await checkSpf('example.com');
+		expect(result.findings.filter(isDefect)).toEqual([]);
+	});
+
+	it('does not follow a redirect that an all mechanism overrides', async () => {
+		mockTxt({ ...DMARC, 'example.com': ['v=spf1 -all redirect=_spf.t.com'], '_spf.t.com': ['v=spf1 +all'] });
+		const { checkSpf } = await import('../src/tools/check-spf');
+		const result = await checkSpf('example.com');
+		expect(result.findings.filter(isDefect)).toEqual([]);
+	});
+});
+
+describe('resolve_spf_chain record problems', () => {
+	async function types(zone: Record<string, string[]>) {
+		mockTxt(zone);
+		const { resolveSpfChain } = await import('../src/tools/resolve-spf-chain');
+		return (await resolveSpfChain('example.com')).issues.map((i) => i.type);
+	}
+
+	it('reports a domain with no SPF record as missing, not as a wasted include', async () => {
+		expect(await types({})).toEqual(['missing_record']);
+	});
+
+	it('reports duplicate records', async () => {
+		expect(await types({ 'example.com': ['v=spf1 -all', 'v=spf1 ~all'] })).toEqual(['duplicate_record']);
+	});
+
+	it('reports a redirect to an open record', async () => {
+		expect(await types({ 'example.com': ['v=spf1 redirect=_spf.t.com'], '_spf.t.com': ['v=spf1 +all'] })).toEqual(['open_redirect']);
+	});
+});

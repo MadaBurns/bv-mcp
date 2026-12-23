@@ -81,6 +81,7 @@ describe('checkSpf', () => {
 	it('should return info finding for -all (hard fail, best practice)', async () => {
 		mockMultiDomainTxt({
 			'example.com': ['v=spf1 include:_spf.google.com -all'],
+			'_spf.google.com': ['v=spf1 ip4:192.0.2.0/24 ~all'],
 			'_dmarc.example.com': ['v=DMARC1; p=reject; adkim=s; aspf=s'],
 		});
 		const result = await run();
@@ -109,7 +110,10 @@ describe('checkSpf', () => {
 	 * "SPF record configured" info finding is therefore no longer suppressed.
 	 */
 	it('does not penalise a single shared-platform include, even with DMARC missing (#637)', async () => {
-		mockTxtRecords(['v=spf1 include:_spf.google.com -all']);
+		mockMultiDomainTxt({
+			'example.com': ['v=spf1 include:_spf.google.com -all'],
+			'_spf.google.com': ['v=spf1 ip4:192.0.2.0/24 ~all'],
+		});
 
 		const result = await run();
 		const trustFinding = result.findings.find((f) => /SPF delegates to shared platform/i.test(f.title));
