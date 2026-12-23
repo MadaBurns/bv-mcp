@@ -66,6 +66,14 @@ check for arming a watch lives in bv-web-prod (G1), at the call site — not in
   that was already pending is still delivered first. Raise
   `CLASSIFICATION_RULE_VERSION` (`src/lib/brand-classification.ts`) when a rule
   change can move a domain between buckets.
+- Does NOT fire because a nameserver check could not run. A candidate whose
+  bucket depends on that check carries `nameserverCheck`: `verified`,
+  `not_confirmed` or `unavailable`. While the check is unavailable, an owned
+  domain keeps its stored baseline, so the hash and the diff do not move. When
+  the baseline itself was taken without the check, the first verified answer
+  updates it without a webhook. A `not_confirmed` answer on an owned domain is a
+  change and fires. The audit report shows the result as measured
+  (`reconcileNameserverChecks`, `src/lib/brand-audit-classification-diff.ts`).
 
 ---
 

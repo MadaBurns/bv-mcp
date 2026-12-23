@@ -9,10 +9,12 @@
  *   1. the parent zone delegates the candidate to nameservers under the brand's apex, all of them;
  *   2. at least one of those nameservers answers authoritatively (AA=1) with the candidate's NS records.
  *
- * The second fact is the brand's own statement: only the operator of the brand's nameservers can serve the zone.
+ * The second fact is the statement of whoever operates the brand's nameservers: nobody else can make them serve
+ * the zone. That is the brand, unless the brand sells DNS hosting on the same hostnames it uses itself. Then a
+ * customer's zone also verifies. `isBrandNameserver` leaves out the providers whose customer hostnames are known
+ * and separate from their own; for any other DNS provider audited as the brand this limit remains.
  *
- * Probes run one at a time. One probe opens up to four sockets, and a Worker invocation shares its six
- * outgoing connections with the sidecar it calls.
+ * Probes run one at a time, so that a probe that stopped answering is noticed after a few calls.
  */
 
 import { isBrandNameserver } from '../tenants/discovery/ns-correlator';
@@ -22,7 +24,11 @@ import type { BrandEvidenceObservation, NameserverVerification } from './brand-e
 import { getRegistrableDomain } from './public-suffix';
 
 /** Most probe calls one audit makes, repeats included. Candidates past it stay unverified. */
-export const MAX_NAMESERVER_PROBES = 40;
+export const MAX_NAMESERVER_PROBES = 16;
+/** Unavailable answers in a row after which the probe counts as down and the audit stops asking. */
+export const MAX_CONSECUTIVE_UNAVAILABLE = 3;
+/** DNS response codes that settle a question: no error, no such name, refused. A server failure does not. */
+const SETTLED_RCODES: ReadonlySet<number> = new Set([0, 3, 5]);
 /** Most wall-clock time one audit spends on probes, inside the audit's own deadline. */
 export const NAMESERVER_PROBE_BUDGET_MS = 45_000;
 
@@ -66,13 +72,16 @@ export function assessBrandDelegation(
 	if (authoritative.length > 0) {
 		return { status: 'verified', nameservers: authoritative.map((answer) => normalizeHost(answer.nameserver)) };
 	}
-	// A brand nameserver that did not answer could have confirmed the zone, so silence is not a refusal.
-	const everyServerAnswered = servers.length > 0 && servers.every((answer) => !answer.error && typeof answer.rcode === 'number');
+	// A brand nameserver that did not answer, or failed, could have confirmed the zone, so that is not a refusal.
+	const everyServerAnswered =
+		servers.length > 0 && servers.every((answer) => !answer.error && answer.rcode !== undefined && SETTLED_RCODES.has(answer.rcode));
 	return everyServerAnswered ? { status: 'not_confirmed' } : UNAVAILABLE;
 }
 
 export interface VerifyBrandNameserversOptions {
 	infraProbe?: InfraProbeBinding;
+	/** Calls this request has left for the probe, when that is fewer than `MAX_NAMESERVER_PROBES`. */
+	maxProbes?: number;
 	/** Epoch-ms deadline of the audit. No probe starts that could outlive it. */
 	deadlineMs?: number;
 	signal?: AbortSignal;
@@ -80,8 +89,9 @@ export interface VerifyBrandNameserversOptions {
 }
 
 /**
- * Check each candidate, in order, within the probe count and time limits. A candidate that was not reached,
- * or whose probe failed twice, is `unavailable`. Never throws.
+ * Check each candidate within the probe count and time limits. A candidate that was not reached, or whose probe
+ * failed twice, is `unavailable`. The order is by name: another candidate never changes which of two is asked
+ * first, and past the limit the same ones are left out on every run. Never throws.
  */
 export async function verifyBrandNameservers(
 	candidates: readonly string[],
@@ -94,10 +104,14 @@ export async function verifyBrandNameservers(
 
 	const now = options.now ?? Date.now;
 	const stopAt = Math.min(options.deadlineMs ?? Infinity, now() + NAMESERVER_PROBE_BUDGET_MS);
+	const maxProbes = Math.min(MAX_NAMESERVER_PROBES, options.maxProbes ?? MAX_NAMESERVER_PROBES);
+	const ordered = [...results.keys()].sort();
 	let probes = 0;
+	let unavailableInARow = 0;
 	const runPass = async (pending: readonly string[]): Promise<void> => {
 		for (const candidate of pending) {
-			if (signal?.aborted || probes >= MAX_NAMESERVER_PROBES || now() + INFRA_PROBE_TIMEOUT_MS > stopAt) return;
+			if (signal?.aborted || probes >= maxProbes || unavailableInARow >= MAX_CONSECUTIVE_UNAVAILABLE) return;
+			if (now() + INFRA_PROBE_TIMEOUT_MS > stopAt) return;
 			probes++;
 			try {
 				results.set(
@@ -107,10 +121,11 @@ export async function verifyBrandNameservers(
 			} catch {
 				// Stays `unavailable`.
 			}
+			unavailableInARow = results.get(candidate)?.status === 'unavailable' ? unavailableInARow + 1 : 0;
 		}
 	};
-	await runPass(candidates);
+	await runPass(ordered);
 	// One repeat for the unanswered: a lost packet must not move a domain between report sections.
-	await runPass(candidates.filter((candidate) => results.get(candidate)?.status === 'unavailable'));
+	await runPass(ordered.filter((candidate) => results.get(candidate)?.status === 'unavailable'));
 	return results;
 }

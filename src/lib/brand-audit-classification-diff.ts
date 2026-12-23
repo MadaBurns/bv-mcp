@@ -60,6 +60,54 @@ export function classificationRuleVersion(result: CheckResult | null): number | 
 	return typeof version === 'number' ? version : null;
 }
 
+const OWNED_BUCKETS: ReadonlySet<unknown> = new Set<BrandAuditBucket>(['consolidated', 'shadowIt']);
+
+function candidateFindings(result: CheckResult): Map<string, Finding> {
+	return new Map(
+		(result.findings as Finding[]).filter((f) => typeof f?.metadata?.candidate === 'string').map((f) => [f.metadata!.candidate as string, f]),
+	);
+}
+
+/**
+ * Take the nameserver check out of a watch comparison, so that a check that could not run never looks like a
+ * change. `nameserverCheck` is on a finding only when that check decides its bucket.
+ *
+ * - `current`: a domain whose check is unavailable now keeps its baseline finding when it was owned, or when its
+ *   bucket is the same. An outage of any length then leaves the baseline as it was, and the first settled answer
+ *   is compared with the last settled one.
+ * - `baseline`: a domain whose baseline was taken while its check was unavailable takes over the bucket of a
+ *   check that has verified it since. Any other difference stays visible.
+ * - `settled`: some check that was open in the baseline has an answer now, so the baseline needs storing even
+ *   when no bucket moved.
+ */
+export function reconcileNameserverChecks(
+	baseline: CheckResult,
+	current: CheckResult,
+): { baseline: CheckResult; current: CheckResult; settled: boolean } {
+	const before = candidateFindings(baseline);
+	const after = candidateFindings(current);
+	const isOpen = (f: Finding | undefined): boolean => f?.metadata?.nameserverCheck === 'unavailable';
+	return {
+		current: {
+			...current,
+			findings: current.findings.map((f) => {
+				const previous = isOpen(f) ? before.get(f.metadata!.candidate as string) : undefined;
+				if (!previous || isOpen(previous)) return f;
+				const previousBucket = previous.metadata?.bucket;
+				return OWNED_BUCKETS.has(previousBucket) || previousBucket === f.metadata!.bucket ? previous : f;
+			}),
+		},
+		baseline: {
+			...baseline,
+			findings: baseline.findings.map((f) => {
+				const next = isOpen(f) ? after.get(f.metadata!.candidate as string) : undefined;
+				return next?.metadata?.nameserverCheck === 'verified' ? { ...f, metadata: { ...f.metadata, bucket: next.metadata.bucket } } : f;
+			}),
+		},
+		settled: [...before].some(([domain, f]) => isOpen(f) && after.has(domain) && !isOpen(after.get(domain))),
+	};
+}
+
 export interface ClassificationDiff {
 	added: BrandAuditWatchDiffEntry[];
 	removed: BrandAuditWatchDiffEntry[];

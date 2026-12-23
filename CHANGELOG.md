@@ -13,6 +13,7 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 - Brand audits call a domain owned only on evidence from the brand, from the brand's own nameservers or from the tenant's declared portfolio. App-association files, a published bounty scope and a DMARC report address that both sides confirm count. Nameserver evidence counts when the parent zone delegates the domain to the brand's nameservers and one of them answers for it. Other shared records send the domain to review, with a reason that names them.
 - Brand audit reports list indeterminate domains under their own heading and leave them out of the owned portfolio. JSON keys and bucket names are unchanged. The summary metadata gains `classificationRuleVersion`.
 - A brand audit watch takes its first result under new classification rules as the baseline without an alert. Later changes alert as before.
+- A brand audit watch does not alert when a nameserver check could not run. Findings that depend on the check carry `nameserverCheck`.
 - Tenant discovery adds a DMARC report address to a portfolio only when that domain confirms it accepts the reports.
 
 ## [3.132.0] - 2026-12-23

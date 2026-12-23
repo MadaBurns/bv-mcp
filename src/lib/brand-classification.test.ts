@@ -838,7 +838,7 @@ describe('classifyCandidate', () => {
 			expect(result.reasons.join(' ')).toMatch(/infrastructure graph match/);
 		});
 
-		it('does NOT route a DEGRADED tier 1 graph observation to consolidated (#1041)', () => {
+		it('does NOT read a DEGRADED tier 1 graph observation as a graph match (#1041)', () => {
 			// The other half of the pin above: an unmapped tier-1 `signalType` degrades to
 			// the seed signal at the degradation site (`tieredObservationEvidence()` in
 			// src/tools/discover-brand-domains.ts), which moves the graph claim under
@@ -868,8 +868,10 @@ describe('classifyCandidate', () => {
 				],
 			});
 			const result = classifyCandidate(c, target());
-			expect(result.bucket).not.toBe('consolidated');
-			expect(result.tier).toBeUndefined();
+			expect(result.bucket).toBe('indeterminate');
+			// An intact graph claim lists the domain as an infrastructure graph match (the test above). A degraded one
+			// must not be read as a claim at all, so it does not clear the review gate.
+			expect(result.reasons).toEqual(['weak evidence did not clear ownership gate']);
 		});
 
 		it('falls through to legacy rules when tier 1 obs has specificityScore < 0.5', () => {

@@ -342,6 +342,119 @@ describe('runBrandAuditPipeline', () => {
 		});
 	});
 
+	describe('service calls of one audit', () => {
+		async function auditWithWhois(claims: number, others: number) {
+			const calls = { whois: 0, probe: 0, tiers: 0 };
+			const names = (prefix: string, count: number) => Array.from({ length: count }, (_, index) => `${prefix}${index}.net`);
+			const claiming = names('claim', claims);
+			const discovery = discoveryResult('example.com', [...claiming, ...names('other', others)]);
+			for (const f of discovery.findings) {
+				if (claiming.includes(f.metadata?.candidate as string)) {
+					f.metadata = { ...f.metadata, evidenceObservations: [{ signal: 'ns', metadata: { matchType: 'in_bailiwick' } }] };
+				}
+			}
+			const tier = async () => {
+				calls.tiers++;
+				return { observations: [], status: 'ok', optedOut: false };
+			};
+			const deps = {
+				discoverBrandDomains: async (_seed: string, _options: unknown, tiers?: Record<string, (domain: string) => Promise<unknown>>) => {
+					await Promise.all([tiers?.tier0Lookup?.('example.com'), tiers?.tier1Lookup?.('example.com'), tiers?.tier2Lookup?.('example.com')]);
+					return discovery;
+				},
+				tier0Lookup: tier,
+				tier1Lookup: tier,
+				tier2Lookup: tier,
+				checkRdapLookup: async (_domain: string, options?: { whoisBinding?: { fetch: typeof fetch } }) => {
+					await options?.whoisBinding?.fetch('https://bv-whois/lookup');
+					return rdapResult('Registrar One', 'Example');
+				},
+				whoisBinding: {
+					fetch: async () => {
+						calls.whois++;
+						return new Response('{}');
+					},
+				},
+				infraProbe: {
+					fetch: async (_url: RequestInfo | URL, init?: RequestInit) => {
+						calls.probe++;
+						const ns = ['ns1.example.com'];
+						return Response.json({
+							hostname: (JSON.parse(String(init?.body)) as { hostname: string }).hostname,
+							parentNameservers: [],
+							parentDelegationNs: ns,
+							parentObservations: [],
+							childObservations: ns.map((nameserver) => ({ nameserver, aaFlag: true, publishedNs: ns, rcode: 0 })),
+							glue: [],
+						});
+					},
+				},
+			} as unknown as Parameters<typeof runBrandAuditPipeline>[2];
+			await runBrandAuditPipeline('example.com', { auditId: 'aud-calls' }, deps);
+			return calls;
+		}
+
+		it('leaves the probes only what the other calls and the webhooks do not need', async () => {
+			// One WHOIS call per domain and one for the brand, plus three tier lookups: 28 calls stay below the reserve of 4.
+			expect(await auditWithWhois(20, 0)).toEqual({ tiers: 3, whois: 21, probe: 4 });
+			expect(await auditWithWhois(3, 0)).toEqual({ tiers: 3, whois: 4, probe: 3 });
+		});
+
+		it('makes no probe when the registrar step already used the request up', async () => {
+			expect((await auditWithWhois(3, 30)).probe).toBe(0);
+		});
+
+		it('probes only the domains whose bucket depends on it', async () => {
+			const infraProbe = { fetch: vi.fn(async () => new Response('unavailable', { status: 502 })) };
+			const discovery = discoveryResult('example.com', ['declared.net', 'tenant.net', 'sub.example.com', 'open.net']);
+			const observation = { signal: 'ns', metadata: { matchType: 'in_bailiwick' } };
+			const evidence: Record<string, { signals: string[]; evidenceObservations: unknown[] }> = {
+				'declared.net': { signals: ['ns', 'app_links'], evidenceObservations: [observation, { signal: 'app_links' }] },
+				'tenant.net': { signals: ['ns'], evidenceObservations: [{ ...observation, metadata: { ...observation.metadata, tier: 0 } }] },
+				'sub.example.com': { signals: ['ns'], evidenceObservations: [observation] },
+				'open.net': { signals: ['ns'], evidenceObservations: [observation] },
+			};
+			for (const f of discovery.findings) {
+				const extra = evidence[f.metadata?.candidate as string];
+				if (extra) f.metadata = { ...f.metadata, ...extra };
+			}
+			const result = await runBrandAuditPipeline(
+				'example.com',
+				{ auditId: 'aud-depends' },
+				{
+					discoverBrandDomains: vi.fn().mockResolvedValue(discovery),
+					checkRdapLookup: vi.fn().mockResolvedValue(rdapResult('Registrar One', 'Example')),
+					infraProbe,
+				},
+			);
+			const checks = result.findings.filter((f) => f.metadata?.nameserverCheck).map((f) => [f.metadata?.candidate, f.metadata?.nameserverCheck]);
+			expect(checks).toEqual([['open.net', 'unavailable']]);
+			expect(infraProbe.fetch).toHaveBeenCalledTimes(2);
+		});
+	});
+
+	it.each<[string, string, string[], unknown[], string]>([
+		['a tenant-declared domain', 'tenant.net', ['ns'], [{ signal: 'ns', metadata: { tier: 0 } }], 'consolidated'],
+		['a tenant-declared domain without any other signal', 'tenant.net', [], [{ signal: 'markov_gen', metadata: { tier: 0 } }], 'consolidated'],
+		['a name under the brand domain', 'shop.example.com', [], [], 'consolidated'],
+		['a domain the brand declares', 'declared.net', ['app_links'], [{ signal: 'app_links' }], 'consolidated'],
+		['a domain with unproven evidence only', 'copy.net', ['dkim_key_reuse'], [{ signal: 'dkim_key_reuse' }], 'indeterminate'],
+	])('registrar step past its deadline: %s', async (_name, domain, signals, evidenceObservations, bucket) => {
+		const discovery = discoveryResult('example.com', [domain]);
+		const candidate = discovery.findings.find((f) => f.metadata?.candidate === domain)!;
+		candidate.metadata = { ...candidate.metadata, signals, evidenceObservations };
+		const result = await runBrandAuditPipeline(
+			'example.com',
+			{ auditId: 'aud-deadline', now: () => 2_000, deadlineMs: 1_000 },
+			{
+				discoverBrandDomains: vi.fn().mockResolvedValue(discovery),
+				checkRdapLookup: vi.fn().mockResolvedValue(rdapResult('Registrar One', 'Example')),
+			},
+		);
+		const finding = result.findings.find((f) => f.metadata?.candidate === domain);
+		expect(finding?.metadata).toMatchObject({ bucket, registrarEnrichmentStatus: 'skipped_deadline' });
+	});
+
 	it('passes evidence observations into classification for replayed weak-only discovery results', async () => {
 		const discovery = discoveryResult('example.com', ['upps.com']);
 		const candidate = discovery.findings.find((f) => f.metadata?.candidate === 'upps.com');

@@ -43,7 +43,12 @@ import { decideRetryEnqueue } from '../lib/registrar-retry';
 import type { Tier0Result } from '../lib/brand-tier0-enterprise';
 import type { Tier1Result } from '../lib/brand-tier1-graph';
 import type { Tier2Result } from '../lib/brand-tier2-evidence';
-import { classificationRuleVersion, computeClassificationHash, computeDiff } from '../lib/brand-audit-classification-diff';
+import {
+	classificationRuleVersion,
+	computeClassificationHash,
+	computeDiff,
+	reconcileNameserverChecks,
+} from '../lib/brand-audit-classification-diff';
 import { isCompletedCheck } from '../lib/ungraded-display';
 import { WATCH_WEBHOOK_SIGNATURE_HEADER, signWatchWebhookBody } from '../lib/watch-webhook-signing';
 import { BLACKVEIL_BRAND_DRIFT_RECEIVER, isBrandDriftReceiverTarget } from '../lib/brand-drift-receiver';
@@ -1135,10 +1140,7 @@ async function deliverWatchWebhookIfShifted(args: DeliverWatchWebhookArgs): Prom
 	// owner. If they diverge, drop — something is wrong upstream.
 	if (args.ownerId !== null && watch.owner_id !== args.ownerId) return;
 
-	const currentHash = await computeClassificationHash(args.current);
-	const currentResultJson = JSON.stringify(args.current);
 	let effectiveWatch = watch;
-	let recoveredPreviousResult: CheckResult | undefined;
 
 	// A previous attempt owns the delivery order. Replay its exact persisted
 	// payload before considering the newest audit, so H0→H1 cannot collapse into
@@ -1166,18 +1168,25 @@ async function deliverWatchWebhookIfShifted(args: DeliverWatchWebhookArgs): Prom
 			last_classification_result_json: JSON.stringify(pending.currentResult),
 			pending_webhook_json: null,
 		};
-		recoveredPreviousResult = pending.currentResult;
 	}
 
 	// The stored baseline came from other classification rules, so a difference may come from the rules and not
 	// from the network. Take the new result as the baseline without a webhook. This runs before the drift check
 	// so that an unchanged classification gets the current version too, and the next change still alerts.
-	const baselineVersion = classificationRuleVersion(parsePersistedClassificationResult(effectiveWatch.last_classification_result_json));
+	const storedResult = parsePersistedClassificationResult(effectiveWatch.last_classification_result_json);
+	const baselineVersion = classificationRuleVersion(storedResult);
 	const currentVersion = classificationRuleVersion(args.current);
 	if (effectiveWatch.last_classification_hash !== null && baselineVersion !== currentVersion) {
 		// An audit that measured nothing is not a baseline. Wait for one that did.
 		const measured = isCompletedCheck(args.current);
-		const stored = measured && (await persistClassificationStateCas(args.db, effectiveWatch, currentHash, currentResultJson));
+		const stored =
+			measured &&
+			(await persistClassificationStateCas(
+				args.db,
+				effectiveWatch,
+				await computeClassificationHash(args.current),
+				JSON.stringify(args.current),
+			));
 		logEvent({
 			timestamp: new Date(args.now).toISOString(),
 			severity: 'info',
@@ -1186,6 +1195,19 @@ async function deliverWatchWebhookIfShifted(args: DeliverWatchWebhookArgs): Prom
 			domain: args.target,
 			details: { watchId: args.watchId, baselineVersion, currentVersion },
 		});
+		return;
+	}
+
+	// A nameserver check that could not run is not a change. From here on compare, send and store the result with
+	// those checks taken out; the audit's own report keeps the result as measured.
+	const baselineProven = storedResult !== null && (await computeClassificationHash(storedResult)) === effectiveWatch.last_classification_hash;
+	const comparison = baselineProven ? reconcileNameserverChecks(storedResult, args.current) : null;
+	const current = comparison?.current ?? args.current;
+	const currentHash = await computeClassificationHash(current);
+	const currentResultJson = JSON.stringify(current);
+	if (comparison && (await computeClassificationHash(comparison.baseline)) === currentHash) {
+		// Only the checks moved, if anything did. Keep what they settled, without a webhook.
+		if (comparison.settled) await persistClassificationStateCas(args.db, effectiveWatch, currentHash, currentResultJson);
 		return;
 	}
 
@@ -1211,7 +1233,7 @@ async function deliverWatchWebhookIfShifted(args: DeliverWatchWebhookArgs): Prom
 	const previousResult =
 		effectiveWatch.last_classification_hash === null
 			? null
-			: (recoveredPreviousResult ?? (await findClassificationResultByHash(args.db, effectiveWatch, args.auditId)));
+			: (comparison?.baseline ?? (await findClassificationResultByHash(args.db, effectiveWatch, args.auditId)));
 	if (effectiveWatch.last_classification_hash !== null && previousResult === null) {
 		// Never fabricate a diff from the wrong historical audit. Preserve the
 		// old hash so a later run can retry after the baseline is repaired.
@@ -1232,7 +1254,7 @@ async function deliverWatchWebhookIfShifted(args: DeliverWatchWebhookArgs): Prom
 		score: 100,
 		findings: [] as Finding[],
 	};
-	const diff = computeDiff(previousResult ?? emptyBaseline, args.current);
+	const diff = computeDiff(previousResult ?? emptyBaseline, current);
 
 	const payload: BrandAuditWatchWebhookPayload = {
 		schemaVersion: 1 as const,
@@ -1263,7 +1285,7 @@ async function deliverWatchWebhookIfShifted(args: DeliverWatchWebhookArgs): Prom
 	}
 
 	const boundedPayload = parsedPayload.data as BrandAuditWatchWebhookPayload;
-	const pendingJson = JSON.stringify({ payload: boundedPayload, currentResult: args.current });
+	const pendingJson = JSON.stringify({ payload: boundedPayload, currentResult: current });
 	if (!(await persistPendingWebhookCas(args.db, effectiveWatch, pendingJson))) {
 		// A concurrent invocation staged the ordered payload first. It owns the
 		// POST; this invocation must not deliver an uncommitted competing diff.
@@ -1280,7 +1302,7 @@ async function deliverWatchWebhookIfShifted(args: DeliverWatchWebhookArgs): Prom
 
 	await finalizePendingWebhookCas(args.db, effectiveWatch, pendingJson, {
 		payload: boundedPayload,
-		currentResult: args.current,
+		currentResult: current,
 	});
 }
 

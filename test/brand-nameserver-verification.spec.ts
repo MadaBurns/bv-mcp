@@ -94,6 +94,10 @@ describe('assessBrandDelegation', () => {
 				],
 			},
 		],
+		[
+			'a brand nameserver fails to answer the question',
+			{ childObservations: NS.map((nameserver) => ({ nameserver, aaFlag: false, rcode: 2 })) },
+		],
 		['the answer is about another name', { hostname: 'other.example.net' }],
 	])('is unavailable when %s', (_name, overrides) => {
 		expect(assessBrandDelegation(CANDIDATE, BRAND, evidence(overrides))).toEqual({ status: 'unavailable' });
@@ -157,12 +161,44 @@ describe('verifyBrandNameservers', () => {
 		expect(failing).toHaveBeenCalledTimes(2);
 	});
 
-	it('stops at the probe limit and leaves the rest unavailable', async () => {
-		const candidates = Array.from({ length: MAX_NAMESERVER_PROBES + 5 }, (_, index) => `c${index}.example.net`);
+	it('makes at most 16 probe calls, repeats included, and leaves the rest unavailable', async () => {
+		expect(MAX_NAMESERVER_PROBES).toBe(16);
+		const names = Array.from({ length: 21 }, (_, index) => `c${String(index).padStart(2, '0')}.example.net`);
 		const fetchProbe = probe();
-		const results = await verifyBrandNameservers(candidates, BRAND, { infraProbe: { fetch: fetchProbe } });
-		expect(fetchProbe).toHaveBeenCalledTimes(MAX_NAMESERVER_PROBES);
-		expect([...results.values()].filter((result) => result.status === 'unavailable')).toHaveLength(5);
+		const results = await verifyBrandNameservers(names, BRAND, { infraProbe: { fetch: fetchProbe } });
+		expect(fetchProbe).toHaveBeenCalledTimes(16);
+		expect(names.filter((name) => results.get(name)?.status === 'unavailable')).toEqual(names.slice(16));
+
+		// 15 first calls, two of them lost, leave room for one repeat.
+		const lossy = vi.fn(probe());
+		lossy.mockRejectedValueOnce(new Error('lost'));
+		lossy.mockImplementationOnce(probe());
+		lossy.mockRejectedValueOnce(new Error('lost'));
+		const repeated = await verifyBrandNameservers(names.slice(0, 15), BRAND, { infraProbe: { fetch: lossy } });
+		expect(lossy).toHaveBeenCalledTimes(16);
+		expect(names.filter((name) => repeated.get(name)?.status === 'unavailable')).toEqual([names[2]]);
+	});
+
+	it('asks no more often than the request has calls left', async () => {
+		const fetchProbe = probe();
+		await verifyBrandNameservers(['a.example.net', 'b.example.net'], BRAND, { infraProbe: { fetch: fetchProbe }, maxProbes: 1 });
+		expect(fetchProbe).toHaveBeenCalledTimes(1);
+		await verifyBrandNameservers(['a.example.net'], BRAND, { infraProbe: { fetch: fetchProbe }, maxProbes: 0 });
+		expect(fetchProbe).toHaveBeenCalledTimes(1);
+	});
+
+	it('stops after three unavailable answers in a row', async () => {
+		const down = vi.fn(async () => new Response('unavailable', { status: 502 }));
+		const names = Array.from({ length: 10 }, (_, index) => `c${index}.example.net`);
+		await verifyBrandNameservers(names, BRAND, { infraProbe: { fetch: down } });
+		expect(down).toHaveBeenCalledTimes(3);
+	});
+
+	it('asks in name order, whatever order discovery found the domains in', async () => {
+		const fetchProbe = probe();
+		await verifyBrandNameservers(['c.example.net', 'a.example.net', 'b.example.net'], BRAND, { infraProbe: { fetch: fetchProbe } });
+		const asked = fetchProbe.mock.calls.map(([, init]) => (JSON.parse(String(init?.body)) as { hostname: string }).hostname);
+		expect(asked).toEqual(['a.example.net', 'b.example.net', 'c.example.net']);
 	});
 
 	it('starts no probe that could outlive the audit deadline or the probe time limit', async () => {

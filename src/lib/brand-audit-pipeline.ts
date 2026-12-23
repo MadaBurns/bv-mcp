@@ -7,6 +7,7 @@ import { mapConcurrent } from './map-concurrent';
 import {
 	CLASSIFICATION_RULE_VERSION,
 	classifyCandidate,
+	isSubdomainOf,
 	normalizeRegistrar,
 	type Bucket,
 	type CandidateInput,
@@ -16,8 +17,9 @@ import {
 } from './brand-classification';
 import { validateSprawlItem } from './sprawl-invariants';
 import { evaluateDefensiveRegistration } from './brand-defensive-registration';
-import { brandPublishedEvidence, type BrandEvidenceObservation } from './brand-evidence';
+import { brandPublishedEvidence, type BrandEvidenceObservation, type NameserverVerification } from './brand-evidence';
 import { claimsBrandNameservers, verifyBrandNameservers } from './brand-nameserver-verification';
+import { createServiceCallMeter } from './service-call-meter';
 import {
 	discoverBrandDomains as defaultDiscoverBrandDomains,
 	signalCouldNotComplete,
@@ -650,9 +652,16 @@ async function lookupCandidateRegistrars(
 export async function runBrandAuditPipeline(
 	target: string,
 	options: BrandAuditPipelineOptions = {},
-	deps: BrandAuditPipelineDeps = {},
+	inputDeps: BrandAuditPipelineDeps = {},
 ): Promise<CheckResult> {
 	const now = options.now ?? Date.now;
+	// The nameserver probes are optional and come last, so they get only the service calls the rest leaves.
+	const serviceCalls = createServiceCallMeter();
+	const deps: BrandAuditPipelineDeps = {
+		...inputDeps,
+		certstream: serviceCalls.binding(inputDeps.certstream),
+		whoisBinding: serviceCalls.binding(inputDeps.whoisBinding),
+	};
 	const auditStartedAtMs = now();
 	const stepTimings: BrandAuditStepTiming[] = [];
 	const seedDomain = target.trim().toLowerCase();
@@ -749,6 +758,8 @@ export async function runBrandAuditPipeline(
 			...(deps.tier1Lookup ? { tier1Lookup: deps.tier1Lookup } : {}),
 			...(deps.tier2Lookup ? { tier2Lookup: deps.tier2Lookup } : {}),
 		} as Parameters<typeof discover>[2];
+		// Discovery asks each tier once, about the brand.
+		serviceCalls.add([deps.tier0Lookup, deps.tier1Lookup, deps.tier2Lookup].filter(Boolean).length);
 		discovery = hasTierDeps ? await discover(seedDomain, discoveryOpts, discoveryDeps) : await discover(seedDomain, discoveryOpts);
 		throwIfAborted();
 		await stepStore?.put({ auditId, target: seedDomain, step: 'discovery', status: 'completed', payload: discovery });
@@ -799,22 +810,6 @@ export async function runBrandAuditPipeline(
 		});
 		recordStep(stepTimings, 'registrar_enrichment', candidateLookups.partial ? 'partial' : 'completed', registrarStartedAtMs, now());
 	}
-	// Check nameserver evidence at its source, for the candidates whose ownership it can still settle.
-	throwIfAborted();
-	const nameserverVerifications = await verifyBrandNameservers(
-		candidateFindings
-			.filter((f) => {
-				const observations = readEvidenceObservations(f.metadata!.evidenceObservations);
-				const alreadyOwned =
-					observations?.some((o) => o.tier === 0) === true ||
-					brandPublishedEvidence((f.metadata!.signals as string[]) ?? [], observations).some((signal) => signal !== 'dmarc_rua');
-				return !alreadyOwned && claimsBrandNameservers(observations, seedDomain);
-			})
-			.map((f) => f.metadata!.candidate as string),
-		seedDomain,
-		{ infraProbe: deps.infraProbe, deadlineMs: options.deadlineMs, signal, now },
-	);
-	throwIfAborted();
 	const { targetLookup } = registrarEnrichment;
 	const lookupByCandidate = new Map(registrarEnrichment.candidates.map((entry) => [normalizeDomainKey(entry.candidate), entry]));
 	const buildPerformance = () =>
@@ -916,8 +911,7 @@ export async function runBrandAuditPipeline(
 		// produced here); included to satisfy the exhaustive Record typecheck.
 		impersonationSurface: 0,
 	};
-	const classificationStartedAtMs = now();
-	const classifiedFindings: Finding[] = candidateFindings.map((f) => {
+	const readCandidate = (f: Finding) => {
 		const domain = f.metadata!.candidate as string;
 		const signals = (f.metadata!.signals as string[]) ?? [];
 		const confidence = (f.metadata!.combinedConfidence as number) ?? 0;
@@ -948,12 +942,19 @@ export async function runBrandAuditPipeline(
 			lookalikeScore,
 			callerAsserted,
 			evidenceObservations,
-			nameserverVerification: nameserverVerifications.get(domain),
 		};
-		const provenByBrand =
-			candidate.nameserverVerification?.status === 'verified' || brandPublishedEvidence(signals, evidenceObservations).length > 0;
-		let classification: Classification = classifyCandidate(candidate, targetCtx);
-		if (enrichmentEntry?.status === 'skipped_deadline' && !provenByBrand) {
+		return { domain, signals, confidence, enrichmentEntry, lookup, lookalikeScore, evidenceObservations, candidate };
+	};
+	const classify = (
+		{ domain, signals, confidence, enrichmentEntry, lookup, evidenceObservations, candidate }: ReturnType<typeof readCandidate>,
+		nameserverVerification: NameserverVerification | undefined,
+	): Classification => {
+		const provenByBrand = nameserverVerification?.status === 'verified' || brandPublishedEvidence(signals, evidenceObservations).length > 0;
+		// The registrar adds nothing to a name under the brand's own domain or to the tenant's declaration.
+		const ownedWithoutRegistrar =
+			provenByBrand || isSubdomainOf(domain, seedDomain) || evidenceObservations?.some((o) => o.tier === 0) === true;
+		let classification: Classification = classifyCandidate({ ...candidate, nameserverVerification }, targetCtx);
+		if (enrichmentEntry?.status === 'skipped_deadline' && !ownedWithoutRegistrar) {
 			classification = {
 				bucket: 'indeterminate',
 				confidenceTier: classification.confidenceTier,
@@ -1005,6 +1006,30 @@ export async function runBrandAuditPipeline(
 				};
 			}
 		}
+		return classification;
+	};
+
+	// Check nameserver evidence at its source, only for the candidates it would move to another bucket.
+	throwIfAborted();
+	const candidates = candidateFindings.map(readCandidate);
+	const nameserverVerifications = await verifyBrandNameservers(
+		candidates
+			.filter(
+				(c) =>
+					claimsBrandNameservers(c.evidenceObservations, seedDomain) &&
+					classify(c, { status: 'verified', nameservers: [] }).bucket !== classify(c, undefined).bucket,
+			)
+			.map((c) => c.domain),
+		seedDomain,
+		{ infraProbe: deps.infraProbe, maxProbes: serviceCalls.remaining(), deadlineMs: options.deadlineMs, signal, now },
+	);
+	throwIfAborted();
+
+	const classificationStartedAtMs = now();
+	const classifiedFindings: Finding[] = candidates.map((entry) => {
+		const { domain, signals, confidence, enrichmentEntry, lookup, lookalikeScore, evidenceObservations } = entry;
+		const nameserverVerification = nameserverVerifications.get(domain);
+		const classification = classify(entry, nameserverVerification);
 		bucketCounts[classification.bucket]++;
 		const severity = BUCKET_SEVERITY[classification.bucket];
 
@@ -1055,6 +1080,8 @@ export async function runBrandAuditPipeline(
 				: {}),
 			registrant: lookup.registrant,
 			...(enrichmentEntry?.status ? { registrarEnrichmentStatus: enrichmentEntry.status } : {}),
+			// Present only when the nameserver check decides the bucket. A watch reads it: see `reconcileNameserverChecks`.
+			...(nameserverVerification ? { nameserverCheck: nameserverVerification.status } : {}),
 			...(classification.tier !== undefined ? { tier: classification.tier } : {}),
 			...(lookalikeScore > 0 ? { lookalikeScore } : {}),
 			...(scoreAlertCtx ? { scoreAlertContext: scoreAlertCtx } : {}),

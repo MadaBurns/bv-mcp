@@ -1,0 +1,260 @@
+// SPDX-License-Identifier: BUSL-1.1
+
+/**
+ * Integration (real pipeline + real queue consumer, stubbed discovery, registrar, probe and D1): a nameserver
+ * check that could not run never raises a watch alert, and never hides a change that has another cause.
+ *
+ * Rows of one watch are kept across runs, so each case reads as a history of scheduled audits.
+ */
+
+import { describe, expect, it, vi } from 'vitest';
+import { MAX_NAMESERVER_PROBES } from '../src/lib/brand-nameserver-verification';
+import { runBrandAuditPipeline } from '../src/lib/brand-audit-pipeline';
+import { computeClassificationHash } from '../src/lib/brand-audit-classification-diff';
+import type { CheckResult, Finding } from '../src/lib/scoring';
+import { processBrandAuditMessage, type BrandAuditConsumerDeps } from '../src/queue/brand-audit-consumer';
+
+const BRAND = 'example.com';
+const BRAND_NS = ['ns1.example.com', 'ns2.example.com'];
+
+type Probe = 'up' | 'down' | 'moved';
+
+interface Run {
+	/** Domains that claim the brand's nameservers. */
+	claims: string[];
+	/** Domains found some other way, with the signals they carry. */
+	others?: Record<string, string[]>;
+	probe: Probe;
+}
+
+function finding(domain: string, signals: string[], claimsNs: boolean): Finding {
+	return {
+		category: 'brand_discovery',
+		title: `Discovered candidate: ${domain}`,
+		severity: 'low',
+		detail: '',
+		metadata: {
+			candidate: domain,
+			signals,
+			combinedConfidence: 0.95,
+			evidenceObservations: signals.map((signal) => (claimsNs ? { signal, metadata: { matchType: 'in_bailiwick' } } : { signal })),
+		},
+	};
+}
+
+function result(findings: Finding[]): CheckResult {
+	return { category: 'brand_discovery', passed: true, score: 100, findings };
+}
+
+function probeBinding(state: Probe): { fetch: typeof fetch } {
+	return {
+		fetch: async (_url: RequestInfo | URL, init?: RequestInit) => {
+			if (state === 'down') return new Response('unavailable', { status: 502 });
+			const { hostname } = JSON.parse(String(init?.body)) as { hostname: string };
+			const ns = state === 'up' ? BRAND_NS : ['ns1.other.example', 'ns2.other.example'];
+			return Response.json({
+				hostname,
+				parentZone: 'net',
+				checkedAt: '2026-01-01T00:00:00.000Z',
+				parentNameservers: [],
+				parentDelegationNs: ns,
+				parentObservations: [],
+				childObservations: ns.map((nameserver) => ({ nameserver, aaFlag: true, publishedNs: ns, rcode: 0 })),
+				glue: [],
+			});
+		},
+	};
+}
+
+/** One watch and its history. `audit` runs one scheduled audit and returns the webhook changes it sent. */
+function watchHistory() {
+	const watch = {
+		id: 'w-1',
+		owner_id: 'owner-1',
+		domain: BRAND,
+		interval: 'daily',
+		webhook_url: 'https://hooks.example.com/w',
+		last_classification_hash: null as string | null,
+		last_classification_result_json: null as string | null,
+		pending_webhook_json: null as string | null,
+	};
+	const db = {
+		prepare(sql: string) {
+			let binds: unknown[] = [];
+			const statement = {
+				bind(...args: unknown[]) {
+					binds = args;
+					return statement;
+				},
+				async first() {
+					if (sql.includes('FROM brand_audit_watches')) return { ...watch };
+					if (sql.includes('SELECT status, completed_at')) return { status: 'queued', completed_at: null };
+					return null;
+				},
+				async run() {
+					if (sql.includes('SET pending_webhook_json = ?')) watch.pending_webhook_json = binds[0] as string;
+					if (sql.includes('brand_audit_watches SET last_classification_hash')) {
+						watch.last_classification_hash = binds[0] as string;
+						watch.last_classification_result_json = binds[1] as string;
+						watch.pending_webhook_json = null;
+					}
+					return { success: true, meta: { changes: 1 } };
+				},
+				async all() {
+					return { results: [], success: true, meta: {} };
+				},
+			};
+			return statement;
+		},
+	} as unknown as D1Database;
+
+	let runs = 0;
+	let report: CheckResult | undefined;
+	async function audit({ claims, others = {}, probe }: Run) {
+		const deliverWebhook = vi.fn(async (_url: string, _payload: unknown) => true);
+		const discovery = result([
+			{ category: 'brand_discovery', title: 'Discovery', severity: 'info', detail: '', metadata: { summary: true } },
+			...claims.map((domain) => finding(domain, ['ns'], true)),
+			...Object.entries(others).map(([domain, signals]) => finding(domain, signals, false)),
+		]);
+		const registrar = result([
+			{
+				category: 'brand_discovery',
+				title: 'RDAP registrar',
+				severity: 'info',
+				detail: '',
+				metadata: { registrar: 'Registrar One', registrarIanaId: '1', registrarSource: 'rdap', registrant: null },
+			},
+		]);
+		const verdict = await processBrandAuditMessage(
+			{ auditId: `aud-${++runs}`, target: BRAND, format: 'json', watchId: watch.id, ownerId: watch.owner_id },
+			{
+				db,
+				now: () => 1_800_000_000_000,
+				deliverWebhook,
+				brandAuditSingle: async (target: string) =>
+					(report = await runBrandAuditPipeline(
+						target,
+						{ auditId: `aud-${runs}` },
+						{ discoverBrandDomains: async () => discovery, checkRdapLookup: async () => registrar, infraProbe: probeBinding(probe) },
+					)),
+			} as unknown as BrandAuditConsumerDeps,
+		);
+		expect(verdict).toBe('ack');
+		return deliverWebhook.mock.calls.map(([, payload]) => {
+			const { changes } = payload as { changes: Record<'added' | 'removed' | 'modified', Array<{ domain: string; bucket: string }>> };
+			const list = (kind: keyof typeof changes) => changes[kind].map(({ domain, bucket }) => `${domain}:${bucket}`);
+			return { added: list('added'), removed: list('removed'), modified: list('modified') };
+		});
+	}
+
+	return {
+		audit,
+		watch,
+		reported: (domain: string) => report!.findings.find((f) => f.metadata?.candidate === domain)!.metadata!,
+	};
+}
+
+const CLAIMS = ['a.net', 'b.net', 'c.net'];
+
+describe('brand-audit watch: a nameserver check that could not run', () => {
+	it('stays silent through an outage of any length, and the report still says what was not checked', async () => {
+		const history = watchHistory();
+		expect(await history.audit({ claims: CLAIMS, probe: 'up' })).toEqual([
+			{ added: ['a.net:consolidated', 'b.net:consolidated', 'c.net:consolidated'], removed: [], modified: [] },
+		]);
+		const { last_classification_hash: baseline } = history.watch;
+
+		for (let day = 0; day < 3; day++) expect(await history.audit({ claims: CLAIMS, probe: 'down' })).toEqual([]);
+		expect(history.reported('a.net')).toMatchObject({ bucket: 'indeterminate', nameserverCheck: 'unavailable' });
+		expect(history.reported('a.net').reasons).toContain('the nameserver delegation could not be checked at its source');
+		expect(history.watch.last_classification_hash).toBe(baseline);
+
+		expect(await history.audit({ claims: CLAIMS, probe: 'up' })).toEqual([]);
+	});
+
+	it('alerts on a definite negative answer, also as the first answer after an outage', async () => {
+		const history = watchHistory();
+		await history.audit({ claims: ['a.net'], probe: 'up' });
+		expect(await history.audit({ claims: ['a.net'], probe: 'down' })).toEqual([]);
+		expect(await history.audit({ claims: ['a.net'], probe: 'moved' })).toEqual([
+			{ added: [], removed: [], modified: ['a.net:indeterminate'] },
+		]);
+		expect(await history.audit({ claims: ['a.net'], probe: 'up' })).toEqual([{ added: [], removed: [], modified: ['a.net:consolidated'] }]);
+	});
+
+	it('sends only the unrelated change of an outage run, and keeps the owned baseline', async () => {
+		const history = watchHistory();
+		await history.audit({ claims: ['a.net', 'b.net'], probe: 'up' });
+		// `b.net` is gone and `new.net` is declared by the brand while the probe is down.
+		expect(await history.audit({ claims: ['a.net'], others: { 'new.net': ['app_links'] }, probe: 'down' })).toEqual([
+			{ added: ['new.net:consolidated'], removed: ['b.net:consolidated'], modified: [] },
+		]);
+		expect(await history.audit({ claims: ['a.net'], others: { 'new.net': ['app_links'] }, probe: 'up' })).toEqual([]);
+		expect(await history.audit({ claims: ['a.net'], others: { 'new.net': ['app_links'] }, probe: 'moved' })).toEqual([
+			{ added: [], removed: [], modified: ['a.net:indeterminate'] },
+		]);
+	});
+
+	describe('on the run that sets the baseline', () => {
+		/** A watch from before results carried a rule version: the next result becomes its baseline silently. */
+		async function olderWatch() {
+			const history = watchHistory();
+			const old = result([
+				{ category: 'brand_discovery', title: '', severity: 'info', detail: '', metadata: { candidate: 'a.net', bucket: 'consolidated' } },
+			]);
+			history.watch.last_classification_hash = await computeClassificationHash(old);
+			history.watch.last_classification_result_json = JSON.stringify(old);
+			expect(await history.audit({ claims: ['a.net'], probe: 'down' })).toEqual([]);
+			return history;
+		}
+
+		it('takes the verified bucket silently, then alerts on a change', async () => {
+			const history = await olderWatch();
+			expect(await history.audit({ claims: ['a.net'], probe: 'up' })).toEqual([]);
+			expect(history.watch.last_classification_result_json).toContain('"bucket":"consolidated"');
+			expect(await history.audit({ claims: ['a.net'], probe: 'moved' })).toEqual([
+				{ added: [], removed: [], modified: ['a.net:indeterminate'] },
+			]);
+		});
+
+		it('takes a negative answer silently, then alerts when the brand serves the domain', async () => {
+			const history = await olderWatch();
+			expect(await history.audit({ claims: ['a.net'], probe: 'moved' })).toEqual([]);
+			expect(await history.audit({ claims: ['a.net'], probe: 'up' })).toEqual([
+				{ added: [], removed: [], modified: ['a.net:consolidated'] },
+			]);
+		});
+
+		it('alerts when the bucket moves for a reason other than the check', async () => {
+			const history = await olderWatch();
+			expect(await history.audit({ claims: [], others: { 'a.net': ['app_links'] }, probe: 'down' })).toEqual([
+				{ added: [], removed: [], modified: ['a.net:consolidated'] },
+			]);
+		});
+	});
+
+	it('alerts once for a domain first seen while its check is unavailable', async () => {
+		const history = watchHistory();
+		await history.audit({ claims: ['a.net'], probe: 'up' });
+		expect(await history.audit({ claims: ['a.net', 'b.net'], probe: 'down' })).toEqual([
+			{ added: ['b.net:indeterminate'], removed: [], modified: [] },
+		]);
+		expect(await history.audit({ claims: ['a.net', 'b.net'], probe: 'down' })).toEqual([]);
+		expect(await history.audit({ claims: ['a.net', 'b.net'], probe: 'up' })).toEqual([]);
+		expect(await history.audit({ claims: ['a.net', 'b.net'], probe: 'moved' })).toEqual([
+			{ added: [], removed: [], modified: ['a.net:indeterminate', 'b.net:indeterminate'] },
+		]);
+	});
+
+	it('does not alert for a domain that another one pushed past the probe limit', async () => {
+		const history = watchHistory();
+		const claims = Array.from({ length: MAX_NAMESERVER_PROBES }, (_, index) => `d${String(index).padStart(2, '0')}.net`);
+		await history.audit({ claims, probe: 'up' });
+		expect(await history.audit({ claims: [...claims, 'a.net'], probe: 'up' })).toEqual([
+			{ added: ['a.net:consolidated'], removed: [], modified: [] },
+		]);
+		expect(history.reported(claims.at(-1)!)).toMatchObject({ bucket: 'indeterminate', nameserverCheck: 'unavailable' });
+		expect(await history.audit({ claims, probe: 'up' })).toEqual([{ added: [], removed: ['a.net:consolidated'], modified: [] }]);
+	});
+});
