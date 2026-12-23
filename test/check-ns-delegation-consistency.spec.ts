@@ -104,6 +104,8 @@ describe('checkNs delegation consistency enrichment', () => {
 		);
 		expect(result.score).toBe(100);
 		expect(result.metadata?.delegationEvidenceMode).toBe('probe_unavailable');
+		const healthy = result.findings.find((finding) => finding.title === 'Nameservers properly configured');
+		expect(healthy?.detail).toContain('was not measured');
 	});
 
 	// #828/#837 sibling — a malformed 200 body must degrade exactly like a probe outage,
@@ -292,12 +294,27 @@ describe('delegation coverage wording', () => {
 	});
 
 	it('names the servers when none answers, without claiming a pass', async () => {
-		const result = await run(evidenceWith([{ nameserver: 'ns1.a.com', error: 'child_query_failed' }]));
+		const result = await run(
+			evidenceWith([
+				{ nameserver: 'ns1.a.com', aaFlag: false, publishedNs: [], rcode: 5 },
+				{ nameserver: 'ns2.a.com', error: 'child_query_failed' },
+			]),
+		);
 		const note = result.findings.find((finding) => finding.title === 'Some delegated nameservers gave no usable answer');
 		expect(note?.severity).toBe('info');
-		expect(note?.detail).toContain('asked 1 of 6');
-		expect(note?.detail).toContain('Not measured');
+		expect(note?.detail).toContain('asked 2 of 6');
+		expect(note?.detail).toContain('ns1.a.com (REFUSED)');
+		expect(note?.detail).toContain('Not measured, because the query timed out or the connection failed: ns2.a.com.');
 		expect(result.findings.some((finding) => finding.title.startsWith('Parent/child'))).toBe(false);
+		expect(result.metadata?.delegationEvidenceMode).toBe('inconclusive');
+	});
+
+	it('adds no finding when servers only timed out, so results do not flap between runs', async () => {
+		const core = await run();
+		const result = await run(evidenceWith([{ nameserver: 'ns1.a.com', error: 'child_query_failed' }]));
+		expect(result.findings.map((finding) => finding.title)).toEqual(core.findings.map((finding) => finding.title));
+		const healthy = result.findings.find((finding) => finding.title === 'Nameservers properly configured');
+		expect(healthy?.detail).toContain('was not measured');
 		expect(result.metadata?.delegationEvidenceMode).toBe('inconclusive');
 	});
 

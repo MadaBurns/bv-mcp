@@ -16,11 +16,28 @@ import { queryDns } from '../lib/dns';
 import { makeQueryDNS } from '../lib/dns-query-adapter';
 import { resolveZoneApex } from '../lib/zone-apex';
 import type { QueryDnsOptions } from '../lib/dns-types';
-import { buildCheckResult, type CheckResult } from '../lib/scoring';
+import { buildCheckResult, type CheckResult, type Finding } from '../lib/scoring';
+
+const HEALTHY_TITLE = 'Nameservers properly configured';
 
 export interface NsCheckOptions {
 	/** Optional service binding that can query parent and child authoritative servers directly over TCP/53. */
 	infraProbe?: InfraProbeBinding;
+}
+
+/**
+ * Say on the healthy summary that the direct check gave no result. It goes in the detail,
+ * not in a finding of its own: an outage comes and goes, and the title must not.
+ */
+function withDirectCheckNote(findings: Finding[]): Finding[] {
+	return findings.map((finding) =>
+		finding.title === HEALTHY_TITLE
+			? {
+					...finding,
+					detail: `${finding.detail} Asking the delegated nameservers directly gave no result this time, so whether each one answers authoritatively was not measured.`,
+				}
+			: finding,
+	);
 }
 
 /**
@@ -61,6 +78,7 @@ export async function checkNs(
 		if (analysis.findings.length === 0) {
 			return {
 				...base,
+				findings: withDirectCheckNote(base.findings),
 				metadata: { ...base.metadata, delegationEvidenceMode: 'inconclusive' },
 			};
 		}
@@ -76,7 +94,7 @@ export async function checkNs(
 			};
 		}
 		const baseFindings = hasRiskFinding
-			? base.findings.filter((finding) => finding.title !== 'Nameservers properly configured')
+			? base.findings.filter((finding) => finding.title !== HEALTHY_TITLE)
 			: base.findings;
 		const rebuilt = buildCheckResult('ns', [...baseFindings, ...analysis.findings]);
 		return {
@@ -94,6 +112,7 @@ export async function checkNs(
 		// domain's delegation is bad and must never alter the core NS score.
 		return {
 			...base,
+			findings: withDirectCheckNote(base.findings),
 			metadata: { ...base.metadata, delegationEvidenceMode: 'probe_unavailable' },
 		};
 	}

@@ -173,7 +173,9 @@ export function analyzeDelegationConsistency(evidence: DelegationConsistencyEvid
 				coverageMetadata,
 			),
 		);
-	} else if (coverage.rejected.length > 0 || coverage.unmeasured.length > 0) {
+	} else if (coverage.rejected.length > 0) {
+		// A refusal is the server's own answer. A timeout alone is not reported as a finding:
+		// it comes and goes between runs, and a finding that does reads as a change.
 		findings.push(
 			createFinding(
 				'ns',
