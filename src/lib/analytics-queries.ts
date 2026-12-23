@@ -509,6 +509,25 @@ ORDER BY event_count DESC`;
 }
 
 /**
+ * Uncached `check_ns` calls: the denominator for the `BV_INFRA_PROBE` timeout rate,
+ * the same scale the alert's baseline was measured on. Timeouts from other users of
+ * the probe (scans, certificate checks, brand audits) raise the rate, towards
+ * alerting. A `check_ns` on a non-apex name never probes, so it lowers it slightly.
+ *
+ * Blob positions (tool_call): blob1=toolName, blob8=cacheStatus.
+ */
+export function queryInfraProbeCalls(minutes: string, dataset?: string): string {
+	minutes = safeInterval(minutes);
+	return `SELECT
+  SUM(_sample_interval) AS probe_calls
+FROM ${resolveAnalyticsDataset(dataset)}
+WHERE index1 = 'tool_call'
+  AND blob1 = 'check_ns'
+  AND blob8 != 'hit'
+  AND timestamp > NOW() - INTERVAL '${minutes}' MINUTE`;
+}
+
+/**
  * R8 per-shard load-SKEW detection. Aggregates `quota_shard` events (emitted only
  * while QuotaCoordinator sharding is ON — see `emitQuotaShardEvent` in analytics.ts)
  * into per-shard load, then returns the MAX-shard load, the MEAN across active shards,

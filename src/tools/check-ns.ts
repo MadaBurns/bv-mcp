@@ -19,6 +19,10 @@ import type { QueryDnsOptions } from '../lib/dns-types';
 import { buildCheckResult, type CheckResult, type Finding } from '../lib/scoring';
 
 const HEALTHY_TITLE = 'Nameservers properly configured';
+const NO_RESULT_NOTE =
+	'Asking the delegated nameservers directly gave no result this time, so whether each one answers authoritatively was not measured.';
+const CUT_SHORT_NOTE =
+	'The direct check of the delegated nameservers was cut short at its time limit, so it is incomplete: a nameserver that was not heard from was not measured.';
 
 export interface NsCheckOptions {
 	/** Optional service binding that can query parent and child authoritative servers directly over TCP/53. */
@@ -29,12 +33,12 @@ export interface NsCheckOptions {
  * Say on the healthy summary that the direct check gave no result. It goes in the detail,
  * not in a finding of its own: an outage comes and goes, and the title must not.
  */
-function withDirectCheckNote(findings: Finding[]): Finding[] {
+function withDirectCheckNote(findings: Finding[], note = NO_RESULT_NOTE): Finding[] {
 	return findings.map((finding) =>
 		finding.title === HEALTHY_TITLE
 			? {
 					...finding,
-					detail: `${finding.detail} Asking the delegated nameservers directly gave no result this time, so whether each one answers authoritatively was not measured.`,
+					detail: `${finding.detail} ${note}`,
 				}
 			: finding,
 	);
@@ -74,6 +78,21 @@ export async function checkNs(
 
 	try {
 		const evidence = await fetchDelegationConsistencyEvidence(resolvedZone.zoneApex, options.infraProbe);
+		// A cut-short probe never rescores, so a slow server cannot move the score.
+		if (evidence.partial) {
+			const answered = evidence.childObservations.filter((observation) => !observation.error).map((observation) => observation.nameserver);
+			return {
+				...base,
+				findings: withDirectCheckNote(base.findings, CUT_SHORT_NOTE),
+				metadata: {
+					...base.metadata,
+					delegationEvidenceMode: 'partial',
+					delegationCheckedAt: evidence.checkedAt,
+					delegationAnswered: answered,
+					delegationUnanswered: evidence.parentDelegationNs.filter((nameserver) => !answered.includes(nameserver)),
+				},
+			};
+		}
 		const analysis = analyzeDelegationConsistency(evidence);
 		if (analysis.findings.length === 0) {
 			return {

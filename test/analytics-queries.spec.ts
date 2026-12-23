@@ -23,6 +23,7 @@ import {
 	queryKeyUsage,
 	queryTierDigest,
 	queryBindingDegradation,
+	queryInfraProbeCalls,
 	queryQueueFailures,
 	queryTailExceptions,
 	queryToolOutcomeReasons,
@@ -183,6 +184,14 @@ describe('analytics query builders', () => {
 		expect(sql).toContain('blob2 AS component');
 		expect(sql).toContain('blob1 AS degradation_type');
 		expect(sql).toContain('event_count');
+		expect(sql).toContain("INTERVAL '15' MINUTE");
+	});
+
+	it('queryInfraProbeCalls counts uncached check_ns calls only, the scale the timeout rate was measured on', () => {
+		const sql = queryInfraProbeCalls('15');
+		expect(sql).toContain("blob1 = 'check_ns'");
+		expect(sql).toContain("blob8 != 'hit'");
+		expect(sql).not.toContain('scan_domain');
 		expect(sql).toContain("INTERVAL '15' MINUTE");
 	});
 

@@ -87,7 +87,8 @@ function isOptionalStringArray(value: unknown): boolean {
 }
 
 function isUsableDelegationEvidence(evidence: DelegationConsistencyEvidence): boolean {
-	return isStringArray(evidence.parentNameservers)
+	return (evidence.partial === undefined || typeof evidence.partial === 'boolean')
+		&& isStringArray(evidence.parentNameservers)
 		&& isStringArray(evidence.parentDelegationNs)
 		&& Array.isArray(evidence.parentObservations)
 		&& evidence.parentObservations.every((entry) => isNamedEntry(entry) && isOptionalStringArray(entry.delegationNs))
