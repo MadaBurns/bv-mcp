@@ -16,6 +16,8 @@
 
 import type { CheckResult, Finding } from './scoring';
 import type { BrandAuditBucket, BrandAuditWatchDiffEntry } from '../schemas/brand-audit-watch-webhook';
+import type { SignalStatusValue } from '../tools/discover-brand-domains';
+import { isCompletedCheck } from './ungraded-display';
 
 interface CandidateTuple {
 	domain: string;
@@ -30,6 +32,11 @@ function extractCandidates(result: CheckResult): CandidateTuple[] {
 		out.push({ domain: m.candidate as string, bucket: m.bucket as BrandAuditBucket });
 	}
 	return out;
+}
+
+/** True when the result lists at least one classified domain. */
+export function hasCandidates(result: CheckResult): boolean {
+	return extractCandidates(result).length > 0;
 }
 
 function sortedKey(c: CandidateTuple[]): string {
@@ -112,6 +119,52 @@ export function reconcileNameserverChecks(
 			return next !== undefined && !isOpen(next) && next.metadata?.nameserverCheck !== f.metadata?.nameserverCheck;
 		}),
 	};
+}
+
+/** Lookup statuses that are an answer. After any other status, a domain the lookup used to find may still be there. */
+const ANSWERED_STATUSES: ReadonlySet<unknown> = new Set<SignalStatusValue>(['ok', 'no_spf', 'no_dmarc', 'skipped_no_first_order']);
+
+type StatusMap = Record<string, { status?: unknown } | undefined>;
+
+/** True when a lookup that found this domain gave no full answer in the run described by `summary`. */
+function lookupUnanswered(finding: Finding, summary: Record<string, unknown>): boolean {
+	const { tier, graphEvidence, signals } = finding.metadata ?? {};
+	const tierStatusKeys = [
+		...(tier === 0 ? ['tier0Status'] : []),
+		...(graphEvidence ? ['tier1Status'] : []),
+		// Tier 2 and tier 4 observations come from the same lookup.
+		...(tier === 2 || tier === 4 ? ['tier2Status'] : []),
+	];
+	const tiers = summary.tiers as Record<string, unknown> | undefined;
+	if (tiers && tierStatusKeys.some((key) => tiers[key] !== 'ok')) return true;
+
+	const statuses = (summary.discoverySignalStatus ?? {}) as StatusMap;
+	return (Array.isArray(signals) ? signals : []).some((signal: string) => {
+		const status = statuses[signal]?.status;
+		// A tier reports its domains under signal names it did not look up itself, so there the tier status decides.
+		if (status === undefined || (status === 'skipped_tiered' && tierStatusKeys.length > 0)) return false;
+		return !ANSWERED_STATUSES.has(status);
+	});
+}
+
+/**
+ * Put back the baseline domains that a watch run cannot speak about, so that a failed lookup never looks like a
+ * removal. The next run in which those lookups answer is then compared with the last answer they gave.
+ *
+ * - The discovery did not complete (a primary lookup failed): every baseline domain stays as it was. Only domains
+ *   that are new in this run count.
+ * - Otherwise: a missing domain stays when a lookup that found it gave no full answer this time. Judged per
+ *   domain, because some side lookups fail on every run of a brand and must not silence its removals for good.
+ */
+export function keepUnansweredCandidates(baseline: CheckResult, current: CheckResult): CheckResult {
+	const after = candidateFindings(current);
+	const summary = current.findings.find((f) => f?.metadata?.summary === true)?.metadata ?? {};
+	const discoveryCompleted = isCompletedCheck(current);
+	const kept = new Map(
+		[...candidateFindings(baseline)].filter(([domain, f]) => !discoveryCompleted || (!after.has(domain) && lookupUnanswered(f, summary))),
+	);
+	if (kept.size === 0) return current;
+	return { ...current, findings: [...current.findings.filter((f) => !kept.has(f?.metadata?.candidate as string)), ...kept.values()] };
 }
 
 export interface ClassificationDiff {

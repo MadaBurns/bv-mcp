@@ -33,6 +33,7 @@ import type { BrandAuditStatus } from '../lib/db/brand-audit-schema';
 import { BRAND_AUDIT_TARGET_DEADLINE_MS, targetRunningSince } from '../lib/brand-audit-reaper';
 import type { BrandAuditStepStore } from '../lib/brand-audit-step-store';
 import { publicBrandAuditTargetError } from '../lib/brand-audit-target-error';
+import { isCompletedCheck } from '../lib/ungraded-display';
 import { createRejectedRequestBuilder } from './async-start-error-result';
 
 import { BRAND_DISCOVERY_CATEGORY as CATEGORY } from '../lib/brand-audit-category';
@@ -158,7 +159,8 @@ function num(v: unknown): number {
  * A target contributes to the rollup only when it did not fail AND its stored
  * CheckResult parses AND that result reports a measurement (`checkStatus`
  * absent or 'completed' — a discovery-never-ran target stores the not-assessed
- * shape and is listed but not counted). The audit verdict follows the worst
+ * shape and is listed but not counted; one whose discovery was incomplete is
+ * listed with the domains it did find). The audit verdict follows the worst
  * measured target (min score / all passed); when no target is measured the
  * result abstains in the not-assessed shape (`checkStatus: 'error'`, score 0,
  * passed false, partial) instead of the `buildCheckResult` default of a clean
@@ -194,20 +196,23 @@ function buildDerivedAggregateResult(
 		if (row.status === 'failed') return entry;
 		const parsed = safeParse(row.result_json) as Partial<CheckResult> | null;
 		if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.findings)) return entry;
-		if (parsed.checkStatus !== undefined && parsed.checkStatus !== 'completed') return entry;
-
+		const measured = isCompletedCheck(parsed);
 		const summary = parsed.findings.find((f) => f?.metadata?.summary === true)?.metadata ?? {};
-		entry.measured = true;
-		entry.score = num(parsed.score);
-		entry.passed = parsed.passed === true;
+		// An incomplete discovery can still have found domains. List how many, outside the score and the rollup.
+		if (!measured && !(num(summary.total) > 0)) return entry;
+
 		let bucketSum = 0;
 		for (const key of BUCKET_KEYS) {
 			const n = num(summary[key]);
 			if (key !== 'impersonationSurface' || n > 0) entry[key] = n;
-			rollup[key] += n;
+			if (measured) rollup[key] += n;
 			if (key !== 'impersonationSurface') bucketSum += n;
 		}
 		entry.total = typeof summary.total === 'number' ? summary.total : bucketSum;
+		if (!measured) return entry;
+		entry.measured = true;
+		entry.score = num(parsed.score);
+		entry.passed = parsed.passed === true;
 		rollup.totalCandidates += entry.total;
 		measuredScores.push(entry.score);
 		if (!entry.passed) allMeasuredPassed = false;
@@ -303,7 +308,10 @@ export async function brandAuditGetReport(
 		// `brand_audit_status`. Best-effort UPDATE persists the flip; failure is
 		// swallowed because the response is the durability contract.
 		const now = (deps.now ?? Date.now)();
-		const isStuck = targetRow.status === 'running' && now - targetRunningSince(targetRow) > BRAND_AUDIT_TARGET_DEADLINE_MS;
+		const isPastDeadline = targetRow.status === 'running' && now - targetRunningSince(targetRow) > BRAND_AUDIT_TARGET_DEADLINE_MS;
+		// With a result already stored, only the second pass is stuck: the first result stands (see `brand_audit_status`).
+		const parsed = safeParse(targetRow.result_json);
+		const isStuck = isPastDeadline && parsed === null;
 		if (isStuck) {
 			try {
 				await deps.db
@@ -322,11 +330,10 @@ export async function brandAuditGetReport(
 			}
 		}
 
-		const parsed = safeParse(targetRow.result_json);
 		const renderedStatus: BrandAuditStatus =
 			targetRow.status === 'failed' || isStuck
 				? 'failed'
-				: auditRow.status === 'completed' && parsed !== null
+				: (auditRow.status === 'completed' || isPastDeadline) && parsed !== null
 					? 'completed'
 					: targetRow.status;
 
@@ -407,21 +414,23 @@ export async function brandAuditGetReport(
 		const now = (deps.now ?? Date.now)();
 		const targetRows = await deps.db
 			.prepare(
-				'SELECT audit_id, target, status, created_at, completed_at FROM brand_audit_targets WHERE audit_id = ?',
+				'SELECT audit_id, target, status, created_at, completed_at, result_json IS NOT NULL AS has_result FROM brand_audit_targets WHERE audit_id = ?',
 			)
 			.bind(auditId)
-			.all<{ status: BrandAuditStatus; created_at: number; completed_at: number | null; result_json?: string | null }>();
+			.all<{ status: BrandAuditStatus; created_at: number; completed_at: number | null; has_result?: number }>();
 		const rows = targetRows.results ?? [];
 		const counts = {
 			queued: rows.filter((r) => r.status === 'queued').length,
 			running: rows.filter((r) => r.status === 'running' && now - targetRunningSince(r) <= BRAND_AUDIT_TARGET_DEADLINE_MS).length,
 			stuck: rows.filter((r) => r.status === 'running' && now - targetRunningSince(r) > BRAND_AUDIT_TARGET_DEADLINE_MS).length,
+			// Only the second pass is stuck: the first result stands.
+			stuckWithResult: rows.filter((r) => r.status === 'running' && Boolean(r.has_result)).length,
 			completed: rows.filter((r) => r.status === 'completed').length,
 			failed: rows.filter((r) => r.status === 'failed').length,
 		};
 		const allTerminal = rows.length > 0 && counts.queued === 0 && counts.running === 0;
 		if (allTerminal) {
-			const completedCount = counts.completed;
+			const completedCount = counts.completed + counts.stuckWithResult;
 			renderedAuditStatus = completedCount > 0 ? 'completed' : 'failed';
 			try {
 				await deps.db

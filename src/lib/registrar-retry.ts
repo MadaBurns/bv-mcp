@@ -13,6 +13,7 @@
  */
 
 import type { CheckResult } from './scoring';
+import { isCompletedCheck } from './ungraded-display';
 
 export interface RetryableCandidate {
 	domain: string;
@@ -93,6 +94,24 @@ export function findRetryableCandidates(result: CheckResult): RetryablePayload {
 export function shouldRetryAudit(result: CheckResult): boolean {
 	const retryable = findRetryableCandidates(result);
 	return retryable.target !== null || retryable.candidates.length > 0;
+}
+
+function candidateDomains(result: CheckResult): string[] {
+	return result.findings.flatMap((f) => readMetaString(f.metadata, 'candidate') ?? []);
+}
+
+/**
+ * True when the second pass must not replace the first result. A second pass only exists to fill in registrar
+ * lookups, so it is worse when it lost the discovery, lost a domain, or left more lookups failed than before.
+ */
+export function isWorseSecondPass(first: CheckResult, second: CheckResult): boolean {
+	const firstCompleted = isCompletedCheck(first);
+	if (firstCompleted !== isCompletedCheck(second)) return firstCompleted;
+	const kept = new Set(candidateDomains(second));
+	if (candidateDomains(first).some((domain) => !kept.has(domain))) return true;
+	const before = findRetryableCandidates(first);
+	const after = findRetryableCandidates(second);
+	return (after.target !== null && before.target === null) || after.candidates.length > before.candidates.length;
 }
 
 /**

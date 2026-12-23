@@ -27,6 +27,7 @@ import {
 } from '../tools/discover-brand-domains';
 import { checkRdapLookup as defaultCheckRdapLookup, type RdapCheckOptions } from '../tools/check-rdap-lookup';
 import type { BrandAuditStepStore } from './brand-audit-step-store';
+import { isCompletedCheck } from './ungraded-display';
 import type { Tier0Result } from './brand-tier0-enterprise';
 import type { Tier1Result } from './brand-tier1-graph';
 import type { Tier2Result } from './brand-tier2-evidence';
@@ -124,10 +125,11 @@ export interface BrandAuditPipelineOptions {
 	 */
 	signal?: AbortSignal;
 	/**
-	 * Skip all step-store cache reads — the pipeline re-runs discovery,
-	 * registrar enrichment, and classification fresh. Phase 2b retry messages
-	 * set this so the second pass actually re-fetches RDAP/WHOIS instead of
-	 * reading back the cached lookup_failed result from the first pass.
+	 * Re-run registrar enrichment and classification instead of reading them
+	 * from the step store. Phase 2b retry messages set this so the second pass
+	 * actually re-fetches RDAP/WHOIS instead of reading back the cached
+	 * lookup_failed result from the first pass. A completed discovery of the
+	 * same audit is still reused: running it again could only lose domains.
 	 * Mirrors the `force_refresh` knob in scan-domain's `runWithCache()`.
 	 */
 	force_refresh?: boolean;
@@ -693,11 +695,9 @@ export async function runBrandAuditPipeline(
 	if (cachedClassification) return cachedClassification;
 
 	throwIfAborted();
-	const cachedDiscovery = readCompletedPayload<CheckResult>(
-		readCachedStep ? await readCachedStep.get(auditId, seedDomain, 'discovery') : null,
-	);
+	const cachedDiscovery = readCompletedPayload<CheckResult>(stepStore ? await stepStore.get(auditId, seedDomain, 'discovery') : null);
 	let discovery: CheckResult;
-	if (cachedDiscovery) {
+	if (cachedDiscovery && (!options.force_refresh || isCompletedCheck(cachedDiscovery))) {
 		const skippedAtMs = now();
 		recordStep(stepTimings, 'discovery', 'skipped', skippedAtMs, skippedAtMs);
 		discovery = cachedDiscovery;
@@ -1098,13 +1098,22 @@ export async function runBrandAuditPipeline(
 	const performance = buildPerformance();
 
 	const total = classifiedFindings.length;
+	// Discovery keeps what its other lookups found when a primary one fails, and says that it did not complete (#734).
+	// The audit is no more complete than its discovery, so it carries that on with the candidates.
+	const discoveryIncomplete = !isCompletedCheck(discovery);
+	const degraded = discoverySummary?.metadata?.degradedPrimarySignals;
+	const degradedPrimarySignals = Array.isArray(degraded) ? degraded.filter((s): s is string => typeof s === 'string') : [];
+	const incompleteNote = discoveryIncomplete
+		? `. Incomplete: ${degradedPrimarySignals.length > 0 ? `the primary discovery lookup failed (${degradedPrimarySignals.join(', ')})` : 'discovery could not complete'}, so related domains may be missing from this list.`
+		: '';
 	const summary = createFinding(
 		CATEGORY,
-		`Brand audit: ${total} candidate(s) classified for ${seedDomain}`,
+		`Brand audit: ${total} candidate(s) classified for ${seedDomain}${discoveryIncomplete ? ' (incomplete)' : ''}`,
 		'info',
-		`consolidated=${bucketCounts.consolidated} shadowIt=${bucketCounts.shadowIt} indeterminate=${bucketCounts.indeterminate} impersonation=${bucketCounts.impersonation}`,
+		`consolidated=${bucketCounts.consolidated} shadowIt=${bucketCounts.shadowIt} indeterminate=${bucketCounts.indeterminate} impersonation=${bucketCounts.impersonation}${incompleteNote}`,
 		{
 			summary: true,
+			...(discoveryIncomplete ? { inconclusive: true, errorKind: 'dns_error' as const, degradedPrimarySignals } : {}),
 			classificationRuleVersion: CLASSIFICATION_RULE_VERSION,
 			target: seedDomain,
 			total,
@@ -1124,6 +1133,8 @@ export async function runBrandAuditPipeline(
 			truncated,
 			truncatedAt: truncated ? MAX_CANDIDATES_PER_AUDIT : undefined,
 			discoveredTotal: allCandidateFindings.length,
+			// A watch reads it to tell a removed domain from one whose lookup failed: see `keepUnansweredCandidates`.
+			discoverySignalStatus: discoverySummary?.metadata?.signalStatus,
 			performance,
 			depth: buildBrandAuditDepthSummary({
 				candidateUniverse: discoveryCandidateUniverse,
@@ -1143,8 +1154,17 @@ export async function runBrandAuditPipeline(
 		},
 	);
 
-	const result = buildCheckResult(CATEGORY, [summary, ...classifiedFindings]);
-	await stepStore?.put({ auditId, target: seedDomain, step: 'classification', status: 'completed', payload: result });
+	const classified = buildCheckResult(CATEGORY, [summary, ...classifiedFindings]);
+	const result = discoveryIncomplete
+		? withVerdict({ ...classified, score: 0, passed: false, checkStatus: 'error' as const, partial: true })
+		: classified;
+	await stepStore?.put({
+		auditId,
+		target: seedDomain,
+		step: 'classification',
+		status: discoveryIncomplete ? 'partial' : 'completed',
+		payload: result,
+	});
 
 	if (options.view === 'registrar_complement') {
 		const { buildRegistrarComplement } = await import('./brand-audit-registrar-builder');
