@@ -8,9 +8,9 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
-### Fixed
+## [3.133.0] - 2026-12-23
 
-- The username and email investigation tools need the enterprise tier. A developer or partner caller is now refused before any quota is spent, and the refusal names enterprise in its text and in `tier_required`, not developer.
+A monitored domain can send one change alert after this release, because some findings have a new name or wording. Scores move only where noted under Fixed.
 
 ### Added
 
@@ -20,6 +20,8 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 ### Changed
 
 - `check_spf` now reports SPF syntax errors, an include or redirect target that publishes no SPF, and a redirect to a record that refuses nobody. These are low findings and change no score. A target that could not be read is named in the detail of the existing finding. `resolve_spf_chain` reports a missing record, duplicate records and an open redirect.
+- `check_http_security` says headers are well configured only when scripts are restricted, framing is blocked and `X-Content-Type-Options` is `nosniff`. Otherwise an informational finding names what is missing. An HSTS `max-age` of 0 reads as switched off. Scores are unchanged.
+- `analyze_drift` states the age of its baseline and leaves informational findings out of the resolved and new lists. The documentation says that the cached baseline reaches back 5 minutes.
 - The certificate index is read only with `BV_CERTSTREAM_ADMIN_KEY`. `BV_INTERNAL_DEV_KEY` is no longer sent in its place. Self-hosted deployments that relied on it must set `BV_CERTSTREAM_ADMIN_KEY` before the deploy.
 - Brand audits call a domain owned only on evidence from the brand, from the brand's own nameservers or from the tenant's declared portfolio. App-association files, a published bounty scope and a DMARC report address that both sides confirm count. Nameserver evidence counts when the parent zone delegates the domain to the brand's nameservers and one of them answers for it. Other shared records send the domain to review, with a reason that names them.
 - Brand audit reports list indeterminate domains under their own heading and leave them out of the owned portfolio. JSON keys and bucket names are unchanged. The summary metadata gains `classificationRuleVersion`.
@@ -29,15 +31,24 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 - Brand audit watches of people who sign in through one organization share the limit of 20 active watches. Other callers keep a limit of their own.
 - Each scheduled brand audit watch run uses one unit of the monthly brand audit budget. When the budget is spent, the watch pauses and starts again next month, and `list_brand_audit_watches` shows the pause. Watches registered before this release keep running and are not charged. Watches set up on the BlackVeil website use no budget.
 - `register_brand_audit_watch` refuses a watch when the plan has no monthly brand audit budget. Self-hosted deployments apply `scripts/brand-audit/sql/0002_watch_quota_identity.sql` once before the deploy.
+- The [setup guide](docs/client-setup.md) says how to get each kind of key and that the Worker secret `BV_API_KEY` grants owner access.
 
 ### Removed
 
+- `check_realtime_threat_feed` is no longer listed or callable on the public endpoint, because its backend does not serve the lookup. `cymru_asn`, `check_fast_flux` and `check_lookalikes` no longer attempt that lookup. Their own measurements are unchanged.
 - The unused scan scheduler and its two cron triggers (every minute and every 30 minutes), with the `SCAN_DISPATCH_ENABLED` and `SCAN_DISPATCH_BATCH_SIZE` settings and the `SCAN_SCHEDULE_DB` and `BV_SCANNER_SLOW_QUEUE` bindings. Scans and weekly portfolio scans are unchanged.
 
 ### Fixed
 
-- The nameserver check says how many delegated nameservers were asked directly, and names those that refused or failed the query, those that could not be measured and those that were not asked. When asking them directly gave no result at all, it says that too. Scores, severities and finding titles of existing results are unchanged.
+- `check_nsec_walkability`, `check_dnssec_chain`, `check_caa`, `check_srv` and `check_ns` no longer report a failed DNS lookup as a missing record. `check_ns` reports a name that only has IPv6 addresses as resolving.
 - `check_txt_hygiene`, `check_mx_reputation`, `check_subdomailing` and the `check_dmarc` report authorisation say a lookup was not checked when the resolver could not answer (SERVFAIL, REFUSED), instead of reporting a clean result or a takeover risk. An IPv6-only mail host is no longer called unreachable.
+- `check_dnssec_chain`, `check_nsec_walkability` and `check_dnskey_strength` no longer report a subdomain of a signed zone as unsigned. They answer for the zone and name it.
+- The nameserver check says how many delegated nameservers were asked directly, and names those that refused or failed the query, those that could not be measured and those that were not asked. When asking them directly gave no result at all, it says that too. Scores, severities and finding titles of existing results are unchanged.
+- The SPF record that `generate` drafts no longer absorbs text from other TXT records. It is withheld when the current record cannot be read or is ambiguous, keeps a no-send policy, leaves out an ignored `redirect=` and warns when it tightens to `-all`.
+- `prioritize_portfolio_leads` no longer reports DNSSEC as enabled for unsigned zones or zones without a parent DS record.
+- `analyze_drift` reports the loss of a control as regressing instead of mixed.
+- The username and email investigation tools need the enterprise tier. A developer or partner caller is now refused before any quota is spent, and the refusal names enterprise in its text and in `tier_required`, not developer.
+- `@blackveil/dns-checks` 2.15.0 and scoring model 2.10.0 carry the lookup fixes. Names whose lookups fail, and names without NS records that resolve over IPv6 only, can score higher. The population impact is unmeasured. Web consumers need the matching package.
 
 ## [3.132.0] - 2026-12-23
 
