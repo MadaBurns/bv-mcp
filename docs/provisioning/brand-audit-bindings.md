@@ -154,6 +154,11 @@ it never applies the migration for the operator.
   watch with `pausedReason: "monthly_budget_spent"` and `pausedUntil` (epoch ms).
 - **No budget.** A caller whose tier has a monthly budget of 0 cannot register a
   watch.
+- **Watches registered by the first-party website** use no budget. This needs
+  both the authenticated internal tool door and the first-party receiver as
+  `webhook_url`. Such a watch is stored without a tier and still counts towards
+  the limit of 20. A watch from the same tenant with another webhook, or with
+  none, is charged. Public callers cannot use that receiver.
 - **Counter unavailable.** The run is not enqueued and stays due, so the next
   tick tries again. The log records `brand_watch_budget_unavailable`. Charged
   runs need the `RATE_LIMIT` and `QUOTA_COORDINATOR` bindings. During a gradual

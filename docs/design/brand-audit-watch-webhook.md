@@ -23,7 +23,8 @@ a row into `brand_audit_watches` with `last_classification_hash = NULL`. The
 scheduled cron enqueues a brand-audit run for each active watch; on completion
 the queue consumer calls `deliverWatchWebhookIfShifted`
 (`src/queue/brand-audit-consumer.ts`). A run is enqueued only when the monthly
-brand audit budget allows it; see
+brand audit budget allows it. A watch the first-party service registers for its
+own receiver uses no budget. See
 [Watch limit and monthly budget](../provisioning/brand-audit-bindings.md#watch-limit-and-monthly-budget).
 
 **No domain-ownership check is performed here.** The anti-enumeration owner

@@ -133,7 +133,8 @@ managed authorization can still sign in the usual way.
   of 20 active brand audit watches. Each scheduled watch run uses one unit of the
   monthly brand audit budget. When the budget is spent, scheduled runs pause and
   start again next month. Watches registered before this limit was shared keep
-  running and are not charged.
+  running and are not charged. Watches set up on the BlackVeil website use no
+  budget.
 
 ## 6. Troubleshooting
 

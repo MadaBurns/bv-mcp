@@ -1882,7 +1882,7 @@ interface DueWatchRow {
 	last_classification_hash: string | null;
 	/** Null or absent on a watch registered before the quota columns: its owner_id counts. */
 	quota_principal_id?: string | null;
-	/** Null or absent on a watch registered before the quota columns: its runs are not charged. */
+	/** Null or absent on a first-party watch and on one registered before the quota columns: its runs are not charged. */
 	quota_tier?: string | null;
 }
 
@@ -2056,7 +2056,7 @@ async function enqueueDueWatch(env: BrandAuditWatchEnv, db: D1Database, queue: W
 		throw new Error('brand-audit watch persistence precondition mismatch');
 	}
 
-	// A watch stored without a tier predates charging and runs free.
+	// A watch stored without a tier (older, or first-party) is not charged.
 	if (row.quota_tier && !(await chargeWatchRun(env, db, row, { id: auditId, startedAt: persisted.created_at }, now))) return;
 
 	// One-target batch — every watch is single-domain. A successful enqueue

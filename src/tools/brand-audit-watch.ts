@@ -71,7 +71,7 @@ export interface BrandAuditWatchDeps {
 	allowBrandDriftReceiver?: boolean;
 	/** Counts the watch limit and the runs' monthly budget when that is not the owner (see TierAuthResult.quotaPrincipal). */
 	quotaPrincipalId?: string;
-	/** Caller's tier, stored so the cron can charge each run. Unset = runs are not charged. */
+	/** Caller's tier, stored so the cron can charge each run. Unset, or a first-party watch = runs are not charged. */
 	quotaTier?: string;
 }
 
@@ -237,6 +237,16 @@ async function registeredResult(
 	]);
 }
 
+/**
+ * A watch the first-party service registers for its own receiver. Its runs are
+ * not charged; it still counts towards the active-watch limit. Both conditions
+ * are needed: the door alone also serves watches with other webhooks, and the
+ * URL alone is caller input.
+ */
+function isFirstPartyWatch(args: RegisterBrandAuditWatchArgs, deps: BrandAuditWatchDeps): boolean {
+	return deps.allowBrandDriftReceiver === true && !!args.webhook_url && isBrandDriftReceiverTarget(args.webhook_url) !== null;
+}
+
 /** True when scheduled runs at this tier can ever be paid for. Imported on use: the quota module needs the Workers runtime. */
 async function tierHasBudget(tier: string): Promise<boolean> {
 	const { BRAND_AUDIT_QUOTAS } = await import('../lib/brand-audit-quota');
@@ -252,7 +262,8 @@ export async function registerBrandAuditWatch(
 	const invalid = validateRegisterInput(args, deps.allowBrandDriftReceiver === true);
 	if (invalid) return invalid;
 
-	if (deps.quotaTier !== undefined && !(await tierHasBudget(deps.quotaTier))) {
+	const quotaTier = isFirstPartyWatch(args, deps) ? undefined : deps.quotaTier;
+	if (quotaTier !== undefined && !(await tierHasBudget(quotaTier))) {
 		return errorResult(
 			'quotaExceeded',
 			'Your plan includes no monthly brand audit budget, so this watch would never run. Nothing was registered.',
@@ -267,7 +278,7 @@ export async function registerBrandAuditWatch(
 	// validateRegisterInput proved args.domain is a non-empty string.
 	const row = { watchId, domain: sanitizeDomain(args.domain as string), now };
 
-	const failure = await persistWatch(args, ownerId, deps, row);
+	const failure = await persistWatch(args, ownerId, { ...deps, quotaTier }, row);
 	return failure ?? (await registeredResult(args, row, deps.signingSecret));
 }
 

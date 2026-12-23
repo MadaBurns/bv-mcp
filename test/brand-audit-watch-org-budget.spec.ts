@@ -52,6 +52,20 @@ async function register(principalId: string, domain: string, extra: Record<strin
 	return result.findings[0];
 }
 
+const RECEIVER = 'https://www.blackveilsecurity.com/api/webhooks/brand-drift';
+
+/** Register with a webhook, as the first-party door does when `firstParty` is set. */
+async function registerWebhook(domain: string, webhookUrl: string | undefined, firstParty: boolean, authTier = 'developer') {
+	const { TOOL_REGISTRY } = await import('../src/handlers/tool-registry');
+	const result = await TOOL_REGISTRY.register_brand_audit_watch.execute(domain, { interval: 'daily', webhook_url: webhookUrl }, {
+		brandAuditDb: db,
+		principalId: 'person-a',
+		authTier,
+		allowBrandDriftReceiver: firstParty,
+	} as never);
+	return result.findings[0];
+}
+
 async function activeWatches(where = '1 = 1'): Promise<number> {
 	return (await db.prepare(`SELECT COUNT(*) AS n FROM brand_audit_watches WHERE active = 1 AND ${where}`).first<{ n: number }>())!.n;
 }
@@ -415,6 +429,58 @@ describe('a run is charged exactly once under faults', () => {
 		expect(send).not.toHaveBeenCalled();
 		// Never the unmarked kind, which that version would count on every retry.
 		expect(kinds).toEqual(['reserve-budget-once']);
+	});
+});
+
+describe('watches registered by the first-party website', () => {
+	it('run with the budget spent and leave the counter unchanged', async () => {
+		await registerWebhook('website.example.com', `${RECEIVER}?t=token`, true);
+		await registerWebhook('other-webhook.example.com', 'https://hooks.example.com/a', true);
+		await registerWebhook('no-webhook.example.com', undefined, true);
+		await spendBudget('person-a', 'developer', 49);
+		await tick();
+		// One unit was left, so exactly one of the two charged watches ran.
+		expect(sentTargets()).toHaveLength(2);
+		expect(sentTargets()).toContain('website.example.com');
+		expect(await counted('person-a', THIS_MONTH)).toBe(50);
+
+		send.mockClear();
+		vi.setSystemTime(MID_MONTH + DAY_MS);
+		await tick();
+		expect(sentTargets()).toEqual(['website.example.com']);
+		expect(await counted('person-a', THIS_MONTH)).toBe(50);
+	});
+
+	it('still share the limit of 20', async () => {
+		const findings = await Promise.all(Array.from({ length: 22 }, (_, i) => registerWebhook(`b${i}.example.com`, RECEIVER, true)));
+		expect(findings.filter((f) => f.metadata?.watchLimitExceeded === true)).toHaveLength(2);
+		expect(await activeWatches("quota_principal_id = 'person-a' AND quota_tier IS NULL")).toBe(20);
+		expect((await registerWebhook('more.example.com', 'https://hooks.example.com/a', false)).metadata?.watchLimitExceeded).toBe(true);
+	});
+
+	it('are not refused for a tier without a budget, unlike other watches', async () => {
+		expect((await registerWebhook('website.example.com', RECEIVER, true, 'free')).metadata?.watchId).toBeDefined();
+		expect((await registerWebhook('other.example.com', 'https://hooks.example.com/a', true, 'free')).metadata?.quotaExceeded).toBe(true);
+	});
+
+	it.each([
+		RECEIVER,
+		`${RECEIVER}?t=token`,
+		`${RECEIVER}#x`,
+		`${RECEIVER}/`,
+		`${RECEIVER}/x`,
+		RECEIVER.replace('www.', ''),
+		RECEIVER.replace('www', 'WWW'),
+		RECEIVER.replace('.com', '.com:443'),
+		RECEIVER.replace('.com', '.com:8443'),
+		RECEIVER.replace('.com', '.com.'),
+		RECEIVER.replace('https://', 'https://user@'),
+		RECEIVER.replace('https:', 'http:'),
+		RECEIVER.replace('brand-drift', 'brand%2Ddrift'),
+		'https://hooks.example.com/api/webhooks/brand-drift',
+	])('a public caller gets no uncharged watch with %s', async (webhookUrl) => {
+		await registerWebhook('a.example.com', webhookUrl, false);
+		expect(await activeWatches('quota_tier IS NULL')).toBe(0);
 	});
 });
 
