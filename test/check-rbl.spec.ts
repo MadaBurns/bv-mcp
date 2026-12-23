@@ -462,6 +462,12 @@ describe('checkRbl', () => {
 			expect(result.findings.some((f) => f.title.includes('IP reputation clean'))).toBe(false);
 		});
 
+		it('is not clean when a mail server also has a private address', async () => {
+			mock(['a.example.com'], [], { 'a.example.com': ['192.168.0.1', '203.0.113.1'] });
+			const result = await run();
+			expect(result.findings.some((f) => f.title.includes('IP reputation clean'))).toBe(false);
+		});
+
 		it('private addresses take none of the limit', async () => {
 			mock(['a.example.com', 'b.example.com'], [], {
 				'a.example.com': ['192.168.0.1', '192.168.0.2', '192.168.0.3', '192.168.0.4'],

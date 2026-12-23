@@ -215,6 +215,16 @@ describe('brand watch: a lookup that failed is not a change', () => {
 		},
 	);
 
+	it('starts the count of unanswered runs again when an incomplete run sees the domain', async () => {
+		const watch = await watchHistory();
+		const silent = discovery([SHOP], { ns: 'failed' });
+		await watch.run(discovery([SHOP, STORE]));
+		for (let i = 0; i < 3; i++) expect(await watch.run(silent)).toEqual([]);
+		expect(await watch.run(discovery([SHOP, STORE], { san: 'error' }))).toEqual([]);
+		for (let i = 0; i < 3; i++) expect(await watch.run(silent)).toEqual([]);
+		expect(await watch.run(silent)).toEqual(removed('store.net'));
+	});
+
 	it('still reports a removal when the only failing lookup never found the domain', async () => {
 		const watch = await watchHistory();
 		const blocked = { app_links: 'failed' };
@@ -501,6 +511,16 @@ describe('brand watch on the real discovery lookups', () => {
 			const unreadable: World = { ...gone, endless: [BRAND, 'sibling.net'] };
 			const { announced } = await history(endless, cutOff, unreadable, gone);
 			expect(announced).toEqual([added('sibling.net'), [], [], removed('sibling.net')]);
+		});
+
+		it('never counts a run that had no time to ask as an unanswered one', async () => {
+			const cutOff: World = { ...healthy, endless: [BRAND], certificates: { [BRAND]: [[BRAND]], 'sibling.net': [shared] } };
+			const watch = await watchHistory();
+			world = healthy;
+			expect(await watch.run(audit)).toEqual(added('sibling.net'));
+			world = cutOff;
+			const late: Single = (target, options) => audit(target, { ...options, deadlineMs: Date.now() + 1_000 });
+			for (let i = 0; i < 6; i++) expect(await watch.run(late)).toEqual([]);
 		});
 
 		it('gets round to every known domain when there are more than one run can ask about', async () => {

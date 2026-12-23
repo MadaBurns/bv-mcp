@@ -410,7 +410,7 @@ export async function checkRbl(domain: string, dnsOptions?: QueryDnsOptions): Pr
 			findings.push(
 				createFinding(
 					CATEGORY,
-					unchecked.length + partlyChecked.length > 0
+					unchecked.length + partlyChecked.length > 0 || validIps.some(isPrivateIP)
 						? 'No RBL listings on the addresses checked'
 						: 'IP reputation clean — not listed on any RBL',
 					'info',

@@ -60,6 +60,23 @@ describe('correlateSansRecursive', () => {
 		});
 	});
 
+	it('names as asked only the siblings it got to before the budget ran out', async () => {
+		const hanging = vi.fn(
+			(_url: string, init?: RequestInit) =>
+				new Promise<Response>((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject(new Error('aborted')))),
+		) as unknown as typeof fetch;
+		const result = await correlateSansRecursive('github.com', ['a1.com', 'a2.com', 'b33.com', 'b44.com'], {
+			fetchFn: hanging,
+			maxRetries: 0,
+			concurrency: 2,
+			totalBudgetMs: 200,
+		});
+
+		expect(result.queryStatus).toBe('budget_exceeded');
+		expect(result.probed).toEqual(['a1.com', 'a2.com']);
+		expect(result.unansweredDomains).toEqual(['a1.com', 'a2.com', 'b33.com', 'b44.com']);
+	});
+
 	it('emits no candidates when sibling SANs do NOT mention the seed', async () => {
 		const fetchFn = mockFetchByQuery({
 			'unrelated-sibling.com': [

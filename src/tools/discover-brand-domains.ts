@@ -270,15 +270,15 @@ export interface DiscoverBrandDomainsDeps {
 export interface KnownCandidate {
 	domain: string;
 	signals: string[];
-	/** Runs in a row without an answer about it. The certificate lookups ask the longest waiting first. */
-	waitedRuns?: number;
+	/** Runs in a row that had no room to ask for its certificates. The longest waiting is asked first. */
+	unaskedRuns?: number;
 }
 
 /** One known domain, with those of its signals that gave no answer about it in this run. */
 export interface KnownCandidateLookup {
 	domain: string;
 	unanswered: string[];
-	/** Only its certificates were left to ask, and this run had no room for them. */
+	/** This run had no room or time to ask for its certificates, so its silence says nothing. */
 	notAsked?: true;
 }
 
@@ -1007,8 +1007,8 @@ export async function discoverBrandDomains(
 		addCandidateSeed(aggregator, candidate.domain, candidate.sources, candidate.reasons);
 	}
 	// Generated candidates differ from run to run, so a known domain may be missing from this run's universe.
-	const knownCandidates = (options.known_candidates ?? []).map(({ domain, signals: foundBy, waitedRuns = 0 }) => ({
-		waitedRuns,
+	const knownCandidates = (options.known_candidates ?? []).map(({ domain, signals: foundBy, unaskedRuns = 0 }) => ({
+		unaskedRuns,
 		domain: domain.trim().toLowerCase().replace(/\.$/, ''),
 		foundBy: foundBy as DiscoverSignal[],
 	}));
@@ -1354,7 +1354,7 @@ export async function discoverBrandDomains(
 	let sanCoverage: CtCoverage | undefined;
 	// Known certificate siblings that an incomplete first-order list leaves out. Their own certificates are asked instead.
 	let unlistedKnownSans: string[] = [];
-	/** Those of them that did not fit in this run. */
+	/** Those of them that this run did not get to. */
 	let unaskedKnownSans: string[] = [];
 
 	if (signals.includes('san')) {
@@ -1383,7 +1383,7 @@ export async function discoverBrandDomains(
 					const listed = new Set(out.value.coOwnedDomains);
 					unlistedKnownSans = knownCandidates
 						.filter(({ domain, foundBy }) => !listed.has(domain) && foundBy.some((s) => PRIMARY_DISCOVERY_SIGNALS.includes(s)))
-						.sort((a, b) => b.waitedRuns - a.waitedRuns)
+						.sort((a, b) => b.unaskedRuns - a.unaskedRuns)
 						.map(({ domain }) => domain);
 					unansweredBySignal.san = unlistedKnownSans;
 				}
@@ -1738,6 +1738,7 @@ export async function discoverBrandDomains(
 		const remainingMs = deadlineRemainingMs();
 		if (remainingMs !== null && remainingMs < RECURSIVE_SAN_MIN_DEADLINE_HEADROOM_MS) {
 			unansweredBySignal.san_recursive = recursiveSanCandidates;
+			unaskedKnownSans = unlistedKnownSans;
 			signalStatus.san_recursive = { status: 'skipped_deadline' };
 			await recordInstantPhase('san_recursive', 'skipped_deadline', {
 				remainingMs,
@@ -1999,8 +2000,7 @@ export async function discoverBrandDomains(
 		.filter(({ domain }) => !listedDomains.has(domain))
 		.map(({ domain, foundBy }) => {
 			const unanswered = foundBy.filter((signal) => gaveNoAnswer(signal, domain));
-			const notAsked = unaskedKnownSans.includes(domain) && unanswered.every((signal) => PRIMARY_DISCOVERY_SIGNALS.includes(signal));
-			return { domain, unanswered, ...(notAsked ? { notAsked: true as const } : {}) };
+			return { domain, unanswered, ...(unaskedKnownSans.includes(domain) ? { notAsked: true as const } : {}) };
 		});
 
 	// Always emit a summary finding so the formatter has something to print.

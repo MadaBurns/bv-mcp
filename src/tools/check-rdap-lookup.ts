@@ -1191,7 +1191,7 @@ async function lookupRegistration(domain: string, options: RdapCheckOptions): Pr
 	if (!rdapHasRegistrationData(rdapData)) {
 		const whois = await fetchWhoisRegistrar(domain, options.whoisBinding, callerSignal, deadlineMs);
 		const notFound = (rdapData as { errorCode?: unknown }).errorCode === 404;
-		// A failed WHOIS call names the reason, so a timeout is never cached behind the empty RDAP answer.
+		// A failed WHOIS call names the reason, so a timeout is not cached behind an empty RDAP answer. "No such domain" is an answer and is.
 		const whoisFailure = whois?.source === 'error' ? reconcileWithWhois({ source: 'unknown' }, whois).failureReason : undefined;
 		findings.push(
 			createFinding(

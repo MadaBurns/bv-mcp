@@ -625,7 +625,7 @@ export async function resolveTier(
 	}
 
 	// 1. Try KV cache
-	// Metadata authentication must not consume trials or write anything.
+	// Metadata authentication must not consume trials or change a stored key.
 	if (options.readOnly) return resolveStoredCredentialReadOnly(env, keyHash, clientIp, options.ratePrincipal);
 	if (env.RATE_LIMIT) {
 		try {

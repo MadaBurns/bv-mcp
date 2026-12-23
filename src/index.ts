@@ -621,7 +621,7 @@ for (const path of authedPaths) {
 		}
 		if (accessContextBody) {
 			// This path returns before every other limiter, so meter it here. No bindings
-			// are passed: the per-isolate in-memory window keeps the path free of storage writes.
+			// are passed: this per-isolate window costs no storage write. Lookups at the key service are limited in resolveTier.
 			const rate = await checkControlPlaneRateLimit(ratePrincipal ?? resolvedClientIp);
 			if (!rate.allowed) return accessContextThrottled(accessContextBody.id, rate.retryAfterMs);
 		}

@@ -604,6 +604,8 @@ export async function correlateSansRecursive(
 
 	/** Candidates whose own list settled the question, one way or the other. */
 	const settled = new Set<string>();
+	/** Candidates a worker got to before the budget ran out. */
+	const started: string[] = [];
 	let cursor = 0;
 	let certspotterThrottled = false;
 	async function worker(): Promise<void> {
@@ -620,6 +622,7 @@ export async function correlateSansRecursive(
 				return;
 			}
 			const candidate = probedList[idx];
+			started.push(candidate);
 			// `timeoutMs` is the correlator's WHOLE-CALL budget (crt.sh ladder + Certspotter
 			// failover), so a candidate can never outlive the arm's remaining budget.
 			const perCallTimeout = Math.min(options.timeoutMs ?? DEFAULT_TIMEOUT_MS, remaining);
@@ -664,7 +667,7 @@ export async function correlateSansRecursive(
 	return {
 		seedDomain: seedLower,
 		crossConfirmed,
-		probed: probedList,
+		probed: started,
 		unansweredDomains: sorted.filter((candidate) => !settled.has(candidate)),
 		queryStatus: budgetExceeded ? 'budget_exceeded' : 'ok',
 	};

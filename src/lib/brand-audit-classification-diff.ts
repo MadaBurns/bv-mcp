@@ -73,7 +73,14 @@ export function classificationRuleVersion(result: CheckResult | null): number | 
  */
 const MAX_UNANSWERED_RUNS = 3;
 
-const runs = (f: Finding, key: 'unansweredRuns' | 'waitedRuns'): number => (typeof f.metadata?.[key] === 'number' ? (f.metadata[key] as number) : 0);
+type RunCount = 'unansweredRuns' | 'unaskedRuns';
+const runs = (f: Finding, key: RunCount): number => (typeof f.metadata?.[key] === 'number' ? (f.metadata[key] as number) : 0);
+
+/** The finding with these counts. A count of zero is left out, so a domain that was just seen carries none. */
+function withRuns(f: Finding, unansweredRuns: number, unaskedRuns: number): Finding {
+	const { unansweredRuns: _unanswered, unaskedRuns: _unasked, ...metadata } = f.metadata ?? {};
+	return { ...f, metadata: { ...metadata, ...(unansweredRuns > 0 ? { unansweredRuns } : {}), ...(unaskedRuns > 0 ? { unaskedRuns } : {}) } };
+}
 
 const OWNED_BUCKETS: ReadonlySet<unknown> = new Set<BrandAuditBucket>(['consolidated', 'shadowIt']);
 
@@ -114,8 +121,7 @@ export function reconcileNameserverChecks(
 				const ownedByCheck = OWNED_BUCKETS.has(bucket) && nameserverCheck === 'verified';
 				if (!ownedByCheck && bucket !== f.metadata!.bucket) return f;
 				// The domain was seen in this run, so its unanswered runs start over.
-				const { unansweredRuns: _unanswered, waitedRuns: _waited, ...metadata } = previous.metadata ?? {};
-				return { ...previous, metadata };
+				return withRuns(previous, 0, 0);
 			}),
 		},
 		baseline: {
@@ -127,7 +133,7 @@ export function reconcileNameserverChecks(
 		},
 		settled: [...before].some(([domain, f]) => {
 			const next = after.get(domain);
-			if (next && runs(next, 'waitedRuns') !== runs(f, 'waitedRuns')) return true;
+			if (next && (['unansweredRuns', 'unaskedRuns'] as const).some((key) => runs(next, key) !== runs(f, key))) return true;
 			return next !== undefined && !isOpen(next) && next.metadata?.nameserverCheck !== f.metadata?.nameserverCheck;
 		}),
 	};
@@ -137,12 +143,14 @@ export function reconcileNameserverChecks(
 export function knownCandidates(result: CheckResult): KnownCandidate[] {
 	return [...candidateFindings(result)].map(([domain, finding]) => {
 		const { metadata } = finding;
-		const waitedRuns = runs(finding, 'waitedRuns');
+		const unaskedRuns = runs(finding, 'unaskedRuns');
 		// The infrastructure graph reports a domain under the name of a live lookup. That lookup did not find it.
 		const graphSignal = (metadata?.graphEvidence as { signalType?: unknown } | undefined)?.signalType;
 		const signals = Array.isArray(metadata?.signals) ? (metadata.signals as string[]) : [];
-		return { domain, signals: signals.filter((signal) => signal !== (graphSignal === 'cert_san' ? 'san' : graphSignal)),
-			...(waitedRuns > 0 ? { waitedRuns } : {}),
+		return {
+			domain,
+			signals: signals.filter((signal) => signal !== (graphSignal === 'cert_san' ? 'san' : graphSignal)),
+			...(unaskedRuns > 0 ? { unaskedRuns } : {}),
 		};
 	});
 }
@@ -198,14 +206,15 @@ export function keepUnansweredCandidates(baseline: CheckResult, current: CheckRe
 	const kept = new Map<string, Finding>();
 	for (const [domain, f] of candidateFindings(baseline)) {
 		if (!discoveryCompleted) {
-			kept.set(domain, f);
+			// Seen again, if only in an incomplete run: its unanswered runs start over.
+			kept.set(domain, after.has(domain) ? withRuns(f, 0, 0) : f);
 			continue;
 		}
 		const reason = after.has(domain) ? null : lookupUnanswered(f, summary);
 		if (reason === null) continue;
 		const unansweredRuns = runs(f, 'unansweredRuns') + (reason === 'domain' ? 1 : 0);
 		if (unansweredRuns > MAX_UNANSWERED_RUNS) continue;
-		kept.set(domain, { ...f, metadata: { ...f.metadata, unansweredRuns, waitedRuns: runs(f, 'waitedRuns') + 1 } });
+		kept.set(domain, withRuns(f, unansweredRuns, reason === 'not_asked' ? runs(f, 'unaskedRuns') + 1 : 0));
 	}
 	if (kept.size === 0) return current;
 	return { ...current, findings: [...current.findings.filter((f) => !kept.has(f?.metadata?.candidate as string)), ...kept.values()] };

@@ -364,6 +364,7 @@ function computeWebOnlyLadder(byCategory: Map<string, CheckResult>): MaturitySta
 	const hasAntiSpoof = spfOpen !== 'pass' && ((hasSpfRecord && spfOpen === null) || hasDmarcReject);
 	const spfUnmeasured = attemptedButInconclusive(spfCheck);
 	const dmarcUnmeasured = attemptedButInconclusive(dmarcCheck);
+	const policyUnmeasured = spfOpen !== 'pass' && (spfUnmeasured || dmarcUnmeasured);
 	const hasDmarcRecord = measured(dmarcCheck) && !dmarcCheck!.findings.some((f: Finding) => /No DMARC record/i.test(f.title));
 	const dnssecControl = { name: 'DNSSEC', check: dnssecCheck, inEffect: hasDnssec };
 	// A header the browser ignores or that switches HSTS off is published: fix it, do not "add" it.
@@ -419,7 +420,8 @@ function computeWebOnlyLadder(byCategory: Map<string, CheckResult>): MaturitySta
 		const spoofSteps = [spfStep, dmarcStep].filter(Boolean).join(' and ');
 		const hardening = hardeningAdvice([dnssecControl, hstsControl]);
 		const thenHardening = hardening ? `, then ${hardening.charAt(0).toLowerCase()}${hardening.slice(1)}` : '';
-		const unmeasured = [spfUnmeasured ? 'SPF' : '', dmarcUnmeasured ? 'DMARC' : ''].filter(Boolean).join(' and ');
+		// With `+all` the answer is known, whatever DMARC says.
+		const unmeasured = [policyUnmeasured && spfUnmeasured ? 'SPF' : '', policyUnmeasured && dmarcUnmeasured ? 'DMARC' : ''].filter(Boolean).join(' and ');
 		return {
 			stage: 2,
 			label: WEB_ONLY_LADDER_LABELS[2],
