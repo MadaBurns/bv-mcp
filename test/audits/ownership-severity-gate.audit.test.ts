@@ -586,7 +586,7 @@ describe('ownership severity gate (audit) — load-bearing safety property', () 
 	it('checkLookalikes: the previously-unreachable post-loop scan_status notice fires and is swept', async () => {
 		const result = await runLookalikesPostLoopScanStatusFixture();
 		assertNonEmpty('checkLookalikes (post-loop scan_status)', result.findings);
-		const notice = result.findings.find((f) => f.title === 'No active lookalike domains detected');
+		const notice = result.findings.find((f) => f.title.startsWith('No active lookalike domains detected'));
 		expect(notice, 'the post-loop scan_status notice did not fire — the fixture no longer reaches it').toBeDefined();
 		expect(notice!.metadata?.findingAxis).toBe('scan_status');
 		expect(notice!.severity).toBe('info');

@@ -32,6 +32,7 @@
 
 import type { CheckResult, Finding } from '../lib/scoring';
 import { buildCheckResult, withVerdict } from '../lib/scoring';
+import { withholdCleanVerdict } from '../lib/unmeasured-result';
 import { attachMxOwnershipPredicateReporting } from '../lib/mx-ownership-predicate';
 import {
 	generateCognitiveLookalikes,
@@ -364,9 +365,7 @@ async function checkLookalikesCore(
 		if (nsUnresolved < permsToProbe.length) {
 			// Some lookups DID measure an absence — say so, but not as a certainty
 			// about the set.
-			const none = buildNoRegisteredCandidatesFinding(domain, permutations.length);
-			none.metadata = { ...none.metadata, confidence: 'heuristic' };
-			findings.push(none);
+			findings.push(buildNoRegisteredCandidatesFinding(domain, permutations.length, nsOnlyEnumeration));
 		}
 		findings.push(withUnresolvedReasons(buildIncompleteEnumerationFinding(domain, nsOnlyEnumeration), nsResult.unresolvedByReason));
 		const result = buildCheckResult('lookalikes', findings);
@@ -377,14 +376,15 @@ async function checkLookalikesCore(
 		// so `buildCheckResult` derived score 100 / `passed: true` — indistinguishable, on
 		// the scalars every aggregator reads, from a probed estate with no lookalikes.
 		// Abstain (the twin of `measuredNothing` in check-root-server-set.ts). When at
-		// least one lookup DID measure an absence, the run has a real (if partial) answer:
-		// `partial: true` alone stays, and the heuristic-confidence finding above carries it.
+		// least one lookup DID measure an absence, the run has a real (if partial) answer: the
+		// scalars stay, but a clean verdict is withheld.
 		if (nsUnresolved === permsToProbe.length) {
 			result.score = 0;
 			result.passed = false;
 			result.checkStatus = 'error';
+			return withVerdict(result);
 		}
-		return result;
+		return withholdCleanVerdict(result);
 	}
 
 	// D4 (2026-07-26 correctness-defects design) — classify every registered
@@ -832,5 +832,5 @@ async function checkLookalikesCore(
 	if (seedNsUnmeasured || rollup.notAssessedReason === 'enumeration_throttled' || seedAuthorisation.unmeasured.length > 0) {
 		result.partial = true;
 	}
-	return result;
+	return result.partial || !enumeration.complete ? withholdCleanVerdict(result) : result;
 }

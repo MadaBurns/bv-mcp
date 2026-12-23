@@ -192,6 +192,60 @@ describe('checkLookalikes', () => {
 		expect(result.partial).toBe(true);
 	});
 
+	it('withholds the clean verdict and says how much it checked when part of a run found nothing', async () => {
+		// Fail every NS lookup for a permutation whose name has an odd length.
+		globalThis.fetch = vi.fn().mockImplementation((input: string | URL | Request) => {
+			const { name } = parseDohQuery(input);
+			if (name !== 'test.com' && name.length % 2 === 1) return Promise.reject(new Error('DNS timeout'));
+			return Promise.resolve(createDohResponse([], []));
+		});
+		const result = await run('test.com');
+		const { formatCheckResult } = await import('../src/handlers/tool-formatters');
+		const text = formatCheckResult(result);
+
+		const none = result.findings.find((f) => /No active lookalike/i.test(f.title))!;
+		const { permutationsProbed, unresolvedCount } = none.metadata!.enumeration as Record<string, number>;
+		expect(unresolvedCount).toBeGreaterThan(0);
+		expect(unresolvedCount).toBeLessThan(permutationsProbed);
+		expect(none.title).toBe('No active lookalike domains detected in the part that was checked');
+		expect(none.detail).toContain(`Checked ${permutationsProbed - unresolvedCount} of ${permutationsProbed} domain permutations`);
+		expect(result).toMatchObject({ verdict: 'not_assessed', verdictWithheld: true, partial: true });
+		expect(text).toContain('**Status:** incomplete');
+		expect(text).not.toMatch(/Clean|Passed|\*\*Score:/);
+	});
+
+	it('withholds the clean verdict when the only registered candidate could not be probed', async () => {
+		globalThis.fetch = vi.fn().mockImplementation((input: string | URL | Request) => {
+			const { name, type } = parseDohQuery(input);
+			const isNs = type === 'NS' || type === '2';
+			if (isNs && (name === 'testco.com' || name === 'twstco.com')) {
+				const ns = name === 'testco.com' ? 'ns1.example.net.' : 'ns1.example.org.';
+				return Promise.resolve(createDohResponse([{ name, type: 2 }], [{ name, type: 2, TTL: 300, data: ns }]));
+			}
+			// The candidate's own A and MX lookups fail, so it yields no finding of its own.
+			if (name === 'twstco.com' || (isNs && name.length % 2 === 1)) return Promise.reject(new Error('DNS timeout'));
+			return Promise.resolve(createDohResponse([], []));
+		});
+		const result = await run('testco.com');
+
+		const none = result.findings.find((f) => /No active lookalike/i.test(f.title))!;
+		const { permutationsProbed, unresolvedCount } = none.metadata!.enumeration as Record<string, number>;
+		expect(none.detail).toContain(`Checked ${permutationsProbed - unresolvedCount} of ${permutationsProbed} domain permutations`);
+		expect(result).toMatchObject({ verdict: 'not_assessed', verdictWithheld: true, partial: true });
+	});
+
+	it('still reads clean when every lookup answered and nothing is registered', async () => {
+		globalThis.fetch = vi.fn().mockImplementation(() => Promise.resolve(createDohResponse([], [])));
+		const result = await run('test.com');
+		const { formatCheckResult } = await import('../src/handlers/tool-formatters');
+
+		expect(result.verdict).toBe('clean');
+		expect(result.verdictWithheld).toBeUndefined();
+		expect(result.partial).toBeUndefined();
+		expect(result.findings[0].detail).toMatch(/^Checked \d+ domain permutations of test\.com\. No active registrations detected\.$/);
+		expect(formatCheckResult(result)).toContain('**Verdict:** Clean');
+	});
+
 	it('exports adaptive batching constants', async () => {
 		const mod = await import('../src/tools/check-lookalikes');
 		expect(mod.INITIAL_BATCH_SIZE).toBe(10);
