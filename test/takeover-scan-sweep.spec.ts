@@ -53,8 +53,8 @@ describe('subdomain takeover sweep of 115 names', () => {
 		});
 
 		const takeover = result.checks.find((c) => c.category === 'subdomain_takeover');
-		expect(peak).toBeGreaterThan(6);
 		expect(takeover?.checkStatus).toBeUndefined();
+		expect(peak).toBeGreaterThan(6);
 		expect(takeover?.findings[0]?.metadata?.sweptCount).toBe(115);
 	}, 20_000);
 
