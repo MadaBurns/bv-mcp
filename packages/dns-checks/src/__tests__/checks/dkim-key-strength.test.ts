@@ -4,6 +4,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { analyzeKeyStrength } from '../../checks/dkim-analysis';
 import { checkDKIM } from '../../checks/check-dkim';
 import type { DNSQueryFunction } from '../../types';
+import generatedKeys from './fixtures/dkim-rsa-public-keys.json';
 
 // Real RSA SubjectPublicKeyInfo base64, generated with openssl.
 const REAL_512 =
@@ -82,6 +83,65 @@ describe('analyzeKeyStrength — 3072-bit RSA keys (SQ-556)', () => {
 		expect(analyzeKeyStrength('A'.repeat(564), 'rsa')).toMatchObject({ bits: 3072, strength: 'info', keyType: 'rsa' });
 		// 4096-bit encodings start at 704 chars; the long synthetic fixtures stay 4096.
 		expect(analyzeKeyStrength('A'.repeat(600), 'rsa')).toMatchObject({ bits: 4096, strength: 'info', keyType: 'rsa' });
+	});
+});
+
+// Freshly generated public keys, never published. Each `bits` was confirmed at generation from
+// the JWK modulus and Node's `asymmetricKeyDetails`, not from the DER this module reads.
+describe('analyzeKeyStrength — exact modulus size of generated RSA keys', () => {
+	const strengthOf = (bits: number) => (bits < 1024 ? 'critical' : bits < 2048 ? 'medium' : 'info');
+	const encodings = generatedKeys.flatMap(({ bits, exponent, spki, pkcs1 }) => [
+		[bits, exponent, 'SPKI', spki] as const,
+		[bits, exponent, 'PKCS#1', pkcs1] as const,
+	]);
+
+	it.each(encodings)('reads a %i-bit key (exponent %i, %s) exactly', (bits, _exponent, _encoding, key) => {
+		expect(analyzeKeyStrength(key, 'rsa')).toEqual({ bits, strength: strengthOf(bits), keyType: 'rsa' });
+		expect(analyzeKeyStrength(key.replace(/=+$/, ''), 'rsa-default')).toMatchObject({ bits });
+		expect(analyzeKeyStrength(key.replace(/(.{60})/g, '$1 \t'), 'rsa')).toMatchObject({ bits });
+	});
+
+	it('reads a 2048-bit key exactly without the usual leading zero byte, or with an extra one', () => {
+		const { pkcs1 } = generatedKeys.find((k) => k.bits === 2048)!;
+		const der = Uint8Array.from(atob(pkcs1), (c) => c.charCodeAt(0));
+		// 30 82 LLLL | 02 82 0101 | 00 <256-byte modulus> | exponent
+		const modulusOn = der.slice(9);
+		const noZero = toBase64(new Uint8Array([0x30, 0x82, 0x01, 0x09, 0x02, 0x82, 0x01, 0x00, ...modulusOn]));
+		const twoZeros = toBase64(new Uint8Array([0x30, 0x82, 0x01, 0x0b, 0x02, 0x82, 0x01, 0x02, 0, 0, ...modulusOn]));
+		expect(analyzeKeyStrength(noZero, 'rsa')).toMatchObject({ bits: 2048, strength: 'info' });
+		expect(analyzeKeyStrength(twoZeros, 'rsa')).toMatchObject({ bits: 2048, strength: 'info' });
+	});
+
+	it('applies the truncation rule to a 2047-bit key too', () => {
+		const { spki } = generatedKeys.find((k) => k.bits === 2047)!;
+		expect(analyzeKeyStrength(spki.slice(0, 120), 'rsa')).toEqual({ bits: 2047, strength: 'high', keyType: 'rsa-malformed' });
+		// Nearly complete, but still declares a 2047-bit modulus.
+		expect(analyzeKeyStrength(spki.slice(0, 380), 'rsa')).toEqual({ bits: 2047, strength: 'medium', keyType: 'rsa' });
+	});
+
+	it.each([
+		['a modulus longer than the structure around it', [0x30, 0x20, 0x02, 0x82, 0x01, 0x00, 0xff]],
+		['an indefinite length', [0x30, 0x80, 0x02, 0x82, 0x01, 0x00, 0xff]],
+		['an elliptic-curve key', [0x30, 0x59, 0x30, 0x13, ...Array(19).fill(1), 0x03, 0x42, 0x00, 0x04, 0xff]],
+	])('keeps the length estimate for %s', (_name, head) => {
+		const key = toBase64(new Uint8Array([...head, ...Array(300 - head.length).fill(0xff)]));
+		expect(analyzeKeyStrength(key, 'rsa')).toEqual({ bits: 2048, strength: 'info', keyType: 'rsa' });
+	});
+});
+
+describe('checkDKIM — RSA keys just under 2048 bits', () => {
+	const record = (bits: number) => `v=DKIM1; k=rsa; p=${generatedKeys.find((k) => k.bits === bits)!.spki}`;
+
+	it.each([
+		[1816, 85],
+		[2040, 85],
+		[2047, 85],
+		[2048, 100],
+	])('lists a %i-bit key at its real size and scores %i', async (bits, score) => {
+		const result = await checkDKIM('example.com', createMockDNS({ 'sel._domainkey.example.com': [record(bits)] }), { selector: 'sel' });
+		expect(result.metadata?.dkimKeys).toEqual([{ selector: 'sel', status: 'assessed', keyType: 'rsa', bits }]);
+		expect(result.findings.some((f) => f.title === 'Below recommended RSA key: sel' && f.severity === 'medium')).toBe(bits < 2048);
+		expect(result.score).toBe(score);
 	});
 });
 
