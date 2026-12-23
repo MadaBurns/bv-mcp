@@ -169,10 +169,9 @@ describe('ns-in-bailiwick full-match audit (ownership-attribution followups, ite
 
 		const tier = evidenceTier('ns', { matchType: candidate!.matchType });
 		expect(tier, 'a partial in-bailiwick match must not list a domain alone').toBe('medium');
-		expect(
-			clearsReviewGate([nsObservation(candidate!)]),
-			'a single medium-tier ns observation must not alone clear the review gate',
-		).toBe(false);
+		expect(clearsReviewGate([nsObservation(candidate!)]), 'a single medium-tier ns observation must not alone clear the review gate').toBe(
+			false,
+		);
 	});
 
 	it('END-TO-END: discoverBrandDomains() auto-includes a FULL in-bailiwick candidate but does NOT auto-include a PARTIAL in-bailiwick candidate on the same ns signal alone', async () => {
