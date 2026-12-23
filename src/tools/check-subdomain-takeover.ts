@@ -148,6 +148,7 @@ function markProbeInconclusive(result: CheckResult, domain: string): CheckResult
 	if (result.findings.some((f) => f.severity !== 'info')) {
 		return { ...result, findings: [...result.findings, note] };
 	}
+	const unchecked = result.findings.filter((f) => f.metadata?.reason === 'names_not_checked');
 
 	// All-`info` means the sweep found nothing, i.e. the only finding is the package's
 	// clean "No dangling CNAME records found". Dropping it is the point: keeping it would
@@ -156,7 +157,7 @@ function markProbeInconclusive(result: CheckResult, domain: string): CheckResult
 	// `partial: true`: a budget cut is transient by definition (the note above tells the
 	// caller to re-run), so the non-answer must not be served from the 5-minute per-check
 	// cache — both cache predicates are `!partial` (#900 class).
-	return withVerdict({ ...buildCheckResult('subdomain_takeover', [note]), score: 0, passed: false, checkStatus: 'error', partial: true });
+	return withVerdict({ ...buildCheckResult('subdomain_takeover', [...unchecked, note]), score: 0, passed: false, checkStatus: 'error', partial: true });
 }
 
 /**

@@ -11,11 +11,22 @@
 
 import type { CheckResult, DNSQueryFunction, FetchFunction, Finding, RawDNSQueryFunction } from '../types';
 import { buildCheckResult, buildNotAssessedResult, createFinding } from '../check-utils';
+import { createGate } from './query-gate';
 import { KNOWN_SUBDOMAINS, getNoTakeoverFinding, scanSubdomainForTakeoverInternal } from './subdomain-takeover-analysis';
 import type { SweepDescriptor } from './subdomain-takeover-analysis';
 
 /** Cap on caller-supplied subdomain lists to bound per-call DNS+HTTP cost. */
 const MAX_SUBDOMAINS = 1000;
+
+/**
+ * Max DNS lookups one sweep keeps in flight. A sweep of a hundred names issued all at once loses
+ * lookups to queueing and resolver timeouts; 6 is the Workers per-request limit on connections
+ * awaiting a response. Only lookups are gated, so a slow HTTP fingerprint probe holds no permit.
+ */
+const LOOKUP_CONCURRENCY = 6;
+
+/** How many unchecked names the grouped note spells out; its metadata carries all of them. */
+const UNCHECKED_NAMES_SHOWN = 20;
 
 export interface SubdomainTakeoverOptions {
 	timeout?: number;
@@ -144,17 +155,23 @@ export async function checkSubdomainTakeover(
 		);
 	}
 
+	const gate = createGate(LOOKUP_CONCURRENCY);
+	const gatedQueryDNS: DNSQueryFunction = (name, type, opts) => gate(() => queryDNS(name, type, opts));
+	const rawQueryDNS = options?.rawQueryDNS;
+	const gatedRawQueryDNS: RawDNSQueryFunction | undefined =
+		rawQueryDNS && ((name, type, dnssecCheck, opts) => gate(() => rawQueryDNS(name, type, dnssecCheck, opts)));
+
 	const outcomes = await Promise.all(
 		subdomainsToScan.map(async (subdomain, index) => ({
 			subdomain,
 			...(await scanSubdomainForTakeoverInternal(
 				domain,
 				subdomain,
-				queryDNS,
+				gatedQueryDNS,
 				fetchFn,
 				timeout,
 				aRecordCap === undefined || index < aRecordCap,
-				options?.rawQueryDNS,
+				gatedRawQueryDNS,
 			)),
 		})),
 	);
@@ -170,13 +187,31 @@ export async function checkSubdomainTakeover(
 	const unmeasured = outcomes.filter((o) => o.cnameQueryFailed || o.targetResolutionFailed).map((o) => o.subdomain);
 	const answeredCount = outcomes.length - unmeasured.length;
 
+	// Names whose lookup failed (a wildcard-suffix target is disclosed separately: a re-run cannot
+	// answer it). They make the sweep partial, whatever else it found, and get one grouped note.
+	const unchecked = outcomes
+		.filter((o) => o.cnameQueryFailed || o.findings.some((f) => f.metadata?.errorKind === 'dns_error'))
+		.map((o) => o.subdomain);
+	const finishSweep = (found: Finding[]): CheckResult => {
+		if (unchecked.length === 0) return finish(found);
+		const more = unchecked.length > UNCHECKED_NAMES_SHOWN ? ` and ${unchecked.length - UNCHECKED_NAMES_SHOWN} more` : '';
+		const note = createFinding(
+			'subdomain_takeover',
+			`${unchecked.length} of ${outcomes.length} names were not checked`,
+			'info',
+			`A DNS lookup failed for ${unchecked.length} of the ${outcomes.length} names swept for ${domain}, so nothing is concluded about them: ${unchecked.slice(0, UNCHECKED_NAMES_SHOWN).join(', ')}${more}. Re-run the check to cover them.`,
+			{ inconclusive: true, errorKind: 'dns_error', reason: 'names_not_checked', uncheckedNames: unchecked },
+		);
+		return { ...finish([...found, note]), partial: true };
+	};
+
 	// Any non-`info` finding is real, DNS-derived evidence of a dangling record. It stands
 	// on its own regardless of how many sibling probes failed — positive evidence is
 	// monotone, so an unmeasured neighbour cannot invalidate it. The one finding that used
 	// to reach this guard without being evidence (the thrown CNAME-target path) is now an
 	// `info` abstention, so the comment is true as written (#983).
 	if (findings.some((f) => f.severity !== 'info')) {
-		return finish(findings);
+		return finishSweep(findings);
 	}
 
 	// Issue #948 — abstain when ZERO swept subdomains answered.
@@ -236,5 +271,5 @@ export async function checkSubdomainTakeover(
 		);
 	}
 
-	return finish(findings);
+	return finishSweep(findings);
 }

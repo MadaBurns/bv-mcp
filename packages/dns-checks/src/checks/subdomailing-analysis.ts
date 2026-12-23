@@ -19,6 +19,7 @@ import type { DNSQueryFunction, Finding, Severity } from '../types';
 import { createFinding } from '../check-utils';
 import { isThirdPartyTakeoverService } from './subdomain-takeover-analysis';
 import { extractLookupDomains } from './spf-analysis';
+import { createGate } from './query-gate';
 
 /** Maximum number of include domains to probe (latency cap). */
 export const MAX_INCLUDE_PROBES = 15;
@@ -160,30 +161,10 @@ async function mapConcurrent<T, R>(items: readonly T[], limit: number, fn: (item
 	return out;
 }
 
-/**
- * Wrap a `DNSQueryFunction` so at most `limit` calls are in flight at once, however many
- * nested fan-outs sit above it. A permit is handed straight to the next waiter on release
- * (rather than decremented and re-acquired), so the ceiling can never be overshot by a caller
- * that slips in between the release and the waiter resuming.
- */
+/** Wrap a `DNSQueryFunction` so at most `limit` calls are in flight at once, however many nested fan-outs sit above it. */
 function gateQueries(queryDNS: DNSQueryFunction, limit: number): DNSQueryFunction {
-	let active = 0;
-	const waiting: Array<() => void> = [];
-
-	return async (domain, recordType, options) => {
-		if (active < limit) {
-			active++;
-		} else {
-			await new Promise<void>((resolve) => waiting.push(resolve));
-		}
-		try {
-			return await queryDNS(domain, recordType, options);
-		} finally {
-			const next = waiting.shift();
-			if (next) next();
-			else active--;
-		}
-	};
+	const gate = createGate(limit);
+	return (domain, recordType, options) => gate(() => queryDNS(domain, recordType, options));
 }
 
 /** One domain's SPF adjacency: the record it publishes and the lookup domains that record names. */
