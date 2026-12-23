@@ -104,6 +104,8 @@ describe('checkNs delegation consistency enrichment', () => {
 		);
 		expect(result.score).toBe(100);
 		expect(result.metadata?.delegationEvidenceMode).toBe('probe_unavailable');
+		const healthy = result.findings.find((finding) => finding.title === 'Nameservers properly configured');
+		expect(healthy?.detail).toContain('was not measured');
 	});
 
 	// #828/#837 sibling — a malformed 200 body must degrade exactly like a probe outage,
@@ -246,5 +248,84 @@ describe('fetchDelegationConsistencyEvidence shape guard (#828/#837 sibling)', (
 		await expect(
 			fetchDelegationConsistencyEvidence('example.com', probeReturning(delegationEvidence())),
 		).resolves.toMatchObject({ hostname: 'example.com', parentDelegationNs: ['ns1.provider-a.com', 'ns2.provider-b.net'] });
+	});
+});
+
+describe('delegation coverage wording', () => {
+	const delegated = ['ns1.a.com', 'ns2.a.com', 'ns3.a.com', 'ns4.a.com', 'ns5.a.com', 'ns6.a.com'];
+	const good = (nameserver: string) => ({ nameserver, aaFlag: true, publishedNs: delegated, rcode: 0 });
+
+	function evidenceWith(childObservations: DelegationConsistencyEvidence['childObservations']): DelegationConsistencyEvidence {
+		return { ...delegationEvidence(), parentDelegationNs: delegated, childObservations };
+	}
+
+	const partial = () =>
+		evidenceWith([
+			good('ns1.a.com'),
+			{ nameserver: 'ns2.a.com', aaFlag: false, publishedNs: [], rcode: 5 },
+			{ nameserver: 'ns3.a.com', aaFlag: false, publishedNs: [], rcode: 2 },
+			{ nameserver: 'ns4.a.com', error: 'child_query_failed' },
+		]);
+
+	async function run(evidence?: DelegationConsistencyEvidence) {
+		mockCoreNsDns();
+		const { checkNs } = await import('../src/tools/check-ns');
+		const probeFetch = vi.fn(async () => new Response(JSON.stringify(evidence)));
+		return checkNs(
+			'example.com',
+			undefined,
+			{
+				scannedLabel: 'example.com', registrableDomain: 'example.com', isApex: true,
+				zoneApex: 'example.com', apexNsRecords: [], delegationStatus: 'apex',
+			},
+			evidence ? { infraProbe: { fetch: probeFetch as unknown as typeof globalThis.fetch } } : {},
+		);
+	}
+
+	it('says how many servers were asked and names the refusing, unmeasured and unasked ones', async () => {
+		const result = await run(partial());
+		const pass = result.findings.find((finding) => finding.title === 'Parent/child delegation and glue are consistent');
+		expect(pass?.severity).toBe('info');
+		expect(pass?.detail).toContain('asked 4 of 6 delegated nameservers');
+		expect(pass?.detail).toContain('1 answered authoritatively');
+		expect(pass?.detail).toContain('Refused or failed the query: ns2.a.com (REFUSED), ns3.a.com (SERVFAIL).');
+		expect(pass?.detail).toContain('Not measured, because the query timed out or the connection failed: ns4.a.com.');
+		expect(pass?.detail).toContain('Not asked: ns5.a.com, ns6.a.com.');
+	});
+
+	it('names the servers when none answers, without claiming a pass', async () => {
+		const result = await run(
+			evidenceWith([
+				{ nameserver: 'ns1.a.com', aaFlag: false, publishedNs: [], rcode: 5 },
+				{ nameserver: 'ns2.a.com', error: 'child_query_failed' },
+			]),
+		);
+		const note = result.findings.find((finding) => finding.title === 'Some delegated nameservers gave no usable answer');
+		expect(note?.severity).toBe('info');
+		expect(note?.detail).toContain('asked 2 of 6');
+		expect(note?.detail).toContain('ns1.a.com (REFUSED)');
+		expect(note?.detail).toContain('Not measured, because the query timed out or the connection failed: ns2.a.com.');
+		expect(result.findings.some((finding) => finding.title.startsWith('Parent/child'))).toBe(false);
+		expect(result.metadata?.delegationEvidenceMode).toBe('inconclusive');
+	});
+
+	it('adds no finding when servers only timed out, so results do not flap between runs', async () => {
+		const core = await run();
+		const result = await run(evidenceWith([{ nameserver: 'ns1.a.com', error: 'child_query_failed' }]));
+		expect(result.findings.map((finding) => finding.title)).toEqual(core.findings.map((finding) => finding.title));
+		const healthy = result.findings.find((finding) => finding.title === 'Nameservers properly configured');
+		expect(healthy?.detail).toContain('was not measured');
+		expect(result.metadata?.delegationEvidenceMode).toBe('inconclusive');
+	});
+
+	it('changes no score, pass state or severity compared with the core check alone', async () => {
+		const core = await run();
+		for (const evidence of [partial(), evidenceWith([{ nameserver: 'ns1.a.com', error: 'child_query_failed' }])]) {
+			const result = await run(evidence);
+			expect(result.score).toBe(core.score);
+			expect(result.passed).toBe(core.passed);
+			expect(result.checkStatus).toBe(core.checkStatus);
+			expect(result.findings.every((finding) => finding.severity === 'info' && !finding.metadata?.missingControl)).toBe(true);
+		}
 	});
 });

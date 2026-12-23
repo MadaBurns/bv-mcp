@@ -32,6 +32,7 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ### Fixed
 
+- The nameserver check says how many delegated nameservers were asked directly, and names those that refused or failed the query, those that could not be measured and those that were not asked. When asking them directly gave no result at all, it says that too. Scores, severities and finding titles of existing results are unchanged.
 - `check_txt_hygiene`, `check_mx_reputation`, `check_subdomailing` and the `check_dmarc` report authorisation say a lookup was not checked when the resolver could not answer (SERVFAIL, REFUSED), instead of reporting a clean result or a takeover risk. An IPv6-only mail host is no longer called unreachable.
 
 ## [3.132.0] - 2026-12-23
