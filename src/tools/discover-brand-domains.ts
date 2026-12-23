@@ -532,6 +532,20 @@ export function signalCouldNotComplete(status: string | undefined): boolean {
 }
 
 /**
+ * How much of a finished sweep was measured: `failed` when every requested signal
+ * failed, `incomplete` when at least one signal failed or was cut short. A caller that
+ * keeps only the candidates needs this to tell "nothing there" from "could not look".
+ */
+export function discoveryCompleteness(result: CheckResult): 'complete' | 'incomplete' | 'failed' {
+	const metadata = result.findings.find((f) => f.metadata?.summary === true)?.metadata;
+	// The all-signals-failed summary carries no `degradedPrimarySignals`; a partial loss does.
+	if (metadata?.inconclusive === true && metadata.degradedPrimarySignals === undefined) return 'failed';
+	const statuses = Object.values((metadata?.signalStatus ?? {}) as Record<string, { status?: SignalStatusValue }>).map((s) => s.status);
+	const cutShort: ReadonlyArray<SignalStatusValue | undefined> = ['partial', 'budget_exceeded', 'skipped_aborted', 'skipped_deadline'];
+	return statuses.some((status) => signalCouldNotComplete(status) || cutShort.includes(status)) ? 'incomplete' : 'complete';
+}
+
+/**
  * Signals without which a sweep is not a brand discovery at all.
  *
  * Certificate SANs are the highest-yield channel by a wide margin: the other

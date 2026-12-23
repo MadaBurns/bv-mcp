@@ -18,7 +18,7 @@ import { Hono } from 'hono';
 import { drizzle } from 'drizzle-orm/d1';
 import { ZodError } from 'zod';
 import { handleToolsCall } from '../handlers/tools';
-import { createAnalyticsClient, hashForAnalytics, hashIpForAnalytics } from '../lib/analytics';
+import { createAnalyticsClient, hashDomain, hashForAnalytics, hashIpForAnalytics } from '../lib/analytics';
 import { resolveClientIpFromHeaderGetter } from '../lib/client-ip';
 import { parseScoringConfigCached } from '../lib/scoring-config';
 import {
@@ -29,6 +29,7 @@ import {
 	parseScanTimeout,
 } from '../lib/config';
 import { validateDomain, sanitizeDomain } from '../lib/sanitize';
+import { logError } from '../lib/log';
 import {
 	PortfolioRequestSchema,
 	ScanRequestSchema,
@@ -37,7 +38,7 @@ import {
 	TENANT_ID_REGEX,
 	type ScanQueueMessage,
 } from '../schemas/tenant-internal';
-import { discoverBrandDomains } from '../tools/discover-brand-domains';
+import { discoverBrandDomains, discoveryCompleteness } from '../tools/discover-brand-domains';
 import { brandPublishedEvidence, type BrandEvidenceObservation } from '../lib/brand-evidence';
 import { certificateIndexOptions, ctSourceOptions, type CtSourceEnv } from '../worker/runtime-config';
 import { parseWebPostureEnabled } from '../tools/scan/web-posture';
@@ -48,7 +49,8 @@ import { checkAndRecord, PER_TENANT_QUOTAS, type RateLimitBucket } from './per-t
 import * as registrySchema from './db/schema/registry';
 import { resolveAccumulatorShardModeFromEnv } from '../lib/profile-accumulator';
 import type { AuditEvent } from '../schemas/audit';
-import type { CheckResult, Finding } from '../lib/scoring';
+import type { CheckResult } from '../lib/scoring';
+import { persistScan, repairPartialScanIfNeeded } from './queue-consumer';
 import { parseTenantScanSnapshot, toTenantScanSnapshot, type TenantScanSnapshot } from './scan-snapshot';
 import { readBoundedText } from '../lib/request-body';
 import type { QuotaCoordinator } from '../lib/quota-coordinator';
@@ -104,28 +106,23 @@ const PORTFOLIO_UPSERT_SQL =
 /** Default discovery seeds. A domain that discovery added is not a seed: one wrong match would vouch for the next. */
 const DISCOVERY_SEEDS_SQL = "SELECT domain FROM domains WHERE watch = 1 AND source <> 'discovery' LIMIT 10";
 const PORTFOLIO_PROBE_SQL = 'SELECT domain FROM domains WHERE domain = ? LIMIT 1';
-const SCANS_INSERT_SQL =
-	'INSERT INTO scans (id, domain, scan_at, score, grade, maturity_stage, finding_count, result_json, cycle_id) ' +
-	'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)';
-/**
- * T3 (write amplification): persist findings as a small number of multi-row
- * INSERTs instead of one `.run()` per finding. On the `dispatch`/`rest`
- * TenantDbHandle backends every `.run()` is a separate HTTP round-trip, so an
- * N-finding loop blew the per-invocation budget. A chunked multi-row INSERT
- * issues `ceil(N / FINDINGS_INSERT_CHUNK)` statements and works across ALL
- * backends — `convention` AND the exec-backed `dispatch`/`rest` (which THROW on
- * `batch()`/`exec()`, so a single statement per chunk is the only portable form).
- */
-const FINDINGS_COLUMNS = 8;
-/** 12 rows × 8 cols = 96 bound params ≤ D1/workerd's 100-param-per-statement cap. */
-const FINDINGS_INSERT_CHUNK = Math.floor(100 / FINDINGS_COLUMNS);
-const FINDINGS_INSERT_PREFIX = 'INSERT INTO findings (id, scan_id, domain, category, severity, title, detail, metadata) VALUES ';
-const FINDINGS_ROW_PLACEHOLDERS = '(?, ?, ?, ?, ?, ?, ?, ?)';
 /** `domain IN (?, …)` lookups stay ≤ 90 bound params, under D1/workerd's 100-param-per-statement cap. */
 const DOMAIN_IDS_LOOKUP_CHUNK = 90;
 const REPORT_SCANS_SQL = 'SELECT score, grade FROM scans WHERE cycle_id = ?';
 const REPORT_FINDINGS_SQL =
 	'SELECT category, severity, COUNT(*) as count FROM findings WHERE scan_id IN (SELECT id FROM scans WHERE cycle_id = ?) GROUP BY category, severity';
+/** How long a scan start keeps an otherwise empty cycle known. Bounds the audit read to its (tenant, time) index. */
+const KNOWN_CYCLE_WINDOW_MS = 7 * 24 * 3600 * 1000;
+/**
+ * Does this tenant's cycle exist although no scan of it is saved? True for a weekly
+ * cycle, and for a cycle started through `/scan` whose queued scans are still running
+ * or whose scans were all errored or outside the portfolio. Both reads carry the
+ * tenant id: the registry is shared, so another tenant's cycle id must read as unknown.
+ */
+const KNOWN_CYCLE_SQL =
+	'SELECT 1 AS known WHERE EXISTS (SELECT 1 FROM tenant_cycles WHERE id = ? AND sub_tenant_id = ?) ' +
+	"OR EXISTS (SELECT 1 FROM audit_events WHERE sub_tenant_id = ? AND timestamp > ? AND action = 'scan.start' " +
+	"AND outcome = 'success' AND resource_id = ?)";
 
 /** Translate Zod errors to "Invalid <field>: <msg>" — matches SAFE_ERROR_PREFIXES. */
 function zodToError(err: ZodError): string {
@@ -289,37 +286,29 @@ function newCycleId(): string {
 	return crypto.randomUUID();
 }
 
-/** Generate a per-row id (scans, findings). */
-function newRowId(): string {
-	return crypto.randomUUID();
+/** The given domains that are in the tenant's portfolio. */
+async function enrolledDomains(tenantDb: TenantDbHandle, domains: readonly string[]): Promise<Set<string>> {
+	// D1 caps bound parameters at 100 per statement, and the schema admits up to
+	// MAX_PORTFOLIO_DOMAINS entries — chunk the lookup and union the enrolled set.
+	const enrolled = new Set<string>();
+	for (let i = 0; i < domains.length; i += DOMAIN_IDS_LOOKUP_CHUNK) {
+		const chunk = domains.slice(i, i + DOMAIN_IDS_LOOKUP_CHUNK);
+		const placeholders = chunk.map(() => '?').join(',');
+		const rows = await tenantDb
+			.prepare(`SELECT domain FROM domains WHERE domain IN (${placeholders})`)
+			.bind(...chunk)
+			.all<{ domain: string }>();
+		for (const r of rows.results ?? []) enrolled.add(r.domain);
+	}
+	return enrolled;
 }
 
-/**
- * Write findings in chunked multi-row INSERTs (see {@link FINDINGS_INSERT_CHUNK}).
- * Equivalent end-state to the prior per-row loop on the convention backend, but a
- * bounded statement count on every backend (T3 write-amplification fix).
- */
-async function persistFindings(tenantDb: TenantDbHandle, scanId: string, domain: string, findings: readonly Finding[]): Promise<void> {
-	for (let i = 0; i < findings.length; i += FINDINGS_INSERT_CHUNK) {
-		const chunk = findings.slice(i, i + FINDINGS_INSERT_CHUNK);
-		const sql = FINDINGS_INSERT_PREFIX + chunk.map(() => FINDINGS_ROW_PLACEHOLDERS).join(', ');
-		const binds: unknown[] = [];
-		for (const f of chunk) {
-			binds.push(
-				newRowId(),
-				scanId,
-				domain,
-				f.category ?? 'unknown',
-				f.severity ?? 'info',
-				f.title ?? '',
-				f.detail ?? null,
-				f.metadata ? JSON.stringify(f.metadata) : null,
-			);
-		}
-		await tenantDb
-			.prepare(sql)
-			.bind(...binds)
-			.run();
+/** True only when the lookup answered and the domain is not in the portfolio. */
+async function isOutsidePortfolio(tenantDb: TenantDbHandle, domain: string): Promise<boolean> {
+	try {
+		return (await tenantDb.prepare(PORTFOLIO_PROBE_SQL).bind(domain).first<{ domain: string }>()) === null;
+	} catch {
+		return false;
 	}
 }
 
@@ -665,18 +654,7 @@ tenantRoutes.post('/scan', async (c) => {
 		if (body.domain_ids && body.domain_ids.length > 0) {
 			// Enforce portfolio enrollment so a tenant can't burn quota on arbitrary
 			// strings dressed as IDs. validateDomain() runs below regardless.
-			// D1 caps bound parameters at 100 per statement, and the schema admits up to
-			// MAX_PORTFOLIO_DOMAINS ids — chunk the lookup and union the enrolled set.
-			const enrolledSet = new Set<string>();
-			for (let i = 0; i < body.domain_ids.length; i += DOMAIN_IDS_LOOKUP_CHUNK) {
-				const chunk = body.domain_ids.slice(i, i + DOMAIN_IDS_LOOKUP_CHUNK);
-				const placeholders = chunk.map(() => '?').join(',');
-				const enrolledRows = await tenantDb
-					.prepare(`SELECT domain FROM domains WHERE domain IN (${placeholders})`)
-					.bind(...chunk)
-					.all<{ domain: string }>();
-				for (const r of enrolledRows.results ?? []) enrolledSet.add(r.domain);
-			}
+			const enrolledSet = await enrolledDomains(tenantDb, body.domain_ids);
 			targets = body.domain_ids.filter((d) => enrolledSet.has(d));
 			if (targets.length === 0) {
 				const requested = body.domain_ids.length;
@@ -731,6 +709,10 @@ tenantRoutes.post('/scan', async (c) => {
 			});
 			return c.json({ error: 'Invalid mode: queue dispatch is required for this scan size but is not configured on this deployment' }, 400);
 		}
+
+		// Stored scans belong to portfolio domains, so an ad-hoc domain is scanned but
+		// cannot be saved. The queue answers before anything runs, so look it up here.
+		const enrolledForQueue = shouldQueue && body.domains?.length ? await enrolledDomains(tenantDb, validated) : null;
 
 		// Charge one unit per validated domain, not one unit per HTTP request. With
 		// QUOTA_COORDINATOR this is an atomic all-or-nothing reservation committed
@@ -788,11 +770,22 @@ tenantRoutes.post('/scan', async (c) => {
 					// shortfall in the response so the caller can decide to retry.
 				}
 			}
+			const notInPortfolio = enrolledForQueue ? [...new Set(validated)].filter((d) => !enrolledForQueue.has(d)) : [];
+			dispatchAudit(c, {
+				action: 'scan.start',
+				resourceType: 'cycle',
+				resourceId: cycleId,
+				subTenantId: tenantOrErr,
+				outcome: 'success',
+				blob: { total: validated.length, queued, not_in_portfolio: notInPortfolio.length },
+			});
 			return c.json(
 				{
 					cycle_id: cycleId,
 					total: validated.length,
 					queued,
+					/** Queued and scanned, but never saved, so they will not be in the cycle report. */
+					not_in_portfolio: notInPortfolio,
 					started_at: startedAt,
 				},
 				202,
@@ -820,13 +813,24 @@ tenantRoutes.post('/scan', async (c) => {
 			forceRefresh: body.force_refresh,
 		};
 
+		// `completed` means "in this cycle's report": it is counted from the saved scan,
+		// never from the scan alone. The report holds one scan per domain and cycle, so a
+		// domain named twice is scanned once.
+		const scanTargets = [...new Set(validated)];
 		let completed = 0;
 		let errored = 0;
+		const notInPortfolio: string[] = [];
 
-		for (let i = 0; i < validated.length; i += concurrency) {
-			const chunk = validated.slice(i, i + concurrency);
+		for (let i = 0; i < scanTargets.length; i += concurrency) {
+			const chunk = scanTargets.slice(i, i + concurrency);
 			const settled = await Promise.allSettled(
 				chunk.map(async (domain) => {
+					// Same rule as the queue consumer: a scan this cycle already holds is kept,
+					// and a half-written one is removed and scanned again.
+					if ((await repairPartialScanIfNeeded(tenantDb, cycleId, domain)) === 'complete') {
+						return { domain, result: { isError: false }, captured: null, measuredAt: null, alreadySaved: true };
+					}
+
 					// Phase 6: Fingerprint pre-flight
 					if (!body.force_refresh) {
 						try {
@@ -850,8 +854,11 @@ tenantRoutes.post('/scan', async (c) => {
 									const fp = await computeFingerprint(domain);
 									if (fp.kind === 'ok' && !fingerprintsDiffer(fp.fingerprint, domainRow?.fingerprint ?? null)) {
 										const captured = parseTenantScanSnapshot(lastScan.result_json);
-										// Return the cached result as if it were a fresh scan, but skip handleToolsCall
-										return { domain, result: { isError: false }, captured, skippedByFingerprint: true };
+										// Reuse the last scan for this cycle, under the time it was measured: a new
+										// time would keep a daily caller on the same scan forever.
+										if (captured) {
+											return { domain, result: { isError: false }, captured, measuredAt: lastScan.scan_at, alreadySaved: false };
+										}
 									}
 								}
 							}
@@ -871,7 +878,7 @@ tenantRoutes.post('/scan', async (c) => {
 							captured = toTenantScanSnapshot(r);
 						},
 					});
-					return { domain, result, captured: captured as TenantScanSnapshot | null, skippedByFingerprint: false };
+					return { domain, result, captured: captured as TenantScanSnapshot | null, measuredAt: null, alreadySaved: false };
 				}),
 			);
 
@@ -880,47 +887,37 @@ tenantRoutes.post('/scan', async (c) => {
 					errored += 1;
 					continue;
 				}
-				const { domain, result, captured, skippedByFingerprint } = s.value as {
+				const { domain, result, captured, measuredAt, alreadySaved } = s.value as {
 					domain: string;
 					result: { isError: boolean };
 					captured: TenantScanSnapshot | null;
-					skippedByFingerprint: boolean;
+					measuredAt: number | null;
+					alreadySaved: boolean;
 				};
 				if (result.isError) {
 					errored += 1;
 					continue;
 				}
-				completed += 1;
+				if (alreadySaved) {
+					completed += 1;
+					continue;
+				}
 
-				// Skip persistence if we reused an existing scan result for the same cycle
-				if (skippedByFingerprint) continue;
-
-				// Persist to per-tenant D1. Failures here count as scan-recording errors
-				// but don't fail the whole cycle (consistent with §7.1 partial-result
-				// design — D1 write failures get re-enqueued elsewhere).
+				// One failed save does not stop the cycle, but it is never a completed scan.
 				try {
-					const scanId = newRowId();
-					await tenantDb
-						.prepare(SCANS_INSERT_SQL)
-						.bind(
-							scanId,
-							domain,
-							Date.now(),
-							captured?.score ?? null,
-							captured?.grade ?? null,
-							captured?.maturityStage ?? null,
-							captured?.findings.length ?? 0,
-							captured ? JSON.stringify(captured) : null,
-							cycleId,
-						)
-						.run();
-
-					if (captured?.findings.length) {
-						await persistFindings(tenantDb, scanId, domain, captured.findings);
+					await persistScan(tenantDb, { cycle_id: cycleId, sub_tenant_id: tenant.subTenantId, domain }, captured, () => measuredAt ?? Date.now());
+					completed += 1;
+				} catch (err) {
+					if (await isOutsidePortfolio(tenantDb, domain)) {
+						notInPortfolio.push(domain);
+						continue;
 					}
-				} catch {
-					// Persistence failure — logged via analytics elsewhere; don't fail
-					// the cycle on a single row error.
+					errored += 1;
+					logError(err instanceof Error ? err : String(err), {
+						severity: 'error',
+						category: 'tenant.scan',
+						details: { message: 'tenant_scan_persist_failed', cycleId, domainHash: hashDomain(domain) },
+					});
 				}
 			}
 		}
@@ -931,14 +928,16 @@ tenantRoutes.post('/scan', async (c) => {
 			resourceId: cycleId,
 			subTenantId: tenantOrErr,
 			outcome: 'success',
-			blob: { total: validated.length, completed, errored },
+			blob: { total: scanTargets.length, completed, errored, not_in_portfolio: notInPortfolio.length },
 		});
 
 		return c.json({
 			cycle_id: cycleId,
-			total: validated.length,
+			total: scanTargets.length,
 			completed,
 			errored,
+			/** Scanned, but not saved and so not in the cycle report. */
+			not_in_portfolio: notInPortfolio,
 			started_at: startedAt,
 			finished_at: Date.now(),
 		});
@@ -1107,6 +1106,8 @@ tenantRoutes.post('/discover', async (c) => {
 		const signals = body.signals;
 		const minConfidence = body.min_confidence ?? 0.5;
 		const results: CheckResult[] = [];
+		let seedsFailed = 0;
+		let seedsIncomplete = 0;
 
 		// For now, run discovery for each seed.
 		// Future: optimize brand-discovery orchestrator to take a seed set.
@@ -1118,8 +1119,12 @@ tenantRoutes.post('/discover', async (c) => {
 					min_confidence: minConfidence,
 				});
 				results.push(result);
+				const completeness = discoveryCompleteness(result);
+				if (completeness === 'failed') seedsFailed += 1;
+				else if (completeness === 'incomplete') seedsIncomplete += 1;
 			} catch {
-				// Single seed failure — skip.
+				// One failed seed does not stop the others, but the answer says so.
+				seedsFailed += 1;
 			}
 		}
 
@@ -1178,12 +1183,17 @@ tenantRoutes.post('/discover', async (c) => {
 			action: 'discovery.start',
 			resourceType: 'sub_tenant',
 			resourceId: tenantOrErr,
-			outcome: 'success',
-			blob: { seeds: seeds.length, candidates: candidates.length, imported },
+			// Nothing was looked up at all, so this is not a successful discovery.
+			outcome: seedsFailed === seeds.length ? 'error' : 'success',
+			blob: { seeds: seeds.length, seeds_failed: seedsFailed, seeds_incomplete: seedsIncomplete, candidates: candidates.length, imported },
 		});
 
 		return c.json({
 			seeds: seeds.length,
+			/** Seeds for which no lookup answered: an empty `candidates` says nothing about them. */
+			seeds_failed: seedsFailed,
+			/** Seeds for which at least one lookup failed or was cut short. */
+			seeds_incomplete: seedsIncomplete,
 			candidates,
 			imported,
 		});
@@ -1285,6 +1295,23 @@ tenantRoutes.get('/report/:cycle_id', async (c) => {
 			.all<{ category: string; severity: string; count: number }>();
 
 		const scanRows = scans.results ?? [];
+		if (scanRows.length === 0) {
+			const known = await c.env
+				.TENANT_REGISTRY_DB!.prepare(KNOWN_CYCLE_SQL)
+				.bind(params.cycle_id, tenant.subTenantId, tenant.subTenantId, Date.now() - KNOWN_CYCLE_WINDOW_MS, params.cycle_id)
+				.first();
+			if (!known) {
+				dispatchAudit(c, {
+					action: 'report.read',
+					resourceType: 'cycle',
+					resourceId: params.cycle_id,
+					subTenantId: safeResourceId(tenantOrErr),
+					outcome: 'denied',
+					blob: { reason: 'cycle_not_found' },
+				});
+				return c.json({ error: 'Cycle not found' }, 404);
+			}
+		}
 		const findingRows = findings.results ?? [];
 
 		// Mean over MEASURED rows only. A null score means the domain was never

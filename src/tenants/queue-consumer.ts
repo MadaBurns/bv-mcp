@@ -220,8 +220,18 @@ async function writeDlqRow(
 		.run();
 }
 
-/** Persist a successful scan + its findings to the per-tenant D1. */
-async function persistScan(
+/** Delete one scan row and its findings (findings first: they reference the scan). */
+async function deleteScan(tenantDb: TenantDbHandle, scanId: string): Promise<void> {
+	await tenantDb.prepare(DELETE_FINDINGS_FOR_SCAN_SQL).bind(scanId).run();
+	await tenantDb.prepare(DELETE_SCAN_SQL).bind(scanId).run();
+}
+
+/**
+ * Persist a successful scan + its findings to the per-tenant D1. Shared with the
+ * synchronous scan route. Throws when the scan was not saved; `now` supplies the
+ * time the domain was measured.
+ */
+export async function persistScan(
 	tenantDb: TenantDbHandle,
 	msg: ScanQueueMessage,
 	captured: TenantScanSnapshot | null,
@@ -245,7 +255,14 @@ async function persistScan(
 		.run();
 
 	if (captured?.findings.length) {
-		await persistFindings(tenantDb, scanId, msg.domain, captured.findings);
+		try {
+			await persistFindings(tenantDb, scanId, msg.domain, captured.findings);
+		} catch (err) {
+			// The cycle report counts scan rows, so a scan reported as failed must not
+			// leave one behind. Best-effort: a retry repairs what this cannot delete.
+			await deleteScan(tenantDb, scanId).catch(() => undefined);
+			throw err;
+		}
 	}
 
 	// Last, so a failed scan or findings write never marks the domain scanned.
@@ -308,7 +325,7 @@ async function restampCompletedScan(tenantDb: TenantDbHandle, cycleId: string, d
 	}
 }
 
-async function repairPartialScanIfNeeded(tenantDb: TenantDbHandle, cycleId: string, domain: string): Promise<'complete' | 'repaired' | 'missing'> {
+export async function repairPartialScanIfNeeded(tenantDb: TenantDbHandle, cycleId: string, domain: string): Promise<'complete' | 'repaired' | 'missing'> {
 	const existing = await tenantDb
 		.prepare(SCAN_COMPLETION_PROBE_SQL)
 		.bind(cycleId, domain)
@@ -322,8 +339,7 @@ async function repairPartialScanIfNeeded(tenantDb: TenantDbHandle, cycleId: stri
 		return 'complete';
 	}
 
-	await tenantDb.prepare(DELETE_FINDINGS_FOR_SCAN_SQL).bind(existing.id).run();
-	await tenantDb.prepare(DELETE_SCAN_SQL).bind(existing.id).run();
+	await deleteScan(tenantDb, existing.id);
 	return 'repaired';
 }
 

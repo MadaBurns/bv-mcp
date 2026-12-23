@@ -10,6 +10,7 @@ import { resetTenantResolverCache, resolveTenantUncached } from '../../src/tenan
 import type { TenantCycleAlert } from '../../src/schemas/tenant-alerts';
 import type { DnsQueryFn } from '../../src/tenants/dns-fingerprint';
 import { emitScanCapture, makeScanDomainResult } from '../helpers/scan-capture';
+import type { Finding } from '../../src/lib/scoring';
 
 // SQ-496: the weekly-rescan coverage cases drive the REAL queue consumer, so only
 // the scan engine itself is replaced: it reports a fixed graded result.
@@ -709,5 +710,128 @@ describe('Tenant weekly rescan coverage against real D1 (SQ-496)', () => {
 				await tenant.prepare('SELECT COUNT(*) AS n FROM scans WHERE domain = ?').bind('restamp.example.com').first<{ n: number }>(),
 			).toEqual({ n: 1 });
 		}, 60_000);
+	});
+});
+
+describe('The scan answer agrees with the cycle report, against real D1', () => {
+	const DOMAIN = 'a.example.com';
+	const finding = { category: 'spf', severity: 'high', title: 'No SPF record found', detail: 'synthetic' } as Finding;
+	let pending: Promise<unknown>[];
+
+	beforeEach(async () => {
+		resetTenantResolverCache();
+		pending = [];
+		handleToolsCallMock.mockReset();
+		handleToolsCallMock.mockImplementation(async (call: { arguments: { domain: string } }, _kv: unknown, runtimeOptions: unknown) => {
+			emitScanCapture(runtimeOptions as never, call.arguments.domain, { score: 81, grade: 'B+', findings: [finding] });
+			return { isError: false, content: [{ type: 'text', text: 'ok' }] };
+		});
+		// The fingerprint reads DNS through fetch: every lookup answers "no records".
+		vi.stubGlobal('fetch', async () => Response.json({ Status: 0, TC: false, RD: true, RA: true, AD: false, CD: false, Question: [], Answer: [] }));
+		await tenant.prepare('INSERT INTO domains (domain, source, added_at) VALUES (?, ?, ?)').bind(DOMAIN, 'seed', 1).run();
+	});
+	afterEach(() => {
+		vi.unstubAllGlobals();
+	});
+
+	async function request(path: string, body?: unknown, env: object = environment(), tenantId = 'tenant-1') {
+		const { tenantRoutes } = await import('../../src/tenants/routes');
+		const res = await tenantRoutes.request(
+			path,
+			{
+				method: body ? 'POST' : 'GET',
+				headers: { 'Content-Type': 'application/json', 'X-Tenant': tenantId, 'X-Tenant-Scope': tenantId },
+				...(body ? { body: JSON.stringify(body) } : {}),
+			},
+			env,
+			{ waitUntil: (p: Promise<unknown>) => void pending.push(p), passThroughOnException: () => undefined } as never,
+		);
+		// The audit row is written behind the answer, and that write queues a second one.
+		while (pending.length > 0) await pending.shift();
+		return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+	}
+	const scanCycle = (cycleId: string, body: object = {}, env?: object) => request('/scan', { cycle_id: cycleId, ...body }, env);
+	async function reportDomains(cycleId: string) {
+		const report = await request(`/report/${cycleId}`);
+		return { status: report.status, domains: (report.body.summary as { domains: number } | undefined)?.domains };
+	}
+	const rows = async (sql: string) => (await tenant.prepare(sql).all()).results;
+
+	it('puts a second same-day scan with unchanged DNS in its own report, under the time it was measured', async () => {
+		const { computeFingerprint } = await import('../../src/tenants/dns-fingerprint');
+		const fp = await computeFingerprint(DOMAIN);
+		if (fp.kind !== 'ok') throw new Error('expected a fingerprint');
+		await tenant.prepare('UPDATE domains SET fingerprint = ? WHERE domain = ?').bind(fp.fingerprint, DOMAIN).run();
+
+		expect((await scanCycle('c1')).body).toMatchObject({ total: 1, completed: 1, errored: 0 });
+		expect((await scanCycle('c2')).body).toMatchObject({ total: 1, completed: 1, errored: 0 });
+		expect(handleToolsCallMock).toHaveBeenCalledTimes(1);
+		expect(await reportDomains('c1')).toEqual({ status: 200, domains: 1 });
+		expect(await reportDomains('c2')).toEqual({ status: 200, domains: 1 });
+		const [first, second] = await rows('SELECT scan_at, score, grade, finding_count FROM scans ORDER BY cycle_id');
+		expect(second).toEqual(first);
+		// The domain row shows the scan too.
+		expect(await rows('SELECT last_scanned_at, last_score, last_grade FROM domains')).toEqual([
+			{ last_scanned_at: first.scan_at, last_score: 81, last_grade: 'B+' },
+		]);
+
+		// Reuse does not renew itself: a day after the measurement the domain is scanned again.
+		await tenant.exec(`UPDATE scans SET scan_at = scan_at - ${25 * 3600 * 1000}`);
+		expect((await scanCycle('c3')).body).toMatchObject({ completed: 1 });
+		expect(handleToolsCallMock).toHaveBeenCalledTimes(2);
+	});
+
+	it('scans a domain outside the portfolio but does not count it as completed', async () => {
+		const res = await scanCycle('adhoc', { domains: ['outside.example.net', DOMAIN] });
+		expect(res.body).toMatchObject({ total: 2, completed: 1, errored: 0, not_in_portfolio: ['outside.example.net'] });
+		expect(handleToolsCallMock).toHaveBeenCalledTimes(2);
+		expect(await reportDomains('adhoc')).toEqual({ status: 200, domains: 1 });
+
+		// Nothing saved at all: the cycle exists and its report is empty, as `completed: 0` says.
+		expect((await scanCycle('adhoc-only', { domains: ['outside.example.net'] })).body).toMatchObject({ completed: 0, errored: 0 });
+		expect(await reportDomains('adhoc-only')).toEqual({ status: 200, domains: 0 });
+	});
+
+	it('names the domains a queued scan will not save, and knows the cycle while it runs', async () => {
+		const send = vi.fn(async () => undefined);
+		const res = await scanCycle('queued', { mode: 'queue', domains: [DOMAIN, 'outside.example.net'] }, { ...environment(), BV_SCANNER_QUEUE: { send } });
+		expect(res).toMatchObject({ status: 202, body: { total: 2, queued: 2, not_in_portfolio: ['outside.example.net'] } });
+		expect(send).toHaveBeenCalledTimes(2);
+		expect(await reportDomains('queued')).toEqual({ status: 200, domains: 0 });
+	});
+
+	it.each(['INSERT INTO scans', 'INSERT INTO findings'])('counts a scan whose save fails at "%s" as errored and leaves no row in the report', async (failing) => {
+		const failingTenant = {
+			prepare(sql: string) {
+				if (sql.startsWith(failing)) throw new Error('simulated write failure');
+				return tenant.prepare(sql);
+			},
+		};
+		const res = await scanCycle('broken', {}, { ...environment(), TENANT_DB_TENANT_1: failingTenant });
+		expect(res.body).toMatchObject({ total: 1, completed: 0, errored: 1, not_in_portfolio: [] });
+		expect(await reportDomains('broken')).toEqual({ status: 200, domains: 0 });
+	});
+
+	it('counts one report row once for a repeated domain and for a repeated cycle id', async () => {
+		expect((await scanCycle('again', { domains: [DOMAIN, DOMAIN] })).body).toMatchObject({ total: 1, completed: 1, errored: 0 });
+		expect((await scanCycle('again', { force_refresh: true })).body).toMatchObject({ total: 1, completed: 1, errored: 0 });
+		expect(await reportDomains('again')).toEqual({ status: 200, domains: 1 });
+	});
+
+	it('answers "not found" for an unknown cycle and for a cycle of another tenant', async () => {
+		expect(await request('/report/never-existed')).toEqual({ status: 404, body: { error: 'Cycle not found' } });
+
+		// A weekly cycle and an API cycle of tenant-1, neither with a saved scan yet.
+		await cycle('weekly', Date.now(), 1, null);
+		await scanCycle('api', { domains: ['outside.example.net'] });
+		await registry
+			.prepare('INSERT INTO sub_tenants (id, super_tenant_id, name, d1_db_id, created_at) VALUES (?, ?, ?, ?, ?)')
+			.bind('tenant-2', 'super-1', 'Synthetic tenant 2', 'synthetic-db-2', 1)
+			.run();
+		const env = { ...environment(), TENANT_DB_TENANT_2: tenant };
+		for (const id of ['weekly', 'api']) {
+			expect((await request(`/report/${id}`)).status).toBe(200);
+			expect((await request(`/report/${id}`, undefined, env, 'tenant-2')).status).toBe(404);
+		}
 	});
 });
