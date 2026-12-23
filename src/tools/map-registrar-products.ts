@@ -17,6 +17,7 @@ import type { OutputFormat } from '../handlers/tool-args';
 import { sanitizeOutputText } from '../lib/output-sanitize';
 import { displayGradeFor, formatScoreGrade, hasCompletedEvidence, isCompletedCheck } from '../lib/ungraded-display';
 import { isDnsErrorFinding } from '../lib/dns-error-result';
+import { isSatisfiedControl } from '../lib/control-presence';
 
 export type RegistrarProductKey = 'registry_lock' | 'managed_dmarc' | 'digital_certificates' | 'dnssec_management';
 
@@ -269,7 +270,10 @@ function evalScanProduct(
 		// that never completed.
 		return unassessedScanProduct(product, concern, 'category_transient');
 	}
-	if (result.passed) {
+	// `passed` means "not penalised", and an unsigned zone (or an island of trust) passes with DNSSEC
+	// not in effect. A chain observed as validating keeps `passed`, so a flagged but signed zone is unchanged.
+	const inEffect = product === 'dnssec_management' && result.controlPresent !== true ? isSatisfiedControl(result) : result.passed;
+	if (inEffect) {
 		return { ...base, recommended: false, priority: 'none', justifyingGap: gaps.passing, relatedFindings: [] };
 	}
 	const titles = nonInfoTitles(result);
