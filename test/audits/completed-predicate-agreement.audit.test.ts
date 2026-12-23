@@ -89,11 +89,11 @@ describe('completed-predicate agreement across the three spellings', () => {
 			const report = evaluateCompliance([result], 'predicate-agreement.example', null, null);
 			const byComplianceAssessed = report.assessed;
 			// Spelling 3b — map_compliance's per-control transient partition (:~272).
-			// NIST 800-177 §4.3.3 maps solely to `dmarc`: with `passed: false` a
+			// NIST 800-177 §4.6 maps solely to `dmarc`: with `passed: false` a
 			// completed result grades it `fail`; a non-completed one must abstain
 			// to `not_assessed`. Either graded verdict means "counted as completed".
-			const control = report.frameworks.nist_800_177.mappings.find((m) => m.controlId === '§4.3.3');
-			expect(control, `${label}: NIST §4.3.3 control missing — fixture no longer reaches the per-control filter`).toBeDefined();
+			const control = report.frameworks.nist_800_177.mappings.find((m) => m.controlId === '§4.6');
+			expect(control, `${label}: NIST §4.6 control missing — fixture no longer reaches the per-control filter`).toBeDefined();
 			const byComplianceControl = control!.status !== 'not_assessed';
 
 			expect(byLeaf, `${label}: ungraded-display vs dns-checks evidence`).toBe(byEvidence);
