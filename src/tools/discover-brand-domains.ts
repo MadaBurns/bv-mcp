@@ -58,10 +58,8 @@ import {
 import type { SanCertificateProvenance } from '../tenants/discovery/san-provenance';
 import { summarizeSanCandidateProvenance } from '../tenants/discovery/san-provenance-comparison';
 import { createDiscoveryDnsContext, type DiscoveryDnsContext } from '../tenants/discovery/dns-context';
-import type { OutputFormat } from '../handlers/tool-args';
 import { buildCheckResult, createFinding, withVerdict, type CheckResult, type Finding, type Severity } from '../lib/scoring';
 import type { CtCoverage } from '../lib/ct-coverage';
-import { sanitizeOutputText } from '../lib/output-sanitize';
 import { isSubdomainOf } from '../lib/sanitize';
 import { generateMarkovLookalikes } from './markov-generator';
 import { buildBrandCandidateUniverse, type BrandAuditDepth, type CandidateSeedSource } from '../lib/brand-candidate-universe';
@@ -1926,49 +1924,4 @@ export async function discoverBrandDomains(
 	}
 
 	return result;
-}
-
-/** Format a discoverBrandDomains CheckResult as human-readable text. */
-export function formatDiscoverBrandDomains(result: CheckResult, format: OutputFormat = 'full'): string {
-	const summary = result.findings.find((f) => f.metadata?.summary === true);
-	const candidates = result.findings.filter((f) => f.metadata?.candidate);
-
-	if (format === 'compact') {
-		const lines: string[] = [];
-		lines.push(`Brand discovery — ${candidates.length} candidate(s)`);
-		if (summary) {
-			lines.push(`  ${sanitizeOutputText(summary.detail, 240)}`);
-		}
-		for (const c of candidates) {
-			const conf = c.metadata?.combinedConfidence as number | undefined;
-			const signals = (c.metadata?.signals as string[] | undefined)?.join(',') ?? '';
-			lines.push(`  - ${sanitizeOutputText(c.metadata?.candidate as string, 80)} (conf=${conf?.toFixed(2) ?? '?'}, signals=${signals})`);
-		}
-		return lines.join('\n');
-	}
-
-	const lines: string[] = [];
-	lines.push('# Brand-Domain Discovery');
-	if (summary) {
-		lines.push(sanitizeOutputText(summary.detail, 400));
-	}
-	lines.push('');
-	if (candidates.length === 0) {
-		lines.push('No candidate domains surfaced above the confidence threshold.');
-	} else {
-		lines.push('## Candidates');
-		for (const c of candidates) {
-			const icon = c.severity === 'low' ? '🟡' : '🔵';
-			const conf = c.metadata?.combinedConfidence as number | undefined;
-			const signals = (c.metadata?.signals as string[] | undefined)?.join(', ') ?? '';
-			lines.push(`${icon} **${sanitizeOutputText(c.metadata?.candidate as string, 80)}** — confidence ${conf?.toFixed(2) ?? '?'}`);
-			lines.push(`  signals: ${signals}`);
-		}
-	}
-	const missing = result.findings.find((f) => f.metadata?.missingControl);
-	if (missing) {
-		lines.push('');
-		lines.push(`🔴 ${sanitizeOutputText(missing.title, 200)}: ${sanitizeOutputText(missing.detail, 400)}`);
-	}
-	return lines.join('\n');
 }

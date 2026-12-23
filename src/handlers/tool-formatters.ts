@@ -5,6 +5,7 @@ import { deriveCheckVerdict } from '../lib/scoring';
 import type { CheckResult, CheckVerdict } from '../lib/scoring';
 import type { OutputFormat } from './tool-args';
 import { sanitizeOutputText } from '../lib/output-sanitize';
+import { brandAuditDetailLines, isBrandWatchList } from '../lib/brand-audit-text';
 import { isCompletedCheck, UNGRADED_DISPLAY } from '../lib/ungraded-display';
 import { isSatisfiedControl } from '../lib/control-presence';
 import { resolveImpactNarrative } from '../tools/explain-finding';
@@ -161,10 +162,8 @@ function appendDmarcPolicy(lines: string[], result: CheckResult): void {
 	lines.push(`**DMARC policy:** ${tag} (inherited from parent)`);
 }
 
-export function formatCheckResult(result: CheckResult, format: OutputFormat = 'full', options: FormatCheckResultOptions = {}): string {
-	const lines: string[] = [];
-	const listedFindings = options.findings ?? result.findings;
-	lines.push(`## ${result.category.toUpperCase()} Check`);
+/** The lines that say how the check came out: verdict, status and score. */
+function appendVerdict(lines: string[], result: CheckResult): void {
 	// The verdict leads the headline, ahead of status and score. Plain words, no severity icons:
 	// compact mode is asserted to carry none in its status lines. A result without the field
 	// (re-read from a cache written before it existed) is derived, never assumed clean.
@@ -205,6 +204,13 @@ export function formatCheckResult(result: CheckResult, format: OutputFormat = 'f
 	} else {
 		lines.push(`**Status:** ${UNGRADED_DISPLAY}`);
 	}
+}
+
+export function formatCheckResult(result: CheckResult, format: OutputFormat = 'full', options: FormatCheckResultOptions = {}): string {
+	const lines: string[] = [];
+	const listedFindings = options.findings ?? result.findings;
+	lines.push(`## ${result.category.toUpperCase()} Check`);
+	if (!isBrandWatchList(result)) appendVerdict(lines, result);
 	lines.push('');
 
 	if (listedFindings.length > 0) {
@@ -270,6 +276,7 @@ export function formatCheckResult(result: CheckResult, format: OutputFormat = 'f
 
 	if (options.trailerLines) lines.push(...options.trailerLines);
 
+	lines.push(...brandAuditDetailLines(result, format));
 	appendCertificateSection(lines, result);
 	appendServedCertificateSection(lines, result);
 
