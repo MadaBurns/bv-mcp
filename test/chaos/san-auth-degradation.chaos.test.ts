@@ -21,6 +21,9 @@
 
 import { describe, it, expect, vi } from 'vitest';
 import type { DiscoverBrandDomainsDeps } from '../../src/tools/discover-brand-domains';
+import { forbidNetwork, noAppLinks } from '../helpers/no-network';
+
+forbidNetwork();
 
 const TOKEN = 'chaos-bearer-token-abc123';
 
@@ -122,7 +125,7 @@ describe('chaos: SAN certstream-auth degradation', () => {
 		const correlateSansRecursive = vi
 			.fn()
 			.mockResolvedValue({ seedDomain: 'seed.com', crossConfirmed: [], probed: [], queryStatus: 'ok' as const });
-		const deps = { correlateSans, correlateSansRecursive } as unknown as DiscoverBrandDomainsDeps;
+		const deps = { correlateSans, correlateSansRecursive, detectAppLinks: noAppLinks } as unknown as DiscoverBrandDomainsDeps;
 
 		const result = await discoverBrandDomains('seed.com', { signals: ['san', 'san_recursive'] }, deps);
 

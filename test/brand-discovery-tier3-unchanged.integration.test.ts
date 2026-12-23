@@ -35,6 +35,9 @@
 import { describe, it, expect } from 'vitest';
 import type { DiscoverBrandDomainsDeps, DiscoverBrandDomainsOptions } from '../src/tools/discover-brand-domains';
 import type { CheckResult, Finding } from '../packages/dns-checks/src/types';
+import { forbidNetwork, noAppLinks } from './helpers/no-network';
+
+forbidNetwork();
 
 // ---------------------------------------------------------------------------
 // Deterministic boundary stubs. Each `vi.fn()` here replaces a module that
@@ -87,6 +90,7 @@ function makeBoundaryDeps(): DiscoverBrandDomainsDeps {
 	const asyncStub = <T>(value: T) => (async () => value) as never;
 	const syncStub = <T>(value: T) => (() => value) as never;
 	return {
+		detectAppLinks: noAppLinks,
 		correlateSans: asyncStub(SAN_HIT),
 		correlateSansRecursive: asyncStub(SAN_RECURSIVE_EMPTY),
 		correlateNs: asyncStub(NS_EMPTY),
