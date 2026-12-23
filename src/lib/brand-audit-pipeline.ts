@@ -24,6 +24,7 @@ import {
 	discoverBrandDomains as defaultDiscoverBrandDomains,
 	signalCouldNotComplete,
 	type BrandDiscoveryProgressEvent,
+	type KnownCandidate,
 } from '../tools/discover-brand-domains';
 import { checkRdapLookup as defaultCheckRdapLookup, type RdapCheckOptions } from '../tools/check-rdap-lookup';
 import type { BrandAuditStepStore } from './brand-audit-step-store';
@@ -104,6 +105,8 @@ export interface BrandAuditPipelineOptions {
 	brand_aliases?: string[];
 	/** Caller-supplied candidate domains to corroborate. */
 	candidate_domains?: string[];
+	/** Domains the baseline of a watch lists. Passed through to `discoverBrandDomains`. */
+	known_candidates?: KnownCandidate[];
 	/** Stable audit identifier used for resumable step persistence. */
 	auditId?: string;
 	/** Optional persisted step store. Omit for one-shot in-memory execution. */
@@ -736,6 +739,7 @@ export async function runBrandAuditPipeline(
 			discovery_mode: effectiveDiscoveryMode,
 			brand_aliases: options.brand_aliases,
 			candidate_domains: options.candidate_domains,
+			...(options.known_candidates ? { known_candidates: options.known_candidates } : {}),
 			certstream: deps.certstream,
 			certstreamAuthToken: deps.certstreamAuthToken,
 			...(deps.certspotterToken ? { certspotterToken: deps.certspotterToken } : {}),
@@ -775,6 +779,8 @@ export async function runBrandAuditPipeline(
 	const discoveryPlannerEfficiency = readDiscoveryPlannerEfficiency(discoverySummary?.metadata?.discoveryPerformance);
 	// T9 — per-tier stats from tiered-mode discovery (undefined in classic mode — BSL invariance).
 	const tierStats = readTierStats(discoverySummary?.metadata?.discoveryPerformance);
+	// A watch reads it to tell a removed domain from one whose lookup failed: see `keepUnansweredCandidates`.
+	const knownCandidateLookups = discoverySummary?.metadata?.knownCandidateLookups;
 	const truncated = allCandidateFindings.length > MAX_CANDIDATES_PER_AUDIT;
 	const candidateFindings = truncated ? allCandidateFindings.slice(0, MAX_CANDIDATES_PER_AUDIT) : allCandidateFindings;
 
@@ -879,6 +885,7 @@ export async function runBrandAuditPipeline(
 						: {}),
 					targetRegistrant: targetLookup.registrant,
 					discoverySignalStatus: discoverySummary?.metadata?.signalStatus,
+					...(knownCandidateLookups ? { knownCandidateLookups } : {}),
 					performance,
 					depth: buildBrandAuditDepthSummary({
 						candidateUniverse: discoveryCandidateUniverse,
@@ -1133,8 +1140,8 @@ export async function runBrandAuditPipeline(
 			truncated,
 			truncatedAt: truncated ? MAX_CANDIDATES_PER_AUDIT : undefined,
 			discoveredTotal: allCandidateFindings.length,
-			// A watch reads it to tell a removed domain from one whose lookup failed: see `keepUnansweredCandidates`.
 			discoverySignalStatus: discoverySummary?.metadata?.signalStatus,
+			...(knownCandidateLookups ? { knownCandidateLookups } : {}),
 			performance,
 			depth: buildBrandAuditDepthSummary({
 				candidateUniverse: discoveryCandidateUniverse,

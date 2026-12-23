@@ -214,6 +214,7 @@ describe('detectDkimKeyReuse', () => {
 		expect(result.queryStatus).toBe('partial');
 		expect(result.probedCandidates).toBe(2);
 		expect(result.skippedCandidates).toBe(1);
+		expect(result.unansweredDomains).toEqual(['c.example.com']);
 		expect(result.coOwnedDomains.map((c) => c.domain)).toEqual(['a.example.com', 'b.example.com']);
 		expect(dnsQuery).not.toHaveBeenCalledWith('default._domainkey.c.example.com', 'TXT');
 	});

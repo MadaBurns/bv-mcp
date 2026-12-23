@@ -16,7 +16,7 @@
 
 import type { CheckResult, Finding } from './scoring';
 import type { BrandAuditBucket, BrandAuditWatchDiffEntry } from '../schemas/brand-audit-watch-webhook';
-import type { SignalStatusValue } from '../tools/discover-brand-domains';
+import { ANSWERED_SIGNAL_STATUSES, type KnownCandidate, type KnownCandidateLookup } from '../tools/discover-brand-domains';
 import { isCompletedCheck } from './ungraded-display';
 
 interface CandidateTuple {
@@ -121,8 +121,15 @@ export function reconcileNameserverChecks(
 	};
 }
 
-/** Lookup statuses that are an answer. After any other status, a domain the lookup used to find may still be there. */
-const ANSWERED_STATUSES: ReadonlySet<unknown> = new Set<SignalStatusValue>(['ok', 'no_spf', 'no_dmarc', 'skipped_no_first_order']);
+/** What a result lists, in the form the next discovery needs to ask about the same domains again. */
+export function knownCandidates(result: CheckResult): KnownCandidate[] {
+	return [...candidateFindings(result)].map(([domain, { metadata }]) => {
+		// The infrastructure graph reports a domain under the name of a live lookup. That lookup did not find it.
+		const graphSignal = (metadata?.graphEvidence as { signalType?: unknown } | undefined)?.signalType;
+		const signals = Array.isArray(metadata?.signals) ? (metadata.signals as string[]) : [];
+		return { domain, signals: signals.filter((signal) => signal !== (graphSignal === 'cert_san' ? 'san' : graphSignal)) };
+	});
+}
 
 type StatusMap = Record<string, { status?: unknown } | undefined>;
 
@@ -138,12 +145,20 @@ function lookupUnanswered(finding: Finding, summary: Record<string, unknown>): b
 	const tiers = summary.tiers as Record<string, unknown> | undefined;
 	if (tiers && tierStatusKeys.some((key) => tiers[key] !== 'ok')) return true;
 
+	// The discovery was told about this domain and says which of its lookups gave no answer about it.
+	const lookups = summary.knownCandidateLookups as KnownCandidateLookup[] | undefined;
+	if (Array.isArray(lookups)) {
+		const lookup = lookups.find(({ domain }) => domain === finding.metadata?.candidate);
+		return lookup === undefined || lookup.unanswered.length > 0;
+	}
+
+	// A discovery that was not told: only the status of each lookup as a whole is left.
 	const statuses = (summary.discoverySignalStatus ?? {}) as StatusMap;
 	return (Array.isArray(signals) ? signals : []).some((signal: string) => {
 		const status = statuses[signal]?.status;
 		// A tier reports its domains under signal names it did not look up itself, so there the tier status decides.
 		if (status === undefined || (status === 'skipped_tiered' && tierStatusKeys.length > 0)) return false;
-		return !ANSWERED_STATUSES.has(status);
+		return !ANSWERED_SIGNAL_STATUSES.has(status);
 	});
 }
 

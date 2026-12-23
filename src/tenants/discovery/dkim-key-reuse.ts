@@ -102,6 +102,11 @@ export interface DkimKeyReuseResult {
 	skippedCandidates?: number;
 	/** True when this detector stopped early because totalBudgetMs or signal aborted. */
 	budgetExceeded?: boolean;
+	/**
+	 * Candidates without a match whose keys were not all read (a failed lookup, the cap or the budget), or that
+	 * publish a key while the seed's own keys were not all read. Absent when no seed key could be compared.
+	 */
+	unansweredDomains?: string[];
 }
 
 /** Constant for the confidence assigned to a key-reuse hit. */
@@ -273,6 +278,7 @@ export async function detectDkimKeyReuse(
 		};
 	}
 
+	const seedKeysComplete = seedSuccesses === selectors.length;
 	let anyError = seedErrors > 0;
 	const coOwned: DkimCoOwnedCandidate[] = [];
 	const validCandidates: string[] = [];
@@ -299,6 +305,8 @@ export async function detectDkimKeyReuse(
 		candidateHadError: boolean;
 		attemptedProbe: boolean;
 		skippedByBudget: boolean;
+		answeredSelectors: number;
+		publishesKey: boolean;
 		sharedKeyHashes: Set<string>;
 		sharedSelectors: Set<string>;
 	};
@@ -309,6 +317,8 @@ export async function detectDkimKeyReuse(
 			candidateHadError: false,
 			attemptedProbe: false,
 			skippedByBudget: false,
+			answeredSelectors: 0,
+			publishesKey: false,
 			sharedKeyHashes: new Set<string>(),
 			sharedSelectors: new Set<string>(),
 		});
@@ -330,7 +340,9 @@ export async function detectDkimKeyReuse(
 				state.candidateHadError = true;
 				continue;
 			}
+			state.answeredSelectors++;
 			if (!outcome.p) continue;
+			state.publishesKey = true;
 			const h = await hashKey(outcome.p);
 			const seedHit = seedKeyMap.get(h);
 			if (!seedHit) continue;
@@ -354,6 +366,7 @@ export async function detectDkimKeyReuse(
 		});
 	}
 
+	const unansweredDomains = validCandidates.slice(candidateSlice.length);
 	for (const result of candidateStates.values()) {
 		if (result.skippedByBudget) {
 			skippedCandidates++;
@@ -361,7 +374,11 @@ export async function detectDkimKeyReuse(
 		if (result.candidateHadError) {
 			anyError = true;
 		}
-		if (result.sharedKeyHashes.size === 0) continue;
+		if (result.sharedKeyHashes.size === 0) {
+			const keysRead = result.answeredSelectors === selectors.length;
+			if (!keysRead || (result.publishesKey && !seedKeysComplete)) unansweredDomains.push(result.candidate);
+			continue;
+		}
 		coOwned.push({
 			domain: result.candidate,
 			sharedKeys: Array.from(result.sharedKeyHashes).sort(),
@@ -380,5 +397,6 @@ export async function detectDkimKeyReuse(
 		probedCandidates,
 		skippedCandidates,
 		...(budgetExceeded ? { budgetExceeded: true } : {}),
+		unansweredDomains,
 	};
 }

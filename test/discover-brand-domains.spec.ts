@@ -267,7 +267,8 @@ describe('discoverBrandDomains', () => {
 		const summary = result.findings.find((f) => f.metadata?.summary === true);
 		// An empty SAN answer is readable only through this record: crt.sh throttled, Certspotter restricted.
 		expect(summary?.metadata?.sanCoverage).toEqual(coverage);
-		expect(summary?.metadata?.signalStatus).toMatchObject({ san: { status: 'ok' } });
+		// Neither source could name a sibling, so the signal did not measure anything.
+		expect(summary?.metadata?.signalStatus).toMatchObject({ san: { status: 'error' } });
 		// The arm hands the correlator an explicit whole-call budget and the token.
 		const [, options] = correlateSans.mock.calls[0] as [string, { timeoutMs?: number; certspotterToken?: string }];
 		expect(options.timeoutMs).toBe(15_000);

@@ -42,6 +42,8 @@ import {
 	detectSpfInclude as defaultDetectSpfInclude,
 	extractSeedSpfIncludes as defaultExtractSeedSpfIncludes,
 	detectCnameAlignment as defaultDetectCnameAlignment,
+	sanListIsComplete,
+	sanLookupAnswered,
 	type SanCorrelationResult,
 	type SanRecursiveResult,
 	type NsCorrelationResult,
@@ -173,6 +175,9 @@ const CANDIDATE_BACKED_SIGNALS = new Set<DiscoverSignal>([
 	'cname_alignment',
 ]);
 
+/** Signals that look only at the names they are handed. A name nobody hands them gets no answer. */
+const SWEPT_SIGNALS: ReadonlySet<string> = new Set<DiscoverSignal>([...CANDIDATE_BACKED_SIGNALS, 'http_redirect']);
+
 /** Default cutoff: a candidate must reach this combined-confidence to surface. */
 const DEFAULT_MIN_CONFIDENCE = 0.5;
 
@@ -261,10 +266,27 @@ export interface DiscoverBrandDomainsDeps {
 	fetchOptouts?: OptoutFetcher;
 }
 
+/** A domain an earlier run listed, with the signals that found it. */
+export interface KnownCandidate {
+	domain: string;
+	signals: string[];
+}
+
+/** One known domain, with those of its signals that gave no answer about it in this run. */
+export interface KnownCandidateLookup {
+	domain: string;
+	unanswered: string[];
+}
+
 /** Tool args shape — the Zod schema lives in `src/schemas/tool-args.ts`. */
 export interface DiscoverBrandDomainsOptions {
 	signals?: DiscoverSignal[];
 	candidate_domains?: string[];
+	/**
+	 * What an earlier run listed, for a caller that compares the two runs. The lookups that found a domain ask about
+	 * it again, and `knownCandidateLookups` on the summary says which of them gave no answer. It is not evidence.
+	 */
+	known_candidates?: KnownCandidate[];
 	brand_aliases?: string[];
 	dkim_selectors?: string[];
 	min_confidence?: number;
@@ -527,6 +549,25 @@ async function runSignal<R>(fn: () => Promise<R>): Promise<SignalOutcome<R>> {
  */
 export function signalCouldNotComplete(status: string | undefined): boolean {
 	return status === 'failed' || status === 'error' || status === 'timeout' || status === 'rate_limited';
+}
+
+/** Statuses that are an answer about every domain. After any other, a domain the lookup used to find may still be there. */
+export const ANSWERED_SIGNAL_STATUSES: ReadonlySet<unknown> = new Set<SignalStatusValue>([
+	'ok',
+	'no_spf',
+	'no_dmarc',
+	'skipped_no_first_order',
+]);
+
+/**
+ * Status of the certificate signal. The correlator says `ok` as soon as one source answered, but crt.sh answers
+ * without being able to name a sibling. When the source that can was asked and failed, nothing was measured.
+ */
+function sanSignalStatus(value: SanCorrelationResult): SignalStatusValue {
+	if (sanLookupAnswered(value) || signalCouldNotComplete(value.queryStatus)) return value.queryStatus;
+	if (value.coOwnedDomains.length > 0) return 'partial';
+	const outcome = value.coverage.perSource.find((source) => source.source === 'certspotter')?.outcome;
+	return outcome === 'rate_limited' || outcome === 'timeout' ? outcome : 'error';
 }
 
 /**
@@ -947,6 +988,16 @@ export async function discoverBrandDomains(
 	for (const candidate of universe.candidates) {
 		addCandidateSeed(aggregator, candidate.domain, candidate.sources, candidate.reasons);
 	}
+	// Generated candidates differ from run to run, so a known domain may be missing from this run's universe.
+	const knownCandidates = (options.known_candidates ?? []).map(({ domain, signals: foundBy }) => ({
+		domain: domain.trim().toLowerCase().replace(/\.$/, ''),
+		foundBy: foundBy as DiscoverSignal[],
+	}));
+	const sweptKnownDomains = knownCandidates.filter(({ foundBy }) => foundBy.some((s) => SWEPT_SIGNALS.has(s))).map(({ domain }) => domain);
+	const universeDomains = new Set(universe.candidates.map((candidate) => candidate.domain));
+	for (const domain of sweptKnownDomains) {
+		if (!universeDomains.has(domain)) addCandidateSeed(aggregator, domain, ['markov'], ['listed by an earlier run']);
+	}
 
 	// ---------------------------------------------------------------------
 	// Tiered discovery (T7) — Tier 0/1/2 run BEFORE the legacy sweep (Tier 3).
@@ -1180,6 +1231,13 @@ export async function discoverBrandDomains(
 	}
 
 	const signalStatus: Record<string, { status: SignalStatusValue; error?: string }> = { ...preSignalStatus };
+	/** Per signal, the domains it gave no answer about. A signal without an entry is judged by its status. */
+	const unansweredBySignal: Partial<Record<DiscoverSignal, readonly string[]>> = {};
+	const gaveNoAnswer = (signal: DiscoverSignal, domain: string): boolean => {
+		const status = signalStatus[signal]?.status;
+		if (status === undefined || isGeneratedSeedSignal(signal)) return false;
+		return unansweredBySignal[signal]?.includes(domain) ?? !ANSWERED_SIGNAL_STATUSES.has(status);
+	};
 
 	// Phase-5 ground-truth signals (app-links + bounty-scope). Their domains
 	// land directly in the aggregator as confidence-1.0 observations and join
@@ -1195,6 +1253,8 @@ export async function discoverBrandDomains(
 	const appLinksOut = await runSignal(() => d.detectAppLinks(seedDomain));
 	if (appLinksOut.ok) {
 		signalStatus.app_links = { status: appLinksOut.value.queryStatus };
+		// Only the Android file names other domains. The Apple file failing costs no candidate.
+		if (!appLinksOut.value.failedSources.includes('android_asset_links')) unansweredBySignal.app_links = [];
 		for (const c of appLinksOut.value.coOwnedDomains) {
 			if (!c.domain || c.domain === seedNorm) continue;
 			addObservation(aggregator, c.domain, 'app_links', DEFAULT_SIGNAL_CONFIDENCE.app_links, c.evidence);
@@ -1243,7 +1303,10 @@ export async function discoverBrandDomains(
 	// Universe candidates feed the signal sweep, MINUS the ground-truth
 	// bypass set. Bypassed domains stay in the aggregator (already added
 	// above) but are never sent to the existing 12 signal probes.
-	const mergedCandidates = universe.candidates.map((candidate) => candidate.domain).filter((d) => !groundTruthBypass.has(d));
+	// Known domains go first, so that no cap further down skips them.
+	const knownFirst = (domains: readonly string[]): string[] =>
+		Array.from(new Set([...sweptKnownDomains, ...domains])).filter((domain) => !groundTruthBypass.has(domain));
+	const mergedCandidates = knownFirst([...universeDomains]);
 	candidateBackedSignalBaselineProbes = Object.fromEntries(
 		signals.filter((signal) => CANDIDATE_BACKED_SIGNALS.has(signal)).map((signal) => [signal, mergedCandidates.length]),
 	);
@@ -1257,7 +1320,7 @@ export async function discoverBrandDomains(
 	}
 	const candidatesForSignal = (signal: DiscoverSignal): string[] => {
 		if (plannerMode !== 'enforce') return mergedCandidates;
-		return signalPlan.candidatesBySignal[signal] ?? mergedCandidates;
+		return knownFirst(signalPlan.candidatesBySignal[signal] ?? mergedCandidates);
 	};
 
 	const jobs: Job[] = [];
@@ -1270,6 +1333,8 @@ export async function discoverBrandDomains(
 	// empty SAN result cannot be told apart from "crt.sh throttled, Certspotter
 	// restricted / not consulted".
 	let sanCoverage: CtCoverage | undefined;
+	// Known certificate siblings that an incomplete first-order list leaves out. Their own certificates are asked instead.
+	let unlistedKnownSans: string[] = [];
 
 	if (signals.includes('san')) {
 		jobs.push({
@@ -1285,14 +1350,21 @@ export async function discoverBrandDomains(
 							timeoutMs: SAN_FIRST_ORDER_BUDGET_MS,
 							signal: options.signal,
 						}),
-					(value) => value.queryStatus,
+					sanSignalStatus,
 					(value) => ({ discovered: value.coOwnedDomains.length, certIds: value.certIds.length }),
 				);
 				if (!out.ok) {
 					signalStatus.san = { status: 'failed', error: out.error };
 					return;
 				}
-				signalStatus.san = { status: out.value.queryStatus };
+				signalStatus.san = { status: sanSignalStatus(out.value) };
+				if (!sanListIsComplete(out.value)) {
+					const listed = new Set(out.value.coOwnedDomains);
+					unlistedKnownSans = knownCandidates
+						.filter(({ domain, foundBy }) => !listed.has(domain) && foundBy.some((s) => PRIMARY_DISCOVERY_SIGNALS.includes(s)))
+						.map(({ domain }) => domain);
+					unansweredBySignal.san = unlistedKnownSans;
+				}
 				sanCoverage = out.value.coverage;
 				firstOrderSanCandidates = out.value.coOwnedDomains.slice();
 				firstOrderCertificateProvenance = out.value.certificateProvenance;
@@ -1347,6 +1419,7 @@ export async function discoverBrandDomains(
 					return;
 				}
 				signalStatus.ns = { status: out.value.queryStatus };
+				unansweredBySignal.ns = out.value.unansweredDomains;
 				for (const c of out.value.coOwnedDomains) {
 					addObservation(aggregator, c.domain, 'ns', c.confidence, {
 						sharedNs: c.sharedNs,
@@ -1373,6 +1446,7 @@ export async function discoverBrandDomains(
 					return;
 				}
 				signalStatus.dmarc_rua = { status: out.value.queryStatus };
+				unansweredBySignal.dmarc_rua = out.value.unansweredDomains;
 				for (const r of out.value.ruaDomains) {
 					if (r.classification !== 'related') continue;
 					addObservation(aggregator, r.domain, 'dmarc_rua', r.confidence, {
@@ -1413,6 +1487,7 @@ export async function discoverBrandDomains(
 					return;
 				}
 				signalStatus.dkim_key_reuse = { status: out.value.queryStatus };
+				unansweredBySignal.dkim_key_reuse = out.value.unansweredDomains;
 				for (const c of out.value.coOwnedDomains) {
 					addObservation(aggregator, c.domain, 'dkim_key_reuse', c.confidence, {
 						sharedSelectors: c.sharedSelectors,
@@ -1429,7 +1504,7 @@ export async function discoverBrandDomains(
 			run: async () => {
 				const out = await runTrackedSignal<HttpRedirectResult>(
 					'http_redirect',
-					() => d.detectHttpRedirect(seedDomain, { candidateDomains: mergedCandidates }),
+					() => d.detectHttpRedirect(seedDomain, { candidateDomains: mergedCandidates, dnsContext }),
 					(value) => value.queryStatus,
 					(value) => ({ discovered: value.coOwnedDomains.length, probedCandidates: mergedCandidates.length }),
 				);
@@ -1438,6 +1513,7 @@ export async function discoverBrandDomains(
 					return;
 				}
 				signalStatus.http_redirect = { status: out.value.queryStatus };
+				unansweredBySignal.http_redirect = out.value.unansweredDomains;
 				for (const c of out.value.coOwnedDomains) {
 					addObservation(aggregator, c.domain, 'http_redirect', c.confidence, c.evidence);
 				}
@@ -1461,6 +1537,7 @@ export async function discoverBrandDomains(
 					return;
 				}
 				signalStatus.mx_overlap = { status: out.value.queryStatus };
+				unansweredBySignal.mx_overlap = out.value.unansweredDomains;
 				for (const c of out.value.coOwnedDomains) {
 					addObservation(aggregator, c.domain, 'mx_overlap', c.confidence, c.evidence);
 				}
@@ -1484,6 +1561,7 @@ export async function discoverBrandDomains(
 					return;
 				}
 				signalStatus.txt_verification = { status: out.value.queryStatus };
+				unansweredBySignal.txt_verification = out.value.unansweredDomains;
 				for (const c of out.value.coOwnedDomains) {
 					addObservation(aggregator, c.domain, 'txt_verification', c.confidence, {
 						sharedTxtVerifications: c.sharedTxtVerifications,
@@ -1513,6 +1591,7 @@ export async function discoverBrandDomains(
 					return;
 				}
 				signalStatus.mx_platform = { status: out.value.queryStatus };
+				unansweredBySignal.mx_platform = out.value.unansweredDomains;
 				for (const c of out.value.coOwnedDomains) {
 					addObservation(aggregator, c.domain, 'mx_platform', c.confidence, {
 						sharedMxPlatform: c.sharedMxPlatform,
@@ -1540,6 +1619,7 @@ export async function discoverBrandDomains(
 					return;
 				}
 				signalStatus.spf_include = { status: out.value.queryStatus };
+				unansweredBySignal.spf_include = out.value.unansweredDomains;
 				for (const c of out.value.coOwnedDomains) {
 					addObservation(aggregator, c.domain, 'spf_include', c.confidence, c.evidence);
 				}
@@ -1594,6 +1674,7 @@ export async function discoverBrandDomains(
 					return;
 				}
 				signalStatus.cname_alignment = { status: out.value.queryStatus };
+				unansweredBySignal.cname_alignment = out.value.unansweredDomains;
 				for (const c of out.value.coOwnedDomains) {
 					addObservation(aggregator, c.domain, 'cname_alignment', c.confidence, c.evidence);
 				}
@@ -1624,15 +1705,17 @@ export async function discoverBrandDomains(
 	// in flight, skip the recursive SAN expansion (the most expensive single
 	// step, ~30s) and head straight to the aggregator pass with whatever we
 	// already have. The consumer will flip the row to `failed` once we return.
+	const recursiveSanCandidates = [...firstOrderSanCandidates, ...unlistedKnownSans];
 	if (!runTier3) {
 		// Tiered mode skipped the sweep entirely → nothing to do for san_recursive.
 		signalStatus.san_recursive ??= { status: 'skipped_tiered' };
 	} else if (options.signal?.aborted) {
 		signalStatus.san_recursive ??= { status: 'skipped_aborted' };
 		await recordInstantPhase('san_recursive', 'skipped_aborted');
-	} else if (signals.includes('san_recursive') && firstOrderSanCandidates.length > 0) {
+	} else if (signals.includes('san_recursive') && recursiveSanCandidates.length > 0) {
 		const remainingMs = deadlineRemainingMs();
 		if (remainingMs !== null && remainingMs < RECURSIVE_SAN_MIN_DEADLINE_HEADROOM_MS) {
+			unansweredBySignal.san_recursive = recursiveSanCandidates;
 			signalStatus.san_recursive = { status: 'skipped_deadline' };
 			await recordInstantPhase('san_recursive', 'skipped_deadline', {
 				remainingMs,
@@ -1643,7 +1726,8 @@ export async function discoverBrandDomains(
 			const recursiveOut = await runTrackedSignal<SanRecursiveResult>(
 				'san_recursive',
 				() =>
-					d.correlateSansRecursive(seedDomain, firstOrderSanCandidates, {
+					d.correlateSansRecursive(seedDomain, recursiveSanCandidates, {
+						...(unlistedKnownSans.length > 0 ? { askFirst: unlistedKnownSans } : {}),
 						firstOrderCertificateProvenance,
 						firstOrderCertificateProvenanceTruncated,
 						certstream: options.certstream,
@@ -1673,7 +1757,19 @@ export async function discoverBrandDomains(
 					recursiveOut.value.queryStatus === 'budget_exceeded'
 						? { status: 'partial', error: 'budget_exceeded' }
 						: { status: recursiveOut.value.queryStatus };
+				const unanswered = recursiveOut.value.unansweredDomains;
+				unansweredBySignal.san_recursive = unanswered;
+				if (unanswered && unansweredBySignal.san) {
+					unansweredBySignal.san = unlistedKnownSans.filter((domain) => unanswered.includes(domain));
+				}
 				for (const cc of recursiveOut.value.crossConfirmed) {
+					if (unlistedKnownSans.includes(cc.candidate)) {
+						// Its own certificates name the seed, so the two still share one that the first-order list left out.
+						addObservation(aggregator, cc.candidate, 'san', DEFAULT_SIGNAL_CONFIDENCE.san, {
+							seed: recursiveOut.value.seedDomain,
+							certIds: cc.certIds,
+						});
+					}
 					addObservation(aggregator, cc.candidate, 'san_recursive', DEFAULT_SIGNAL_CONFIDENCE.san_recursive, {
 						seed: recursiveOut.value.seedDomain,
 						certIds: cc.certIds,
@@ -1727,6 +1823,7 @@ export async function discoverBrandDomains(
 					confidence: 'heuristic',
 					errorKind: 'dns_error',
 					signalStatus,
+					...(sanCoverage ? { sanCoverage } : {}),
 					discoveryPerformance: buildDiscoveryPerformance(),
 				},
 			),
@@ -1873,6 +1970,11 @@ export async function discoverBrandDomains(
 		(s) => PRIMARY_DISCOVERY_SIGNALS.includes(s) && signalCouldNotComplete(signalStatus[s]?.status),
 	);
 
+	const listedDomains = new Set(surviving.map((cand) => cand.domain));
+	const knownCandidateLookups: KnownCandidateLookup[] = knownCandidates
+		.filter(({ domain }) => !listedDomains.has(domain))
+		.map(({ domain, foundBy }) => ({ domain, unanswered: foundBy.filter((signal) => gaveNoAnswer(signal, domain)) }));
+
 	// Always emit a summary finding so the formatter has something to print.
 	const summary = createFinding(
 		'brand_discovery',
@@ -1885,6 +1987,7 @@ export async function discoverBrandDomains(
 			signalStatus,
 			// Additive (#1189): the CT sources the first-order SAN signal consulted.
 			...(sanCoverage ? { sanCoverage } : {}),
+			...(options.known_candidates ? { knownCandidateLookups } : {}),
 			minConfidence,
 			totalAggregated: aggregator.size,
 			surfaced: candidateFindings.length,
