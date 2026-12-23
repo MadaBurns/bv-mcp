@@ -82,6 +82,14 @@ General triage:
 - Only lost findings: usually no action.
 - Repeated webhook hashes with the same cycle ID: inspect webhook delivery.
 
+**Checks that did not complete.** A stored scan lists the checks that timed out
+or errored, as `unmeasured` inside `scans.result_json`. The comparison leaves out
+every finding of a check listed in either of the two scans, and the findings of
+other checks that the failure can move (`src/tenants/alerts/unmeasured.ts`).
+A change made to such a check in that week is not reported later either: the next
+cycle compares with the scan that missed it. A scan stored before the list
+existed is compared as if every check had completed.
+
 **Customer-alert claim.** The cycle-alert sweep claims a settled cycle before it
 delivers the customer alert. It stamps `alert_sent_at` with
 `alert_outcome = 'sending'` through an UPDATE guarded on `alert_sent_at IS NULL`,
