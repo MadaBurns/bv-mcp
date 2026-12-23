@@ -649,6 +649,13 @@ export async function checkLlmsTxt(domain: string, dnsOptions?: QueryDnsOptions)
 							{ ...meta, linkedHost: host, evidenceSource: 'subdomain_takeover' },
 						),
 					);
+				} else if (meta.reason === 'names_not_checked') {
+					transient = true;
+					// With no dangling evidence the clean verdict already lists these hosts below.
+					if (sweep.findings.some((other) => other.severity !== 'info')) {
+						for (const h of meta.uncheckedNames as string[])
+							notAssessed.push({ target: h, reason: 'DNS lookup failed; not assessed for takeover' });
+					}
 				} else if (meta.inconclusive === true) {
 					transient = true;
 					notAssessed.push({ target: 'host', reason: f.title });

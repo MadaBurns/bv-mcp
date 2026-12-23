@@ -352,9 +352,11 @@ describe('checkSubdomainTakeover', () => {
 		const result = await run('example.com');
 		// A partial failure still emits the verdict — narrowed to what answered.
 		expect(result.checkStatus).toBeUndefined();
-		expect(result.findings).toHaveLength(1);
+		expect(result.partial).toBe(true);
+		expect(result.findings).toHaveLength(2);
 		expect(result.findings[0].title).toContain('No dangling aliases');
 		expect(result.findings[0].metadata?.subdomainsUnmeasured).toEqual(['www']);
+		expect(result.findings[1].title).toBe('1 of 15 names were not checked');
 	});
 
 	it('detects multiple dangling CNAMEs across subdomains', async () => {
