@@ -282,6 +282,8 @@ export async function checkSubdomainTakeover(
 	const result = (await checkSubdomainTakeoverPkg(domain, makeQueryDNS(dnsOptions), {
 		timeout: dnsOptions?.timeoutMs ?? HTTPS_TIMEOUT_MS,
 		fetchFn,
+		// Inside a scan the shared DNS pool already limits lookups, and the check runs against a time budget.
+		lookupsBoundedByCaller: budgeted || dnsOptions?.dnsSemaphore !== undefined,
 		// All-blank lists go through unchanged: the package reports them as unusable.
 		...(hasExplicit ? { subdomains: names.length > 0 ? names : requested } : {}),
 		...(lookup?.sample ? { discoveredSubdomains: lookup.sample.names, discoveredAvailable: lookup.sample.available } : {}),

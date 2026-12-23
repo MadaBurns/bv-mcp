@@ -73,6 +73,12 @@ export interface SubdomainTakeoverOptions {
 	discoveredAvailable?: number;
 	/** Why discovery added no names (unbound, failed, empty); stamped on the sweep. */
 	discoveryFallback?: 'unbound' | 'failed' | 'empty';
+	/**
+	 * The injected query functions already limit how many lookups run at once (a shared resolver
+	 * pool), so the sweep adds no limit of its own. A second, narrower limit would only slow the
+	 * sweep inside whatever time budget the caller runs it under.
+	 */
+	lookupsBoundedByCaller?: boolean;
 }
 
 /**
@@ -155,8 +161,10 @@ export async function checkSubdomainTakeover(
 		);
 	}
 
-	const gate = createGate(LOOKUP_CONCURRENCY);
+	const gate = options?.lookupsBoundedByCaller ? <T>(task: () => Promise<T>) => task() : createGate(LOOKUP_CONCURRENCY);
 	const gatedQueryDNS: DNSQueryFunction = (name, type, opts) => gate(() => queryDNS(name, type, opts));
+	const withRcode = queryDNS.withRcode;
+	if (withRcode) gatedQueryDNS.withRcode = (name, type, opts) => gate(() => withRcode(name, type, opts));
 	const rawQueryDNS = options?.rawQueryDNS;
 	const gatedRawQueryDNS: RawDNSQueryFunction | undefined =
 		rawQueryDNS && ((name, type, dnssecCheck, opts) => gate(() => rawQueryDNS(name, type, dnssecCheck, opts)));

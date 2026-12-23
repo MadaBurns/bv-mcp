@@ -53,4 +53,37 @@ describe('subdomain takeover sweep', () => {
 		expect(result.partial).toBe(true);
 		expect(notes(result.findings)).toHaveLength(1);
 	});
+
+	it.each([
+		['SERVFAIL', 2],
+		['REFUSED', 5],
+	])('counts a name that answers %s as not checked', async (_label, rcode) => {
+		const queryDNS: DNSQueryFunction = async () => [];
+		queryDNS.withRcode = async (name) => ({ records: [], rcode: name === NAMES[0] ? rcode : 0 });
+		const result = await checkSubdomainTakeover(DOMAIN, queryDNS, { subdomains: NAMES });
+		expect(result.partial).toBe(true);
+		expect(notes(result.findings)[0]?.metadata?.uncheckedNames).toEqual([NAMES[0]]);
+	});
+
+	it('reads the response code of a raw lookup too', async () => {
+		const result = await checkSubdomainTakeover(DOMAIN, async () => [], {
+			subdomains: NAMES,
+			rawQueryDNS: async (name) => ({ Status: name === NAMES[0] ? 2 : 3, Answer: [] }),
+		});
+		expect(result.partial).toBe(true);
+		expect(notes(result.findings)[0]?.metadata?.uncheckedNames).toEqual([NAMES[0]]);
+	});
+
+	it('adds no limit of its own when the caller already bounds lookups', async () => {
+		let active = 0;
+		let peak = 0;
+		const queryDNS: DNSQueryFunction = async () => {
+			peak = Math.max(peak, ++active);
+			await new Promise((resolve) => setTimeout(resolve, 1));
+			active--;
+			return [];
+		};
+		await checkSubdomainTakeover(DOMAIN, queryDNS, { subdomains: NAMES, lookupsBoundedByCaller: true });
+		expect(peak).toBeGreaterThan(6);
+	});
 });
