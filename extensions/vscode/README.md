@@ -63,9 +63,11 @@ Use these with a domain you own or have permission to assess.
 
 ### Free Tier (default)
 
-No API key needed. Without a key: 25 scans/day per IP, at most 12 distinct domains a day, and 50 requests a minute per IP; other checks have tool-specific daily limits. A free key gets 50 calls a day per tool. Tools marked † require a Developer or Enterprise plan.
+No API key needed. Without a key: 25 scans/day per IP, at most 12 distinct domains a day, and 50 requests a minute per IP; other checks have tool-specific daily limits. BlackVeil does not currently issue free keys on request. Tools marked † require a Developer or Enterprise plan.
 
 ### With API Key
+
+Use this only if you already hold a key. For a paid plan, [request Developer access](https://www.blackveilsecurity.com/contact?service=mcp-developer) or [discuss Enterprise](https://www.blackveilsecurity.com/contact?service=mcp-enterprise).
 
 Add to your VS Code settings or `.vscode/mcp.json`:
 
