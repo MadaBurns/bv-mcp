@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { createFinding, type CheckCategory, type Finding, type ScanScore } from '@blackveil/dns-checks/scoring';
-import { comparableFindings } from '../src/tenants/alerts/unmeasured';
+import { comparableFindings, needsOlderScan } from '../src/tenants/alerts/unmeasured';
 import { toTenantScanSnapshot } from '../src/tenants/scan-snapshot';
 import { computeDrift } from '../src/tools/analyze-drift';
 import type { ScanDomainResult } from '../src/tools/scan-domain';
@@ -207,6 +207,31 @@ describe('a check that was read only in part, week after week', () => {
 			weeklyDane([fault], [signedUnknown]),
 		]) {
 			expect(now).toEqual(before);
+		}
+	});
+
+	it('reports a DANE fault seen on one mail server while the DNSSEC status of another is unknown', () => {
+		const fault = createFinding('dane', 'DANE without DNSSEC', 'high', 'x');
+		const partial = [fault, signedUnknown];
+		expect(weeklyDane(partial, [])).toEqual({ now: ['high DANE without DNSSEC'], before: [] });
+		// Reported once: not again while the other host stays unknown, nor when it answers.
+		for (const { now, before } of [weeklyDane(partial, partial, []), weeklyDane([fault], partial, [])]) expect(now).toEqual(before);
+	});
+
+	it('looks past two weeks that failed in different ways', () => {
+		const fault = createFinding('dane', 'DANE without DNSSEC', 'high', 'x');
+		const dnssecDown = { findings: [], unmeasured: new Set(['dnssec']) };
+		for (const [first, last, expected] of [
+			[[], [fault], { now: ['high DANE without DNSSEC'], before: [] }],
+			[[fault], [], { now: [], before: ['high DANE without DNSSEC'] }],
+		] as [Finding[], Finding[], { now: string[]; before: string[] }][]) {
+			const now = stored('dane', last);
+			const recent = [stored('dane', [signedUnknown]), dnssecDown];
+			expect(needsOlderScan(now, recent)).toBe(true);
+			const all = [...recent, stored('dane', first)];
+			expect(needsOlderScan(now, all)).toBe(false);
+			const { current, baseline } = comparableFindings(now, all);
+			expect({ now: rowsOf(current), before: rowsOf(baseline) }).toEqual(expected);
 		}
 	});
 

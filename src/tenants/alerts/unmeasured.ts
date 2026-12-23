@@ -76,14 +76,18 @@ export interface StoredScan {
 	unmeasured: ReadonlySet<string>;
 }
 
-const dependenciesOf = (category: string) => DEPENDENCIES.filter(({ check }) => check === category);
+/** One part of a check (`dane:<title>`) rests on what the check rests on. */
+const dependenciesOf = (category: string) => DEPENDENCIES.filter(({ check }) => check === category.split(':')[0]);
 
 /** What else a finding rests on: the part of its check that it is about, and for one part the check itself. */
 function partNeeds(category: string, title: string): string[] {
-	if (category.includes(':')) return [category.slice(0, category.indexOf(':'))];
+	if (category.includes(':')) return [category.split(':')[0]];
 	const subject = category === 'dkim' ? splitTitle(title).subject : title;
 	return subject === null ? [] : [`${category}:${subject}`];
 }
+
+/** The check that files a finding, and the part of it that the finding is about. */
+const ownNeeds = ({ category, title }: FindingRow): string[] => [category, ...partNeeds(category, title)];
 
 /** The checks that must have completed for a scan to say whether this finding is there. */
 function presenceNeeds(category: string, title: string): string[] {
@@ -103,12 +107,13 @@ const completed = (needs: readonly string[], scan: StoredScan): boolean => !need
 const sameFinding = (a: FindingRow, b: FindingRow): boolean => a.category === b.category && a.title === b.title;
 
 /**
- * Problems stored for a check that is also listed as unmeasured. Only a check that completed
- * in part stores any (a takeover sweep that missed names). What it did see is there, whatever
- * it missed; its `info` rows only describe the sweep.
+ * Problems stored for a check, or for a part of one, that is also listed as unmeasured. Only a
+ * check that completed in part stores any (a takeover sweep that missed names, a DANE fault on
+ * one of two hosts). What it did see is there, whatever it missed; its `info` rows only describe
+ * the probe.
  */
 const sightings = (scan: StoredScan): FindingRow[] =>
-	scan.findings.filter((row) => scan.unmeasured.has(row.category) && row.severity !== 'info');
+	scan.findings.filter((row) => row.severity !== 'info' && !completed(ownNeeds(row), scan));
 
 /** What is known about one finding: its occurrences, and whether their severities can be trusted. */
 interface Known {
@@ -148,7 +153,7 @@ export function needsOlderScan(current: StoredScan, earlier: readonly StoredScan
 	const seenNow = sightings(current);
 	const countIn = (rows: FindingRow[], finding: FindingRow) => rows.filter((row) => sameFinding(row, finding)).length;
 	return seenNow.some(
-		(row) => !earlier.some((scan) => completed([row.category], scan) || countIn(sightings(scan), row) >= countIn(seenNow, row)),
+		(row) => !earlier.some((scan) => completed(ownNeeds(row), scan) || countIn(sightings(scan), row) >= countIn(seenNow, row)),
 	);
 }
 
