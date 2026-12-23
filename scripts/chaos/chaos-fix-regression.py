@@ -27,9 +27,13 @@ What it does NOT prove:
   * Live-only: nothing here replaces the Vitest suite, and a green run says
     nothing about builds that are not deployed to --host.
 
-Auth: tool calls use an authenticated session. The key comes from the env var
-BV_VERIFY_KEY, else BV_INTERNAL_DEV_KEY parsed from the main checkout's
-.dev.vars (found via `git rev-parse --path-format=absolute --git-common-dir`).
+Auth: tool calls use an authenticated session. No key is needed when run as
+`node scripts/operator-door.mjs -- python3 scripts/chaos/chaos-fix-regression.py`: that
+session goes through the operator door, while the anonymous probes still go to --host.
+Both must reach the same Worker, so with the helper a --host other than production, or the
+helper's --local, is refused.
+Without the helper the key is BV_VERIFY_KEY, or BV_INTERNAL_DEV_KEY from a --dev-vars
+file you name.
 The key is only ever sent in the Authorization header; it is never printed,
 placed in argv, or logged. Every live run requires a successful owner-tier preflight. Quota replies report
 SKIPPED; strict acceptance returns 2 for missing or skipped required checks.
@@ -48,7 +52,6 @@ import pathlib
 import re
 import secrets
 import statistics
-import subprocess
 import sys
 import time
 import urllib.error
@@ -149,32 +152,14 @@ def parse_dev_vars_key(text, name="BV_INTERNAL_DEV_KEY"):
     return value
 
 
-def main_checkout_dir(start_dir):
-    """Main checkout root (parent of the shared .git dir), or None outside a git repo."""
-    try:
-        r = subprocess.run(
-            ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-            cwd=str(start_dir), capture_output=True, text=True, timeout=15,
-        )
-    except Exception:
-        return None
-    common = r.stdout.strip()
-    if r.returncode != 0 or not common:
-        return None
-    return pathlib.Path(common).parent
-
-
-def resolve_key(env=None, start_dir=None):
-    """BV_VERIFY_KEY from env, else BV_INTERNAL_DEV_KEY from the main checkout's .dev.vars."""
+def resolve_key(env=None, dev_vars=None):
+    """BV_VERIFY_KEY from env (the run token under the operator door), else the --dev-vars file you name."""
     env = os.environ if env is None else env
     key = (env.get("BV_VERIFY_KEY") or "").strip()
-    if key:
-        return key
-    root = main_checkout_dir(start_dir or pathlib.Path(__file__).parent)
-    if root is None:
-        return None
+    if key or not dev_vars:
+        return key or None
     try:
-        return parse_dev_vars_key((root / ".dev.vars").read_text(encoding="utf-8"))
+        return parse_dev_vars_key(pathlib.Path(dev_vars).read_text(encoding="utf-8"))
     except OSError:
         return None
 
@@ -371,8 +356,9 @@ class Session(object):
 # --- Live checks -------------------------------------------------------------
 
 class Runner(object):
-    def __init__(self, host, key, sessions, emit):
+    def __init__(self, host, key, sessions, emit, auth_host=None):
         self.host = host
+        self.auth_host = auth_host or host
         self.key = key
         self.sessions = sessions
         self.emit = emit
@@ -400,7 +386,7 @@ class Runner(object):
         self.check_protocol_errors(session)
         if session is None or not self.key:
             for check in ("SQ-452", "SQ-447", "SQ-451"):
-                self.record(check, (SKIPPED, "no key (set BV_VERIFY_KEY or BV_INTERNAL_DEV_KEY)" if not self.key
+                self.record(check, (SKIPPED, "no key (run through scripts/operator-door.mjs or set BV_VERIFY_KEY)" if not self.key
                                     else "no authenticated session"))
         else:
             self.check_reserved_domains(session)
@@ -411,7 +397,7 @@ class Runner(object):
         return self.results
 
     def open_session(self):
-        session = Session(self.host, self.key)
+        session = Session(self.auth_host, self.key)
         init, _ = session.open()
         if not session.sid:
             self.emit("# session open failed: HTTP %s" % init.status)
@@ -479,6 +465,7 @@ class Runner(object):
 def build_parser():
     p = argparse.ArgumentParser(
         description="Live regression probe for the 2026-10-29 chaos fixes (read-only; never trips the 429 limiter).")
+    p.add_argument("--dev-vars", help="file holding a BV_INTERNAL_DEV_KEY= line to use as the owner key")
     p.add_argument("--diagnostic", action="store_true",
                    help="allow partial coverage; never an acceptance result")
     p.add_argument("--host", default=DEFAULT_HOST,
@@ -496,14 +483,22 @@ def main(argv=None, key=None, emit=None):
     if args.sessions < 1:
         parser.error("--sessions must be at least 1")
     if key is None:
-        key = resolve_key()
+        key = resolve_key(dev_vars=args.dev_vars)
     emit = emit or (lambda line: print(line, flush=True))
-    emit("# host=%s key=%s sessions=%d" % (args.host.rstrip("/"), "present" if key else "absent", args.sessions))
-    ok, detail = _clients.verify_owner(args.host.rstrip("/"), key)
+    host = args.host.rstrip("/")
+    door = os.environ.get("BV_DOOR_URL")
+    door_target = os.environ.get("BV_DOOR_TARGET", "unknown")
+    if door and (door_target != "production" or host not in (DEFAULT_HOST, WORKERS_DEV_HOST)):
+        parser.error("mixed targets: anonymous probes would go to %s and signed-in probes to the operator door (%s); "
+                     "for another host run without the helper, with a key" % (host, door_target))
+    emit("# anonymous=%s signed-in=%s key=%s sessions=%d" % (
+        host, "%s (operator door, %s)" % (door, door_target) if door else host,
+        "present" if key else "absent", args.sessions))
+    ok, detail = _clients.verify_owner(door or host, key)
     if not ok:
         emit("FAIL owner preflight: " + detail)
         return 1
-    results = Runner(args.host.rstrip("/"), key, args.sessions, emit).run()
+    results = Runner(host, key, args.sessions, emit, auth_host=door).run()
     code = exit_code(results, diagnostic=args.diagnostic)
     if code == 2 or args.diagnostic:
         emit("INCOMPLETE: diagnostic or unexercised coverage; not acceptance evidence")

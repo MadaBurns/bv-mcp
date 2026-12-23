@@ -13,13 +13,13 @@ inputSchema, calls the tool, and classifies every response:
           "not found" for the harness's placeholder, so the success path was not measured
   SKIP    rate limited or out of quota, so nothing was measured for that case
 
-Usage:
-  python3 scripts/chaos/chaos-all-tools-sweep.py --dev-vars .dev.vars
-  python3 scripts/chaos/chaos-all-tools-sweep.py --dev-vars .dev.vars --only check_spf,scan_domain
-  python3 scripts/chaos/chaos-all-tools-sweep.py --dev-vars .dev.vars --list      # plan only, no tool calls
+Usage (no key needed through the helper):
+  node scripts/operator-door.mjs -- python3 scripts/chaos/chaos-all-tools-sweep.py
+  node scripts/operator-door.mjs -- python3 scripts/chaos/chaos-all-tools-sweep.py --only check_spf,scan_domain
+  node scripts/operator-door.mjs -- python3 scripts/chaos/chaos-all-tools-sweep.py --list   # plan only, no tool calls
 
-The key comes from the BV_INTERNAL_DEV_KEY line of --dev-vars, or from the environment
-variable of the same name. It is sent only in the Authorization header, only to --host
+Without the helper, the key comes from the BV_INTERNAL_DEV_KEY environment variable, or from
+that line of a --dev-vars file you name. It is sent only in the Authorization header, only to --host
 (https, or http to localhost), never across a redirect, and is never printed or written
 to the results. Exit status: 0 no FAIL, 1 at least one FAIL, 2 a
 prerequisite is missing.
@@ -416,7 +416,8 @@ def is_ssrf(case):
 def parse_args(argv):
     parser = argparse.ArgumentParser(description='Schema-driven live chaos sweep of every listed tool.')
     parser.add_argument('--dev-vars', help='file holding a BV_INTERNAL_DEV_KEY= line (else the environment variable is used)')
-    parser.add_argument('--host', default=DEFAULT_HOST, help='MCP endpoint URL (default: production)')
+    door = os.environ.get('BV_DOOR_URL')
+    parser.add_argument('--host', default=door + '/mcp' if door else DEFAULT_HOST, help='MCP endpoint URL (default: the operator door if running under it, else production)')
     parser.add_argument('--out', help='directory for tools.json and results.jsonl (default: a new temp directory)')
     parser.add_argument('--only', help='comma-separated tool names to sweep')
     parser.add_argument('--workers', type=int, default=4)
@@ -483,7 +484,7 @@ def main(argv=None):
     HOST = args.host
     key = resolve_key(args.dev_vars)
     if not key:
-        print('PREREQ: BV_INTERNAL_DEV_KEY not found (pass --dev-vars <file> or set the environment variable)')
+        print('PREREQ: no key (run through node scripts/operator-door.mjs, set BV_INTERNAL_DEV_KEY or pass --dev-vars <file>)')
         return 2
     out_dir = args.out or tempfile.mkdtemp(prefix='bv-chaos-sweep-')
     os.makedirs(out_dir, exist_ok=True)

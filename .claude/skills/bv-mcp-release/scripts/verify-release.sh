@@ -7,9 +7,10 @@
 # Checks, each printed as PASS/FAIL:
 #   1. serverInfo.version == X.Y.Z on both hosts, N probes each (a mixed result = still propagating)
 #   2. an unknown tool argument is rejected ("unknown argument(s)"). If the anonymous quota for this
-#      IP is spent (JSON-RPC -32029) the probe is retried once on an authenticated session when a key
-#      is available (BV_VERIFY_KEY, else BV_INTERNAL_DEV_KEY from the main checkout's .dev.vars);
-#      with no key it reports SKIP, not FAIL — a spent quota says nothing about the release.
+#      IP is spent (JSON-RPC -32029) the probe is retried once on an authenticated session: through
+#      the operator door when run as `node scripts/operator-door.mjs -- bash <this file> X.Y.Z`, else
+#      with BV_VERIFY_KEY if you set it. With neither it reports SKIP, not FAIL: a spent quota says
+#      nothing about the release.
 #   3. tools/list: every tool publishes additionalProperties:false, and the tool count equals the
 #      "N MCP tools" claim in serverInfo.description
 #   4. MCP Registry /versions/latest == X.Y.Z, active, isLatest       (skipped with --before-publish)
@@ -61,15 +62,14 @@ pass() { printf 'PASS  %s\n' "$1"; }
 fail() { printf 'FAIL  %s\n' "$1"; FAILS=$((FAILS + 1)); }
 skip() { printf 'SKIP  %s\n' "$1"; SKIPS=$((SKIPS + 1)); }
 
-# Optional key for check 2's quota fallback. Read, never echoed; written only to a 600 header file.
+# Optional key for check 2's quota fallback: BV_VERIFY_KEY, which under scripts/operator-door.mjs is
+# the run token for BV_DOOR_URL. Never echoed; written only to a 600 header file.
 AUTH_HDR="$TMP/auth.hdr"
 NOAUTH_HDR="$TMP/noauth.hdr"
 : >"$NOAUTH_HDR"
 key="${BV_VERIFY_KEY:-}"
-if [ -z "$key" ]; then
-	common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) && vars="$(dirname "$common")/.dev.vars"
-	[ -n "${vars:-}" ] && [ -f "$vars" ] && key=$(awk -F= '/^[[:space:]]*BV_INTERNAL_DEV_KEY[[:space:]]*=/{v=substr($0,index($0,"=")+1);gsub(/^[[:space:]"]+|[[:space:]"]+$/,"",v);k=v}END{printf "%s",k}' "$vars")
-fi
+# A door to a local Worker says nothing about the hosts checked here.
+[ -z "${BV_DOOR_URL:-}" ] || [ "${BV_DOOR_TARGET:-}" = production ] || key=""
 if [ -n "$key" ]; then (umask 077; printf 'authorization: Bearer %s\n' "$key" >"$AUTH_HDR"); fi
 unset key
 HDR="$NOAUTH_HDR"
@@ -121,14 +121,15 @@ for H in $HOSTS; do
 	case "$r" in *'"code":-32029'*)
 		if [ -s "$AUTH_HDR" ]; then
 			echo "NOTE  $H anonymous quota spent (-32029); retrying once on an authenticated session"
-			retried=1; HDR="$AUTH_HDR"; open_session "$H"; r=$(post "$H" "$sid" "$CALL"); HDR="$NOAUTH_HDR"
+			retried=1; HDR="$AUTH_HDR"; open_session "${BV_DOOR_URL:-$H}"; r=$(post "${BV_DOOR_URL:-$H}" "$sid" "$CALL"); HDR="$NOAUTH_HDR"
 			tier=$(awk -F': ' 'tolower($1)=="x-quota-tier"{print $2}' "$TMP/post.hdr" | tr -d '\r')
 			echo "NOTE  $H authenticated retry resolved to tier: ${tier:-unreported}"
 		fi ;;
 	esac
 	case "$r" in
 	*"unknown argument(s): verify_release_bogus"*) pass "$H unknown argument rejected" ;;
-	*'"code":-32029'*) skip "$H unknown-argument probe: quota spent (-32029) and no key to retry with; set BV_VERIFY_KEY" ;;
+	*"the door could not be reached"*) skip "$H unknown-argument probe: quota spent (-32029) and the operator door did not answer" ;;
+	*'"code":-32029'*) skip "$H unknown-argument probe: quota spent (-32029) and no key to retry with; run through scripts/operator-door.mjs or set BV_VERIFY_KEY" ;;
 	*) fail "$H unknown argument NOT rejected: $(printf %s "$r" | cut -c1-160)" ;;
 	esac
 	# Later probes reuse this session; re-open anonymously so check 3 stays an anonymous-tier read.

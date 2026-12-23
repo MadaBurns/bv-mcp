@@ -88,6 +88,41 @@ class KeyParserTest(unittest.TestCase):
     def test_env_override_wins_without_touching_git(self):
         self.assertEqual(M.resolve_key(env={"BV_VERIFY_KEY": " k1 "}), "k1")
 
+    def test_no_key_is_read_from_a_file_nobody_named(self):
+        with mock.patch.object(M.pathlib.Path, "read_text", side_effect=AssertionError("read a key file")):
+            self.assertIsNone(M.resolve_key(env={}))
+
+    def test_named_dev_vars_file_is_still_read(self):
+        with mock.patch.object(M.pathlib.Path, "read_text", return_value="BV_INTERNAL_DEV_KEY=k2\n"):
+            self.assertEqual(M.resolve_key(env={}, dev_vars="named"), "k2")
+
+    def test_only_the_loopback_door_may_be_plain_http(self):
+        with mock.patch.dict(M.os.environ, {"BV_DOOR_URL": "http://127.0.0.1:4100"}):
+            self.assertTrue(M._clients.valid_owner_origin("http://127.0.0.1:4100"))
+            for other in ("http://127.0.0.1:4101", "http://example.test", "http://localhost:4100"):
+                self.assertFalse(M._clients.valid_owner_origin(other), other)
+
+    def test_a_run_that_mixes_two_targets_is_refused_before_any_request(self):
+        door = {"BV_DOOR_URL": "http://127.0.0.1:4100"}
+        cases = (("https://staging.example", "production"), (M.DEFAULT_HOST, "local"), (M.DEFAULT_HOST, ""))
+        for host, target in cases:
+            with mock.patch.dict(M.os.environ, dict(door, BV_DOOR_TARGET=target)), \
+                    mock.patch.object(M._clients, "verify_owner", side_effect=AssertionError("sent a request")), \
+                    mock.patch("sys.stderr"):
+                with self.assertRaises(SystemExit) as stopped:
+                    M.main(["--host", host], key="k", emit=lambda line: None)
+                self.assertEqual(stopped.exception.code, 2, (host, target))
+
+    def test_the_header_names_both_addresses(self):
+        env = {"BV_DOOR_URL": "http://127.0.0.1:4100", "BV_DOOR_TARGET": "production"}
+        for host in (M.DEFAULT_HOST, M.WORKERS_DEV_HOST):
+            lines = []
+            with mock.patch.dict(M.os.environ, env), \
+                    mock.patch.object(M._clients, "verify_owner", return_value=(False, "stop here")):
+                M.main(["--host", host], key="k", emit=lines.append)
+            self.assertIn("anonymous=" + host, lines[0])
+            self.assertIn("signed-in=http://127.0.0.1:4100 (operator door, production)", lines[0])
+
 
 class OauthTokenTest(unittest.TestCase):
     def test_4xx_with_no_store_passes(self):

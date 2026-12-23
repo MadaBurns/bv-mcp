@@ -56,6 +56,22 @@ COMMON_DIR="$(git -C "$SCRIPT_DIR" rev-parse --path-format=absolute --git-common
 MAIN="$(dirname "$COMMON_DIR")"
 TAG="v$VERSION"
 WT="$MAIN/.worktrees/ship-$TAG"
+# Through the pinned release's operator door, so the quota retry needs no key. Only that retry uses
+# the door, so a door that cannot open must not stop a release: the check then runs without it.
+DOOR="$WT/scripts/operator-door.mjs"
+# An interrupt (exit above 128) is not a closed door: it stops the release.
+verify() {
+	local rc=0
+	node "$DOOR" -- true || rc=$?
+	if [ "$rc" -eq 0 ]; then
+		node "$DOOR" -- bash "$VERIFY" "$@"
+	elif [ "$rc" -gt 128 ]; then
+		return "$rc"
+	else
+		echo "NOTE  the operator door could not open; verifying without it (a spent quota then reports SKIP)"
+		bash "$VERIFY" "$@"
+	fi
+}
 for bin in git npm node curl mcp-publisher; do command -v "$bin" >/dev/null 2>&1 || die "missing prerequisite: $bin" 2; done
 [ -f "$MAIN/.dev/wrangler.deploy.jsonc" ] || die "missing $MAIN/.dev/wrangler.deploy.jsonc (the private-config injector fails closed without it)" 2
 [ -f "$MAIN/.dev.vars" ] || die "missing $MAIN/.dev.vars (holds MCP_PUBLISHER_KEY)" 2
@@ -108,7 +124,7 @@ else
 fi
 
 step "6. verify live prod before publishing"
-bash "$VERIFY" "$VERSION" --before-publish || die "verify-release --before-publish (registry NOT published; prod may still be propagating — re-run with --skip-deploy)"
+verify "$VERSION" --before-publish || die "verify-release --before-publish (registry NOT published; prod may still be propagating — re-run with --skip-deploy)"
 
 step "7. MCP Registry publish"
 REG_URL="https://registry.modelcontextprotocol.io/v0/servers/com.blackveilsecurity%2Fdns/versions/$VERSION?cb=$(date +%s)"
@@ -132,6 +148,6 @@ fi
 
 step "8. full verification"
 sleep 20
-bash "$VERIFY" "$VERSION" || die "verify-release (if only the GitHub Release or a cached registry read failed, re-run verify-release.sh $VERSION in a few minutes)"
+verify "$VERSION" || die "verify-release (if only the GitHub Release or a cached registry read failed, re-run verify-release.sh $VERSION in a few minutes)"
 
 printf '\nSHIPPED %s: prod and registry verified. Worktree: %s (remove with: git worktree remove "%s")\n' "$VERSION" "$WT" "$WT"

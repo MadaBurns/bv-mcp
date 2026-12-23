@@ -47,13 +47,15 @@
  * the task report for the mutation-by-mutation transcript.
  */
 
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import { correlateNs } from '../../src/tenants/discovery/ns-correlator';
 import { evidenceTier, clearsReviewGate, type BrandEvidenceObservation } from '../../src/lib/brand-evidence';
 import type { DohResponse } from '../../src/lib/dns-types';
 // Loaded with the file: nothing here is module-mocked, and loading it inside a test spends that test's time limit.
 import { discoverBrandDomains, type DiscoverBrandDomainsDeps } from '../../src/tools/discover-brand-domains';
 import type { NsCorrelationResult } from '../../src/tenants/discovery/ns-correlator';
+
+afterEach(() => vi.unstubAllGlobals());
 
 interface NsAnswerFixture {
 	name: string;
@@ -175,6 +177,12 @@ describe('ns-in-bailiwick full-match audit (ownership-attribution followups, ite
 	});
 
 	it('END-TO-END: discoverBrandDomains() auto-includes a FULL in-bailiwick candidate but does NOT auto-include a PARTIAL in-bailiwick candidate on the same ns signal alone', async () => {
+		// Every discovery run also asks the seed's website for its app-association files. That fetch has no
+		// deps seam, so without this it reaches the real site and waits up to 5 s per file, four files here.
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async () => new Response(null, { status: 404 })),
+		);
 		// Full match: real correlateNs result computed via injected dnsQuery,
 		// fed into discoverBrandDomains through the deps seam exactly as
 		// production wires it (src/tools/discover-brand-domains.ts ~:1141).

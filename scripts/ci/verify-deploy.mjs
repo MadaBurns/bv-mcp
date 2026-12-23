@@ -294,7 +294,7 @@ async function main() {
 	const token = process.env.BV_INTERNAL_DEV_KEY;
 	const baseUrl = process.env.VERIFY_URL || WORKERS_DEV;
 	if (!expected) throw new Error('EXPECTED_VERSION not set');
-	if (!token) throw new Error('BV_INTERNAL_DEV_KEY not set');
+	if (!token) throw new Error('BV_INTERNAL_DEV_KEY not set (run: node scripts/operator-door.mjs -- node scripts/ci/verify-deploy.mjs)');
 
 	let serverInfo;
 	for (let attempt = 1; attempt <= 6; attempt++) {

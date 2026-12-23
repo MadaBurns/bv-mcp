@@ -75,8 +75,8 @@ alone hides that, as it moves with every write however far behind the tailer is.
 treat a large `entriesBehind` as "recent names may be missing" and keep its other sources. `GET /health` is the only open route and returns `{"ok":true,"worker":"bv-ct-index"}`. The Worker has no
 `workers.dev` hostname and no route: it is reachable only through the `BV_CERTSTREAM` service binding.
 
-bv-mcp sends `X-BV-Caller: bv-mcp` and its `BV_CERTSTREAM_ADMIN_KEY` secret as the bearer (bv-mcp falls back to
-`BV_INTERNAL_DEV_KEY` when it is unset). That value must equal `CT_INDEX_KEY_BV_MCP` here, or the admin key. Setting only one side
+bv-mcp sends `X-BV-Caller: bv-mcp` and its `BV_CERTSTREAM_ADMIN_KEY` secret as the bearer.
+bv-mcp has no fallback key. That value must equal `CT_INDEX_KEY_BV_MCP` here, or the admin key. Setting only one side
 makes every call 401, and bv-mcp then falls through to crt.sh.
 
 | Route                 | Used by                                           | Notes                                                                    |

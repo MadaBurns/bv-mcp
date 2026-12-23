@@ -18,7 +18,7 @@
 
 const BOUND_DOOR_REQUESTS = new WeakSet<Request>();
 
-/** `mcp_access_log.source` value for a call that came in through the bound door. */
+/** `mcp_access_log.source` value for a call that came in through a named door. */
 export const BOUND_DOOR_SOURCE = 'binding';
 
 /** The only path the bound door serves. Exact match: no trailing slash, no case folding. */
@@ -35,17 +35,12 @@ export const BOUND_DOOR_METHODS: readonly string[] = ['GET', 'POST', 'DELETE'];
  */
 export const BOUND_DOOR_RATE_PRINCIPAL = 'bound-door';
 
-/** Whether the bound door serves this URL path. Everything else is "not found" there. */
-export function isBoundDoorPath(pathname: string): boolean {
-	return pathname === BOUND_DOOR_PATH;
-}
-
-/** Called by the named entry point only. */
+/** Called by the named entry points only (the keyless doors in `keyless-door.ts` mark their requests here too). */
 export function markBoundDoorRequest(request: Request): void {
 	BOUND_DOOR_REQUESTS.add(request);
 }
 
-/** True only for a `Request` object the named entry point marked. */
+/** True only for a `Request` object a named entry point marked. */
 export function isBoundDoorRequest(request: Request): boolean {
 	return BOUND_DOOR_REQUESTS.has(request);
 }

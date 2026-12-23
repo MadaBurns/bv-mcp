@@ -15,8 +15,8 @@ import { resolveMcpEndpoint } from './lib/mcp-endpoint.mjs';
  *   map_supply_chain, resolve_spf_chain, discover_subdomains,
  *   map_compliance, simulate_attack_paths
  *
- * Usage:
- *   node scripts/tranco-deep-scan.mjs [--base <scan.json>] [--concurrency N] [--out file.json]
+ * Usage (no key needed through the helper; or set BV_API_KEY and drop it):
+ *   node scripts/operator-door.mjs -- node scripts/tranco-deep-scan.mjs [--base <scan.json>] [--concurrency N] [--out file.json]
  */
 
 import fs from 'fs';
@@ -27,7 +27,7 @@ import path from 'path';
 // ---------------------------------------------------------------------------
 const EP = resolveMcpEndpoint();
 const API_KEY = process.env.BV_API_KEY;
-if (!API_KEY) { console.error('Error: BV_API_KEY environment variable is required'); process.exit(1); }
+if (!API_KEY) { console.error('Error: no key. Run: node scripts/operator-door.mjs -- node scripts/tranco-deep-scan.mjs (or set BV_API_KEY)'); process.exit(1); }
 
 const args = process.argv.slice(2);
 const getArg = (flag, def) => {
@@ -44,7 +44,8 @@ function findLatestBaseScan() {
 	return path.join(dir, files[files.length - 1]);
 }
 
-const BASE_FILE = getArg('--base', findLatestBaseScan());
+// Look for a base scan only when none is named.
+const BASE_FILE = getArg('--base', null) ?? findLatestBaseScan();
 const CONCURRENCY = parseInt(getArg('--concurrency', '25'), 10);
 const TIMESTAMP = new Date().toISOString().slice(0, 16).replace('T', '_').replace(':', 'h') + 'm';
 const OUTPUT = getArg('--out', path.join('scripts', `tranco-deep-${TIMESTAMP}.json`));

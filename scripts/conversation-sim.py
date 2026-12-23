@@ -27,6 +27,7 @@ def curl(url, body, sid=None, timeout=45):
         "curl", "-s", "--max-time", str(timeout),
         "-X", "POST", url,
         "-H", "Content-Type: application/json",
+        "-H", "Accept: application/json",
         "-H", f"User-Agent: {UA}",
     ]
     if KEY:
@@ -266,7 +267,7 @@ def estimate_tokens(text):
 
 def main():
     if not KEY:
-        print("ERROR: Set BV_API_KEY env var")
+        print("ERROR: no key. Run: node scripts/operator-door.mjs -- python3 scripts/conversation-sim.py (or set BV_API_KEY)")
         sys.exit(1)
 
     print("=" * 90)

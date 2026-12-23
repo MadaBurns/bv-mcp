@@ -8,8 +8,8 @@ import { resolveMcpEndpoint } from './lib/mcp-endpoint.mjs';
  * and scans every domain in parallel — writing results to a timestamped
  * JSON file and printing a summary to stdout.
  *
- * Usage:
- *   node scripts/tranco-scan.mjs [--limit N] [--concurrency N] [--out file.json]
+ * Usage (no key needed through the helper; or set BV_API_KEY and drop it):
+ *   node scripts/operator-door.mjs -- node scripts/tranco-scan.mjs [--limit N] [--concurrency N] [--out file.json]
  */
 
 import fs from 'fs';
@@ -20,7 +20,7 @@ import path from 'path';
 // ---------------------------------------------------------------------------
 const EP = resolveMcpEndpoint();
 const API_KEY = process.env.BV_API_KEY;
-if (!API_KEY) { console.error('Error: BV_API_KEY environment variable is required'); process.exit(1); }
+if (!API_KEY) { console.error('Error: no key. Run: node scripts/operator-door.mjs -- node scripts/tranco-scan.mjs (or set BV_API_KEY)'); process.exit(1); }
 
 const args = process.argv.slice(2);
 const getArg = (flag, def) => {

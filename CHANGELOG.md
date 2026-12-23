@@ -8,8 +8,14 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+### Added
+
+- Three named entry points, `TrackerDoor`, `MobileDoor` and `OperatorDoor`, let other Workers on the same Cloudflare account use the service without an API key. Each serves one path with fixed rights, and access-log rows name the caller. Any Worker on the account can bind to them, so self-hosted deployments must not share the account with untrusted code. API keys and existing bindings work as before.
+- `node scripts/operator-door.mjs -- <command>` runs an operator script with no API key: it serves `OperatorDoor` on 127.0.0.1 behind a per-run token until the command ends. The release check, deploy verification, chaos sweeps, report, simulation, Tranco scans and calibration no longer pick an owner key out of `.dev.vars`; a key you pass still works.
+
 ### Changed
 
+- The certificate index is read only with `BV_CERTSTREAM_ADMIN_KEY`. `BV_INTERNAL_DEV_KEY` is no longer sent in its place. Self-hosted deployments that relied on it must set `BV_CERTSTREAM_ADMIN_KEY` before the deploy.
 - Brand audits call a domain owned only on evidence from the brand, from the brand's own nameservers or from the tenant's declared portfolio. App-association files, a published bounty scope and a DMARC report address that both sides confirm count. Nameserver evidence counts when the parent zone delegates the domain to the brand's nameservers and one of them answers for it. Other shared records send the domain to review, with a reason that names them.
 - Brand audit reports list indeterminate domains under their own heading and leave them out of the owned portfolio. JSON keys and bucket names are unchanged. The summary metadata gains `classificationRuleVersion`.
 - A brand audit watch takes its first result under new classification rules as the baseline without an alert. Later changes alert as before.

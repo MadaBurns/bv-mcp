@@ -5,14 +5,13 @@
 // Hits PRODUCTION /internal/tools/batch with N domains, measures throughput,
 // and writes a JSON proof artifact.
 //
-// Usage:
-//   node scripts/tenants/calibrate.mjs --domains=200 --concurrency=25 --batches=4
-//   node scripts/tenants/calibrate.mjs --domains=2000 --concurrency=50 --batches=20
+// Usage (owner rights with no key; without the helper it runs anonymous unless BV_API_KEY is set):
+//   node scripts/operator-door.mjs -- node scripts/tenants/calibrate.mjs --domains=200 --concurrency=25 --batches=4
+//   node scripts/operator-door.mjs -- node scripts/tenants/calibrate.mjs --domains=2000 --concurrency=50 --batches=20
 //
-// Reads BV_API_KEY from .dev.vars (NOT a Tenant tenant token — uses the owner key).
 // Output: a single JSON object on stdout + writes `reports/tenant-calibration-<timestamp>.json`.
 
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
@@ -30,23 +29,12 @@ function arg(name, fallback) {
 const DOMAINS = arg('domains', 200);
 const CONCURRENCY = arg('concurrency', 25);
 const BATCHES = arg('batches', 4);
-const URL = arg('url', 'https://dns-mcp.blackveilsecurity.com');
+const URL = arg('url', process.env.BV_DOOR_URL || 'https://dns-mcp.blackveilsecurity.com');
 const FORCE_REFRESH = process.argv.includes('--force-refresh');
 
-function loadApiKey() {
-	if (process.env.BV_API_KEY) return process.env.BV_API_KEY;
-	try {
-		const text = readFileSync(join(REPO, '.dev.vars'), 'utf-8');
-		// Pull any 64-hex-char token in the file (avoids hardcoding the var name).
-		const m = text.match(/=([a-f0-9]{64})/);
-		if (m) return m[1];
-	} catch { /* fall through */ }
-	return null;
-}
-
-const API_KEY = process.env.BV_API_KEY ?? null; // .dev.vars regex was unreliable; require explicit env var
+const API_KEY = process.env.BV_API_KEY ?? null;
 if (!API_KEY) {
-	console.error('# (no BV_API_KEY env — running anonymous; capped at 50 req/min per-IP rate limit)');
+	console.error('# (no key and no operator door — running anonymous; capped at 50 req/min per-IP rate limit)');
 }
 
 // Synthetic seed list — high-traffic public domains so caches won't dominate.

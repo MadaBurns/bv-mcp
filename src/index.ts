@@ -19,11 +19,19 @@ import { WorkerEntrypoint } from 'cloudflare:workers';
 import { Hono, type Context } from 'hono';
 import {
 	BOUND_DOOR_METHODS,
+	BOUND_DOOR_PATH,
 	BOUND_DOOR_RATE_PRINCIPAL,
-	isBoundDoorPath,
 	isBoundDoorRequest,
 	markBoundDoorRequest,
 } from './lib/bound-door';
+import {
+	admitKeylessRequest,
+	KEYLESS_DOORS,
+	keylessDoorAuth,
+	keylessDoorCaller,
+	keylessRatePrincipal,
+	type KeylessCaller,
+} from './lib/keyless-door';
 import { cors } from 'hono/cors';
 import { HTTPException } from 'hono/http-exception';
 
@@ -596,7 +604,10 @@ for (const path of authedPaths) {
 		// A bound-door request has no client IP: meter it under the door's own principal, so junk
 		// sent to the default handler with no IP cannot throttle the door (and the reverse).
 		const boundDoor = isBoundDoorRequest(c.req.raw);
-		const ratePrincipal = boundDoor ? BOUND_DOOR_RATE_PRINCIPAL : undefined;
+		// A keyless door is recognised by object identity alone; its rights come from the door, not the request.
+		const keylessCaller = keylessDoorCaller(c.req.raw);
+		const boundRatePrincipal = keylessCaller ? keylessRatePrincipal(keylessCaller) : BOUND_DOOR_RATE_PRINCIPAL;
+		const ratePrincipal = boundDoor ? boundRatePrincipal : undefined;
 		if (!boundDoor && c.req.path === '/mcp' && c.req.method !== 'POST') {
 			const label = sessionControlLabel(c.req.raw);
 			if (label) c.set('mcpHttpMethod', label);
@@ -613,7 +624,9 @@ for (const path of authedPaths) {
 				);
 			}
 		}
-		let tierResult = await resolveTier(token, c.env, clientIp, c.req.url, { readOnly: accessContextBody !== undefined, ratePrincipal });
+		let tierResult = keylessCaller
+			? await keylessDoorAuth(keylessCaller)
+			: await resolveTier(token, c.env, clientIp, c.req.url, { readOnly: accessContextBody !== undefined, ratePrincipal });
 		// A bound-door caller has no client IP to rate-limit by, so it must sign in. On an ordinary
 		// call a throttled or unreadable credential keeps its own 429/503 below; it is not a missing
 		// key. The access-context diagnostic resolves read-only and reports every key it cannot place
@@ -1539,7 +1552,7 @@ export function routeCron(cron: string): CronRoute {
 	return 'unknown';
 }
 
-/** The one request path into the app, shared by the default handler and the bound door. */
+/** The one request path into the app, shared by the default handler and every named door. */
 function fetchWithConfigurationGuard(req: Request, env: BvMcpEnv, ctx: ExecutionContext): Response | Promise<Response> {
 	const collision = securityConfigurationCollision(env);
 	if (collision) {
@@ -1557,6 +1570,22 @@ function fetchWithConfigurationGuard(req: Request, env: BvMcpEnv, ctx: Execution
 	return app.fetch(req, env, ctx);
 }
 
+/** A named door's own refusals, before the app sees the request: any other path is 404, any other method 405. */
+function refuseAtDoor(req: Request, path: string, methods: readonly string[]): Response | undefined {
+	if (new URL(req.url).pathname !== path) {
+		return Response.json({ error: 'Not found' }, { status: 404, headers: { 'Cache-Control': 'no-store' } });
+	}
+	// No browser calls a named door, so it answers no CORS preflight: refuse other methods before
+	// the app's CORS layer can reply to an `OPTIONS` without a key.
+	if (!methods.includes(req.method)) {
+		return Response.json(
+			{ error: 'Method not allowed' },
+			{ status: 405, headers: { Allow: methods.join(', '), 'Cache-Control': 'no-store' } },
+		);
+	}
+	return undefined;
+}
+
 /**
  * The bound public door, as a plain function so tests can drive it without a binding.
  * Serves `/mcp` only: every other path (`/internal/*` above all) is "not found" before
@@ -1565,17 +1594,8 @@ function fetchWithConfigurationGuard(req: Request, env: BvMcpEnv, ctx: Execution
  * row `source: 'binding'`.
  */
 export function handleBoundPublicDoorRequest(req: Request, env: BvMcpEnv, ctx: ExecutionContext): Response | Promise<Response> {
-	if (!isBoundDoorPath(new URL(req.url).pathname)) {
-		return Response.json({ error: 'Not found' }, { status: 404, headers: { 'Cache-Control': 'no-store' } });
-	}
-	// No browser calls this door, so it answers no CORS preflight: refuse other methods before
-	// the app's CORS layer can reply to an `OPTIONS` without a key.
-	if (!BOUND_DOOR_METHODS.includes(req.method)) {
-		return Response.json(
-			{ error: 'Method not allowed' },
-			{ status: 405, headers: { Allow: BOUND_DOOR_METHODS.join(', '), 'Cache-Control': 'no-store' } },
-		);
-	}
+	const refusal = refuseAtDoor(req, BOUND_DOOR_PATH, BOUND_DOOR_METHODS);
+	if (refusal) return refusal;
 	// A bound call has no edge-set client IP. Whatever `cf-connecting-ip` the calling Worker
 	// sent is its own claim, so drop it: otherwise a caller could choose the IP that the owner
 	// allowlist, the per-IP limits and the audit hash key on.
@@ -1596,6 +1616,47 @@ export function handleBoundPublicDoorRequest(req: Request, env: BvMcpEnv, ctx: E
 export class BoundPublicDoor extends WorkerEntrypoint<BvMcpEnv> {
 	async fetch(req: Request): Promise<Response> {
 		return handleBoundPublicDoorRequest(req, this.env, this.ctx);
+	}
+}
+
+/**
+ * The one handler behind every keyless door, as a plain function so tests can drive it without a
+ * binding. The door named by `caller` fixes the path, the methods and the rights (`KEYLESS_DOORS`);
+ * credentials and a client IP the caller sends are dropped, so they can neither raise nor lower them.
+ */
+export function handleKeylessDoorRequest(
+	caller: KeylessCaller,
+	req: Request,
+	env: BvMcpEnv,
+	ctx: ExecutionContext,
+): Response | Promise<Response> {
+	const { path, methods } = KEYLESS_DOORS[caller];
+	return refuseAtDoor(req, path, methods) ?? fetchWithConfigurationGuard(admitKeylessRequest(req, caller), env, ctx);
+}
+
+/**
+ * Named entry points for this account's own callers, which need no API key: being able to bind to the
+ * name is the grant. Every Worker on the account can do that, so do not share the account with code you
+ * do not trust. A binding looks like
+ * `{ "binding": "BV_MCP", "service": "<this worker>", "entrypoint": "TrackerDoor" }`.
+ */
+export class TrackerDoor extends WorkerEntrypoint<BvMcpEnv> {
+	async fetch(req: Request): Promise<Response> {
+		return handleKeylessDoorRequest('tracker', req, this.env, this.ctx);
+	}
+}
+
+/** Keyless door for the mobile backend: `POST /internal/tools/call` as the scan-only `mobile` principal. */
+export class MobileDoor extends WorkerEntrypoint<BvMcpEnv> {
+	async fetch(req: Request): Promise<Response> {
+		return handleKeylessDoorRequest('mobile', req, this.env, this.ctx);
+	}
+}
+
+/** Keyless door for the operator's own scripts: `/mcp` with owner rights. */
+export class OperatorDoor extends WorkerEntrypoint<BvMcpEnv> {
+	async fetch(req: Request): Promise<Response> {
+		return handleKeylessDoorRequest('operator', req, this.env, this.ctx);
 	}
 }
 

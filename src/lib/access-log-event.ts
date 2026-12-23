@@ -17,7 +17,8 @@ export interface AccessLogEvent {
 	domain: string;
 	/**
 	 * Request-path origin: `'public'` (public /mcp path) | `'internal'`
-	 * (service-binding /internal/tools/*). NULL on pre-0003 rows → treated as
+	 * (service-binding /internal/tools/*) | `'binding'` (a named door; for a keyless
+	 * door `clientType` is the caller's fixed name). NULL on pre-0003 rows → treated as
 	 * `'public'` via COALESCE in queries.
 	 */
 	source: string | null;

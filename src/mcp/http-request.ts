@@ -5,6 +5,7 @@ import type { AppEnv } from '../index';
 import { createAnalyticsClient, hashForAnalytics, hashIpForAnalytics, mcpMethodLabel } from '../lib/analytics';
 import { parseAnalyticsPiiLevel } from '../lib/analytics-pii';
 import { BOUND_DOOR_SOURCE, isBoundDoorRequest } from '../lib/bound-door';
+import { keylessDoorCaller } from '../lib/keyless-door';
 import { buildBrandTierLookups } from '../lib/brand-tier-lookups';
 import { detectMcpClient } from '../lib/client-detection';
 import { resolveClientIpFromHeaders, resolveClientIpFromRequestHeaders } from '../lib/client-ip';
@@ -262,6 +263,7 @@ export function buildHttpExecutionOptions(
 		accept,
 		// Only the named entry point can mark a request as bound, never an HTTP header.
 		source: isBoundDoorRequest(c.req.raw) ? BOUND_DOOR_SOURCE : undefined,
+		callerName: keylessDoorCaller(c.req.raw),
 		validateSession: true,
 		createSessionOnInitialize: true,
 		toolProfile: resolveToolProfile(c.req.query('tool_profile')),
