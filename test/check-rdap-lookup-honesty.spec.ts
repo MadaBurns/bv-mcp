@@ -72,6 +72,44 @@ describe('rdap_lookup says what it could not measure', () => {
 		expect(result.findings[0].detail).toContain('look up github.io');
 	});
 
+	it('points a private-suffix name WHOIS calls unregistered at the registered domain', async () => {
+		mockRegistry(() => new Response('no', { status: 404 }));
+		const result = await lookup('tenant.github.io', whois({ registrar: null, source: 'notfound' }));
+
+		expect(result.verdictWithheld).toBe(true);
+		expect(result.findings.some((f) => f.detail.includes('look up github.io'))).toBe(true);
+	});
+
+	it('reads a domain both sources call unregistered as not registered, with no verdict', async () => {
+		mockRegistry(() => new Response('no', { status: 404 }));
+		const result = await lookup('example.com', whois({ registrar: null, source: 'notfound' }));
+
+		expect(result.checkStatus).toBe('error');
+		expect(result.verdictWithheld).toBe(true);
+		expect(result.findings.find((f) => f.title === 'Domain not registered')?.severity).toBe('info');
+	});
+
+	it.each([403, 503])('does not count a redacted answer with no data as one after HTTP %i', async (status) => {
+		mockRegistry(() => new Response('no', { status, headers: { 'Retry-After': '0' } }));
+		const result = await lookup('example.com', whois({ registrar: null, source: 'redacted' }));
+
+		expect(result.verdictWithheld).toBe(true);
+		// A transient RDAP failure must not be cached behind the registry's withholding.
+		expect(result.partial).toBe(status === 503 ? true : undefined);
+	});
+
+	it.each(['rdap', 'whois'])('does not call a date-only %s expiry of today passed', async (source) => {
+		const today = new Date().toISOString().slice(0, 10);
+		mockRegistry(source === 'rdap' ? record({ events: [{ eventAction: 'expiration', eventDate: today }] }) : refused);
+		const result = await lookup(
+			'example.com',
+			source === 'whois' ? whois({ registrar: 'Reg', expiryDate: today, source: 'whois' }) : undefined,
+		);
+
+		expect(result.findings.some((f) => f.title === 'Domain registration expired')).toBe(false);
+		expect(result.findings.find((f) => f.title === 'Domain expiring soon')?.detail).toContain('expires today');
+	});
+
 	it('warns about a past expiry date in an RDAP record', async () => {
 		mockRegistry(record({ events: [{ eventAction: 'expiration', eventDate: daysFromNow(-10) }] }));
 		const result = await lookup('example.com');
