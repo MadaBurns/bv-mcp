@@ -133,24 +133,25 @@ interface ComplianceControlDef {
 	requirePass: boolean;
 }
 
+/**
+ * NIST, PCI DSS and CIS ids are checked against the publisher's own documents (addresses below) and
+ * pinned by `test/map-compliance.spec.ts`. A requirement that public DNS and HTTP cannot evidence is
+ * either left out or, with no `categories`, listed as never assessed.
+ */
 const COMPLIANCE_CONTROLS: ComplianceControlDef[] = [
-	// NIST 800-177: Trustworthy Email
-	{ framework: 'nist_800_177', controlId: '§4.3.1', controlName: 'SPF Authentication', categories: ['spf'], requirePass: true },
-	{ framework: 'nist_800_177', controlId: '§4.3.2', controlName: 'DKIM Signing', categories: ['dkim'], requirePass: true },
-	{ framework: 'nist_800_177', controlId: '§4.3.3', controlName: 'DMARC Policy', categories: ['dmarc'], requirePass: true },
-	{ framework: 'nist_800_177', controlId: '§4.4', controlName: 'MTA-STS Transport Security', categories: ['mta_sts'], requirePass: true },
-	{ framework: 'nist_800_177', controlId: '§4.5', controlName: 'DANE for SMTP', categories: ['dane'], requirePass: true },
-	{ framework: 'nist_800_177', controlId: '§4.6', controlName: 'TLS Reporting', categories: ['tlsrpt'], requirePass: true },
-	{ framework: 'nist_800_177', controlId: '§5.1', controlName: 'DNSSEC Validation', categories: ['dnssec'], requirePass: true },
-	{
-		framework: 'nist_800_177',
-		controlId: '§5.2',
-		controlName: 'Certificate Authority Authorization',
-		categories: ['caa'],
-		requirePass: true,
-	},
+	// NIST SP 800-177 Rev. 1, section numbers: https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-177r1.pdf
+	// The publication has no CAA guidance, so CAA is not mapped here.
+	{ framework: 'nist_800_177', controlId: '§4.4', controlName: 'SPF Authentication', categories: ['spf'], requirePass: true },
+	{ framework: 'nist_800_177', controlId: '§4.4.3', controlName: 'DNSSEC Deployment', categories: ['dnssec'], requirePass: true },
+	{ framework: 'nist_800_177', controlId: '§4.5', controlName: 'DKIM Signing', categories: ['dkim'], requirePass: true },
+	{ framework: 'nist_800_177', controlId: '§4.6', controlName: 'DMARC Policy', categories: ['dmarc'], requirePass: true },
+	{ framework: 'nist_800_177', controlId: '§5.2.4', controlName: 'DANE for SMTP', categories: ['dane'], requirePass: true },
+	{ framework: 'nist_800_177', controlId: '§5.2.5', controlName: 'MTA-STS Transport Security', categories: ['mta_sts'], requirePass: true },
+	{ framework: 'nist_800_177', controlId: '§5.2.7', controlName: 'TLS Reporting', categories: ['tlsrpt'], requirePass: true },
 
-	// PCI DSS 4.0
+	// PCI DSS 4.0: https://listings.pcisecuritystandards.org/documents/PCI-DSS-v4-0-SAQ-D-Service-Provider.pdf
+	// 6.4.1 is superseded by 6.4.2 (since April 2025). 11.3.1 asks for internal vulnerability scans,
+	// which nothing observed from outside can evidence. Neither is mapped.
 	{
 		framework: 'pci_dss_4',
 		controlId: '4.2.1',
@@ -160,31 +161,19 @@ const COMPLIANCE_CONTROLS: ComplianceControlDef[] = [
 	},
 	{
 		framework: 'pci_dss_4',
-		controlId: '6.4.1',
-		controlName: 'Public-Facing Web Application Security',
-		categories: ['http_security', 'ssl'],
-		requirePass: false,
-	},
-	{
-		framework: 'pci_dss_4',
-		controlId: '6.4.2',
-		controlName: 'Web Application Firewall / CSP',
-		categories: ['http_security'],
-		requirePass: true,
-	},
-	{
-		framework: 'pci_dss_4',
 		controlId: '5.4.1',
 		controlName: 'Anti-phishing mechanisms',
 		categories: ['spf', 'dkim', 'dmarc'],
 		requirePass: false,
 	},
 	{
+		// Requires a deployed solution that detects and blocks or alerts on web attacks. Response
+		// headers (CSP included) do not show one, so no check backs this and it is never assessed.
 		framework: 'pci_dss_4',
-		controlId: '11.3.1',
-		controlName: 'Vulnerability Management',
-		categories: ['ssl', 'dnssec'],
-		requirePass: false,
+		controlId: '6.4.2',
+		controlName: 'Web attack prevention (not observable externally)',
+		categories: [],
+		requirePass: true,
 	},
 
 	// SOC 2 (Trust Services Criteria)
@@ -205,33 +194,21 @@ const COMPLIANCE_CONTROLS: ComplianceControlDef[] = [
 	{ framework: 'soc2', controlId: 'CC7.1', controlName: 'Monitoring and Detection', categories: ['tlsrpt', 'dmarc'], requirePass: false },
 	{ framework: 'soc2', controlId: 'CC8.1', controlName: 'Change Management', categories: ['dnssec', 'ns'], requirePass: false },
 
-	// CIS Controls v8
-	{
-		framework: 'cis_controls',
-		controlId: '9.2',
-		controlName: 'DNS Filtering and Monitoring',
-		categories: ['dnssec', 'ns'],
-		requirePass: false,
-	},
-	{
-		framework: 'cis_controls',
-		controlId: '9.3',
-		controlName: 'Email Security',
-		categories: ['spf', 'dkim', 'dmarc', 'mta_sts'],
-		requirePass: false,
-	},
+	// CIS Controls v8.1: https://cas.docs.cisecurity.org/en/latest/source/Controls9/ (and Controls3)
+	// 9.2 (DNS filtering) and 9.3 (URL filters) govern an organisation's own devices and network, and
+	// 12.1 is about keeping network infrastructure current: public records evidence none of them.
 	{
 		framework: 'cis_controls',
 		controlId: '3.10',
-		controlName: 'Encrypt Data in Transit',
+		controlName: 'Encrypt Sensitive Data in Transit',
 		categories: ['ssl', 'mta_sts', 'dane'],
 		requirePass: false,
 	},
 	{
 		framework: 'cis_controls',
-		controlId: '12.1',
-		controlName: 'DNS Infrastructure',
-		categories: ['dnssec', 'ns', 'caa', 'authoritative_dns_infra'],
+		controlId: '9.5',
+		controlName: 'Implement DMARC',
+		categories: ['spf', 'dkim', 'dmarc'],
 		requirePass: false,
 	},
 ];
@@ -249,6 +226,16 @@ const FRAMEWORK_LABELS: Record<ComplianceFramework, string> = {
 	soc2: 'SOC 2',
 	cis_controls: 'CIS Controls',
 };
+
+/**
+ * The shared classifier, plus one mapping rule: an MTA-STS policy in `testing` mode is published
+ * but does not require senders to refuse a failed TLS connection, so it cannot certify a control.
+ */
+function satisfactionFor(result: CheckResult): ReturnType<typeof classifyControlSatisfaction> {
+	const satisfaction = classifyControlSatisfaction(result);
+	const testingOnly = result.category === 'mta_sts' && result.metadata?.mtaStsMode === 'testing';
+	return satisfaction === 'satisfied' && testingOnly ? 'deficient' : satisfaction;
+}
 
 /**
  * Evaluate compliance control status from check results (pure function).
@@ -330,7 +317,7 @@ export function evaluateCompliance(
 				// `deficient` — the control is implemented but flagged — and must not be
 				// published as a failed requirement ("google.com fails SPF Authentication"
 				// on a TXT-size hygiene finding was the live symptom).
-				const verdicts = completed.map((r) => ({ result: r, satisfaction: classifyControlSatisfaction(r) }));
+				const verdicts = completed.map((r) => ({ result: r, satisfaction: satisfactionFor(r) }));
 				const satisfiedCount = verdicts.filter((v) => v.satisfaction === 'satisfied').length;
 				const deficientCount = verdicts.filter((v) => v.satisfaction === 'deficient').length;
 				const completedUnsatisfiedCount = verdicts.filter((v) => v.satisfaction === 'unsatisfied').length;

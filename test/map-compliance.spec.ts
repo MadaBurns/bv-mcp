@@ -1,8 +1,23 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import type { CheckResult } from '../src/lib/scoring';
-import { evaluateCompliance, formatCompliance, UNASSESSED_COMPLIANCE_CAVEAT, buildAllTransientCaveat, COMPLIANCE_SCOPE_NOTICE } from '../src/tools/map-compliance';
+import {
+	evaluateCompliance,
+	formatCompliance,
+	UNASSESSED_COMPLIANCE_CAVEAT,
+	buildAllTransientCaveat,
+	COMPLIANCE_SCOPE_NOTICE,
+} from '../src/tools/map-compliance';
 import type { ComplianceReport } from '../src/tools/map-compliance';
-import { setupFetchMock, createDohResponse, txtResponse, nsResponse, caaResponse, dnssecResponse, httpResponse, tlsaResponse } from './helpers/dns-mock';
+import {
+	setupFetchMock,
+	createDohResponse,
+	txtResponse,
+	nsResponse,
+	caaResponse,
+	dnssecResponse,
+	httpResponse,
+	tlsaResponse,
+} from './helpers/dns-mock';
 
 /** Helper to build a minimal CheckResult for compliance mapping tests. */
 function makeCheckResult(category: string, passed: boolean, findings: Array<{ title: string; severity: string }> = []): CheckResult {
@@ -56,54 +71,28 @@ describe('evaluateCompliance', () => {
 			const summary = report.frameworks[fw];
 			expect(summary.failing).toBe(0);
 			expect(summary.partial).toBe(0);
-			expect(summary.passing).toBe(summary.totalControls);
+			expect(summary.passing).toBe(summary.assessedControls);
 			expect(summary.percentage).toBe(100);
 		}
 	});
 
 	/**
-	 * #726 — the severity floor, asserted as the INVARIANT the issue proposes rather
-	 * than as per-control literals: **no control may be reported `pass` while the
-	 * check backing it carries a medium-or-worse finding from the same scan.**
-	 *
-	 * A literal per-control expectation is what let this survive #705 and #706: those
-	 * fixes keyed on `recordPresent`, which only 9 checks emit, so the five that never
-	 * do (spf, dkim, ssl, ns, http_security) silently kept grading on bare `passed`.
-	 *
-	 * #815 refined the VERDICT (not the floor): a check that `passed` and is
-	 * disqualified only by MEDIUM measured findings is now `partial` — implemented
-	 * but flagged — rather than `fail`. The #726 regression shape stays
-	 * non-certifying either way: `partial` is never `pass`, never counted as
-	 * passing, and never inflates a compliance percentage.
+	 * PCI DSS 6.4.2 asks for a deployed solution that detects and blocks or alerts on web
+	 * attacks. Response headers cannot show one, so neither a clean `http_security`
+	 * result nor a flagged one (#726, the wiz.io CSP shape) may produce a verdict.
 	 */
-	it('reports the wiz.io CSP shape as partial — NEVER pass (#726), no longer a bare fail (#815)', () => {
-		// Measured on wiz.io, 2026-08-20: PCI DSS 4.0 came back "5/5, 100%" with 6.4.2
-		// (Web Application Firewall / CSP — `categories: ['http_security']`,
-		// `requirePass: true`) as PASS, while the SAME scan scored http_security 65 on
-		// these two findings and rated the resulting xss_injection path HIGH. A CSP
-		// permitting both inline script and dynamic code execution is substantially no
-		// XSS protection, and the tool certified it. #726 closed that with the severity
-		// floor; #815 re-words the floor's verdict for a passing-but-flagged check as
-		// `partial` — still not a certification.
-		const results = makeAllPassing().map((r) =>
+	it('never passes PCI 6.4.2 on response headers', () => {
+		const flagged = makeAllPassing().map((r) =>
 			r.category === 'http_security'
-				? makeCheckResult('http_security', true, [
-						{ title: 'CSP allows unsafe-inline scripts', severity: 'medium' },
-						{ title: 'CSP allows unsafe-eval', severity: 'medium' },
-					])
+				? makeCheckResult('http_security', true, [{ title: 'CSP allows unsafe-inline scripts', severity: 'medium' }])
 				: r,
 		);
 
-		const report = evaluateCompliance(results, 'wiz.example', 78, 'C');
-
-		const waf = report.frameworks.pci_dss_4.mappings.find((m) => m.controlId === '6.4.2');
-		// The #726 invariant, stated positively: NEVER 'pass'.
-		expect(waf!.status).not.toBe('pass');
-		expect(waf!.status).toBe('partial');
-		expect(waf!.relatedFindings).toEqual(['CSP allows unsafe-inline scripts', 'CSP allows unsafe-eval']);
-		// A partial must never inflate the compliance percentage as if it were a pass.
-		expect(report.frameworks.pci_dss_4.percentage).not.toBe(100);
-		expect(report.frameworks.pci_dss_4.passing).not.toBe(report.frameworks.pci_dss_4.totalControls);
+		for (const results of [makeAllPassing(), [makeCheckResult('http_security', true)], flagged]) {
+			const pci = evaluateCompliance(results, 'waf.example', 78, 'C').frameworks.pci_dss_4;
+			expect(pci.mappings.find((m) => m.controlId === '6.4.2')!.status).toBe('not_assessed');
+			expect(pci.passing).toBeLessThan(pci.totalControls);
+		}
 	});
 
 	/**
@@ -125,7 +114,9 @@ describe('evaluateCompliance', () => {
 			// category surfaces its uniquely-titled finding in every control that grades
 			// on it (`relatedFindings` is collected from the failing results).
 			const failed = evaluateCompliance(
-				makeAllPassing().map((r) => (r.category === category ? makeCheckResult(category, false, [{ title: `FAIL:${category}`, severity: 'high' }]) : r)),
+				makeAllPassing().map((r) =>
+					r.category === category ? makeCheckResult(category, false, [{ title: `FAIL:${category}`, severity: 'high' }]) : r,
+				),
 				'derive.example',
 				40,
 				'F',
@@ -139,7 +130,9 @@ describe('evaluateCompliance', () => {
 			// This is the #726 shape: `passed: true`, no `recordPresent` signal for five
 			// of these checks, and a real measured defect the scan is reporting.
 			const flagged = evaluateCompliance(
-				makeAllPassing().map((r) => (r.category === category ? makeCheckResult(category, true, [{ title: `FLAG:${category}`, severity: 'medium' }]) : r)),
+				makeAllPassing().map((r) =>
+					r.category === category ? makeCheckResult(category, true, [{ title: `FLAG:${category}`, severity: 'medium' }]) : r,
+				),
 				'floor.example',
 				78,
 				'C',
@@ -165,7 +158,7 @@ describe('evaluateCompliance', () => {
 		);
 
 		const report = evaluateCompliance(results, 'no-mail.example', 88, 'B');
-		expect(report.frameworks.nist_800_177.mappings.find((m) => m.controlId === '§4.3.2')!.status).toBe('pass');
+		expect(report.frameworks.nist_800_177.mappings.find((m) => m.controlId === '§4.5')!.status).toBe('pass');
 	});
 
 	it('should fail NIST email controls when SPF/DKIM/DMARC fail', () => {
@@ -179,10 +172,10 @@ describe('evaluateCompliance', () => {
 		const report = evaluateCompliance(results, 'example.com', 40, 'F');
 		const nist = report.frameworks.nist_800_177;
 
-		// §4.3.1 (SPF), §4.3.2 (DKIM), §4.3.3 (DMARC) should all fail
-		const spfControl = nist.mappings.find((m) => m.controlId === '§4.3.1');
-		const dkimControl = nist.mappings.find((m) => m.controlId === '§4.3.2');
-		const dmarcControl = nist.mappings.find((m) => m.controlId === '§4.3.3');
+		// §4.4 (SPF), §4.5 (DKIM), §4.6 (DMARC) should all fail
+		const spfControl = nist.mappings.find((m) => m.controlId === '§4.4');
+		const dkimControl = nist.mappings.find((m) => m.controlId === '§4.5');
+		const dmarcControl = nist.mappings.find((m) => m.controlId === '§4.6');
 
 		expect(spfControl!.status).toBe('fail');
 		expect(dkimControl!.status).toBe('fail');
@@ -193,7 +186,7 @@ describe('evaluateCompliance', () => {
 		expect(dmarcControl!.relatedFindings).toContain('DMARC not configured');
 	});
 
-	it('should fail NIST §5.1 and mark SOC2 CC6.6 as partial when DNSSEC fails', () => {
+	it('should fail NIST §4.4.3 and mark SOC2 CC6.6 as partial when DNSSEC fails', () => {
 		const results = makeAllPassing().map((r) => {
 			if (r.category === 'dnssec') {
 				return makeCheckResult('dnssec', false, [{ title: 'DNSSEC not enabled', severity: 'medium' }]);
@@ -203,8 +196,8 @@ describe('evaluateCompliance', () => {
 
 		const report = evaluateCompliance(results, 'example.com', 71, 'C+');
 
-		// NIST §5.1 DNSSEC Validation — requirePass: true, single category → fail
-		const dnssecControl = report.frameworks.nist_800_177.mappings.find((m) => m.controlId === '§5.1');
+		// NIST §4.4.3 DNSSEC Validation — requirePass: true, single category → fail
+		const dnssecControl = report.frameworks.nist_800_177.mappings.find((m) => m.controlId === '§4.4.3');
 		expect(dnssecControl!.status).toBe('fail');
 		expect(dnssecControl!.relatedFindings).toContain('DNSSEC not enabled');
 
@@ -214,7 +207,7 @@ describe('evaluateCompliance', () => {
 		expect(cc61!.status).toBe('partial');
 	});
 
-	it('maps authoritative DNS infra failures into DNS infrastructure controls', () => {
+	it('maps authoritative DNS infra failures into the system boundary control', () => {
 		const results = [
 			...makeAllPassing(),
 			makeCheckResult('authoritative_dns_infra', false, [{ title: 'Route leak or hijack signal observed', severity: 'critical' }]),
@@ -222,31 +215,25 @@ describe('evaluateCompliance', () => {
 
 		const report = evaluateCompliance(results, 'a.root-servers.net', 40, 'F');
 
-		const cisDnsInfra = report.frameworks.cis_controls.mappings.find((m) => m.controlId === '12.1');
-		expect(cisDnsInfra!.status).toBe('partial');
-		expect(cisDnsInfra!.relatedFindings).toContain('Route leak or hijack signal observed');
-
 		const socBoundary = report.frameworks.soc2.mappings.find((m) => m.controlId === 'CC6.6');
 		expect(socBoundary!.status).toBe('partial');
 		expect(socBoundary!.relatedFindings).toContain('Route leak or hijack signal observed');
 	});
 
-	it('passes CC6.6 and CIS 12.1 for an all-passing real-shaped scan (no authoritative_dns_infra result)', () => {
+	it('passes CC6.6 for an all-passing real-shaped scan (no authoritative_dns_infra result)', () => {
 		// A normal scan never runs `authoritative_dns_infra` (its dedicated profile does), so
-		// the category must not sit in the denominator and cap both controls below `pass`.
+		// the category must not sit in the denominator and cap the control below `pass`.
 		const report = evaluateCompliance(makeAllPassing(), 'example.com', 95, 'A+');
 
 		expect(report.frameworks.soc2.mappings.find((m) => m.controlId === 'CC6.6')!.status).toBe('pass');
-		expect(report.frameworks.cis_controls.mappings.find((m) => m.controlId === '12.1')!.status).toBe('pass');
 	});
 
 	it('still counts a ROSTERED category with no result as not passing (sparse evidence is intentional)', () => {
 		// `caa` IS in the scan roster, so its absence is a measured gap, not an unmeasurable
-		// category: CIS 12.1 (dnssec, ns, caa, authoritative_dns_infra) must not read `pass`.
+		// category: CC6.6 (which maps it) must not read `pass`.
 		const withoutCaa = makeAllPassing().filter((r) => r.category !== 'caa');
 		const report = evaluateCompliance(withoutCaa, 'example.com', 80, 'B');
 
-		expect(report.frameworks.cis_controls.mappings.find((m) => m.controlId === '12.1')!.status).toBe('partial');
 		expect(report.frameworks.soc2.mappings.find((m) => m.controlId === 'CC6.6')!.status).toBe('partial');
 	});
 
@@ -273,10 +260,10 @@ describe('evaluateCompliance', () => {
 		expect(pci831!.status).toBe('partial');
 		expect(pci831!.relatedFindings).toContain('DKIM missing');
 
-		// CIS 9.3 — [spf, dkim, dmarc, mta_sts], requirePass: false
-		// 2 passing, 2 failing → partial
-		const cis93 = report.frameworks.cis_controls.mappings.find((m) => m.controlId === '9.3');
-		expect(cis93!.status).toBe('partial');
+		// CIS 9.5 — [spf, dkim, dmarc], requirePass: false
+		// 2 passing, 1 failing → partial
+		const cis95 = report.frameworks.cis_controls.mappings.find((m) => m.controlId === '9.5');
+		expect(cis95!.status).toBe('partial');
 
 		// SOC2 CC6.7 — [ssl, mta_sts, dane], requirePass: false
 		// 1 passing (ssl), 2 failing → partial
@@ -285,7 +272,7 @@ describe('evaluateCompliance', () => {
 	});
 
 	it('should compute percentage correctly', () => {
-		// NIST 800-177 has 8 controls. Make 5 pass, 3 fail.
+		// NIST 800-177 has 7 controls. Make 5 pass, 2 fail.
 		const results = [
 			makeCheckResult('spf', true),
 			makeCheckResult('dkim', true),
@@ -303,12 +290,12 @@ describe('evaluateCompliance', () => {
 		const report = evaluateCompliance(results, 'pct.com', 70, 'C+');
 		const nist = report.frameworks.nist_800_177;
 
-		// 5 pass (spf, dkim, dmarc, tlsrpt, dnssec), 3 fail (mta_sts, dane, caa)
+		// 5 pass (spf, dkim, dmarc, tlsrpt, dnssec), 2 fail (mta_sts, dane)
 		expect(nist.passing).toBe(5);
-		expect(nist.failing).toBe(3);
+		expect(nist.failing).toBe(2);
 		expect(nist.partial).toBe(0);
-		expect(nist.totalControls).toBe(8);
-		expect(nist.percentage).toBe(63); // Math.round(5/8 * 100) = 63
+		expect(nist.totalControls).toBe(7);
+		expect(nist.percentage).toBe(71); // Math.round(5/7 * 100) = 71
 	});
 
 	it('should populate relatedFindings only from non-info severity findings', () => {
@@ -331,8 +318,8 @@ describe('evaluateCompliance', () => {
 
 		const report = evaluateCompliance(results, 'findings.com', 80, 'B');
 
-		// NIST §4.3.1 SPF — should have the high finding but not info
-		const spfControl = report.frameworks.nist_800_177.mappings.find((m) => m.controlId === '§4.3.1');
+		// NIST §4.4 SPF — should have the high finding but not info
+		const spfControl = report.frameworks.nist_800_177.mappings.find((m) => m.controlId === '§4.4');
 		expect(spfControl!.relatedFindings).toContain('SPF misconfigured');
 		expect(spfControl!.relatedFindings).not.toContain('SPF note');
 	});
@@ -353,13 +340,13 @@ describe('evaluateCompliance', () => {
 		const results = [makeCheckResult('spf', true)];
 		const report = evaluateCompliance(results, 'sparse.com', 20, 'F');
 
-		// NIST §4.3.1 SPF — passes (single category, present and passing)
-		const spfControl = report.frameworks.nist_800_177.mappings.find((m) => m.controlId === '§4.3.1');
+		// NIST §4.4 SPF — passes (single category, present and passing)
+		const spfControl = report.frameworks.nist_800_177.mappings.find((m) => m.controlId === '§4.4');
 		expect(spfControl!.status).toBe('pass');
 
-		// NIST §4.3.2 DKIM — no dkim check ran, so there is no evidence either way.
+		// NIST §4.5 DKIM — no dkim check ran, so there is no evidence either way.
 		// Reporting that as `fail` asserts a requirement was found unmet; it wasn't looked at.
-		const dkimControl = report.frameworks.nist_800_177.mappings.find((m) => m.controlId === '§4.3.2');
+		const dkimControl = report.frameworks.nist_800_177.mappings.find((m) => m.controlId === '§4.5');
 		expect(dkimControl!.status).toBe('not_assessed');
 
 		// PCI 5.4.1 — [spf, dkim, dmarc], requirePass: false — only spf present and passes → partial.
@@ -370,8 +357,8 @@ describe('evaluateCompliance', () => {
 		// The framework summary drops the unassessable control from its denominator
 		// rather than counting it as a failure.
 		const nist = report.frameworks.nist_800_177;
-		expect(nist.totalControls).toBe(8);
-		expect(nist.notAssessed).toBe(7);
+		expect(nist.totalControls).toBe(7);
+		expect(nist.notAssessed).toBe(6);
 		expect(nist.assessedControls).toBe(1);
 		expect(nist.passing + nist.failing + nist.partial).toBe(nist.assessedControls);
 		// The one assessable control passed. Computing this over `totalControls`
@@ -385,7 +372,7 @@ describe('evaluateCompliance', () => {
  * #815 — the severity floor's verdict, calibrated. The floor (#726) is category-scoped:
  * any measured medium-or-worse finding in a category disqualifies the control it backs,
  * even when the finding says nothing about the control's own requirement. Validated
- * live on google.com (3.67.0, 2026-08-28): NIST §4.3.1 "SPF Authentication" published
+ * live on google.com (3.67.0, 2026-08-28): NIST §4.4 "SPF Authentication" published
  * `status: "fail"` on "TXT RRset exceeds UDP limit" — a transport-hygiene finding —
  * while the same window's `check_spf` returned `passed: true, score 85` on a valid
  * record under DMARC p=reject. "google.com fails SPF Authentication" is not a
@@ -404,7 +391,7 @@ describe('evaluateCompliance — medium-only flags on a passing check are partia
 		);
 
 		const report = evaluateCompliance(results, 'google.com', 85, 'B');
-		const spf = report.frameworks.nist_800_177.mappings.find((m) => m.controlId === '§4.3.1');
+		const spf = report.frameworks.nist_800_177.mappings.find((m) => m.controlId === '§4.4');
 		expect(spf).toBeDefined();
 		expect(spf!.status).not.toBe('fail');
 		expect(spf!.status).toBe('partial');
@@ -417,7 +404,7 @@ describe('evaluateCompliance — medium-only flags on a passing check are partia
 			r.category === 'spf' ? makeCheckResult('spf', true, [{ title: 'SPF record permits arbitrary senders (+all)', severity: 'high' }]) : r,
 		);
 		const report = evaluateCompliance(results, 'openspf-bad.com', 60, 'D');
-		expect(report.frameworks.nist_800_177.mappings.find((m) => m.controlId === '§4.3.1')!.status).toBe('fail');
+		expect(report.frameworks.nist_800_177.mappings.find((m) => m.controlId === '§4.4')!.status).toBe('fail');
 	});
 
 	it('a check that did NOT pass is still fail, whatever the finding severities', () => {
@@ -425,7 +412,7 @@ describe('evaluateCompliance — medium-only flags on a passing check are partia
 			r.category === 'spf' ? makeCheckResult('spf', false, [{ title: 'SPF lookup limit exceeded', severity: 'medium' }]) : r,
 		);
 		const report = evaluateCompliance(results, 'failing-spf.com', 45, 'F');
-		expect(report.frameworks.nist_800_177.mappings.find((m) => m.controlId === '§4.3.1')!.status).toBe('fail');
+		expect(report.frameworks.nist_800_177.mappings.find((m) => m.controlId === '§4.4')!.status).toBe('fail');
 	});
 
 	it('the #705 shape — unsigned zone, high "DNSSEC not enabled" — is still fail, not partial', () => {
@@ -445,24 +432,24 @@ describe('evaluateCompliance — medium-only flags on a passing check are partia
 				: r,
 		);
 		const report = evaluateCompliance(results, 'unsigned-zone.com', 82, 'B');
-		expect(report.frameworks.nist_800_177.mappings.find((m) => m.controlId === '§5.1')!.status).toBe('fail');
+		expect(report.frameworks.nist_800_177.mappings.find((m) => m.controlId === '§4.4.3')!.status).toBe('fail');
 	});
 
 	it('an unrebutted record ABSENCE with only medium findings is still fail — absence is not "implemented but flagged"', () => {
 		const results = makeAllPassing().map((r) =>
-			r.category === 'caa'
+			r.category === 'dane'
 				? ({
-						category: 'caa',
+						category: 'dane',
 						passed: true,
 						score: 60,
 						recordPresent: false,
 						controlPresent: false,
-						findings: [{ category: 'caa', title: 'No CAA records', severity: 'medium', detail: '' }],
+						findings: [{ category: 'dane', title: 'No DANE records', severity: 'medium', detail: '' }],
 					} as CheckResult)
 				: r,
 		);
-		const report = evaluateCompliance(results, 'no-caa.com', 82, 'B');
-		expect(report.frameworks.nist_800_177.mappings.find((m) => m.controlId === '§5.2')!.status).toBe('fail');
+		const report = evaluateCompliance(results, 'no-dane.com', 82, 'B');
+		expect(report.frameworks.nist_800_177.mappings.find((m) => m.controlId === '§5.2.4')!.status).toBe('fail');
 	});
 
 	it('a multi-category control whose every category is implemented-but-flagged is partial, not fail', () => {
@@ -470,8 +457,10 @@ describe('evaluateCompliance — medium-only flags on a passing check are partia
 		// with a medium flag each: nothing here is a failed requirement, but nothing
 		// certifies either.
 		const results = makeAllPassing().map((r) => {
-			if (r.category === 'tlsrpt') return makeCheckResult('tlsrpt', true, [{ title: 'TLS-RPT rua endpoint unreachable', severity: 'medium' }]);
-			if (r.category === 'dmarc') return makeCheckResult('dmarc', true, [{ title: 'No aggregate reporting (rua) configured', severity: 'medium' }]);
+			if (r.category === 'tlsrpt')
+				return makeCheckResult('tlsrpt', true, [{ title: 'TLS-RPT rua endpoint unreachable', severity: 'medium' }]);
+			if (r.category === 'dmarc')
+				return makeCheckResult('dmarc', true, [{ title: 'No aggregate reporting (rua) configured', severity: 'medium' }]);
 			return r;
 		});
 		const report = evaluateCompliance(results, 'flagged-both.com', 75, 'C');
@@ -486,7 +475,8 @@ describe('evaluateCompliance — medium-only flags on a passing check are partia
 		// CC7.1 [tlsrpt, dmarc] with dmarc genuinely failing and tlsrpt flagged must not
 		// come out 'pass', and the failing evidence must be surfaced.
 		const results = makeAllPassing().map((r) => {
-			if (r.category === 'tlsrpt') return makeCheckResult('tlsrpt', true, [{ title: 'TLS-RPT rua endpoint unreachable', severity: 'medium' }]);
+			if (r.category === 'tlsrpt')
+				return makeCheckResult('tlsrpt', true, [{ title: 'TLS-RPT rua endpoint unreachable', severity: 'medium' }]);
 			if (r.category === 'dmarc') return makeCheckResult('dmarc', false, [{ title: 'No DMARC record found', severity: 'high' }]);
 			return r;
 		});
@@ -500,7 +490,7 @@ describe('evaluateCompliance — medium-only flags on a passing check are partia
 
 	it('summary counts a partial honestly: not passing, not failing, never in the percentage numerator', () => {
 		// NIST 800-177: spf partial (medium-flagged, passing check), mta_sts genuine
-		// fail, remaining six controls pass.
+		// fail, remaining five controls pass.
 		const results = makeAllPassing().map((r) => {
 			if (r.category === 'spf') return makeCheckResult('spf', true, [{ title: 'TXT RRset exceeds UDP limit', severity: 'medium' }]);
 			if (r.category === 'mta_sts') return makeCheckResult('mta_sts', false, [{ title: 'Missing MTA-STS', severity: 'medium' }]);
@@ -510,16 +500,16 @@ describe('evaluateCompliance — medium-only flags on a passing check are partia
 		const report = evaluateCompliance(results, 'summary-partial.com', 78, 'C');
 		const nist = report.frameworks.nist_800_177;
 
-		expect(nist.totalControls).toBe(8);
-		expect(nist.passing).toBe(6);
+		expect(nist.totalControls).toBe(7);
+		expect(nist.passing).toBe(5);
 		expect(nist.failing).toBe(1);
 		expect(nist.partial).toBe(1);
 		expect(nist.notAssessed).toBe(0);
-		expect(nist.assessedControls).toBe(8);
+		expect(nist.assessedControls).toBe(7);
 		expect(nist.passing + nist.failing + nist.partial).toBe(nist.assessedControls);
 		// percentage = passing / assessed — the partial is in the denominator but never
 		// the numerator, so it can only lower the number, never inflate it.
-		expect(nist.percentage).toBe(75); // Math.round(6/8 * 100)
+		expect(nist.percentage).toBe(71); // Math.round(5/7 * 100)
 	});
 });
 
@@ -595,12 +585,10 @@ describe('map_compliance treats a never-completed check as not_assessed, not fai
 					return Promise.resolve(
 						createDohResponse([{ name: domain, type: 15 }], [{ name: domain, type: 15, TTL: 300, data: `10 mail.${domain}.` }]),
 					);
-				// Publishing MX makes NIST §4.5 (DANE for SMTP) applicable, so the healthy
+				// Publishing MX makes NIST §5.2.4 (DANE for SMTP) applicable, so the healthy
 				// baseline has to actually publish TLSA to satisfy it.
 				if (url.includes('type=TLSA') || url.includes('type=52'))
-					return Promise.resolve(
-						tlsaResponse(`_25._tcp.mail.${domain}`, [{ usage: 3, selector: 1, matchingType: 1, certData: 'abc123' }]),
-					);
+					return Promise.resolve(tlsaResponse(`_25._tcp.mail.${domain}`, [{ usage: 3, selector: 1, matchingType: 1, certData: 'abc123' }]));
 				if (url.includes('type=CAA') || url.includes('type=257'))
 					return Promise.resolve(caaResponse(domain, ['0 issue "letsencrypt.org"']));
 				// A signed zone publishes DNSKEY/DS as well as setting AD. Without these the
@@ -633,10 +621,10 @@ describe('map_compliance treats a never-completed check as not_assessed, not fai
 		const { buildToolResult } = await import('../src/handlers/tool-formatters');
 		const report = await mapCompliance('nist-dmarc-transient.com');
 
-		// NIST §4.3.3 is the ONLY control mapping solely to `dmarc` — the exact "a control
+		// NIST §4.6 is the ONLY control mapping solely to `dmarc` — the exact "a control
 		// whose matched checks ALL carry a transient checkStatus" shape.
 		const nist = report.frameworks.nist_800_177;
-		const dmarcControl = nist.mappings.find((m) => m.controlId === '§4.3.3');
+		const dmarcControl = nist.mappings.find((m) => m.controlId === '§4.6');
 		// Fixture-reachability guard: if the fixture never reached matchedResults (e.g. the
 		// domain was rejected by validateDomain, or the mock never matched), this control
 		// wouldn't even be found and the assertion below would throw, not pass vacuously.
@@ -651,39 +639,41 @@ describe('map_compliance treats a never-completed check as not_assessed, not fai
 		// the fixture's scan flags dkim CRITICAL, spf/dnssec/dane HIGH and ssl MEDIUM
 		// while every one of those checks returns `passed: true`, and until #726 the
 		// mapper certified them anyway. The invariant under test is unchanged and now
-		// stated exactly: a transient check changes §4.3.3 to `not_assessed` and changes
+		// stated exactly: a transient check changes §4.6 to `not_assessed` and changes
 		// NOTHING else.
 		expect(nist.notAssessed).toBe(1);
-		expect(nist.assessedControls).toBe(7);
+		expect(nist.assessedControls).toBe(6);
 
 		mockFullScan('nist-dmarc-transient-baseline.com');
 		const baselineNist = (await mapCompliance('nist-dmarc-transient-baseline.com')).frameworks.nist_800_177;
-		// Guard: the baseline must actually assess §4.3.3, else the comparison is vacuous.
-		expect(baselineNist.mappings.find((m) => m.controlId === '§4.3.3')!.status).not.toBe('not_assessed');
+		// Guard: the baseline must actually assess §4.6, else the comparison is vacuous.
+		expect(baselineNist.mappings.find((m) => m.controlId === '§4.6')!.status).not.toBe('not_assessed');
 		for (const mapping of nist.mappings) {
-			if (mapping.controlId === '§4.3.3') continue;
+			if (mapping.controlId === '§4.6') continue;
 			expect([mapping.controlId, mapping.status]).toEqual([
 				mapping.controlId,
 				baselineNist.mappings.find((m) => m.controlId === mapping.controlId)!.status,
 			]);
 		}
 		// …and the transient category is removed from the denominator, not zeroed into it.
-		expect(nist.failing).toBe(baselineNist.failing - (baselineNist.mappings.find((m) => m.controlId === '§4.3.3')!.status === 'fail' ? 1 : 0));
+		expect(nist.failing).toBe(
+			baselineNist.failing - (baselineNist.mappings.find((m) => m.controlId === '§4.6')!.status === 'fail' ? 1 : 0),
+		);
 
 		// The serialized wire payload — both machine channels — must not pair this specific
 		// control with a fabricated "fail" verdict.
 		const result = buildToolResult(format(report, 'full'), report, 'full');
 		const wire = JSON.stringify(result.structuredContent);
-		expect(wire).not.toContain('"controlId":"§4.3.3","controlName":"DMARC Policy","status":"fail"');
-		expect(wire).toContain('"controlId":"§4.3.3","controlName":"DMARC Policy","status":"not_assessed"');
+		expect(wire).not.toContain('"controlId":"§4.6","controlName":"DMARC Policy","status":"fail"');
+		expect(wire).toContain('"controlId":"§4.6","controlName":"DMARC Policy","status":"not_assessed"');
 		const comment = result.content.map((c) => c.text).find((t) => t.includes('STRUCTURED_RESULT'));
 		expect(comment).toBeDefined();
-		expect(comment).not.toContain('"controlId":"§4.3.3","controlName":"DMARC Policy","status":"fail"');
+		expect(comment).not.toContain('"controlId":"§4.6","controlName":"DMARC Policy","status":"fail"');
 
 		// Prose must not name DMARC as a failing control either — a customer's SOC 2 report
 		// must not read "DMARC Policy — FAIL" for a check that never ran to completion.
 		const prose = format(report, 'full');
-		const dmarcLine = prose.split('\n').find((l) => l.includes('§4.3.3'));
+		const dmarcLine = prose.split('\n').find((l) => l.includes('§4.6'));
 		expect(dmarcLine).toBeDefined();
 		expect(dmarcLine).toContain('NOT ASSESSED');
 		expect(dmarcLine).not.toMatch(/\bFAIL\b/);
@@ -709,17 +699,16 @@ describe('map_compliance treats a never-completed check as not_assessed, not fai
 	}, 15_000);
 
 	it('mirror: a control whose checks all completed and failed still fails', async () => {
-		// PCI DSS 6.4.2 (Web Application Firewall / CSP) maps solely to `http_security`,
-		// requirePass: true. No transient statuses anywhere in this fixture — http_security
-		// completes normally and genuinely fails (score 45, no security headers).
+		// NIST §4.4 maps solely to `spf`, requirePass: true. No transient statuses anywhere
+		// in this fixture — spf completes normally and is flagged high.
 		mockFullScan('pci-mirror-baseline.com');
 		const { mapCompliance } = await import('../src/tools/map-compliance');
 		const report = await mapCompliance('pci-mirror-baseline.com');
 
 		const pci = report.frameworks.pci_dss_4;
-		const waf = pci.mappings.find((m) => m.controlId === '6.4.2');
-		expect(waf).toBeDefined();
-		expect(waf!.status).toBe('fail');
+		const spf = report.frameworks.nist_800_177.mappings.find((m) => m.controlId === '§4.4');
+		expect(spf).toBeDefined();
+		expect(spf!.status).toBe('fail');
 
 		// Nothing here is transient, so `completed === matchedResults` exactly and the
 		// partition must abstain on NOTHING — that, not a snapshot of pass/fail counts,
@@ -733,10 +722,10 @@ describe('map_compliance treats a never-completed check as not_assessed, not fai
 		// those checks returns `passed: true` — so three PCI controls were certified
 		// PASS against categories the same scan was flagging at critical/high. Pinning
 		// them again would re-bank exactly what the severity floor removes.
-		expect(pci.totalControls).toBe(5);
-		expect(pci.notAssessed).toBe(0);
-		expect(pci.assessedControls).toBe(pci.totalControls);
-		expect(pci.passing + pci.failing + pci.partial).toBe(pci.totalControls);
+		// The one unassessed row is 6.4.2, which no check backs.
+		expect(pci.totalControls).toBe(3);
+		expect(pci.notAssessed).toBe(1);
+		expect(pci.passing + pci.failing + pci.partial).toBe(pci.assessedControls);
 		// #726 invariant on this fixture: no PCI control may be `pass` while its backing
 		// categories are the flagged ones above.
 		expect(pci.mappings.filter((m) => m.status === 'pass')).toEqual([]);
@@ -837,7 +826,7 @@ describe('map_compliance: a total outage (all checks attempted, none completed) 
 
 		const allMappings = (['nist_800_177', 'pci_dss_4', 'soc2', 'cis_controls'] as const).flatMap((fw) => report.frameworks[fw].mappings);
 		// Non-vacuity guard for the mapping-level assertions below.
-		expect(allMappings.length).toBeGreaterThan(20);
+		expect(allMappings).toHaveLength(16);
 		expect(allMappings.every((m) => m.status === 'not_assessed')).toBe(true);
 		expect(allMappings.filter((m) => m.status === 'fail')).toEqual([]);
 	});
@@ -884,7 +873,7 @@ describe('map_compliance structured payload — a domain that was never measured
 
 		// Fixture-reachability guard: with an empty mappings list every assertion
 		// below would hold vacuously and this test would protect nothing.
-		expect(mappings.length).toBeGreaterThan(20);
+		expect(mappings).toHaveLength(16);
 		expect(mappings.filter((m) => m.status === 'fail')).toEqual([]);
 		expect(mappings.every((m) => m.status === 'not_assessed')).toBe(true);
 	});
@@ -959,9 +948,75 @@ describe('map_compliance structured payload — a domain that was never measured
 		expect(measured.assessed).toBe(true);
 		expect(measured.caveat).toBeNull();
 		expect(wire).toContain('"status":"fail"');
-		expect(measured.frameworks.nist_800_177.percentage).toBe(63);
+		expect(measured.frameworks.nist_800_177.percentage).toBe(71);
 		expect(measured.frameworks.nist_800_177.notAssessed).toBe(0);
-		expect(measured.frameworks.nist_800_177.assessedControls).toBe(8);
+		expect(measured.frameworks.nist_800_177.assessedControls).toBe(7);
+	});
+});
+
+/**
+ * Control ids and names as published. Change a row only after reading the publisher's document:
+ * NIST SP 800-177 Rev. 1  https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-177r1.pdf
+ * PCI DSS 4.0 (SAQ D)     https://listings.pcisecuritystandards.org/documents/PCI-DSS-v4-0-SAQ-D-Service-Provider.pdf
+ * CIS Controls v8.1       https://cas.docs.cisecurity.org/en/latest/source/Controls9/ (and Controls3)
+ */
+describe('map_compliance cites the published clause for each control', () => {
+	const rows = (framework: 'nist_800_177' | 'pci_dss_4' | 'cis_controls') =>
+		evaluateCompliance(makeAllPassing(), 'pins.example', 95, 'A+').frameworks[framework].mappings.map((m) => [m.controlId, m.controlName]);
+
+	it.each([
+		['§4.4', 'SPF Authentication', 'spf'],
+		['§4.4.3', 'DNSSEC Deployment', 'dnssec'],
+		['§4.5', 'DKIM Signing', 'dkim'],
+		['§4.6', 'DMARC Policy', 'dmarc'],
+		['§5.2.4', 'DANE for SMTP', 'dane'],
+		['§5.2.5', 'MTA-STS Transport Security', 'mta_sts'],
+		['§5.2.7', 'TLS Reporting', 'tlsrpt'],
+	])('NIST %s is %s, backed by the %s check', (controlId, controlName, category) => {
+		expect(rows('nist_800_177')).toContainEqual([controlId, controlName]);
+		const results = makeAllPassing().map((r) =>
+			r.category === category ? makeCheckResult(category, false, [{ title: 'unmet', severity: 'high' }]) : r,
+		);
+		const failed = evaluateCompliance(results, 'pins.example', 40, 'F').frameworks.nist_800_177.mappings.filter((m) => m.status === 'fail');
+		expect(failed.map((m) => m.controlId)).toEqual([controlId]);
+	});
+
+	it('NIST maps exactly those seven sections, and no CAA row', () => {
+		expect(rows('nist_800_177')).toHaveLength(7);
+	});
+
+	it('PCI DSS maps only requirements public observation can speak to, or says it cannot', () => {
+		expect(rows('pci_dss_4').map(([id]) => id)).toEqual(['4.2.1', '5.4.1', '6.4.2']);
+	});
+
+	it('CIS maps safeguards 3.10 and 9.5 under their published titles', () => {
+		expect(rows('cis_controls')).toEqual([
+			['3.10', 'Encrypt Sensitive Data in Transit'],
+			['9.5', 'Implement DMARC'],
+		]);
+	});
+});
+
+describe('map_compliance does not certify an MTA-STS policy in testing mode', () => {
+	const withMode = (mode: string) =>
+		makeAllPassing().map((r) =>
+			r.category === 'mta_sts'
+				? {
+						...makeCheckResult('mta_sts', true, mode === 'testing' ? [{ title: 'MTA-STS in testing mode', severity: 'low' }] : []),
+						metadata: { mtaStsMode: mode },
+					}
+				: r,
+		);
+	const mtaStsRow = (mode: string) =>
+		evaluateCompliance(withMode(mode), 'mode.example', 90, 'A').frameworks.nist_800_177.mappings.find((m) => m.controlId === '§5.2.5')!;
+
+	it('reports testing as partial, naming the reason', () => {
+		expect(mtaStsRow('testing').status).toBe('partial');
+		expect(mtaStsRow('testing').relatedFindings).toEqual(['MTA-STS in testing mode']);
+	});
+
+	it('still passes enforce', () => {
+		expect(mtaStsRow('enforce').status).toBe('pass');
 	});
 });
 
@@ -994,9 +1049,9 @@ describe('formatCompliance', () => {
 		expect(output).toContain('SOC 2:');
 		expect(output).toContain('CIS Controls:');
 		// Check mark for passing control
-		expect(output).toContain('\u2713 §4.3.1');
+		expect(output).toContain('\u2713 §4.4');
 		// X mark for failing control
-		expect(output).toContain('\u2717 §5.1');
+		expect(output).toContain('\u2717 §4.4.3');
 	});
 
 	it('should produce full format with markdown headers and details', () => {
@@ -1035,7 +1090,7 @@ describe('formatCompliance', () => {
 		const report = evaluateCompliance(results, 'google.com', 85, 'B');
 		const output = formatCompliance(report, 'full');
 
-		const spfLine = output.split('\n').find((l) => l.includes('§4.3.1'));
+		const spfLine = output.split('\n').find((l) => l.includes('§4.4'));
 		expect(spfLine).toBeDefined();
 		expect(spfLine).toContain('PARTIAL');
 		// Non-certifying wording: the control is implemented, the scan flagged it, and
@@ -1049,7 +1104,7 @@ describe('formatCompliance', () => {
 
 		// Compact keeps the distinct '~' glyph and carries the finding.
 		const compact = formatCompliance(report, 'compact');
-		const compactSpfLine = compact.split('\n').find((l) => l.includes('§4.3.1'));
+		const compactSpfLine = compact.split('\n').find((l) => l.includes('§4.4'));
 		expect(compactSpfLine).toContain('~');
 		expect(compactSpfLine).toContain('TXT RRset exceeds UDP limit');
 	});
@@ -1079,7 +1134,7 @@ describe('formatCompliance', () => {
 		const output = formatCompliance(report, 'compact');
 
 		// Passing controls should not have finding text appended
-		const spfLine = output.split('\n').find((l) => l.includes('§4.3.1'));
+		const spfLine = output.split('\n').find((l) => l.includes('§4.4'));
 		expect(spfLine).toBeDefined();
 		expect(spfLine).not.toContain(' — ');
 	});
@@ -1094,11 +1149,11 @@ describe('formatCompliance', () => {
  * the documented reason `recordPresent` exists (see `CheckResult.recordPresent`, which
  * is explicitly score-neutral so that nothing in the scoring path reads it). This mapper
  * was reading `passed`, so a domain with NO DNSSEC and NO CAA was reported as passing
- * NIST 800-177 §5.1 and §5.2 — a published compliance claim the same scan simultaneously
+ * NIST 800-177 (DNSSEC and CAA rows) — a published compliance claim the same scan simultaneously
  * contradicted with a high-severity "DNSSEC not enabled" finding.
  *
  * Measured 2026-08-19 against three live domains: cloudflare.com (DNSSEC signed,
- * `recordPresent: true`) correctly passed §5.1, while davidhf.com and codewithbullet.com
+ * `recordPresent: true`) correctly passed §4.4.3, while davidhf.com and codewithbullet.com
  * (both `recordPresent: false`, both carrying a HIGH "DNSSEC not enabled") ALSO passed it.
  * The control never discriminated.
  */
@@ -1143,22 +1198,22 @@ describe('map_compliance does not pass a control whose record was never publishe
 		} as CheckResult;
 	}
 
-	it('does not pass NIST §5.1 when the DNSSEC check observed no published record', () => {
+	it('does not pass NIST §4.4.3 when the DNSSEC check observed no published record', () => {
 		const results = makeAllPassing().map((r) =>
 			r.category === 'dnssec' ? absentButUnpenalized('dnssec', 'DNSSEC not enabled', 'high') : r,
 		);
 		const report = evaluateCompliance(results, 'no-dnssec.com', 82, 'B');
 
-		const control = report.frameworks.nist_800_177.mappings.find((m) => m.controlId === '§5.1');
+		const control = report.frameworks.nist_800_177.mappings.find((m) => m.controlId === '§4.4.3');
 		expect(control).toBeDefined();
 		expect(control!.status).not.toBe('pass');
 	});
 
-	it('does not pass NIST §5.2 when the CAA check observed no published record', () => {
-		const results = makeAllPassing().map((r) => (r.category === 'caa' ? absentButUnpenalized('caa', 'No CAA records', 'medium') : r));
-		const report = evaluateCompliance(results, 'no-caa.com', 82, 'B');
+	it('does not pass NIST §5.2.4 when the DANE check observed no published record', () => {
+		const results = makeAllPassing().map((r) => (r.category === 'dane' ? absentButUnpenalized('dane', 'No DANE records', 'medium') : r));
+		const report = evaluateCompliance(results, 'no-dane.com', 82, 'B');
 
-		const control = report.frameworks.nist_800_177.mappings.find((m) => m.controlId === '§5.2');
+		const control = report.frameworks.nist_800_177.mappings.find((m) => m.controlId === '§5.2.4');
 		expect(control).toBeDefined();
 		expect(control!.status).not.toBe('pass');
 	});
@@ -1172,7 +1227,7 @@ describe('map_compliance does not pass a control whose record was never publishe
 		const results = makeAllPassing().map((r) => (r.category === 'dnssec' ? absentRecordsButControlActive('dnssec') : r));
 		const report = evaluateCompliance(results, 'affirmed-control.example', 88, 'B');
 
-		const control = report.frameworks.nist_800_177.mappings.find((m) => m.controlId === '§5.1');
+		const control = report.frameworks.nist_800_177.mappings.find((m) => m.controlId === '§4.4.3');
 		expect(control).toBeDefined();
 		expect(control!.status).toBe('pass');
 	});
@@ -1196,7 +1251,7 @@ describe('map_compliance does not pass a control whose record was never publishe
 	 * predicate swap. On a `web_only`/`non_mail` domain the scan already declares the
 	 * mail-only categories NOT APPLICABLE and nulls their scores. Those categories also
 	 * report `recordPresent: false` (there genuinely is no MTA-STS record), so failing on
-	 * absence alone would newly report "NIST §4.4 MTA-STS — FAIL" against a domain that
+	 * absence alone would newly report "NIST §5.2.5 MTA-STS — FAIL" against a domain that
 	 * accepts no mail. That trades a false PASS for a false FAIL: the same defect wearing
 	 * the opposite sign. A control the scan declared inapplicable has no verdict to give.
 	 */
@@ -1206,7 +1261,7 @@ describe('map_compliance does not pass a control whose record was never publishe
 		);
 		const report = evaluateCompliance(results, 'web-only.com', 82, 'B', ['mta_sts']);
 
-		const control = report.frameworks.nist_800_177.mappings.find((m) => m.controlId === '§4.4');
+		const control = report.frameworks.nist_800_177.mappings.find((m) => m.controlId === '§5.2.5');
 		expect(control).toBeDefined();
 		expect(control!.status).toBe('not_assessed');
 		// And it must leave the denominator, not sit in it as a silent zero.
