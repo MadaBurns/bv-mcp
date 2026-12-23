@@ -13,7 +13,7 @@
 import type { OutputFormat } from '../handlers/tool-args';
 import { deriveCheckVerdict, dmarcPolicyTag, dmarcRecordInheritedFromParent, type CheckResult } from '@blackveil/dns-checks/scoring';
 import { isDmarcRecord } from '@blackveil/dns-checks';
-import { queryMxRecords, queryTxtRecords, queryTxtRecordsWithRcode, type DohResponse, type QueryDnsOptions } from '../lib/dns';
+import { queryMxRecords, queryTxtRecordsWithRcode, type DohResponse, type QueryDnsOptions } from '../lib/dns';
 import { checkDmarc, hasRepeatedDmarcPolicy } from './check-dmarc';
 import { checkMtaSts } from './check-mta-sts';
 import { RUA_EMAIL_PATTERN } from '../schemas/tool-args';
@@ -72,6 +72,10 @@ export async function generateSpfRecord(
 	// redirect) — not just include: — or a generated record would silently drop a
 	// domain's legitimate senders and hard-fail their mail.
 	const existing = await detectExistingSpfMechanisms(domain, dnsOptions);
+	// Without one readable current record, any draft could drop legitimate senders.
+	if (existing.hold) {
+		return { recordType: 'TXT', name: domain, value: '', warnings: [existing.hold], instructions: [] };
+	}
 
 	// Build the authorizing-mechanism list, preserving existing mechanisms verbatim.
 	// Use insertion-ordered de-dup so the live record's structure is retained.
@@ -108,11 +112,17 @@ export async function generateSpfRecord(
 	// is irrelevant and must not be appended.
 	const hasRedirect = mechanisms.some((m) => /^redirect=/i.test(m));
 
-	// HARD GUARD: never emit a bare "v=spf1 -all". Publishing an SPF record with no
-	// authorizing mechanisms and a hard fail (-all) rejects ALL of the domain's mail.
+	// HARD GUARD: never introduce a bare "v=spf1 -all" (one already published is kept).
+	// Publishing an SPF record with no authorizing mechanisms and a hard fail (-all) rejects ALL of the domain's mail.
 	// This is the safety net the detection step backstops — detection can fail
 	// (timeout / DoH error) and we must refuse rather than break delivery silently.
-	if (mechanisms.length === 0 && !hasRedirect) {
+	if (mechanisms.length === 0 && !hasRedirect && !existing.noSend) {
+		if (existing.present) {
+			const hold =
+				'Your current SPF record names no sender this draft can carry over. Pass include_providers for every ' +
+				'legitimate sending source, or, if the domain sends no mail, publish "v=spf1 -all".';
+			return { recordType: 'TXT', name: domain, value: '', warnings: [...warnings, hold], instructions: [] };
+		}
 		warnings.push(
 			'No email senders detected for this domain and no include_providers were supplied. ' +
 				'Refusing to emit a bare "v=spf1 -all" because publishing it would REJECT ALL mail for the domain. ' +
@@ -121,9 +131,7 @@ export async function generateSpfRecord(
 		const safeValue = 'v=spf1 ?all';
 		instructions.push(
 			`No SPF record could be generated safely for ${domain}.`,
-			existing.detectionFailed
-				? 'The existing SPF record could not be read from DNS (lookup failed or timed out).'
-				: 'No existing SPF record was found and no senders were provided.',
+			'No existing SPF record was found and no senders were provided.',
 			'Provide include_providers for every legitimate sending source, then regenerate.',
 			'A neutral "v=spf1 ?all" is shown only as a non-breaking placeholder — it does NOT protect against spoofing.',
 		);
@@ -150,10 +158,17 @@ export async function generateSpfRecord(
 		warnings.push(`SPF record has ${lookupMechanisms.length} lookup-incurring mechanisms — exceeds the 10-lookup limit (RFC 7208). Consider consolidating.`);
 	}
 
-	if (existing.detectionFailed && (includeProviders?.length ?? 0) > 0) {
+	if (existing.ignoredRedirect) {
 		warnings.push(
-			'Could not read the existing SPF record from DNS, so only the explicitly supplied include_providers are included. ' +
-				'Verify no other legitimate senders are missing before publishing.',
+			`Left out "${existing.ignoredRedirect}": receivers ignore redirect= when a record has an "all" term, ` +
+				'so carrying it over without that term would activate it.',
+		);
+	}
+	if (existing.present && !hasRedirect && existing.all !== '-all') {
+		const current = existing.all ? `ends in "${existing.all}"` : 'has no "all" term';
+		warnings.push(
+			`Your current record ${current} and this draft ends in "-all", so mail from any sender not listed will fail SPF. ` +
+				'Confirm every legitimate sender is listed before publishing.',
 		);
 	}
 
@@ -164,6 +179,8 @@ export async function generateSpfRecord(
 	instructions.push('');
 	if (hasRedirect) {
 		instructions.push('This record uses a "redirect=" modifier, which delegates the policy to another domain. No "all" mechanism is added.');
+	} else if (mechanisms.length === 0) {
+		instructions.push('Your current record says this domain sends no mail. This draft keeps "-all" and authorizes no sender.');
 	} else {
 		instructions.push('The "-all" suffix means emails from servers not listed will be rejected (hard fail).');
 	}
@@ -181,8 +198,16 @@ export async function generateSpfRecord(
 interface ExistingSpfMechanisms {
 	/** Authorizing/policy mechanisms in record order (ip4, ip6, a, mx, include, exists, redirect=). */
 	mechanisms: string[];
-	/** True if the live SPF record could not be read (lookup failed/timed out). */
-	detectionFailed: boolean;
+	/** True if the domain publishes an SPF record. */
+	present: boolean;
+	/** True if that record authorizes no sender and ends in "-all". */
+	noSend: boolean;
+	/** The record's "all" term, with the implicit "+" made explicit. */
+	all?: string;
+	/** A redirect= that receivers ignore because the record also has an "all" term. */
+	ignoredRedirect?: string;
+	/** Why no draft can be made: the record was not read, or there is more than one. */
+	hold?: string;
 }
 
 /**
@@ -194,35 +219,51 @@ async function detectExistingSpfMechanisms(
 	domain: string,
 	dnsOptions?: QueryDnsOptions,
 ): Promise<ExistingSpfMechanisms> {
+	const none = { mechanisms: [], present: false, noSend: false };
+	const unread = {
+		...none,
+		hold: 'The current SPF record could not be read from DNS (lookup failed or timed out). Retry before making a DNS change.',
+	};
 	let txtRecords: string[];
 	try {
-		txtRecords = await queryTxtRecords(domain, dnsOptions);
+		const answer = await queryTxtRecordsWithRcode(domain, dnsOptions);
+		if (answer.inconclusive) return unread;
+		txtRecords = answer.records;
 	} catch {
-		return { mechanisms: [], detectionFailed: true };
+		return unread;
 	}
 
-	const concatenated = txtRecords.join('');
-	const spfMatch = concatenated.match(/v=spf1[^]*/i);
-	if (!spfMatch) {
-		// No SPF record present — not a failure, just nothing to preserve.
-		return { mechanisms: [], detectionFailed: false };
+	// Each TXT record stands alone; only one that begins with the version token is SPF (RFC 7208 §4.5).
+	const spfRecords = txtRecords.map((record) => record.trim()).filter((record) => /^v=spf1(\s|$)/i.test(record));
+	if (spfRecords.length === 0) return none;
+	if (spfRecords.length > 1) {
+		return {
+			...none,
+			hold: `${domain} publishes ${spfRecords.length} SPF records. Merge them into one record, keeping every legitimate sender, then regenerate.`,
+		};
 	}
 
-	const tokens = spfMatch[0].trim().split(/\s+/);
+	const tokens = spfRecords[0].split(/\s+/).slice(1);
+	const allTerm = tokens.find((token) => /^[+?~-]?all$/i.test(token))?.toLowerCase();
+	const all = allTerm === 'all' ? '+all' : allTerm;
 	const mechanisms: string[] = [];
+	let ignoredRedirect: string | undefined;
 	for (const token of tokens) {
 		// SPF is visible ASCII only (RFC 7208 §12). Anything else, and markup no sender name uses, must not reach the draft.
 		if (!/^[\x21-\x7e]+$/.test(token) || /["#*<>[\]`|]/.test(token)) continue;
-		if (/^v=spf1$/i.test(token)) continue;
-		// Skip the terminating 'all' mechanism (any qualifier) — we re-add our own.
-		if (/^[+?~-]?all$/i.test(token)) continue;
-		// Keep authorizing/policy mechanisms only.
+		// redirect= has no effect beside an "all" term (RFC 7208 §6.1).
+		if (all && /^redirect=/i.test(token)) {
+			ignoredRedirect = token;
+			continue;
+		}
+		// Keep authorizing/policy mechanisms only; the terminating 'all' is re-added by the caller.
 		if (/^([+?~-]?)(ip4:|ip6:|a([:/]|$)|mx([:/]|$)|include:|exists:|ptr|redirect=)/i.test(token)) {
 			mechanisms.push(token);
 		}
 	}
 
-	return { mechanisms, detectionFailed: false };
+	const noSend = all === '-all' && tokens.every((token) => /^(-all|redirect=.*|exp=.*)$/i.test(token));
+	return { mechanisms, present: true, noSend, all, ignoredRedirect };
 }
 
 // ─── DMARC Record Generator ──────────────────────────────────────────
@@ -560,7 +601,7 @@ function extractMxHostsFromFindings(result: CheckResult): string[] {
 export function formatGeneratedRecord(record: GeneratedRecord, format: OutputFormat = 'full'): string {
 	const lines: string[] = [];
 
-	if (record.name.startsWith('_dmarc.') && !record.value) {
+	if (!record.value) {
 		return [`No draft for ${record.name}.`, ...record.warnings].join('\n');
 	}
 
