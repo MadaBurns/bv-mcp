@@ -70,6 +70,8 @@ Using the job API:
 
 Rate limits, daily quotas per tier, concurrency limits and which tools need a paid plan are documented in one place each and are not repeated here, so they cannot drift: see [Authentication and tier quotas in client-setup.md](client-setup.md#authentication) and the Pricing section of the [README](../README.md#pricing). Read the rate-limit and quota response headers and the 429 handling in section 6 rather than hard-coding a number.
 
+Multi-domain scans count once per domain, so a `batch_scan` of 10 uses 10 of the daily limit: see [How multi-domain scans count](client-setup.md#how-multi-domain-scans-count).
+
 ## 5. Authority to scan
 
 Most tools are passive public lookups (DNS answers through a resolver, public certificate-transparency data, registry records). Some go further, and an integrator should know which:

@@ -19,6 +19,7 @@ import { nistScoreToGrade } from '../lib/scoring';
 import { scanDomain } from './scan-domain';
 import { checkRdapLookup, RDAP_LOOKUP_SYNC_BUDGET_MS } from './check-rdap-lookup';
 import { brandAuditSingle } from './brand-audit-single';
+import { PORTFOLIO_LEAD_BUDGET } from '../lib/config';
 import { validateDomain, sanitizeDomain } from '../lib/sanitize';
 import type { ScanRuntimeOptions } from './scan/post-processing';
 import { UNGRADED_DISPLAY, displayGradeFor, formatScoreGrade } from '../lib/ungraded-display';
@@ -602,7 +603,6 @@ export function formatPortfolioLeads(report: PortfolioLeadReport, format: Output
 
 const TOTAL_BUDGET_MS = 25_000; // parity with batch_scan
 const SCAN_CONCURRENCY = 3; // scan_domain is already ~16× parallel internally
-const LEAD_BUDGET = 10; // max leads ranked (parity with the domains[] cap)
 
 /** runtimeOptions accepted by the orchestrator — ScanRuntimeOptions plus the optional WHOIS binding the RDAP call threads. */
 export type RegistrarRuntimeOptions = ScanRuntimeOptions & { whoisBinding?: { fetch: typeof fetch } };
@@ -623,7 +623,7 @@ export interface PrioritizePortfolioLeadsArgsShape {
 	force_refresh?: boolean;
 }
 
-/** Buckets the registrar can actually sell a lock — preferred when truncating to LEAD_BUDGET. */
+/** Buckets the registrar can actually sell a lock — preferred when truncating to PORTFOLIO_LEAD_BUDGET. */
 const SELLABLE_BUCKETS: ReadonlySet<OwnershipBucket> = new Set<OwnershipBucket>(['consolidated', 'shadowIt']);
 
 /** Default brand discoverer — runs a bounded brand audit, then extracts candidates+buckets. */
@@ -695,9 +695,9 @@ export async function prioritizePortfolioLeads(
 		const ordered = [...candidates].sort(
 			(a, b) => Number(SELLABLE_BUCKETS.has(b.ownershipBucket)) - Number(SELLABLE_BUCKETS.has(a.ownershipBucket)),
 		);
-		work = ordered.slice(0, LEAD_BUDGET).map((c) => ({ domain: c.domain, ownershipBucket: c.ownershipBucket }));
+		work = ordered.slice(0, PORTFOLIO_LEAD_BUDGET).map((c) => ({ domain: c.domain, ownershipBucket: c.ownershipBucket }));
 	} else {
-		const domains = (args.domains ?? []).slice(0, LEAD_BUDGET);
+		const domains = (args.domains ?? []).slice(0, PORTFOLIO_LEAD_BUDGET);
 		for (const raw of domains) {
 			const validation = validateDomain(raw);
 			if (!validation.valid) {

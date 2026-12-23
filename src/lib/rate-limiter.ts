@@ -38,6 +38,7 @@ import {
 	type EvaluateCheck,
 	type QuotaCoordinator,
 	type ShardRouting,
+	type ToolDailyCharge,
 } from './quota-coordinator';
 import { CircuitBreaker, CircuitBreakerOpen } from './circuit-breaker';
 import { logError } from './log';
@@ -319,6 +320,7 @@ async function checkToolDailyRateLimitKV(
 	toolName: string,
 	limit: number,
 	kv: KVNamespace,
+	{ units = 1, peek = false }: ToolDailyCharge = {},
 ): Promise<ToolDailyRateLimitResult> {
 	return withIpKvLock(`tool:${principalId}:${toolName}`, async () => {
 		const now = Date.now();
@@ -329,18 +331,18 @@ async function checkToolDailyRateLimitKV(
 		const currentVal = await kv.get(key);
 		const currentCount = parseKvCounter(currentVal);
 
-		if (currentCount >= limit) {
+		const nextCount = currentCount + units;
+		if (nextCount > limit) {
 			const windowEnd = (dayWindow + 1) * DAY_MS;
 			return {
 				allowed: false,
 				retryAfterMs: Math.max(windowEnd - now, 0),
-				remaining: 0,
+				remaining: Math.max(limit - currentCount, 0),
 				limit,
 			};
 		}
 
-		const nextCount = currentCount + 1;
-		await kv.put(key, String(nextCount), { expirationTtl: 86_400 });
+		if (!peek) await kv.put(key, String(nextCount), { expirationTtl: 86_400 });
 
 		return {
 			allowed: true,
@@ -516,6 +518,9 @@ export async function checkControlPlaneRateLimit(
 /**
  * Check a per-principal daily quota for a specific tool.
  * Uses KV when available, with in-memory fallback on failure.
+ *
+ * `charge.units` counts one call as several units, all or none; a refusal counts nothing and its
+ * `remaining` says what is left. `charge.peek` gives the same verdict without counting.
  */
 export async function checkToolDailyRateLimit(
 	principalId: string,
@@ -524,6 +529,7 @@ export async function checkToolDailyRateLimit(
 	kv?: KVNamespace,
 	quotaCoordinator?: DurableObjectNamespace<QuotaCoordinator>,
 	routing: ShardRouting = SINGLETON_ROUTING,
+	charge: ToolDailyCharge = {},
 ): Promise<ToolDailyRateLimitResult> {
 	principalId = clientRateKey(principalId);
 	// Unlimited tiers (owner) pass Infinity. JSON.stringify(Infinity) === "null",
@@ -538,7 +544,7 @@ export async function checkToolDailyRateLimit(
 	if (quotaCoordinator) {
 		try {
 			const coordinated = await quotaCoordinatorBreaker.call(() =>
-				checkToolDailyRateLimitWithCoordinator(principalId, toolName, limit, quotaCoordinator, routing),
+				checkToolDailyRateLimitWithCoordinator(principalId, toolName, limit, quotaCoordinator, routing, charge),
 			);
 			if (coordinated) return coordinated;
 		} catch (err) {
@@ -549,12 +555,12 @@ export async function checkToolDailyRateLimit(
 	}
 	if (kv) {
 		try {
-			return await checkToolDailyRateLimitKV(principalId, toolName, limit, kv);
+			return await checkToolDailyRateLimitKV(principalId, toolName, limit, kv, charge);
 		} catch {
 			logError('[rate-limiter] KV tool quota error, falling back to in-memory');
 		}
 	}
-	return checkToolDailyRateLimitInMemory(principalId, toolName, limit);
+	return checkToolDailyRateLimitInMemory(principalId, toolName, limit, charge);
 }
 
 /**

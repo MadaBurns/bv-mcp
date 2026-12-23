@@ -193,6 +193,14 @@ interface ToolDailyRateLimitResult {
 	limit: number;
 }
 
+/** How a call is counted on a per-tool daily counter. */
+export interface ToolDailyCharge {
+	/** Units the call counts as (default 1). They are counted together or not at all. */
+	units?: number;
+	/** Report whether the units would fit without counting them. */
+	peek?: boolean;
+}
+
 interface GlobalRateLimitResult {
 	allowed: boolean;
 	retryAfterMs?: number;
@@ -273,6 +281,7 @@ export type EvaluateCheck =
 			principalId: string;
 			toolName: string;
 			limit: number;
+			amount?: number;
 	  };
 
 /**
@@ -300,6 +309,16 @@ export type QuotaCoordinatorRequest =
 			principalId: string;
 			toolName: string;
 			limit: number;
+			/** Units this call counts as; absent means 1. All of them are counted or none. */
+			amount?: number;
+	  }
+	| {
+			/** Read-only `tool-daily`: the same verdict for `amount` units, counting nothing. */
+			kind: 'tool-daily-peek';
+			principalId: string;
+			toolName: string;
+			limit: number;
+			amount?: number;
 	  }
 	| {
 			kind: 'distinct-domain-daily';
@@ -502,6 +521,7 @@ const QUOTA_SHARD_KEY_FIELD: ReadonlyMap<string, 'ip' | 'principalId' | 'shardKe
 	['scoped-rate', 'ip'],
 	['session-create', 'ip'],
 	['tool-daily', 'principalId'],
+	['tool-daily-peek', 'principalId'],
 	['distinct-domain-daily', 'principalId'],
 	['evaluate', 'shardKey'],
 ]);
@@ -603,14 +623,17 @@ export async function checkToolDailyRateLimitWithCoordinator(
 	limit: number,
 	namespace?: DurableObjectNamespace<QuotaCoordinator>,
 	routing: ShardRouting = SINGLETON_ROUTING,
+	charge: ToolDailyCharge = {},
 ): Promise<ToolDailyRateLimitResult | undefined> {
+	const { units = 1, peek = false } = charge;
 	return callCoordinator<ToolDailyRateLimitResult>(
 		namespace,
 		{
-			kind: 'tool-daily',
+			kind: peek ? 'tool-daily-peek' : 'tool-daily',
 			principalId,
 			toolName,
 			limit,
+			...(units === 1 ? {} : { amount: units }),
 		},
 		routing,
 	);
@@ -1063,6 +1086,21 @@ function toolDailyKey(principalId: string, toolName: string, now: number): strin
 	return `${KEY_PREFIX}tool:day:${toolName.trim().toLowerCase()}:${principalId}:${Math.floor(now / 86_400_000)}`;
 }
 
+/** Whether `amount` more units fit under the limit. A refusal reports what is left, which can be more than 0. */
+function toolDailyVerdict(
+	currentCount: number,
+	check: { limit: number; amount?: number },
+	now: number,
+): { allowed: boolean; nextCount: number; result: ToolDailyRateLimitResult } {
+	const nextCount = currentCount + (check.amount ?? 1);
+	const { limit } = check;
+	if (nextCount > limit) {
+		const retryAfterMs = Math.max(dayWindowEnd(now) - now, 0);
+		return { allowed: false, nextCount, result: { allowed: false, retryAfterMs, remaining: Math.max(limit - currentCount, 0), limit } };
+	}
+	return { allowed: true, nextCount, result: { allowed: true, remaining: limit - nextCount, limit } };
+}
+
 function distinctDomainDailyCountKey(principalId: string, now: number): string {
 	return `${KEY_PREFIX}domain:day:count:${principalId}:${Math.floor(now / 86_400_000)}`;
 }
@@ -1109,6 +1147,7 @@ const MAX_IDEMPOTENCY_RESULT_BYTES = 64 * 1024;
 const VALID_KINDS = new Set<string>([
 	'scoped-rate',
 	'tool-daily',
+	'tool-daily-peek',
 	'distinct-domain-daily',
 	'global-daily',
 	'session-create',
@@ -1279,6 +1318,7 @@ export function validateQuotaPayload(raw: unknown): { valid: true; payload: Quot
 			if (checkObj.kind === 'scoped-rate' && checkObj.scope !== 'tools' && checkObj.scope !== 'control') {
 				return { valid: false, error: 'Invalid scope' };
 			}
+			if (checkObj.amount === 0) return { valid: false, error: 'Invalid amount: must be at least 1' };
 		}
 		return { valid: true, payload: raw as QuotaCoordinatorRequest };
 	}
@@ -1286,6 +1326,7 @@ export function validateQuotaPayload(raw: unknown): { valid: true; payload: Quot
 	const requiredByKind: Partial<Record<QuotaCoordinatorRequest['kind'], string[]>> = {
 		'scoped-rate': ['scope', 'ip', 'minuteLimit', 'hourLimit'],
 		'tool-daily': ['principalId', 'toolName', 'limit'],
+		'tool-daily-peek': ['principalId', 'toolName', 'limit'],
 		'distinct-domain-daily': ['principalId', 'domainFingerprint', 'limit'],
 		'global-daily': ['limit'],
 		'session-create': ['ip', 'limit', 'windowMs'],
@@ -1320,7 +1361,8 @@ export function validateQuotaPayload(raw: unknown): { valid: true; payload: Quot
 		return { valid: false, error: 'Invalid scope' };
 	}
 	const reservesBudget = kind === 'reserve-budget' || kind === 'reserve-budget-once';
-	if (reservesBudget && (obj.amount as number) < 1) {
+	const countsToolDaily = kind === 'tool-daily' || kind === 'tool-daily-peek';
+	if ((reservesBudget || countsToolDaily) && (obj.amount as number | undefined) === 0) {
 		return { valid: false, error: 'Invalid amount: must be at least 1' };
 	}
 	if (reservesBudget && (obj.initialUsed as number | undefined) !== undefined && (obj.initialUsed as number) > (obj.limit as number)) {
@@ -1424,25 +1466,18 @@ export class QuotaCoordinator extends DurableObject<Env> {
 	): Promise<ToolDailyRateLimitResult> {
 		const key = toolDailyKey(check.principalId, check.toolName, now);
 		const record = await this.getCounter(txn, key, now);
-		const currentCount = record?.count ?? 0;
+		const verdict = toolDailyVerdict(record?.count ?? 0, check, now);
+		if (verdict.allowed) await txn.put(key, { count: verdict.nextCount, expiresAt: dayWindowEnd(now) });
+		return verdict.result;
+	}
 
-		if (currentCount >= check.limit) {
-			return {
-				allowed: false,
-				retryAfterMs: Math.max(dayWindowEnd(now) - now, 0),
-				remaining: 0,
-				limit: check.limit,
-			};
-		}
-
-		const nextCount = currentCount + 1;
-		await txn.put(key, { count: nextCount, expiresAt: dayWindowEnd(now) });
-
-		return {
-			allowed: true,
-			remaining: Math.max(check.limit - nextCount, 0),
-			limit: check.limit,
-		};
+	/** The `tool-daily` verdict from a plain read: no transaction, no write, no expired-record cleanup. */
+	private async handleToolDailyPeek(
+		payload: Extract<QuotaCoordinatorRequest, { kind: 'tool-daily-peek' }>,
+	): Promise<ToolDailyRateLimitResult> {
+		const now = Date.now();
+		const raw = await this.ctx.storage.get<CounterRecord>(toolDailyKey(payload.principalId, payload.toolName, now));
+		return toolDailyVerdict(normalizeRecord(raw, now)?.count ?? 0, payload, now).result;
 	}
 
 	private async handleScopedRateLimit(payload: Extract<QuotaCoordinatorRequest, { kind: 'scoped-rate' }>): Promise<RateLimitResult> {
@@ -1925,6 +1960,7 @@ export class QuotaCoordinator extends DurableObject<Env> {
 	} = {
 		'scoped-rate': (self, payload) => self.handleScopedRateLimit(payload),
 		'tool-daily': (self, payload) => self.handleToolDailyRateLimit(payload),
+		'tool-daily-peek': (self, payload) => self.handleToolDailyPeek(payload),
 		'distinct-domain-daily': (self, payload) => self.handleDistinctDomainDailyLimit(payload),
 		'global-daily': (self, payload) => self.handleGlobalDailyLimit(payload),
 		'session-create': (self, payload) => self.handleSessionCreate(payload),
