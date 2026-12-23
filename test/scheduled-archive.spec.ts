@@ -360,69 +360,6 @@ describe('access-log archive idempotency (S3)', () => {
 	});
 });
 
-describe('scan_rollup prune (S2)', () => {
-	it('prunes scan_rollup older than the retention window when SCAN_SCHEDULE_DB is bound', async () => {
-		const base = Date.UTC(2026, 5, 28, 12, 0, 0);
-		vi.spyOn(Date, 'now').mockReturnValue(base);
-
-		const scan = capturingIntelDb([]);
-		const env = {
-			SCAN_SCHEDULE_DB: scan.db,
-			ANALYTICS_RETENTION_DAYS: '90',
-		} as unknown as import('../src/scheduled').ScheduledEnv;
-
-		const { handleScheduled } = await import('../src/scheduled');
-		await handleScheduled(env);
-
-		const prune = scan.statements.find((s) => /DELETE FROM scan_rollup/i.test(s.sql));
-		expect(prune).toBeDefined();
-		expect(prune!.sql).toMatch(/bucket_day < \?/);
-
-		const expectedCutoff = Math.floor((base - 90 * 86_400_000) / 86_400_000);
-		expect(prune!.bindArgs[0][0]).toBe(expectedCutoff);
-	});
-
-	it('does NOT touch scan_rollup when SCAN_SCHEDULE_DB is absent (dark default)', async () => {
-		const scan = capturingIntelDb([]); // spy exists but is NOT wired onto env
-		const env = {
-			INTELLIGENCE_DB: fakeIntelDb([expiringRow()], []).db,
-			ANALYTICS_RETENTION_DAYS: '90',
-		} as unknown as import('../src/scheduled').ScheduledEnv;
-
-		const { handleScheduled } = await import('../src/scheduled');
-		await handleScheduled(env);
-
-		expect((scan.db as unknown as { prepare: ReturnType<typeof vi.fn> }).prepare).not.toHaveBeenCalled();
-	});
-
-	it('logs the failure and resolves when the scan_rollup DELETE rejects (fail-soft)', async () => {
-		const logs: string[] = [];
-		vi.spyOn(console, 'log').mockImplementation((line?: unknown) => {
-			logs.push(String(line));
-		});
-		const run = vi.fn(async () => {
-			throw new Error('D1_ERROR: scan_rollup locked');
-		});
-		const prepare = vi.fn(() => ({ bind: vi.fn(() => ({ run })) }));
-		const env = {
-			SCAN_SCHEDULE_DB: { prepare } as unknown as D1Database,
-			ANALYTICS_RETENTION_DAYS: '90',
-		} as unknown as import('../src/scheduled').ScheduledEnv;
-
-		const { handleScheduled } = await import('../src/scheduled');
-		await expect(handleScheduled(env)).resolves.toBeUndefined();
-
-		expect(run).toHaveBeenCalledTimes(1);
-		const failure = logs.map((l) => JSON.parse(l)).find((l) => l.details?.table === 'scan_rollup');
-		expect(failure).toMatchObject({
-			severity: 'error',
-			category: 'retention',
-			error: 'D1_ERROR: scan_rollup locked',
-			details: { table: 'scan_rollup', operation: 'prune_older_than_configured' },
-		});
-	});
-});
-
 describe('access-log archive failure holds the rows (no data loss)', () => {
 	it('R2 put rejects -> logs the archive failure and SKIPS the retention DELETE', async () => {
 		const logs: string[] = [];

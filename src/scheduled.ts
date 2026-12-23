@@ -186,12 +186,6 @@ export interface ScheduledEnv {
 	RATE_LIMIT?: KVNamespace;
 	BRAND_AUDIT_DB?: D1Database;
 	INTELLIGENCE_DB?: D1Database;
-	/**
-	 * Phase 2, decisions #8/#9 (optional). When bound, the retention cron prunes the
-	 * retention-bounded `scan_rollup` table. Absent in prod's public `wrangler.jsonc`
-	 * (Phase 2 ships dark) → the prune is skipped entirely, byte-for-byte unchanged.
-	 */
-	SCAN_SCHEDULE_DB?: D1Database;
 	ANALYTICS_RETENTION_DAYS?: string;
 	/**
 	 * Phase 1, decision #2 (default-off). Mirrors the producer flag. The write path
@@ -545,24 +539,6 @@ export async function handleScheduled(env: ScheduledEnv, scheduledTime = Date.no
 					});
 				});
 		}
-	}
-
-	// S2: bound the Phase 2 `scan_rollup` table. Entirely gated on the optional
-	// SCAN_SCHEDULE_DB binding (absent in prod's public wrangler.jsonc → no-op,
-	// byte-for-byte unchanged). `bucket_day` = floor(timestampMs / 86_400_000), so
-	// the cutoff is the day bucket `retentionDays` ago. No-op today (no writer yet);
-	// this keeps the table bounded the moment a writer lands. Best-effort, fail-soft.
-	if (env.SCAN_SCHEDULE_DB) {
-		const cutoffBucketDay = Math.floor((Date.now() - clampRetentionDays(env.ANALYTICS_RETENTION_DAYS) * 86_400_000) / 86_400_000);
-		await env.SCAN_SCHEDULE_DB.prepare('DELETE FROM scan_rollup WHERE bucket_day < ?')
-			.bind(cutoffBucketDay)
-			.run()
-			.catch((err) => {
-				logError(err instanceof Error ? err : String(err), {
-					category: 'retention',
-					details: { table: 'scan_rollup', operation: 'prune_older_than_configured' },
-				});
-			});
 	}
 
 	// PRECEDENCE IS DELIBERATE: resolveAlertWebhookUrl prefers the dynamic
