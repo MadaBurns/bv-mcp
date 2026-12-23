@@ -922,6 +922,20 @@ describe('The scan answer agrees with the cycle report, against real D1', () => 
 		expect(await reportDomains('again')).toEqual({ status: 200, domains: 1 });
 	});
 
+	it('counts a domain another call saved first as completed', async () => {
+		const other = { score: 81, grade: 'B+' };
+		handleToolsCallMock.mockImplementationOnce(async () => {
+			// The other call with this cycle id finishes while this one is still scanning.
+			await tenant
+				.prepare("INSERT INTO scans (id, domain, scan_at, score, grade, finding_count, cycle_id) VALUES ('other', ?, ?, ?, ?, 0, 'shared')")
+				.bind(DOMAIN, Date.now(), other.score, other.grade)
+				.run();
+			return { isError: false, content: [] };
+		});
+		expect((await scanCycle('shared')).body).toMatchObject({ total: 1, completed: 1, errored: 0 });
+		expect(await reportDomains('shared')).toEqual({ status: 200, domains: 1 });
+	});
+
 	it('answers "not found" for an unknown cycle and for a cycle of another tenant', async () => {
 		expect(await request('/report/never-existed')).toEqual({ status: 404, body: { error: 'Cycle not found' } });
 

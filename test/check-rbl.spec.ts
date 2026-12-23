@@ -445,7 +445,33 @@ describe('checkRbl', () => {
 			mock(['a.example.com'], [], { 'a.example.com': [1, 2, 3, 4, 5].map((n) => `203.0.113.${n}`) });
 			const result = await run();
 			expect(result.findings.find((f) => f.title === 'Mail servers partly checked')?.detail).toContain('a.example.com (4 of 5)');
+			expect(result.findings.some((f) => f.title.includes('IP reputation clean'))).toBe(false);
 			expect(result.findings.find((f) => f.title === 'Mail servers not checked')).toBeUndefined();
+		});
+
+		it('says so when a domain with no MX has more addresses than the limit', async () => {
+			const addresses = [1, 2, 3, 4, 5, 6].map((n) => `203.0.113.${n}`);
+			globalThis.fetch = vi.fn().mockImplementation((input: string | URL | Request) => {
+				const url = new URL(input instanceof Request ? input.url : input.toString());
+				const name = url.searchParams.get('name') ?? '';
+				const apex = name === 'example.com' && url.searchParams.get('type') === 'A';
+				return Promise.resolve(apex ? aResponse(name, addresses) : emptyResponse(name));
+			});
+			const result = await run();
+			expect(result.findings.find((f) => f.title === 'Addresses partly checked')?.detail).toContain('example.com (4 of 6)');
+			expect(result.findings.some((f) => f.title.includes('IP reputation clean'))).toBe(false);
+		});
+
+		it('private addresses take none of the limit', async () => {
+			mock(['a.example.com', 'b.example.com'], [], {
+				'a.example.com': ['192.168.0.1', '192.168.0.2', '192.168.0.3', '192.168.0.4'],
+				'b.example.com': '203.0.113.1',
+			});
+			const result = await run();
+			const note = result.findings.find((f) => f.title === 'Mail servers not checked')?.detail;
+			expect(note).toContain('a.example.com (private address only)');
+			expect(note).not.toContain('b.example.com');
+			expect(vi.mocked(globalThis.fetch).mock.calls.some(([input]) => String(input).includes('1.113.0.203.'))).toBe(true);
 		});
 
 		it('is not clean when no mail server could be checked', async () => {

@@ -351,7 +351,7 @@ describe('brand watch on the real discovery lookups', () => {
 					[`NS ${BRAND}`]: ['ns1.example.com.', 'ns9.example.org.'],
 				},
 			},
-			{ dns: { [`MX ${BRAND}`]: 'fails' } },
+			{ dns: { [`MX ${BRAND}`]: 'fails', 'NS example.net': [] } },
 			{ dns: { 'MX example.net': [], 'NS example.net': [] } },
 		],
 		[
@@ -420,6 +420,34 @@ describe('brand watch on the real discovery lookups', () => {
 		expect(announced).toEqual([added('example.net'), [], [], [], removed('example.net')]);
 	});
 
+	describe('a lookup that never answers again', () => {
+		const silent = (times: number) => Array.from({ length: times }, () => []);
+
+		it.each<[string, World, World]>([
+			['web server', { dns: LIVE, http: { 'example.net': toBrand } }, { dns: LIVE, http: { 'example.net': 'timeout' } }],
+			[
+				'other include in the SPF record of the brand',
+				{
+					dns: {
+						[`TXT ${BRAND}`]: [`"v=spf1 include:dead.${BRAND} include:mail.example.net -all"`],
+						[`TXT dead.${BRAND}`]: 'fails',
+					},
+				},
+				{ dns: { [`TXT ${BRAND}`]: [`"v=spf1 include:dead.${BRAND} -all"`], [`TXT dead.${BRAND}`]: 'fails' } },
+			],
+		])('hides a removal for three runs, not for good: %s', async (_case, healthy, dead) => {
+			const { announced } = await history(healthy, dead, dead, dead, dead, dead);
+			expect(announced).toEqual([added('example.net'), ...silent(3), removed('example.net'), []]);
+		});
+
+		it('counts runs in a row: an answer starts the count again', async () => {
+			const healthy: World = { dns: LIVE, http: { 'example.net': toBrand } };
+			const dead: World = { dns: LIVE, http: { 'example.net': 'timeout' } };
+			const { announced } = await history(healthy, dead, dead, dead, healthy, dead, dead, dead, dead);
+			expect(announced).toEqual([added('example.net'), ...silent(7), removed('example.net')]);
+		});
+	});
+
 	it('reports a domain that left the DNS as removed, though its site can no longer answer', async () => {
 		const healthy: World = { dns: LIVE, http: { 'example.net': toBrand } };
 		expect((await history(healthy, {})).announced).toEqual([added('example.net'), removed('example.net')]);
@@ -473,6 +501,26 @@ describe('brand watch on the real discovery lookups', () => {
 			const unreadable: World = { ...gone, endless: [BRAND, 'sibling.net'] };
 			const { announced } = await history(endless, cutOff, unreadable, gone);
 			expect(announced).toEqual([added('sibling.net'), [], [], removed('sibling.net')]);
+		});
+
+		it('gets round to every known domain when there are more than one run can ask about', async () => {
+			// The last name is the longest, so an order by length alone would never reach it.
+			const names = Array.from({ length: 14 }, (_, i) => `sibling${'x'.repeat(i)}.net`);
+			const last = names[13];
+			const all = Object.fromEntries(names.map((name) => [name, [[BRAND, name]]]));
+			const sites = (answer: { redirect: string } | { status: number }) => Object.fromEntries(names.map((name) => [name, answer]));
+			const base: World = { endless: [BRAND], dns: Object.fromEntries(names.map((name) => [`A ${name}`, ['192.0.2.1']])) };
+			const known: World = {
+				...base,
+				generated: names,
+				http: sites(toBrand),
+				certificates: { ...all, [BRAND]: names.map((name) => [BRAND, name]) },
+			};
+			const cutOff: World = { ...base, http: sites({ status: 200 }), certificates: { ...all, [BRAND]: [[BRAND]], [last]: [[last]] } };
+			const { announced } = await history(known, cutOff, cutOff, cutOff, cutOff, cutOff, cutOff);
+			expect(announced[0][0].added).toHaveLength(14);
+			// The 13 others still share a certificate, and none of them is ever announced.
+			expect(announced.slice(1).flat()).toEqual(removed(last));
 		});
 	});
 });

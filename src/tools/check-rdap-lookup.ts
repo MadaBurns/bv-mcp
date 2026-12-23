@@ -155,6 +155,11 @@ interface RdapDomainResponse {
 	entities?: RdapEntity[];
 }
 
+/** Did the server send any registration data? Some answer HTTP 200 with an empty or an error object. */
+function rdapHasRegistrationData(data: RdapDomainResponse): boolean {
+	return [data.entities, data.events, data.status].some((field) => Array.isArray(field) && field.length > 0);
+}
+
 /** The first server URL of a bootstrap service entry, or null when the entry is unusable. */
 function bootstrapServerUrl(tlds: unknown, urls: unknown): string | null {
 	if (!Array.isArray(tlds) || !Array.isArray(urls)) return null;
@@ -871,7 +876,7 @@ function dateFindings(
 				CATEGORY,
 				'Domain expiring soon',
 				'low',
-				`${domain} expires ${daysUntilExpiration === 0 ? 'today' : `in ${days(daysUntilExpiration)}`} (${expirationDate}). Expired domains can be re-registered by attackers.`,
+				`${domain} expires ${daysUntilExpiration === 0 ? 'within a day' : `in ${days(daysUntilExpiration)}`} (${expirationDate}). Expired domains can be re-registered by attackers.`,
 				metadata,
 			),
 		);
@@ -1144,7 +1149,7 @@ async function lookupRegistration(domain: string, options: RdapCheckOptions): Pr
 					'info',
 					hasData
 						? `RDAP server returned HTTP ${resp.status} for ${domain}; registration details sourced from WHOIS instead.`
-						: `RDAP server returned HTTP ${resp.status} for ${domain}. Registration data unavailable.`,
+						: `RDAP server returned HTTP ${resp.status} for ${domain}. ${resp.status === 404 ? 'The registry reports no record of it, so it may not be registered.' : 'Registration data unavailable.'}`,
 					{
 						domain,
 						httpStatus: resp.status,
@@ -1180,6 +1185,29 @@ async function lookupRegistration(domain: string, options: RdapCheckOptions): Pr
 			),
 		);
 		findings.push(...buildWhoisFallbackFindings(domain, whois, { source: 'lookup_failed', failureReason: reason }));
+		return finishRdapResult(findings);
+	}
+
+	if (!rdapHasRegistrationData(rdapData)) {
+		const whois = await fetchWhoisRegistrar(domain, options.whoisBinding, callerSignal, deadlineMs);
+		const notFound = (rdapData as { errorCode?: unknown }).errorCode === 404;
+		// A failed WHOIS call names the reason, so a timeout is never cached behind the empty RDAP answer.
+		const whoisFailure = whois?.source === 'error' ? reconcileWithWhois({ source: 'unknown' }, whois).failureReason : undefined;
+		findings.push(
+			createFinding(
+				CATEGORY,
+				'RDAP lookup failed',
+				'info',
+				`The RDAP server answered for ${domain} without any registration data${whoisHasRegistrationData(whois) ? '; registration details sourced from WHOIS instead' : ''}.`,
+				{ domain },
+			),
+		);
+		findings.push(
+			...buildWhoisFallbackFindings(domain, whois, {
+				source: 'lookup_failed',
+				failureReason: notFound ? 'rdap_http_404' : (whoisFailure ?? 'rdap_no_data'),
+			}),
+		);
 		return finishRdapResult(findings);
 	}
 

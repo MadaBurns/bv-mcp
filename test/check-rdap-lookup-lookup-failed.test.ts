@@ -188,7 +188,7 @@ describe('checkRdapLookup — transient conditions are not cached as answers (#9
 			globalThis.fetch = vi.fn().mockImplementation((input: string | URL | Request) => {
 				const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
 				if (url.includes('data.iana.org/rdap/dns.json')) return Promise.resolve(jsonResponse(bootstrapJson()));
-				return Promise.resolve(jsonResponse(rdapDomainResponse()));
+				return Promise.resolve(jsonResponse({ ...rdapDomainResponse(), status: ['active'] }));
 			});
 			const whoisBinding = { fetch: vi.fn(async () => jsonResponse(body)) };
 			const mod = await freshModule();

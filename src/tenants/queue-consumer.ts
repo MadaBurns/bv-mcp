@@ -325,6 +325,15 @@ async function restampCompletedScan(tenantDb: TenantDbHandle, cycleId: string, d
 	}
 }
 
+/** True when the cycle holds a scan of this domain with all of its findings. Changes nothing. */
+export async function cycleHoldsScan(tenantDb: TenantDbHandle, cycleId: string, domain: string): Promise<boolean> {
+	const existing = await tenantDb
+		.prepare(SCAN_COMPLETION_PROBE_SQL)
+		.bind(cycleId, domain)
+		.first<{ finding_count: number | null; persisted_findings: number | null }>();
+	return existing !== null && Number(existing.persisted_findings ?? 0) >= Number(existing.finding_count ?? 0);
+}
+
 export async function repairPartialScanIfNeeded(tenantDb: TenantDbHandle, cycleId: string, domain: string): Promise<'complete' | 'repaired' | 'missing'> {
 	const existing = await tenantDb
 		.prepare(SCAN_COMPLETION_PROBE_SQL)

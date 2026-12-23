@@ -235,8 +235,8 @@ async function resolveViaBvWeb(
 
 /**
  * The stored-credential steps of `resolveTier` (cache, trial, bv-web) for the access-context diagnostic:
- * no trial use is reserved and nothing is cached, deleted or counted (the caller meters the diagnostic
- * in memory). A plain `authenticated: false` means the key is not accepted; `storageUnavailable` means a
+ * no trial use is reserved and nothing is cached or deleted. A call to the key service counts against the same
+ * limit as on the ordinary path, so the diagnostic is no extra allowance for guessing keys. A plain `authenticated: false` means the key is not accepted; `storageUnavailable` means a
  * store or the key service could not answer, so validity is unknown.
  */
 async function resolveStoredCredentialReadOnly(
@@ -250,6 +250,7 @@ async function resolveStoredCredentialReadOnly(
 	},
 	keyHash: string,
 	clientIp: string | undefined,
+	ratePrincipal: string | undefined,
 ): Promise<TierAuthResult> {
 	const accepted = (tier: McpApiKeyTier): TierAuthResult => ({
 		authenticated: true,
@@ -298,6 +299,12 @@ async function resolveStoredCredentialReadOnly(
 	}
 
 	if (env.BV_WEB && env.BV_WEB_INTERNAL_KEY) {
+		const rate = await checkControlPlaneRateLimit(
+			await authResolutionRateKey(ratePrincipal ?? clientIp),
+			env.RATE_LIMIT,
+			env.QUOTA_COORDINATOR,
+		);
+		if (!rate.allowed) return { authenticated: false, rateLimited: true, retryAfterMs: rate.retryAfterMs };
 		let verdict: BvWebVerdict;
 		try {
 			verdict = classifyBvWebValidation(await fetchBvWebValidateKey(env.BV_WEB, env.BV_WEB_INTERNAL_KEY, keyHash));
@@ -619,7 +626,7 @@ export async function resolveTier(
 
 	// 1. Try KV cache
 	// Metadata authentication must not consume trials or write anything.
-	if (options.readOnly) return resolveStoredCredentialReadOnly(env, keyHash, clientIp);
+	if (options.readOnly) return resolveStoredCredentialReadOnly(env, keyHash, clientIp, options.ratePrincipal);
 	if (env.RATE_LIMIT) {
 		try {
 			const cached = await env.RATE_LIMIT.get(`tier:${keyHash}`);

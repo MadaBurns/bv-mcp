@@ -50,7 +50,7 @@ import * as registrySchema from './db/schema/registry';
 import { resolveAccumulatorShardModeFromEnv } from '../lib/profile-accumulator';
 import type { AuditEvent } from '../schemas/audit';
 import type { CheckResult } from '../lib/scoring';
-import { persistScan, repairPartialScanIfNeeded } from './queue-consumer';
+import { cycleHoldsScan, persistScan, repairPartialScanIfNeeded } from './queue-consumer';
 import { parseTenantScanSnapshot, toTenantScanSnapshot, type TenantScanSnapshot } from './scan-snapshot';
 import { readBoundedText } from '../lib/request-body';
 import type { QuotaCoordinator } from '../lib/quota-coordinator';
@@ -908,6 +908,11 @@ tenantRoutes.post('/scan', async (c) => {
 					await persistScan(tenantDb, { cycle_id: cycleId, sub_tenant_id: tenant.subTenantId, domain }, captured, () => measuredAt ?? Date.now());
 					completed += 1;
 				} catch (err) {
+					// Another call with the same cycle id saved this domain first, so it is in the report.
+					if (await cycleHoldsScan(tenantDb, cycleId, domain).catch(() => false)) {
+						completed += 1;
+						continue;
+					}
 					if (await isOutsidePortfolio(tenantDb, domain)) {
 						notInPortfolio.push(domain);
 						continue;

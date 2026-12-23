@@ -227,6 +227,34 @@ describe('checkFastFlux', () => {
 		expect(primaryFinding(result.findings)?.metadata).toMatchObject({ flux_detected: false, unique_ips: 8, ip_set_changes: 2 });
 	});
 
+	const ips = (from: number, count: number) => Array.from({ length: count }, (_, i) => `192.0.2.${from + i}`);
+
+	it.each([
+		[10, false],
+		[11, true],
+	])('%i rotating addresses: flux %s', async (count, flux) => {
+		rounds([ips(1, 5), ips(6, count - 5), ips(1, 5)]);
+		const result = await run();
+		expect(primaryFinding(result.findings)?.metadata).toMatchObject({ flux_detected: flux, unique_ips: count });
+	});
+
+	it('does not count addresses that stay the same', async () => {
+		rounds([[...ips(1, 10), '198.51.100.1'], [...ips(1, 10), '198.51.100.2'], [...ips(1, 10), '198.51.100.1']]);
+		const result = await run();
+		expect(primaryFinding(result.findings)?.metadata).toMatchObject({ flux_detected: false, unique_ips: 12 });
+	});
+
+	it('does not combine a low AAAA TTL with rotation of long-lived A records', async () => {
+		let call = 0;
+		globalThis.fetch = vi.fn().mockImplementation((input: string | URL | Request) => {
+			const url = new URL(input instanceof Request ? input.url : input.toString());
+			if (url.searchParams.get('type') !== 'A') return Promise.resolve(aaaaResponse('example.com', ['2001:db8::1'], 60));
+			return Promise.resolve(aResponse('example.com', ips(1 + 6 * call++, 6), 3600));
+		});
+		const result = await run();
+		expect(primaryFinding(result.findings)?.metadata).toMatchObject({ flux_detected: false, unique_ips: 19 });
+	});
+
 	it('does not count a failed lookup as an address change, and discloses it', async () => {
 		rounds([['192.0.2.1'], null, ['192.0.2.1']]);
 		const result = await run();

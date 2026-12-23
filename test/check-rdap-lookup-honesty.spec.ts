@@ -107,7 +107,33 @@ describe('rdap_lookup says what it could not measure', () => {
 		);
 
 		expect(result.findings.some((f) => f.title === 'Domain registration expired')).toBe(false);
-		expect(result.findings.find((f) => f.title === 'Domain expiring soon')?.detail).toContain('expires today');
+		expect(result.findings.find((f) => f.title === 'Domain expiring soon')?.detail).toContain('expires within a day');
+	});
+
+	it.each([
+		['an empty object', {}, 'upstreamUnavailable'],
+		['an error object', { errorCode: 404, title: 'Not Found' }, 'upstreamNotFound'],
+	])('does not read HTTP 200 with %s as a registration', async (_label, body, flag) => {
+		mockRegistry(record(body));
+		const result = await lookup('example.com');
+
+		expect(result).toMatchObject({ checkStatus: 'error', verdictWithheld: true });
+		expect(result.findings.find((f) => f.title === 'Registration details')?.metadata?.[flag]).toBe(true);
+	});
+
+	it('uses WHOIS when the RDAP record is empty', async () => {
+		mockRegistry(record({}));
+		const result = await lookup('example.com', whois({ registrar: 'Reg', source: 'whois' }));
+
+		expect(result.checkStatus).toBeUndefined();
+		expect(result.findings.find((f) => f.title === 'Registration details')?.metadata?.registrar).toBe('Reg');
+	});
+
+	it('does not cache an empty RDAP record when WHOIS timed out', async () => {
+		mockRegistry(record({}));
+		const result = await lookup('example.com', whois({ registrar: null, source: 'error', failureReason: 'timeout' }));
+
+		expect(result.partial).toBe(true);
 	});
 
 	it('warns about a past expiry date in an RDAP record', async () => {

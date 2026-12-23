@@ -57,12 +57,37 @@ describe('p=none with aggregate reports', () => {
 	});
 });
 
+/** An unanswered lookup, in the shape the scan gives it. */
+function unmeasured(category: CheckCategory): CheckResult {
+	const finding = createFinding(category, 'DNS query failed', 'high', 'timeout', { errorKind: 'dns_error' });
+	return { ...buildCheckResult(category, [finding]), score: 0, passed: false, checkStatus: 'error', partial: true };
+}
+
 describe('open SPF earns no credit', () => {
-	it.each(['v=spf1 +all', 'v=spf1 ?all'])('mail ladder: %s with DMARC p=reject stays at stage 0', async (record) => {
-		const stage = computeMaturityStage([await spf(record), await dmarc('v=DMARC1; p=reject')]);
+	it.each(['v=spf1 +all', 'v=spf1 redirect=_spf.example.net'])('mail ladder: %s with DMARC p=reject stays at stage 0', async (record) => {
+		const spfCheck = await checkSPF(DOMAIN, txt({ [DOMAIN]: [record], '_spf.example.net': ['v=spf1 +all'] }));
+		const stage = computeMaturityStage([spfCheck, await dmarc('v=DMARC1; p=reject')]);
 		expect(stage.stage).toBe(0);
 		expect(stage.nextStep).toContain('-all');
 		expect(stage.nextStep).not.toContain('publish');
+	});
+
+	it('mail ladder: a neutral ?all keeps the credit DMARC p=reject earns', async () => {
+		const stage = computeMaturityStage([await spf('v=spf1 ?all'), await dmarc('v=DMARC1; p=reject')]);
+		expect(stage.stage).toBe(3);
+	});
+
+	it('web-only ladder: a neutral ?all counts only with DMARC p=reject', async () => {
+		const base = [inEffect('ssl'), inEffect('dnssec'), await spf('v=spf1 ?all')];
+		expect(computeMaturityStage(base, 'web_only').stage).toBe(2);
+		expect(computeMaturityStage([...base, await dmarc('v=DMARC1; p=reject')], 'web_only').stage).toBeGreaterThanOrEqual(3);
+	});
+
+	it('web-only ladder: does not ask for a record whose lookup failed', async () => {
+		const stage = computeMaturityStage([inEffect('ssl'), inEffect('dnssec'), unmeasured('spf'), unmeasured('dmarc')], 'web_only');
+		expect(stage.stage).toBe(2);
+		expect(stage.description).toContain('SPF and DMARC lookup did not complete');
+		expect(stage.nextStep).toMatch(/^Re-scan/);
 	});
 
 	it('web-only ladder: gives no anti-spoof credit', async () => {
@@ -121,6 +146,28 @@ describe('web-only HSTS comes from the HTTPS probe', () => {
 			'web_only',
 		);
 		expect(stage.nextStep).toBe('Fix the published HSTS to reach full hardening.');
+	});
+
+	it('gives no credit for max-age=0', async () => {
+		const stage = computeMaturityStage(
+			[await ssl({ 'strict-transport-security': 'max-age=0' }), inEffect('dnssec'), inEffect('caa'), await spf('v=spf1 -all')],
+			'web_only',
+		);
+		expect(stage.stage).toBe(3);
+	});
+
+	it('gives no credit when HTTPS sends visitors back to HTTP, and names the redirect', async () => {
+		const probe = await checkSSL(
+			DOMAIN,
+			async () =>
+				new Response(null, {
+					status: 301,
+					headers: { location: `http://${DOMAIN}/`, 'strict-transport-security': 'max-age=31536000; includeSubDomains' },
+				}),
+		);
+		const stage = computeMaturityStage([probe, inEffect('dnssec'), inEffect('caa'), await spf('v=spf1 -all')], 'web_only');
+		expect(stage.stage).toBeLessThan(4);
+		expect(stage.nextStep).not.toContain('HSTS');
 	});
 
 	it('asks for HSTS when the header is absent, and not for CAA that is published', async () => {

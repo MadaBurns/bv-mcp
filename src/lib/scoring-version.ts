@@ -956,7 +956,8 @@
  *   2.16.0). SCORE-BEARING for affected names: a CNAME lookup answered SERVFAIL or REFUSED counts as
  *   not checked, as a lookup that throws already did. When no name could be checked,
  *   `subdomain_takeover` is not assessed and is excluded from scoring; it scored 100 before. A partly
- *   unanswered sweep keeps its score. Population impact is UNMEASURED against the corpus. No scoring
+ *   unanswered sweep keeps its score. The maturity stage now follows what is published (DMARC p=none
+ *   with reports, open SPF, BIMI, web-only HSTS); stages move, scores and grades do not. Population impact is UNMEASURED against the corpus. No scoring
  *   weights, severity penalties, thresholds or profile rules changed.
  */
 export const SCORING_MODEL_VERSION = '2.11.0';

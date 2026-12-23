@@ -150,9 +150,7 @@ function dmarcPublishedPolicy(dmarcCheck: CheckResult | undefined): { none: bool
 		const present = !titles.some((f: Finding) => /No DMARC record/i.test(f.title));
 		return { none, quarantine, reject: present && !none && !quarantine };
 	}
-	const usable = !dmarcCheck.findings.some(
-		(f: Finding) => declaredMissingControl(f) === true && !/policy set to none/i.test(f.title),
-	);
+	const usable = !dmarcCheck.findings.some((f: Finding) => declaredMissingControl(f) === true && !/policy set to none/i.test(f.title));
 	return { none: usable && tag === 'none', quarantine: usable && tag === 'quarantine', reject: usable && tag === 'reject' };
 }
 
@@ -237,9 +235,21 @@ export function capMaturityStage(maturity: MaturityStage, score: number, profile
 	return maturity;
 }
 
-/** Does the measured SPF record let any server send (`+all` / `?all`, directly or through `redirect=`)? */
-function spfAllowsAnySender(check: CheckResult | undefined): boolean {
-	return measured(check) && check!.findings.some((f: Finding) => /^(Permissive SPF|SPF redirect target allows any sender)/i.test(f.title));
+/**
+ * How the measured SPF record treats an unlisted sender when it refuses none, directly or through
+ * `redirect=`. `pass` (`+all`) lets anyone send, and so satisfies an aligned DMARC check. `neutral`
+ * (`?all`) states no opinion: it refuses nobody, but DMARC still fails the message.
+ */
+function spfOpenness(check: CheckResult | undefined): 'pass' | 'neutral' | null {
+	if (!measured(check)) return null;
+	const open = check!.findings.find((f: Finding) => /^(Permissive SPF|SPF redirect target allows any sender)/i.test(f.title));
+	if (!open) return null;
+	return open.title.endsWith('?all') ? 'neutral' : 'pass';
+}
+
+/** The site sends HTTPS visitors back to plain HTTP. */
+function httpsDowngrades(check: CheckResult | undefined): boolean {
+	return check?.findings.some((f: Finding) => f.title === 'HTTPS redirects to HTTP') ?? false;
 }
 
 /**
@@ -251,6 +261,7 @@ function sslObservedHsts(check: CheckResult | undefined): boolean {
 	return (
 		measured(check) &&
 		check!.controlPresent === true &&
+		!httpsDowngrades(check) &&
 		!check!.findings.some((f: Finding) => /^(No HSTS header|Invalid HSTS header)/i.test(f.title) || /max-age=0\b/i.test(f.detail))
 	);
 }
@@ -348,13 +359,18 @@ function computeWebOnlyLadder(byCategory: Map<string, CheckResult>): MaturitySta
 	const hasSpfRecord = measured(spfCheck) && !spfCheck!.findings.some((f: Finding) => /No SPF record/i.test(f.title));
 	const hasDmarcReject = dmarcPublishedPolicy(dmarcCheck).reject;
 	// An open SPF record passes SPF (and so aligned DMARC) for any sender: no anti-spoof credit at all.
-	const openSpf = spfAllowsAnySender(spfCheck);
-	const hasAntiSpoof = !openSpf && (hasSpfRecord || hasDmarcReject);
+	// A neutral one refuses nobody, so only DMARC reject can earn the credit.
+	const spfOpen = spfOpenness(spfCheck);
+	const hasAntiSpoof = spfOpen !== 'pass' && ((hasSpfRecord && spfOpen === null) || hasDmarcReject);
+	const spfUnmeasured = attemptedButInconclusive(spfCheck);
+	const dmarcUnmeasured = attemptedButInconclusive(dmarcCheck);
 	const hasDmarcRecord = measured(dmarcCheck) && !dmarcCheck!.findings.some((f: Finding) => /No DMARC record/i.test(f.title));
 	const dnssecControl = { name: 'DNSSEC', check: dnssecCheck, inEffect: hasDnssec };
 	// A header the browser ignores or that switches HSTS off is published: fix it, do not "add" it.
 	const hstsBroken = sslCheck?.findings.some((f: Finding) => /^Invalid HSTS header/i.test(f.title) || /max-age=0\b/i.test(f.detail));
-	const hstsControl = { name: 'HSTS', check: hstsBroken ? { ...sslCheck!, recordPresent: true } : sslCheck, inEffect: hasHsts };
+	const hstsControl = httpsDowngrades(sslCheck)
+		? { name: 'HTTPS-to-HTTP redirect', check: { ...sslCheck!, recordPresent: true }, inEffect: false }
+		: { name: 'HSTS', check: hstsBroken ? { ...sslCheck!, recordPresent: true } : sslCheck, inEffect: hasHsts };
 	const caaCheck = byCategory.get('caa');
 	const caaControl = { name: 'CAA records', check: caaCheck, inEffect: measured(caaCheck) && isSatisfiedControl(caaCheck!) };
 
@@ -398,20 +414,25 @@ function computeWebOnlyLadder(byCategory: Map<string, CheckResult>): MaturitySta
 	// fully spoofable) and COLLIDED with the mail ladder's Stage 4 "Hardened", so a
 	// spoofable web-only domain displayed the same word as a protected mail domain.
 	if (hasSsl && (hasDnssec || hasHsts || hasAntiSpoof)) {
-		const spfStep = openSpf ? 'replace the permissive SPF "all" term with -all' : hasSpfRecord ? '' : 'publish SPF (-all)';
-		const dmarcStep = hasDmarcReject ? '' : hasDmarcRecord ? 'move DMARC to p=reject' : 'publish DMARC (p=reject)';
+		const spfStep = spfOpen ? 'replace the permissive SPF "all" term with -all' : hasSpfRecord || spfUnmeasured ? '' : 'publish SPF (-all)';
+		const dmarcStep = hasDmarcReject || dmarcUnmeasured ? '' : hasDmarcRecord ? 'move DMARC to p=reject' : 'publish DMARC (p=reject)';
 		const spoofSteps = [spfStep, dmarcStep].filter(Boolean).join(' and ');
 		const hardening = hardeningAdvice([dnssecControl, hstsControl]);
 		const thenHardening = hardening ? `, then ${hardening.charAt(0).toLowerCase()}${hardening.slice(1)}` : '';
+		const unmeasured = [spfUnmeasured ? 'SPF' : '', dmarcUnmeasured ? 'DMARC' : ''].filter(Boolean).join(' and ');
 		return {
 			stage: 2,
 			label: WEB_ONLY_LADDER_LABELS[2],
 			description: hasAntiSpoof
-				? 'Transport (TLS) plus an anti-spoof email policy (SPF -all / DMARC reject). Add DNSSEC and HSTS for full hardening.'
-				: 'Transport (TLS) plus a DNS- or browser-hardening control. NOTE: without an anti-spoof email policy (SPF -all + DMARC reject) the domain name can still be impersonated in email, even though it sends no mail.',
+				? 'Transport (TLS) plus an anti-spoof email policy (SPF -all / DMARC reject).'
+				: unmeasured
+					? `Transport (TLS) plus a DNS- or browser-hardening control. NOTE: the ${unmeasured} lookup did not complete, so whether an anti-spoof email policy is in place was not measured.`
+					: 'Transport (TLS) plus a DNS- or browser-hardening control. NOTE: without an anti-spoof email policy (SPF -all + DMARC reject) the domain name can still be impersonated in email, even though it sends no mail.',
 			nextStep: hasAntiSpoof
 				? toReach(hardening, 'reach a full defensive posture')
-				: `${spoofSteps.charAt(0).toUpperCase()}${spoofSteps.slice(1)} to block impersonation${thenHardening}.`,
+				: spoofSteps
+					? `${spoofSteps.charAt(0).toUpperCase()}${spoofSteps.slice(1)} to block impersonation${thenHardening}.`
+					: `Re-scan to assess the anti-spoof email policy${thenHardening}.`,
 		};
 	}
 
@@ -526,8 +547,8 @@ export function computeMaturityStage(checks: CheckResult[], profile?: DomainProf
 	// finding these probes look for, so they read TRUE and a measurement failure
 	// inflated maturity UPWARD — false reassurance published as a posture verdict.
 	// Determine SPF presence
-	// An open record (`+all` / `?all`) authorizes everyone, so it earns no SPF credit.
-	const openSpf = spfAllowsAnySender(spfCheck);
+	// A `+all` record authorizes everyone, so it earns no SPF credit.
+	const openSpf = spfOpenness(spfCheck) === 'pass';
 	const hasSpf = measured(spfCheck) && !openSpf && !spfCheck!.findings.some((f: Finding) => /No SPF record/i.test(f.title));
 
 	// Determine DMARC presence and policy

@@ -238,7 +238,7 @@ export async function resolveTrialKey(
 
 /**
  * The verdict `resolveTrialKey` would give, without spending a use or writing anything.
- * Null when no trial key exists for this hash. Throws when KV cannot be read.
+ * Null when no readable trial key exists for this hash. Throws when KV cannot be read.
  */
 export async function peekTrialKey(
 	kv: KVNamespace,
@@ -249,7 +249,7 @@ export async function peekTrialKey(
 	const raw = await kv.get(`trial:${tokenHash}`);
 	if (!raw) return null;
 	const record = await decodeTrialRecord(raw, kvEnvelopeKey);
-	if (!record) return { authenticated: false, reason: 'unavailable' };
+	if (!record) return null; // Unreadable: skipped, as on the ordinary path.
 	if (Date.now() >= record.expiresAt) return { authenticated: false, reason: 'expired' };
 	try {
 		const revocation = await hasMarkerWithCoordinator(trialRevocationMarkerKey(tokenHash), quotaCoordinator, true);

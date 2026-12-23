@@ -438,6 +438,15 @@ import {
 
 export { makeCorrelationId, resolveM365PrincipalIdentity } from './mcp/http-request';
 
+/** The 429 of the access-context diagnostic, which answers before the ordinary limiters. */
+function accessContextThrottled(id: Parameters<typeof jsonRpcError>[0], retryAfterMs = 0): Response {
+	const retryAfterSeconds = Math.max(1, Math.ceil(retryAfterMs / 1000));
+	return Response.json(jsonRpcError(id, JSON_RPC_ERRORS.RATE_LIMITED, `Rate limit exceeded. Retry after ${retryAfterSeconds}s`), {
+		status: 429,
+		headers: { 'retry-after': String(retryAfterSeconds), 'Cache-Control': 'no-store' },
+	});
+}
+
 function oauthDisabledResponse(): Response {
 	return new Response('Not found', { status: 404 });
 }
@@ -614,13 +623,7 @@ for (const path of authedPaths) {
 			// This path returns before every other limiter, so meter it here. No bindings
 			// are passed: the per-isolate in-memory window keeps the path free of storage writes.
 			const rate = await checkControlPlaneRateLimit(ratePrincipal ?? resolvedClientIp);
-			if (!rate.allowed) {
-				const retryAfterSeconds = Math.max(1, Math.ceil((rate.retryAfterMs ?? 0) / 1000));
-				return Response.json(
-					jsonRpcError(accessContextBody.id, JSON_RPC_ERRORS.RATE_LIMITED, `Rate limit exceeded. Retry after ${retryAfterSeconds}s`),
-					{ status: 429, headers: { 'retry-after': String(retryAfterSeconds), 'Cache-Control': 'no-store' } },
-				);
-			}
+			if (!rate.allowed) return accessContextThrottled(accessContextBody.id, rate.retryAfterMs);
 		}
 		let tierResult = keylessCaller
 			? await keylessDoorAuth(keylessCaller)
@@ -632,6 +635,7 @@ for (const path of authedPaths) {
 			return unauthorizedResponse(unauthChallengeParams(c), Boolean(token));
 		}
 		if (accessContextBody) {
+			if (tierResult.rateLimited) return accessContextThrottled(accessContextBody.id, tierResult.retryAfterMs);
 			const contentTypeError = validateContentType(c.req.header('content-type'));
 			if (contentTypeError)
 				return Response.json(contentTypeError.payload, { status: contentTypeError.status, headers: { 'Cache-Control': 'no-store' } });

@@ -177,7 +177,8 @@ class and `handleBoundPublicDoorRequest` in `src/index.ts`; tests
   `reason: credential_rejected`). Tier, quotas, sessions and paid-only gating are
   the ordinary public ones.
 - `get_access_context` resolves trial, cached and bv-web keys **read-only**: no
-  trial use, no cache write, metered only by the in-memory control-plane limiter.
+  trial use, no cache write. The in-memory control-plane limiter meters the call,
+  and a lookup at bv-web also counts against the shared `auth-resolution` limiter.
 - **`cf-connecting-ip` from the caller is dropped at the door.** A bound call
   has no edge-set client IP, and a header the calling Worker set itself is only
   its claim. So every bound request is IP `unknown`: there is no IP to put an

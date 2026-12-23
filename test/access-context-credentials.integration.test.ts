@@ -3,7 +3,8 @@
 /**
  * What `get_access_context` says about stored credentials: trial keys and cached or looked-up customer keys
  * report their tier, a key that is not accepted says so, and only an unreadable store or key service says
- * unavailable. The diagnostic spends no trial use and writes nothing.
+ * unavailable. The diagnostic spends no trial use and changes no stored key;
+ * a lookup at the key service counts against the shared limit.
  */
 
 import { env, createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
@@ -133,6 +134,34 @@ describe('access context for stored credentials', () => {
 		const result = await diagnose('synthetic-typing-mistake');
 		expect(result.status).toBe(200);
 		expect(result.receipt).toMatchObject(rejected);
+	});
+
+	it('rejects an expired trial key', async () => {
+		const { rawKey, hash } = await trialKey(5);
+		const record = JSON.parse((await env.RATE_LIMIT.get(`trial:${hash}`))!) as Record<string, unknown>;
+		await env.RATE_LIMIT.put(`trial:${hash}`, JSON.stringify({ ...record, expiresAt: Date.now() - 1000 }));
+		expect((await diagnose(rawKey)).receipt).toMatchObject(rejected);
+	});
+
+	it('rejects a key whose trial record is corrupt, as an ordinary call does', async () => {
+		const token = 'synthetic-corrupt-trial-key';
+		await env.RATE_LIMIT.put(`trial:${await sha256Hex(token)}`, 'not json');
+		expect((await diagnose(token)).receipt).toMatchObject(rejected);
+	});
+
+	it('spends the same lookup allowance as an ordinary call, wherever it runs', async () => {
+		const { AUTH_RESOLUTION_MINUTE_LIMIT, resolveTier } = await import('../src/lib/tier-auth');
+		const service = keyService(() => Response.json({ tier: 'developer' }));
+		const auth = { ...env, BV_WEB: service, BV_WEB_INTERNAL_KEY: 'internal-key-for-the-lookup-binding-0123456789' };
+		const attempt = (n: number, ip: string) =>
+			resolveTier(`synthetic-guess-${n}`, auth, ip, 'https://example.test/mcp', { readOnly: true });
+		for (let i = 0; i < AUTH_RESOLUTION_MINUTE_LIMIT; i++) {
+			if (i % 20 === 0) resetAllRateLimits(); // Another isolate starts with an empty memory.
+			expect(await attempt(i, '192.0.2.21')).toMatchObject({ authenticated: true });
+		}
+		resetAllRateLimits();
+		expect(await attempt(999, '192.0.2.21')).toMatchObject({ authenticated: false, rateLimited: true });
+		expect(service.fetch).toHaveBeenCalledTimes(AUTH_RESOLUTION_MINUTE_LIMIT);
 	});
 
 	it('says unavailable when the key service fails', async () => {

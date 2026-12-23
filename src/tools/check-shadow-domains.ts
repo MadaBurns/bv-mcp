@@ -6,7 +6,7 @@
  * For each variant, probes NS, A, MX, SPF, and DMARC records to classify risk.
  */
 
-import { queryDnsRecords, queryMxRecords, queryMxRecordsWithRcode, queryTxtRecordsWithRcode } from '../lib/dns';
+import { queryDnsRecords, queryMxRecordsWithRcode, queryTxtRecordsWithRcode } from '../lib/dns';
 import type { QueryDnsOptions } from '../lib/dns-types';
 import type { CheckResult, Finding } from '../lib/scoring';
 import { buildCheckResult, createFinding, withVerdict } from '../lib/scoring';
@@ -425,6 +425,18 @@ function missingDmarcFinding(ctx: VariantClassifyContext): Finding {
 	return ctx.hasSpf ? lacksDmarcFinding(ctx) : fullySpoofableFinding(ctx);
 }
 
+/** The scanned domain's own MX lookup failed, so there is nothing to compare this variant's mail servers with. */
+function mailServersNotComparedFinding(ctx: VariantClassifyContext): Finding {
+	const { variant, meta } = ctx;
+	return createFinding(
+		'shadow_domains',
+		'Shadow domain mail servers not compared',
+		'info',
+		`${variant} has mail servers and a DMARC record, but the MX lookup of the scanned domain did not complete, so the two could not be compared. Re-run to complete this probe.`,
+		{ ...meta, inconclusive: true, errorKind: 'dns_error' },
+	);
+}
+
 function enforcingDmarcFinding(ctx: VariantClassifyContext, primaryMx: string[]): Finding {
 	const { variant, meta, sameOwner, ownership } = ctx;
 	if (!isSameMxInfra(ctx.mx, primaryMx)) {
@@ -493,28 +505,31 @@ function isEnforcingDmarc(policy: string | null): boolean {
  * collapsed to the owned-domain severity so the dead arm cannot be reached
  * by construction; the rung itself is still named by the finding title.
  */
-function classifyMailLadder(ctx: VariantClassifyContext, primaryMx: string[]): Finding {
+function classifyMailLadder(ctx: VariantClassifyContext, primaryMx: string[] | null): Finding {
 	if (ctx.dmarcPolicy === null) return missingDmarcFinding(ctx);
 	if (ctx.dmarcPolicy === 'none') return dmarcNotEnforcingFinding(ctx);
 	// DMARC is quarantine or reject — check MX infrastructure match
+	if (primaryMx === null) return mailServersNotComparedFinding(ctx);
 	return isEnforcingDmarc(ctx.dmarcPolicy) ? enforcingDmarcFinding(ctx, primaryMx) : unknownDmarcPolicyFinding(ctx, primaryMx);
 }
 
-function classifyMailVariant(ctx: VariantClassifyContext, primaryMx: string[]): Finding {
+function classifyMailVariant(ctx: VariantClassifyContext, primaryMx: string[] | null): Finding {
 	return ctx.authProbeFailed ? authNotAssessedFinding(ctx) : classifyMailLadder(ctx, primaryMx);
+}
+
+function mailNotAssessedFinding(ctx: VariantClassifyContext): Finding {
+	const { variant, meta } = ctx;
+	return createFinding(
+		'shadow_domains',
+		'Shadow domain mail records not assessed',
+		'info',
+		`${variant} is registered, but its MX lookup did not complete, so whether it takes mail is unknown. Re-run to complete this probe.`,
+		{ ...meta, inconclusive: true, errorKind: 'dns_error' },
+	);
 }
 
 function registeredNoMailFinding(ctx: VariantClassifyContext): Finding {
 	const { variant, meta } = ctx;
-	if (ctx.mxProbeFailed) {
-		return createFinding(
-			'shadow_domains',
-			'Shadow domain mail records not assessed',
-			'info',
-			`${variant} is registered, but its MX lookup did not complete, so whether it takes mail is unknown. Re-run to complete this probe.`,
-			{ ...meta, inconclusive: true, errorKind: 'dns_error' },
-		);
-	}
 	// Registered but no MX → info
 	return createFinding(
 		'shadow_domains',
@@ -570,10 +585,11 @@ function recordsNotObservedFinding(ctx: VariantClassifyContext): Finding {
  * hostile CRITICAL. The severity CEILING is applied separately, by
  * {@link applyOwnershipGate}; this function only computes the unclamped ladder.
  */
-function classifyVariant(probe: VariantProbeResult, primaryMx: string[], ownership: OwnershipAssessment): Finding {
+function classifyVariant(probe: VariantProbeResult, primaryMx: string[] | null, ownership: OwnershipAssessment): Finding {
 	const ctx = buildClassifyContext(probe, ownership);
 	if (ctx.hasNullMxOnly) return nullMxFinding(ctx);
 	if (ctx.hasMx) return classifyMailVariant(ctx, primaryMx);
+	if (ctx.mxProbeFailed) return mailNotAssessedFinding(ctx);
 	if (ctx.hasNs) return registeredNoMailFinding(ctx);
 	return recordsNotObservedFinding(ctx);
 }
@@ -589,6 +605,7 @@ const NEUTRAL_INFO_TITLES: Record<string, string> = {
 	'Shadow domain explicit non-mail (RFC 7505)': 'Confusable domain declares no mail (RFC 7505)',
 	'Shadow domain registered, no mail': 'Confusable domain registered, no mail',
 	'Shadow domain mail records not assessed': 'Confusable domain mail records not assessed',
+	'Shadow domain mail servers not compared': 'Confusable domain mail servers not compared',
 };
 
 /**
@@ -684,7 +701,8 @@ function classifyAndGate(
 	probe: VariantProbeResult,
 	seedDomain: string,
 	seedNs: string[],
-	primaryMx: string[],
+	/** Null when the scanned domain's own MX lookup failed. */
+	primaryMx: string[] | null,
 	brand: string,
 	brandHeld: BrandHeldMatch | null = null,
 ): Finding {
@@ -706,7 +724,12 @@ function classifyAndGate(
 
 	// Shared mail infrastructure with the primary is the one corroborating
 	// signal available here (neither cert SANs nor page content are fetched).
-	const gated = applyOwnershipGate(classifyVariant(probe, primaryMx, ownership), ownership, brand, isSameMxInfra(probe.mx, primaryMx));
+	const gated = applyOwnershipGate(
+		classifyVariant(probe, primaryMx, ownership),
+		ownership,
+		brand,
+		isSameMxInfra(probe.mx, primaryMx ?? []),
+	);
 	// #1291 — the verdict is never touched (Ruling A / #937); only the prose of a
 	// finding the gate already capped at `info` is replaced.
 	if (brandHeld !== null && gated.severity === 'info' && ownership.verdict !== 'owned_by_seed') {
@@ -756,7 +779,10 @@ function makeBrandHeldResolver(seedDomain: string, seedNs: string[], seedMx: str
 		lookups++;
 		deadline ??= Date.now() + BRAND_HELD_BUDGET_MS;
 		seedRegistration ??= probePrimaryRegistration(seedDomain, { deadlineMs: deadline });
-		const [seedReg, candidateReg] = await Promise.all([seedRegistration, probePrimaryRegistration(probe.variant, { deadlineMs: deadline })]);
+		const [seedReg, candidateReg] = await Promise.all([
+			seedRegistration,
+			probePrimaryRegistration(probe.variant, { deadlineMs: deadline }),
+		]);
 		const held = isBrandHeldRegistration({
 			seedDomain,
 			candidateDomain: probe.variant,
@@ -788,7 +814,9 @@ function makeBrandHeldResolver(seedDomain: string, seedNs: string[], seedMx: str
 function buildShadowBrandHeldFinding(gated: Finding, seedDomain: string, ownership: OwnershipAssessment, held: BrandHeldMatch): Finding {
 	const variant = typeof gated.metadata?.variant === 'string' ? gated.metadata.variant : 'This variant';
 	const viaRegistrar = held.registrarIanaId !== null;
-	const registrarLabel = held.registrarName ? `${held.registrarName} (IANA ${held.registrarIanaId})` : `IANA registrar ${held.registrarIanaId}`;
+	const registrarLabel = held.registrarName
+		? `${held.registrarName} (IANA ${held.registrarIanaId})`
+		: `IANA registrar ${held.registrarIanaId}`;
 	const corroboration = viaRegistrar
 		? `the registry publishes the SAME brand-protection registrar for both (${registrarLabel})`
 		: 'both delegate entirely to nameservers on one DNS platform that does not offer self-service registration — a squatter cannot buy onto it';
@@ -909,11 +937,16 @@ export async function checkShadowDomains(domain: string, dnsOptions?: QueryDnsOp
 	// Query primary domain MX and NS for comparison
 	const dnsOpts: QueryDnsOptions = { ...dnsOptions, skipSecondaryConfirmation: true };
 	let primaryMx: string[] = [];
+	let primaryMxFailed = true;
 	let primaryNs: string[] = [];
 	let primaryDnsUnavailable = false;
 	try {
-		const [mxResult, nsResult] = await Promise.allSettled([queryMxRecords(domain, dnsOpts), queryDnsRecords(domain, 'NS', dnsOpts)]);
-		primaryMx = mxResult.status === 'fulfilled' ? mxResult.value.map((r) => r.exchange) : [];
+		const [mxResult, nsResult] = await Promise.allSettled([
+			queryMxRecordsWithRcode(domain, dnsOpts),
+			queryDnsRecords(domain, 'NS', dnsOpts),
+		]);
+		primaryMx = mxResult.status === 'fulfilled' ? mxResult.value.records.map((r) => r.exchange) : [];
+		primaryMxFailed = mxResult.status !== 'fulfilled' || mxResult.value.inconclusive;
 		primaryNs = nsResult.status === 'fulfilled' ? nsResult.value : [];
 		// If both queries rejected, treat as unavailable
 		if (mxResult.status === 'rejected' && nsResult.status === 'rejected') {
@@ -1115,7 +1148,10 @@ export async function checkShadowDomains(domain: string, dnsOptions?: QueryDnsOp
 				//
 				// CALL SITE 1 of 2 for `classifyAndGate` — this path is as capable of
 				// emitting a `critical` as Phase 2 is, so it is gated identically.
-				if (hasEvidence) findings.push(classifyAndGate(probe, domain, primaryNs, primaryMx, brand, await resolveBrandHeld(probe)));
+				if (hasEvidence)
+					findings.push(
+						classifyAndGate(probe, domain, primaryNs, primaryMxFailed ? null : primaryMx, brand, await resolveBrandHeld(probe)),
+					);
 				else pushUnknownFinding(variant, reason, probe);
 			}
 
@@ -1193,7 +1229,7 @@ export async function checkShadowDomains(domain: string, dnsOptions?: QueryDnsOp
 	// Classify each completed probe.
 	// CALL SITE 2 of 2 for `classifyAndGate`.
 	for (const probe of completedProbes) {
-		findings.push(classifyAndGate(probe, domain, primaryNs, primaryMx, brand, await resolveBrandHeld(probe)));
+		findings.push(classifyAndGate(probe, domain, primaryNs, primaryMxFailed ? null : primaryMx, brand, await resolveBrandHeld(probe)));
 	}
 
 	// Detect shared NS pairs

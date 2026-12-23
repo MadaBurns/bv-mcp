@@ -588,10 +588,10 @@ export async function correlateSansRecursive(
 	// Sort by shortest registrable apex first (then lexicographic) — shorter
 	// apex domains tend to be canonical brand siblings with the densest SAN
 	// graph (e.g. `github.io` before `githubusercontent-staging-edge.com`).
-	const first = new Set(options.askFirst);
-	const sorted = Array.from(normalised).sort(
-		(a, b) => Number(first.has(b)) - Number(first.has(a)) || a.length - b.length || a.localeCompare(b),
-	);
+	// `askFirst` keeps its own order, so that its caller can rotate what does not fit in one run.
+	const first = new Map((options.askFirst ?? []).map((domain, index) => [domain, index]));
+	const rank = (domain: string): number => first.get(domain) ?? first.size;
+	const sorted = Array.from(normalised).sort((a, b) => rank(a) - rank(b) || a.length - b.length || a.localeCompare(b));
 	const probedList = sorted.slice(0, maxCandidates);
 
 	if (probedList.length === 0) {

@@ -27,8 +27,9 @@ const TYPE_A = 1;
 const TYPE_AAAA = 28;
 
 /**
- * Up to this many distinct addresses of one record type, rotation is ordinary: a CDN swapping one answer set
- * of four for another already shows eight. Above it, with a low TTL, the high finding is raised.
+ * Up to this many addresses of one record type that come and go between rounds, rotation is ordinary: a CDN
+ * swapping one answer set of four for another already shows eight. Above it, with a low TTL on that same
+ * type, the high finding is raised.
  */
 const LOAD_BALANCER_MAX_ADDRESSES = 10;
 
@@ -110,34 +111,33 @@ export async function checkFastFlux(domain: string, rounds?: number, dnsOptions?
 	// Compare each record type with its own last completed lookup, so a failed one is never a change.
 	const allUniqueIps = new Set<string>();
 	const changedRounds = new Set<number>();
-	let manyAddressRotation = false;
+	// Low TTL AND many rotating addresses, both on the same record type.
+	let fluxDetected = false;
 	for (const type of [0, 1]) {
-		const seen = new Set<string>();
+		const roundsSeen = new Map<string, number>();
+		let answeredRounds = 0;
+		let minTtl = Infinity;
 		let previous = '';
-		let changed = false;
 		roundResults.forEach((round, i) => {
 			const current = round[type];
 			if (!current || current.ips.length === 0) return;
-			for (const ip of current.ips) {
-				seen.add(ip);
+			answeredRounds++;
+			minTtl = Math.min(minTtl, current.minTtl);
+			for (const ip of new Set(current.ips)) {
+				roundsSeen.set(ip, (roundsSeen.get(ip) ?? 0) + 1);
 				allUniqueIps.add(ip);
 			}
 			const joined = current.ips.join(',');
-			if (previous && previous !== joined) {
-				changed = true;
-				changedRounds.add(i);
-			}
+			if (previous && previous !== joined) changedRounds.add(i);
 			previous = joined;
 		});
-		if (changed && seen.size > LOAD_BALANCER_MAX_ADDRESSES) manyAddressRotation = true;
+		const rotating = [...roundsSeen.values()].filter((n) => n < answeredRounds).length;
+		if (rotating > LOAD_BALANCER_MAX_ADDRESSES && minTtl < 300) fluxDetected = true;
 	}
 	const ipSetChanges = changedRounds.size;
 
 	// Find minimum TTL across all rounds
 	const overallMinTtl = Math.min(...successfulRounds.map((l) => l.minTtl));
-
-	// Detect flux: low TTL AND many addresses rotating
-	const fluxDetected = overallMinTtl < 300 && manyAddressRotation;
 
 	const findings: Finding[] = [];
 

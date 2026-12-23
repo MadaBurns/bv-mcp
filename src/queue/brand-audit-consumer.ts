@@ -1115,15 +1115,17 @@ async function loadWatchedCandidates(db: D1Database, watchId: string, ownerId: s
 		.first<Pick<WatchSlim, 'owner_id' | 'last_classification_result_json' | 'pending_webhook_json'>>();
 	if (!watch || (ownerId !== null && watch.owner_id !== ownerId)) return [];
 	const signalsByDomain = new Map<string, Set<string>>();
+	const waited = new Map<string, number>();
 	for (const result of [
 		parsePersistedClassificationResult(watch.last_classification_result_json),
 		parsePendingResult(watch.pending_webhook_json),
 	]) {
-		for (const { domain, signals } of result ? knownCandidates(result) : []) {
+		for (const { domain, signals, waitedRuns = 0 } of result ? knownCandidates(result) : []) {
+			waited.set(domain, Math.max(waited.get(domain) ?? 0, waitedRuns));
 			signalsByDomain.set(domain, new Set([...(signalsByDomain.get(domain) ?? []), ...signals]));
 		}
 	}
-	return [...signalsByDomain].map(([domain, signals]) => ({ domain, signals: [...signals] }));
+	return [...signalsByDomain].map(([domain, signals]) => ({ domain, signals: [...signals], waitedRuns: waited.get(domain) ?? 0 }));
 }
 
 /** The result an undelivered webhook carries, or null. Whether it may still be sent is decided at delivery. */
