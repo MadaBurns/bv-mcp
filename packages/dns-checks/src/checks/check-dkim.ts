@@ -276,6 +276,21 @@ export async function checkDKIM(
 								},
 							),
 						);
+					} else if (keyAnalysis.keyType === 'rsa-malformed' && keyAnalysis.bits === null) {
+						findings.push(
+							createFinding(
+								'dkim',
+								`Malformed DKIM key: ${result.selector}`,
+								'high',
+								`DKIM selector "${result.selector}" publishes an RSA key that could not be read: the size it declares is far larger than any usable RSA key. Republish the public key supplied by your mail system.`,
+								{
+									keyType: 'rsa-malformed',
+									selector: result.selector,
+									[SUBJECT_TERMS_METADATA_KEY]: [result.selector],
+									...(delegatedTo ? { delegatedTo } : {}),
+								},
+							),
+						);
 					} else if (keyAnalysis.keyType === 'rsa-malformed') {
 						findings.push(
 							createFinding(
@@ -493,7 +508,7 @@ export async function checkDKIM(
 		findings.push(wildcardRevocationFinding(domain));
 	}
 
-	// In selector-probing mode, multiple selectors can expose identical key profiles.
+	// In selector-probing mode, multiple selectors can expose the same key weakness.
 	if (!selector && foundSelectors.length > 1) {
 		consolidateSelectorProbeKeyStrengthFindings(findings);
 	}

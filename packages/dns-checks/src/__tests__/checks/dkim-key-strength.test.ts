@@ -112,11 +112,26 @@ describe('analyzeKeyStrength — exact modulus size of generated RSA keys', () =
 		expect(analyzeKeyStrength(twoZeros, 'rsa')).toMatchObject({ bits: 2048, strength: 'info' });
 	});
 
-	it('applies the truncation rule to a 2047-bit key too', () => {
-		const { spki } = generatedKeys.find((k) => k.bits === 2047)!;
-		expect(analyzeKeyStrength(spki.slice(0, 120), 'rsa')).toEqual({ bits: 2047, strength: 'high', keyType: 'rsa-malformed' });
-		// Nearly complete, but still declares a 2047-bit modulus.
-		expect(analyzeKeyStrength(spki.slice(0, 380), 'rsa')).toEqual({ bits: 2047, strength: 'medium', keyType: 'rsa' });
+	it.each([
+		// The modulus ends five bytes before the key does: 265 of 270 bytes, and 288 of 293.
+		['2048-bit PKCS#1', 2048, 'pkcs1', [64, 251, 252, 340, 349, 353], 354, 'info'],
+		['2047-bit SPKI', 2047, 'spki', [120, 380, 383], 384, 'medium'],
+	] as const)('reads a %s key that ends inside its modulus as truncated', (_name, bits, encoding, cuts, whole, strength) => {
+		const key = generatedKeys.find((k) => k.bits === bits)![encoding];
+		for (const cut of cuts) {
+			expect(analyzeKeyStrength(key.slice(0, cut), 'rsa'), `${cut} characters`).toEqual({
+				bits,
+				strength: 'high',
+				keyType: 'rsa-malformed',
+			});
+		}
+		expect(analyzeKeyStrength(key.slice(0, whole), 'rsa')).toEqual({ bits, strength, keyType: 'rsa' });
+	});
+
+	it('keeps the 70% rule for a cut key with a standard header', () => {
+		const { spki } = generatedKeys.find((k) => k.bits === 2048)!;
+		expect(analyzeKeyStrength(spki.slice(0, 274), 'rsa')).toMatchObject({ keyType: 'rsa-malformed' });
+		expect(analyzeKeyStrength(spki.slice(0, 275), 'rsa')).toEqual({ bits: 2048, strength: 'info', keyType: 'rsa' });
 	});
 
 	it.each([
@@ -142,6 +157,63 @@ describe('checkDKIM — RSA keys just under 2048 bits', () => {
 		expect(result.metadata?.dkimKeys).toEqual([{ selector: 'sel', status: 'assessed', keyType: 'rsa', bits }]);
 		expect(result.findings.some((f) => f.title === 'Below recommended RSA key: sel' && f.severity === 'medium')).toBe(bits < 2048);
 		expect(result.score).toBe(score);
+	});
+});
+
+describe('checkDKIM — several short RSA keys', () => {
+	const spkiOf = (bits: number) => generatedKeys.find((k) => k.bits === bits)!.spki;
+	const run = (first: number, second: number) =>
+		checkDKIM(
+			'example.com',
+			createMockDNS({
+				'selector1._domainkey.example.com': [`v=DKIM1; k=rsa; p=${spkiOf(first)}`],
+				'selector2._domainkey.example.com': [`v=DKIM1; k=rsa; p=${spkiOf(second)}`],
+			}),
+		);
+
+	it.each([
+		[2044, 2046, 85],
+		[1020, 1022, 60],
+		[1152, 1536, 85],
+		[1024, 1024, 85],
+		[1024, 2048, 85],
+	])('%i and %i bits score %i, as one such key does, in either order', async (small, large, score) => {
+		for (const result of [await run(small, large), await run(large, small)]) {
+			expect(result.score).toBe(score);
+			const keyFindings = result.findings.filter((f) => / RSA key: /.test(f.title));
+			expect(keyFindings.map((f) => f.metadata?.estimatedBits)).toEqual([small]);
+			// The size left out of the findings is still in the inventory.
+			expect((result.metadata?.dkimKeys as Array<{ bits: number }>).map((k) => k.bits).sort()).toEqual([small, large].sort());
+		}
+	});
+
+	it('says that similar keys were grouped, not that they were identical', async () => {
+		const note = (await run(2044, 2046)).findings.find((f) => f.title === 'Similar DKIM key-strength findings consolidated')!;
+		expect(note.detail).toContain('smallest key');
+		expect(note.detail).not.toMatch(/identical|duplicate/);
+	});
+});
+
+describe('checkDKIM — an RSA key that declares an impossible size', () => {
+	it.each([
+		['34359738240 bits', [0x30, 0x84, 0xff, 0xff, 0xff, 0xff, 0x02, 0x84, 0xff, 0xff, 0xff, 0xe0, 0xff]],
+		['16392 bits', [0x30, 0x82, 0x08, 0x0c, 0x02, 0x82, 0x08, 0x02, 0x00, 0xff]],
+	])('reports %s as unreadable and never prints the size', async (_name, head) => {
+		const key = toBase64(new Uint8Array([...head, ...Array(300).fill(0xff)]));
+		const result = await checkDKIM('example.com', createMockDNS({ 'sel._domainkey.example.com': [`v=DKIM1; k=rsa; p=${key}`] }), {
+			selector: 'sel',
+		});
+		const finding = result.findings.find((f) => f.title === 'Malformed DKIM key: sel')!;
+		expect(finding.severity).toBe('high');
+		expect(finding.detail).toContain('could not be read');
+		expect(finding.detail).not.toMatch(/\d{4,}/);
+		expect(finding.metadata).not.toHaveProperty('estimatedBits');
+		expect(result.metadata?.dkimKeys).toEqual([{ selector: 'sel', status: 'not-assessed', reason: 'unparseable-key' }]);
+	});
+
+	it('still reads a 16384-bit modulus', () => {
+		const key = toBase64(new Uint8Array([0x30, 0x82, 0x08, 0x0a, 0x02, 0x82, 0x08, 0x01, 0x00, ...Array(2048).fill(0xff), 2, 3, 1, 0, 1]));
+		expect(analyzeKeyStrength(key, 'rsa')).toEqual({ bits: 16384, strength: 'info', keyType: 'rsa' });
 	});
 });
 
