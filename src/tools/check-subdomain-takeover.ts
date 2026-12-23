@@ -24,6 +24,7 @@ import { buildCheckResult, createFinding, withVerdict } from '../lib/scoring';
 import { HTTPS_TIMEOUT_MS } from '../lib/config';
 import { createFetchBudget, type FetchBudget } from '../lib/fetch-budget';
 import { getRegistrableDomain } from '../lib/public-suffix';
+import { withholdCleanVerdict } from '../lib/unmeasured-result';
 import { fetchTakeoverNamesFromCtIndex } from '../lib/takeover-names';
 
 export interface SubdomainTakeoverWrapperOptions {
@@ -288,5 +289,8 @@ export async function checkSubdomainTakeover(
 		...(budgeted ? { aRecordVectorSampleCap: SCAN_A_RECORD_VECTOR_SAMPLE_CAP } : {}),
 	})) as CheckResult;
 
-	return discloseRefusedNames(wasCut() ? markProbeInconclusive(result, domain) : result, domain, requested.length, refused);
+	const disclosed = discloseRefusedNames(wasCut() ? markProbeInconclusive(result, domain) : result, domain, requested.length, refused);
+	// A direct sweep that missed names is not clean. The scan path keeps its verdict: the scan
+	// reports partial categories itself.
+	return !budgeted && disclosed.partial ? withholdCleanVerdict(disclosed) : disclosed;
 }

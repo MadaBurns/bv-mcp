@@ -19,6 +19,8 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 - **`check_lookalikes` and `check_shadow_domains` no longer say Clean when only part of the check finished.** A partial run that found nothing reads "Not assessed", says how many names it checked, and is not cached. A complete clean run still reads Clean.
 - **A brand watch no longer reports domains as removed and then added because a lookup failed.** A run that could not measure sends nothing and keeps the last baseline. An audit whose certificate search failed says it is incomplete and gives no score.
 - **The automatic second pass of a brand audit can no longer lose a good result.** If it fails, stops or comes back worse, the first result stays, its PDF is made and the audit is not counted twice.
+- **Subdomain takeover sweeps limit how many DNS lookups run at once.** A sweep with names it could not look up is marked partial, lists them in one note, and a direct check no longer reads as Clean.
+- **The weekly portfolio alert no longer reports findings as lost, then gained, when a check could not run.** Changes in other checks are still sent.
 
 ### Removed
 

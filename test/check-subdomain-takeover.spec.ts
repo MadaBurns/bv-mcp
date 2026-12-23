@@ -334,7 +334,7 @@ describe('checkSubdomainTakeover', () => {
 		expect((result.findings[0].metadata?.subdomainsUnmeasured as string[]).length).toBeGreaterThan(0);
 	});
 
-	it('keeps the clean verdict when only SOME subdomain probes fail (#948)', async () => {
+	it('withholds the clean verdict on a direct sweep when only SOME subdomain probes fail, and leaves the scan path alone (#948)', async () => {
 		globalThis.fetch = vi.fn().mockImplementation((input: string | URL | Request) => {
 			const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
 
@@ -357,6 +357,13 @@ describe('checkSubdomainTakeover', () => {
 		expect(result.findings[0].title).toContain('No dangling aliases');
 		expect(result.findings[0].metadata?.subdomainsUnmeasured).toEqual(['www']);
 		expect(result.findings[1].title).toBe('1 of 15 names were not checked');
+		expect(result.verdict).toBe('not_assessed');
+		expect(result.score).toBe(100);
+
+		const { checkSubdomainTakeover } = await import('../src/tools/check-subdomain-takeover');
+		const inScan = await checkSubdomainTakeover('example.com', undefined, { budgetMs: 7000 });
+		expect(inScan.partial).toBe(true);
+		expect(inScan.verdictWithheld).toBeUndefined();
 	});
 
 	it('detects multiple dangling CNAMEs across subdomains', async () => {
