@@ -240,7 +240,11 @@ describe('verifyBrandNameservers', () => {
 	it.each<[string, Partial<DelegationConsistencyEvidence>]>([
 		[
 			'no parent server can be reached',
-			{ parentDelegationNs: [], childObservations: [], parentObservations: [{ nameserver: 'a.parent.example', error: 'parent_query_failed' }] },
+			{
+				parentDelegationNs: [],
+				childObservations: [],
+				parentObservations: [{ nameserver: 'a.parent.example', error: 'parent_query_failed' }],
+			},
 		],
 		[
 			'the parent zone cannot be looked up',

@@ -86,8 +86,8 @@ export function assessBrandDelegation(
 }
 
 /**
- * True when the probe answered but could not reach the parent zone, so it learned nothing about any domain. A
- * broken domain is not that: its parent still answers.
+ * True when the probe answered but could not reach the domain's parent zone, so it learned nothing about the domain.
+ * A broken domain is not that: its parent still answers.
  */
 function probeWasCutOff({ parentObservations, errors }: DelegationConsistencyEvidence): boolean {
 	if (errors?.includes('parent_ns_lookup_failed')) return true;
