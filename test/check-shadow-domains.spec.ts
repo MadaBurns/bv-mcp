@@ -1588,6 +1588,53 @@ describe('checkShadowDomains — D4 ownership-gated severity', () => {
 		expect(gated.detail).toMatch(/no action .*is implied/i);
 	});
 
+	/** One example.net variant with mail and no SPF or DMARC, delegated to `variantNs`. */
+	function mockVariantWithoutEmailAuth(target: string, variantNs: string[]) {
+		globalThis.fetch = vi.fn().mockImplementation((input: string | URL | Request) => {
+			const q = parseDohQuery(input);
+			if (!q) return Promise.resolve(emptyResponse());
+			const { name, type } = q;
+			if (name === target) {
+				if (type === 'NS' || type === '2') return Promise.resolve(nsRecords(name, ['ns1.primary-dns.net.', 'ns2.primary-dns.net.']));
+				if (type === 'MX' || type === '15') return Promise.resolve(mxRecords(name, ['10 mail.example.com.']));
+			}
+			if (name === 'example.net') {
+				if ((type === 'NS' || type === '2') && variantNs.length > 0) return Promise.resolve(nsRecords(name, variantNs));
+				if (type === 'MX' || type === '15') return Promise.resolve(mxRecords(name, ['10 mail.somewhere-else.net.']));
+			}
+			return Promise.resolve(emptyResponse());
+		});
+	}
+
+	it.each([
+		{ verdict: 'third_party', variantNs: ['ns1.unrelated-registrar.net.', 'ns2.unrelated-registrar.net.'] },
+		{ verdict: 'unattributed', variantNs: [] },
+	])('does not fail the scanned domain for SPF and DMARC missing on a $verdict variant', async ({ verdict, variantNs }) => {
+		mockVariantWithoutEmailAuth('example.com', variantNs);
+		const result = await run('example.com');
+
+		const gated = forVariant(result.findings, 'example.net').find((f) => f.metadata?.severityCappedBy === 'ownership_attribution');
+		expect(gated).toBeDefined();
+		expect(gated!.severity).toBe('info');
+		expect(gated!.metadata?.ownershipVerdict).toBe(verdict);
+		// The observed posture stays in the payload; only the verdict on the seed goes.
+		expect(gated!.metadata).toMatchObject({ hasSpf: false, dmarcPolicy: null });
+		expect(result.findings.some((f) => f.metadata?.missingControl !== undefined)).toBe(false);
+		expect(result.passed).toBe(true);
+		expect(result.score).toBe(100);
+	});
+
+	it('still fails the scanned domain for the same gap on a variant it owns', async () => {
+		mockVariantWithoutEmailAuth('example.com', ['ns1.primary-dns.net.', 'ns2.primary-dns.net.']);
+		const result = await run('example.com');
+
+		const [owned] = forVariant(result.findings, 'example.net');
+		expect(owned.severity).toBe('high');
+		expect(owned.metadata).toMatchObject({ ownershipVerdict: 'owned_by_seed', missingControl: true });
+		expect(result.passed).toBe(false);
+		expect(result.score).toBe(0);
+	});
+
 	it('never attributes an Akamai-hosted variant to the seed on a 1/6 partial NS overlap', async () => {
 		// The ANZ/Westpac trap from the design doc §3.3: bnz.co.nz and an unrelated
 		// bank both sit on Akamai's shared NS pool, so one hostname in common is
