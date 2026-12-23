@@ -3,6 +3,8 @@
 // signatures). Length is content, not logic — the only code here is type
 // declarations; all matching/resolution lives in explain-finding.ts.
 
+import { EMAIL_FINDING_SIGNATURES } from './explain-finding-email-data';
+
 export interface ExplanationTemplate {
 	title: string;
 	severity: string;
@@ -45,8 +47,9 @@ export interface ExplanationTemplate {
 export interface DetailSignatureTemplate {
 	title: string;
 	explanation: string;
-	impact: string;
-	adverseConsequences: string;
+	/** Absent on a finding that reports nothing wrong. */
+	impact?: string;
+	adverseConsequences?: string;
 	recommendation: string;
 	references: string[];
 }
@@ -62,6 +65,8 @@ export interface DetailSignatureRule {
 	 * different severities depending on profile and corroborating context.
 	 */
 	statuses?: string[];
+	/** Also match at `info`. Set only when the wording is true of the finding after a downgrade to `info`. */
+	appliesToInfo?: boolean;
 	/** Matched against the raw `details` string. Never use the /g flag (stateful lastIndex). */
 	pattern: RegExp;
 	template: DetailSignatureTemplate;
@@ -147,11 +152,10 @@ export const EXPLANATIONS: Record<string, ExplanationTemplate> = {
 		references: ['https://datatracker.ietf.org/doc/html/rfc7208'],
 	},
 	SUBDOMAILING_INFO: {
-		title: 'No SubdoMailing Risk Detected',
+		title: 'SubdoMailing Observation',
 		severity: 'info',
-		explanation:
-			'All SPF include and redirect domains resolve correctly with no takeover indicators. The SPF include chain is secure for this check.',
-		recommendation: 'Continue periodic audits of SPF include domains, especially after vendor changes.',
+		explanation: 'An informational note from the SPF include-chain check. It may report no risk, nothing to check, or that the check could not run. The finding detail says which.',
+		recommendation: 'Read the finding detail. Re-run the check if it could not complete.',
 		references: ['https://guardio.co/blog/subdomailing', 'https://datatracker.ietf.org/doc/html/rfc7208'],
 	},
 	AUTHORITATIVE_DNS_INFRA_CRITICAL: {
@@ -438,40 +442,37 @@ export const EXPLANATIONS: Record<string, ExplanationTemplate> = {
 		references: ['https://datatracker.ietf.org/doc/html/rfc5321'],
 	},
 	MX_INFO: {
-		title: 'MX Records Present',
+		title: 'MX Observation',
 		severity: 'info',
-		explanation: 'Mail exchange records are properly configured for this domain.',
-		recommendation: 'No action required. Ensure backup MX records exist for redundancy.',
+		explanation: 'An informational note about the mail exchange setup. The finding detail says what was observed.',
+		recommendation: 'Read the finding detail. An informational note usually needs no action.',
 		references: ['https://datatracker.ietf.org/doc/html/rfc5321'],
 	},
 	MX_LOW: {
 		title: 'MX Configuration Could Be Improved',
 		severity: 'low',
-		explanation: 'MX records are present but the configuration has minor issues such as missing backup MX records.',
+		explanation: 'A minor mail exchange issue was reported, such as having no backup MX record. The finding detail says which.',
 		impact: 'Resilience to mail infrastructure outages is lower than recommended.',
 		adverseConsequences: 'Short outages can become user-visible delivery delays and increase operational toil.',
-		recommendation: 'Add at least one backup MX record with a different priority for redundancy.',
+		recommendation: 'Address the issue named in the finding detail.',
 		references: ['https://datatracker.ietf.org/doc/html/rfc5321'],
 	},
 	MX_HIGH: {
 		title: 'MX Configuration Error',
 		severity: 'medium',
-		explanation:
-			'MX records have a configuration error such as pointing to an IP address instead of a hostname (violating RFC 5321) or referencing a hostname that does not resolve to any address record.',
+		explanation: 'A high-severity mail exchange issue was reported. The finding detail says what was observed.',
 		impact: 'Standards-incompatible or unresolvable MX targets can cause mail rejection or routing failures across sending systems.',
 		adverseConsequences: 'Business-critical messages may bounce, delaying incident response and external communication.',
-		recommendation:
-			'Update MX records to point to valid hostnames, not IP addresses. Ensure all MX targets resolve to valid A/AAAA records.',
+		recommendation: 'Address the issue named in the finding detail.',
 		references: ['https://datatracker.ietf.org/doc/html/rfc5321'],
 	},
 	MX_MEDIUM: {
-		title: 'No MX Records Found',
+		title: 'MX Configuration Issue',
 		severity: 'medium',
-		explanation: 'No MX records are present for this domain. Email delivery will fall back to A record delivery or fail entirely.',
+		explanation: 'A mail exchange issue was reported. It may concern an MX record that does not work, or a domain with no MX records. The finding detail says which.',
 		impact: 'Email reception may fail or behave inconsistently depending on sender fallback behavior.',
 		adverseConsequences: 'Organizations may miss customer, partner, or security messages, creating operational and reputational risk.',
-		recommendation:
-			'If this domain should receive email, add MX records. If not, publish a null MX record per RFC 7505 to explicitly declare that.',
+		recommendation: 'Address the issue named in the finding detail. If the domain should receive no email, publish a null MX record per RFC 7505.',
 		references: ['https://datatracker.ietf.org/doc/html/rfc5321', 'https://datatracker.ietf.org/doc/html/rfc7505'],
 	},
 	DANE_HTTPS_PASS: {
@@ -1238,6 +1239,7 @@ export const SPECIFIC_IMPACT_RULES: SpecificImpactRule[] = [
  * between `.test()` calls and would match intermittently.
  */
 export const DETAIL_SIGNATURES: DetailSignatureRule[] = [
+	...EMAIL_FINDING_SIGNATURES,
 	// ---------------------------------------------------------------- SPF ---
 	{
 		id: 'SPF_LOOKUP_LIMIT',
@@ -1322,6 +1324,7 @@ export const DETAIL_SIGNATURES: DetailSignatureRule[] = [
 	},
 	{
 		id: 'SPF_NO_RECORD',
+		appliesToInfo: true,
 		checkType: 'SPF',
 		pattern: /no spf(?: \(v=spf1\))? (?:txt )?record found|no spf record/i,
 		template: {
@@ -1400,6 +1403,7 @@ export const DETAIL_SIGNATURES: DetailSignatureRule[] = [
 	// -------------------------------------------------------------- DMARC ---
 	{
 		id: 'DMARC_NO_RECORD',
+		appliesToInfo: true,
 		checkType: 'DMARC',
 		pattern: /no dmarc record found/i,
 		template: {
@@ -1430,6 +1434,7 @@ export const DETAIL_SIGNATURES: DetailSignatureRule[] = [
 	},
 	{
 		id: 'DMARC_MISSING_POLICY_TAG',
+		appliesToInfo: true,
 		checkType: 'DMARC',
 		pattern: /missing (?:the )?(?:required )?"?p="? tag|missing dmarc policy/i,
 		template: {
@@ -1459,6 +1464,7 @@ export const DETAIL_SIGNATURES: DetailSignatureRule[] = [
 	},
 	{
 		id: 'DMARC_SUBDOMAIN_POLICY',
+		appliesToInfo: true,
 		checkType: 'DMARC',
 		pattern: /\bsp=|subdomain polic|subdomains inherit|non-existent subdomains|\bnp=/i,
 		template: {
@@ -1561,6 +1567,7 @@ export const DETAIL_SIGNATURES: DetailSignatureRule[] = [
 	// --------------------------------------------------------------- DKIM ---
 	{
 		id: 'DKIM_NO_RECORDS',
+		appliesToInfo: true,
 		checkType: 'DKIM',
 		pattern: /no dkim (?:records|selectors|keys)|no dkim record found/i,
 		template: {
@@ -1718,6 +1725,7 @@ export const DETAIL_SIGNATURES: DetailSignatureRule[] = [
 	},
 	{
 		id: 'MTA_STS_NOT_ENFORCING',
+		appliesToInfo: true,
 		checkType: 'MTA_STS',
 		pattern: /mode[:= ]?["']?(?:none|testing)|testing mode/i,
 		template: {
@@ -1733,6 +1741,7 @@ export const DETAIL_SIGNATURES: DetailSignatureRule[] = [
 	},
 	{
 		id: 'MTA_STS_ABSENT',
+		appliesToInfo: true,
 		checkType: 'MTA_STS',
 		pattern: /neither mta-sts nor tls-rpt|no mta-sts (?:txt )?record|mta-sts .*not (?:present|found)/i,
 		template: {
