@@ -203,21 +203,37 @@ const FINDINGS_FOR_CYCLE_SQL = `
 // A cycle measures only selected domains. Find each measured domain's latest
 // complete, successful observation before this cycle, even when an intervening
 // partial cycle skipped that domain. Failed/partial rows never replace knowledge.
-// Joined from the cycle's scans like FINDINGS_FOR_CYCLE_SQL, so no findings
-// access is a whole-table scan when idx_findings_scan_id is missing (SQ-167).
-// Bind order is unchanged: the scan_at bound comes before the cycle id.
-const BASELINE_FINDINGS_SQL = `
-	SELECT f.domain, f.category, f.severity, f.title
-	FROM scans current
-	JOIN findings f ON f.domain = current.domain AND f.scan_id = (
+// Correlated to the `current` scan row; its one bind is the scan_at bound.
+const LATEST_PRIOR_SCAN_ID_SQL = `
 		SELECT prior.id FROM scans prior
 		WHERE prior.domain = current.domain AND prior.scan_at < ?
 		  AND prior.cycle_id IS NOT current.cycle_id AND prior.score IS NOT NULL
 		  AND (SELECT COUNT(*) FROM findings pf WHERE pf.scan_id = prior.id AND pf.domain = prior.domain) >= COALESCE(prior.finding_count, 0)
 		ORDER BY prior.scan_at DESC, prior.id DESC LIMIT 1
-	)
+`;
+// Joined from the cycle's scans like FINDINGS_FOR_CYCLE_SQL, so no findings
+// access is a whole-table scan when idx_findings_scan_id is missing (SQ-167).
+// Bind order: the scan_at bound comes before the cycle id.
+const BASELINE_FINDINGS_SQL = `
+	SELECT f.domain, f.category, f.severity, f.title
+	FROM scans current
+	JOIN findings f ON f.domain = current.domain AND f.scan_id = (${LATEST_PRIOR_SCAN_ID_SQL})
 	WHERE current.cycle_id = ? AND current.score IS NOT NULL
 	  AND (SELECT COUNT(*) FROM findings cf WHERE cf.scan_id = current.id AND cf.domain = current.domain) >= COALESCE(current.finding_count, 0)
+`;
+
+// The checks that did not complete in either scan of each compared pair, read from
+// the stored scan copy (see TenantScanSnapshot.unmeasured). A separate statement so
+// the JSON is parsed once per scan, not once per finding. `->` returns JSON text, or
+// NULL for a row that predates the field; an unreadable copy is NULL too. Same bind
+// order as BASELINE_FINDINGS_SQL.
+const UNMEASURED_CHECKS_SQL = `
+	SELECT current.domain,
+	       CASE WHEN json_valid(current.result_json) THEN current.result_json -> '$.unmeasured' END AS current_unmeasured,
+	       CASE WHEN json_valid(earlier.result_json) THEN earlier.result_json -> '$.unmeasured' END AS baseline_unmeasured
+	FROM scans current
+	LEFT JOIN scans earlier ON earlier.id = (${LATEST_PRIOR_SCAN_ID_SQL})
+	WHERE current.cycle_id = ? AND current.score IS NOT NULL
 `;
 
 interface ActiveTenantRow {
@@ -255,6 +271,26 @@ interface FindingRowDb {
 	category: string;
 	severity: string;
 	title: string;
+}
+
+interface UnmeasuredChecksRowDb {
+	domain: string;
+	current_unmeasured: string | null;
+	baseline_unmeasured: string | null;
+}
+
+/** Per domain, the categories whose check did not complete in either compared scan. */
+function toUnmeasuredByDomain(rows: UnmeasuredChecksRowDb[]): Map<string, Set<string>> {
+	const byDomain = new Map<string, Set<string>>();
+	for (const row of rows) {
+		const categories = byDomain.get(row.domain) ?? new Set<string>();
+		for (const list of [row.current_unmeasured, row.baseline_unmeasured]) {
+			const parsed: unknown = list ? JSON.parse(list) : [];
+			for (const category of Array.isArray(parsed) ? parsed : []) categories.add(String(category));
+		}
+		byDomain.set(row.domain, categories);
+	}
+	return byDomain;
 }
 
 const ALLOWED_SEVERITIES: ReadonlySet<string> = new Set([
@@ -712,7 +748,8 @@ async function abandonCycleIfPastRetryBudget(
  *   1. Pull current findings (`scan_id IN (SELECT id FROM scans WHERE cycle_id = ?)`)
  *   2. Pull each measured domain's latest successful prior findings when a
  *      baseline exists; skipped and failed domains retain their prior knowledge.
- *   3. `computeCycleDiff` produces a `TenantCycleAlert` payload.
+ *   3. `computeCycleDiff` produces a `TenantCycleAlert` payload, leaving out
+ *      every check that did not complete in one of the two compared scans.
  *   4. If totals.deltas === 0 → mark `'no_diff'`, no webhook call.
  *   5. Else claim the cycle: stamp `alert_sent_at` with outcome `'sending'`,
  *      guarded on `alert_sent_at IS NULL`. Only the sweep whose stamp changed
@@ -870,13 +907,16 @@ async function processCycleAlert(
 
 	let currentFindings: FindingRow[] = [];
 	let baselineFindings: FindingRow[] = [];
+	let unmeasured: Map<string, Set<string>>;
 	try {
-		const [curr, base] = await Promise.all([
+		const [curr, base, unmeasuredRows] = await Promise.all([
 			tenantDb.prepare(FINDINGS_FOR_CYCLE_SQL).bind(cycle.id).all<FindingRowDb>(),
 			tenantDb.prepare(BASELINE_FINDINGS_SQL).bind(cycle.started_at, cycle.id).all<FindingRowDb>(),
+			tenantDb.prepare(UNMEASURED_CHECKS_SQL).bind(cycle.started_at, cycle.id).all<UnmeasuredChecksRowDb>(),
 		]);
 		currentFindings = (curr.results ?? []).map(toFindingRow);
 		baselineFindings = (base.results ?? []).map(toFindingRow);
+		unmeasured = toUnmeasuredByDomain(unmeasuredRows.results ?? []);
 	} catch (err) {
 		logError(err instanceof Error ? err : String(err), {
 			severity: 'warn',
@@ -905,6 +945,7 @@ async function processCycleAlert(
 		scanAt: cycle.started_at,
 		emittedAt: deps.now(),
 		webhookUrl: webhookUrl || 'https://placeholder.invalid/',
+		unmeasured,
 	});
 
 	if (payload.totals.deltas === 0) {

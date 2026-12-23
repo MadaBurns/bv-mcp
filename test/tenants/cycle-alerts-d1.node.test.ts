@@ -194,6 +194,85 @@ describe('Tenant cycle lifecycle against real D1', () => {
 		]);
 	});
 
+	describe('checks that did not complete in a compared week', () => {
+		type Row = [category: string, severity: string, title: string];
+		const spf: Row = ['spf', 'info', 'SPF record configured'];
+		const dmarc: Row[] = [
+			['dmarc', 'high', 'DMARC policy set to none'],
+			['dmarc', 'medium', 'No aggregate reporting'],
+			['bimi', 'low', 'No BIMI record (DMARC not enforcing)'],
+		];
+		// BIMI errors out or is reworded when the DMARC lookup fails.
+		const bimiReworded: Row = ['bimi', 'low', 'No BIMI record found'];
+
+		/** Store one scan with the given findings; `unmeasured` undefined models a row written before the field existed. */
+		async function week(n: number, rows: Row[], unmeasured?: string[], resultJson?: string) {
+			await scan(`w${n}`, 'a.example.com', `cycle-${n}`, n * 1000 + 1, [], 70, rows.length);
+			for (const [index, [category, severity, title]] of rows.entries()) {
+				await tenant
+					.prepare('INSERT INTO findings (id, scan_id, domain, category, severity, title) VALUES (?, ?, ?, ?, ?, ?)')
+					.bind(`w${n}-${index}`, `w${n}`, 'a.example.com', category, severity, title)
+					.run();
+			}
+			const json =
+				resultJson ?? JSON.stringify({ score: 70, grade: 'C', maturityStage: 1, findings: [], ...(unmeasured && { unmeasured }) });
+			await tenant.prepare('UPDATE scans SET result_json = ? WHERE id = ?').bind(json, `w${n}`).run();
+		}
+
+		/** Run the alert sweep for week `n` and return what was sent, as `delta category title`. */
+		async function alertFor(n: number): Promise<string[]> {
+			await cycle(`cycle-${n}`, n * 1000, 1);
+			const sent: string[] = [];
+			await handleTenantCycleAlerts(environment(), ctx, {
+				now: () => n * 1000 + 500,
+				sendAlert: async (payload) => {
+					expect(payload.totals.deltas).toBe(payload.highlights.length);
+					sent.push(...payload.highlights.map((h) => `${h.delta} ${h.category} ${h.title}`));
+					return { delivered: true };
+				},
+			});
+			const row = await registry.prepare('SELECT alert_outcome FROM tenant_cycles WHERE id = ?').bind(`cycle-${n}`).first();
+			expect(row).toEqual({ alert_outcome: sent.length > 0 ? 'sent' : 'no_diff' });
+			return sent;
+		}
+
+		it('sends nothing over four weeks of unchanged DNS when the DMARC lookup fails in week 3', async () => {
+			await week(1, [spf, ...dmarc], []);
+			await week(2, [spf, ...dmarc], []);
+			await week(3, [spf, bimiReworded], ['dmarc']);
+			await week(4, [spf, ...dmarc], []);
+			expect(await alertFor(2)).toEqual([]);
+			expect(await alertFor(3)).toEqual([]);
+			expect(await alertFor(4)).toEqual([]);
+		});
+
+		it('still sends a real change in another check, in the failed week and the week after', async () => {
+			await week(1, [spf, ...dmarc], []);
+			await week(2, [['spf', 'critical', 'Permissive SPF: +all']], ['dmarc', 'bimi']);
+			await week(3, [['spf', 'critical', 'No SPF record found'], ...dmarc], []);
+			expect(await alertFor(2)).toEqual(['gained spf Permissive SPF: +all']);
+			expect(await alertFor(3)).toEqual(['gained spf No SPF record found', 'lost spf Permissive SPF: +all']);
+		});
+
+		it('honours the list of a compared week that stored no findings at all', async () => {
+			await week(1, dmarc, []);
+			await week(2, [], ['dmarc']);
+			await week(3, dmarc, []);
+			expect(await alertFor(2)).toEqual([]);
+			expect(await alertFor(3)).toEqual([]);
+		});
+
+		it('compares scans stored before the list existed, and rows without a readable copy, as before', async () => {
+			await week(1, [spf]);
+			await week(2, [spf, dmarc[0]]);
+			await week(3, [spf], undefined, 'not json');
+			await week(4, [spf, dmarc[0]], []);
+			expect(await alertFor(2)).toEqual(['gained dmarc DMARC policy set to none']);
+			expect(await alertFor(3)).toEqual(['lost dmarc DMARC policy set to none']);
+			expect(await alertFor(4)).toEqual(['gained dmarc DMARC policy set to none']);
+		});
+	});
+
 	it('recovers lost registry progress without counting incomplete writes or duplicating completions', async () => {
 		await cycle('cycle-recover', 1000, 3, null);
 		await scan('complete', 'a.example.com', 'cycle-recover', 1001, ['Measured finding']);
