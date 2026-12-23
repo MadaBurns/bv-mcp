@@ -16,11 +16,20 @@
 const SERVER_JSON_VERSION_LINE_RE = /^(\t"version": ")([^"]*)(",)$/gm;
 
 /**
+ * Matches each `packages[].version` line (three tabs deep). The npm `packages`
+ * stanza declares the `blackveil-dns` stdio package beside the remote, and the
+ * MCP Registry rejects a publish whose package version is not on npm, so both
+ * version fields must move together. Zero matches is fine (a remotes-only file).
+ */
+const SERVER_JSON_PACKAGE_VERSION_LINE_RE = /^(\t\t\t"version": ")([^"]*)(",?)$/gm;
+
+/**
  * Rewrite server.json's top-level `"version"` field with a plain string
  * substitution — never `JSON.parse`/`JSON.stringify`. A `JSON.stringify(obj,
  * null, '\t')` re-serialization broke the release gate for 3.40.0–3.42.0 by
  * silently reformatting the rest of the file (key order, trailing content);
- * a regex substitution touches only the one line it matches.
+ * a regex substitution touches only the lines it matches: the top-level
+ * version, plus each `packages[].version` line when the npm stanza is present.
  *
  * Throws if the version line is absent or appears more than once — either
  * shape means this function can no longer be sure it edited the right (and
@@ -34,7 +43,9 @@ export function updateServerJsonVersion(content, newVersion) {
 			`server.json: expected exactly one top-level "version" line matching ${SERVER_JSON_VERSION_LINE_RE}, found ${count}`,
 		);
 	}
-	return content.replace(SERVER_JSON_VERSION_LINE_RE, (_full, prefix, _old, suffix) => `${prefix}${newVersion}${suffix}`);
+	return content
+		.replace(SERVER_JSON_VERSION_LINE_RE, (_full, prefix, _old, suffix) => `${prefix}${newVersion}${suffix}`)
+		.replace(SERVER_JSON_PACKAGE_VERSION_LINE_RE, (_full, prefix, _old, suffix) => `${prefix}${newVersion}${suffix}`);
 }
 
 /** Escape a string for safe interpolation into a `RegExp` source. */
