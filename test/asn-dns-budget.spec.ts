@@ -61,7 +61,6 @@ describe('Cymru DNS budget', () => {
 		const { checkCymruAsn } = await import('../src/tools/check-cymru-asn');
 		vi.useFakeTimers();
 		const aborted = vi.fn();
-		const reconBinding = { fetch: vi.fn() };
 		const queries = mockDns(async (name, signal) => {
 			if (name === first) {
 				await new Promise((resolve) => setTimeout(resolve, 2_000));
@@ -70,7 +69,7 @@ describe('Cymru DNS budget', () => {
 			if (name === org) return txtResponse(name, ['16509 | NZ | test | 2020-01-01 | Example']);
 			return untilAbort(signal, aborted);
 		});
-		const pending = checkCymruAsn(domain, dns, { reconBinding });
+		const pending = checkCymruAsn(domain, dns);
 		await vi.advanceTimersByTimeAsync(11_999);
 		expect(queries).toEqual([first, org, second]);
 		expect(aborted).not.toHaveBeenCalled();
@@ -78,7 +77,6 @@ describe('Cymru DNS budget', () => {
 		expect(aborted).toHaveBeenCalledOnce();
 		const result = await pending;
 		expect(queries).toEqual([first, org, second]);
-		expect(reconBinding.fetch).not.toHaveBeenCalled();
 		expect(result.partial).toBe(true);
 		expect(result.findings.some((f) => f.metadata?.asn === 16509)).toBe(true);
 		expect(result.findings.some((f) => f.metadata?.inconclusive === true)).toBe(true);

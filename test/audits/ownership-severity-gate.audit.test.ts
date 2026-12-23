@@ -30,8 +30,8 @@
  *         preferred; `lookalikeDomains`/`domain` accepted only as a fallback,
  *         and only when the value is not the seed itself (fix round 1, F4 —
  *         the predicate used to accept a bare `meta.domain` unconditionally,
- *         which is exactly what the recon-corroboration emission site in
- *         `check-lookalikes.ts` used to set to the SEED, not a candidate)).
+ *         which is exactly what a since-removed recon-corroboration emission
+ *         site used to set to the SEED, not a candidate)).
  *      A finding with NEITHER above `info` is an AUDIT FAILURE, full stop.
  *
  *  (2) THE AXIS MODEL (lookalikes only — `check-shadow-domains.ts` has no
@@ -77,16 +77,10 @@
  *
  *  (4) FIX ROUND 1 (2026-07-27, adversarial re-review). Four findings, all
  *      addressed:
- *        F1 — LIVE VIOLATION. `check-lookalikes.ts`'s recon-corroboration
- *             emission site (`CT_LOOKALIKE`) emitted a `medium`
- *             `threat_observation` with NO `ownershipVerdict` and
- *             `domain: <the seed>` — a real production bug this audit's
- *             ORIGINAL fixture set never exercised (no recon-binding
- *             fixture existed). Fixed at the SOURCE (see
- *             `extractReconMatchedDomain()` + the emission site in
- *             `check-lookalikes.ts`) and now covered by
- *             `runLookalikesReconFixture()` below, permanently inside the
- *             sweep.
+ *        F1 — LIVE VIOLATION. A recon-corroboration emission site in
+ *             `check-lookalikes.ts` emitted a `medium` `threat_observation`
+ *             with no `ownershipVerdict`, naming the seed. That emission site
+ *             has since been removed along with the lookup it depended on.
  *        F2 — the framing sweep now covers every axis, not just `attribution`
  *             (see amendment (2) above).
  *        F3 — an EXPECTED-VERDICT map (`assertExpectedVerdicts` below) pins
@@ -399,7 +393,7 @@ const LOOKALIKES_SEED = 'testco.com';
 const LOOKALIKES_MUST_BE_OWNED = new Set(['testc0.com']);
 const LOOKALIKES_MUST_NOT_BE_OWNED = new Set(['twstco.com', 'trstco.com']);
 
-/** DNS mock shared by every checkLookalikes fixture below (recon options vary per caller). */
+/** DNS mock shared by every checkLookalikes fixture below (shared by the fixtures below). */
 function mockLookalikesFixtureDns() {
 	globalThis.fetch = vi.fn().mockImplementation((input: string | URL | Request) => {
 		const q = parseDohQuery(input);
@@ -447,35 +441,6 @@ async function runLookalikesCleanFixture() {
 	globalThis.fetch = vi.fn().mockImplementation(() => Promise.resolve(empty()));
 	const { checkLookalikes } = await import('../../src/tools/check-lookalikes');
 	return checkLookalikes('nomatch918273brand.com');
-}
-
-/**
- * F1 (fix round 1) — the recon-binding fixture. Stubs `BV_RECON` (the
- * operator-deploy-only enrichment binding — this code path ships in prod)
- * returning a CT_LOOKALIKE hit naming `twstco.com` as `metadata.matchedDomain`
- * — a candidate ALSO generated/probed locally by this same scan (so
- * `ownershipByDomain` genuinely resolves it, exercising the "reuse the local
- * assessment" branch of the source fix, not just its null-fallback branch).
- * This keeps the recon emission site permanently INSIDE the sweep.
- */
-async function runLookalikesReconFixture() {
-	mockLookalikesFixtureDns();
-	const reconBinding = {
-		fetch: vi.fn(
-			async () =>
-				new Response(
-					JSON.stringify({
-						checkType: 'CT_LOOKALIKE',
-						status: 'warning',
-						details: 'Certificate transparency logs show lookalike activity for twstco.com',
-						metadata: { matchedDomain: 'twstco.com' },
-					}),
-					{ status: 200, headers: { 'Content-Type': 'application/json' } },
-				),
-		),
-	};
-	const { checkLookalikes } = await import('../../src/tools/check-lookalikes');
-	return checkLookalikes(LOOKALIKES_SEED, { reconBinding, reconAuthToken: 'tok' });
 }
 
 /**
@@ -612,35 +577,6 @@ describe('ownership severity gate (audit) — load-bearing safety property', () 
 			(f) => f.metadata?.findingAxis === 'threat_observation' && f.metadata?.lookalikeDomain === 'testc0.com',
 		);
 		expect(ownedThreat).toEqual([]);
-	});
-
-	// F1 (fix round 1) — the recon-corroboration emission site, permanently
-	// inside the sweep. Runs the FULL invariant battery (severity
-	// justification, expected-verdict map, and framing) against a fixture
-	// whose ONLY new finding relative to `runLookalikesFixture()` is the
-	// recon-corroboration one, so a regression at that specific emission
-	// site cannot hide behind the other candidates' correct output.
-	it('checkLookalikes: the recon-corroboration finding (CT_LOOKALIKE) carries a real ownershipVerdict and names the matched candidate, not the seed', async () => {
-		const result = await runLookalikesReconFixture();
-		assertSeverityJustified('checkLookalikes (recon)', LOOKALIKES_SEED, result.findings);
-		assertExpectedVerdicts(
-			'checkLookalikes (recon)',
-			result.findings,
-			['lookalikeDomain'],
-			LOOKALIKES_MUST_BE_OWNED,
-			LOOKALIKES_MUST_NOT_BE_OWNED,
-		);
-		const framingHits = findFramingViolations('checkLookalikes (recon)', result.findings);
-		expect(framingHits).toEqual([]);
-
-		const reconFindings = result.findings.filter((f) => f.metadata?.reconEnriched === true);
-		expect(reconFindings).toHaveLength(1);
-		const reconFinding = reconFindings[0];
-		expect(reconFinding.severity).toBe('medium');
-		expect(reconFinding.metadata?.findingAxis).toBe('threat_observation');
-		expect(reconFinding.metadata?.lookalikeDomain).toBe('twstco.com');
-		expect(reconFinding.metadata?.domain).toBeUndefined();
-		expect(reconFinding.metadata?.ownershipVerdict).toBe('third_party');
 	});
 
 	// A5 re-run (fix round 1) — this branch was UNREACHABLE by either the

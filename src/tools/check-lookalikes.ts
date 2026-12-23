@@ -30,8 +30,6 @@
  * `discover-brand-domains.ts` and the test suite keep one import site.
  */
 
-import { callReconScan, isReconHit } from '../lib/recon-binding';
-import type { ReconBinding, BindingDegradationSink, ReconScanResult } from '../lib/recon-binding';
 import type { CheckResult, Finding } from '../lib/scoring';
 import { buildCheckResult, withVerdict } from '../lib/scoring';
 import { attachMxOwnershipPredicateReporting } from '../lib/mx-ownership-predicate';
@@ -94,8 +92,6 @@ import {
 	buildNoPermutationsFinding,
 	buildNoRegisteredCandidatesFinding,
 	buildOwnershipUnmeasuredFinding,
-	buildReconCandidateFinding,
-	buildReconScanStatusFinding,
 	buildThreatRollupFinding,
 	buildTimeoutFinding,
 	type ThreatRollupMember,
@@ -171,9 +167,6 @@ const NS_PHASE_BUDGET_MS = 6_000;
 
 /** Options accepted by {@link checkLookalikes}. */
 export interface CheckLookalikesOptions {
-	reconBinding?: ReconBinding;
-	reconAuthToken?: string;
-	onBindingDegradation?: BindingDegradationSink;
 	/**
 	 * Override the check's outer wall-clock ceiling (ms). Defaults to
 	 * {@link LOOKALIKE_TIMEOUT_MS}. Exists so a caller under its OWN deadline —
@@ -217,26 +210,6 @@ function resolveLookalikeTimeoutBudget(timeoutMs: number = LOOKALIKE_TIMEOUT_MS)
 function withUnresolvedReasons(finding: Finding, unresolvedByReason: UnresolvedByReason): Finding {
 	finding.metadata = { ...finding.metadata, unresolvedByReason: { ...unresolvedByReason } };
 	return finding;
-}
-
-/**
- * Extract a specific candidate domain bv-recon's CT_LOOKALIKE hit names, if
- * any (fix round 1, F1). The check response schema's only extension point
- * for this is the passthrough `metadata` bag (`ReconScanResponseSchema` in
- * `../lib/recon-binding`); a `matchedDomain` string there is treated as the
- * named candidate. Defensively normalised (trim/lowercase/strip trailing
- * dot); rejected outright — returns `null` rather than the seed — when it is
- * empty or equal to the SEED domain itself, so a recon response that merely
- * echoes the query target can never satisfy the threat-observation naming
- * invariant without actually naming a distinct candidate.
- */
-export function extractReconMatchedDomain(reconResult: ReconScanResult, seedDomain: string): string | null {
-	const raw = reconResult.metadata?.matchedDomain;
-	if (typeof raw !== 'string') return null;
-	const normalized = raw.trim().toLowerCase().replace(/\.$/, '');
-	const seedNormalized = seedDomain.trim().toLowerCase().replace(/\.$/, '');
-	if (normalized === '' || normalized === seedNormalized) return null;
-	return normalized;
 }
 
 /**
@@ -837,65 +810,6 @@ async function checkLookalikesCore(
 
 	if (!enumeration.complete) {
 		findings.push(withUnresolvedReasons(buildIncompleteEnumerationFinding(domain, enumeration), unresolvedByReason));
-	}
-
-	// Recon enrichment: additive-only, fail-soft.
-	//
-	// FIX ROUND 1, F1 (2026-07-27, post-review): this block used to emit a
-	// `medium`-severity `threat_observation` with NO `ownershipVerdict` and
-	// `domain: domain` (the SEED, not any candidate) — a live violation of
-	// this slice's own load-bearing safety property, caught by the Task 8
-	// audit's adversarial review (`ownership-severity-gate.audit.test.ts`).
-	// bv-recon's CT_LOOKALIKE check is scoped to the seed's own CT-log
-	// neighbourhood; it does not always name a specific confusable domain, so
-	// `extractReconMatchedDomain()` below may legitimately return null.
-	if (reconOptions.reconBinding) {
-		const reconResult = await callReconScan(
-			reconOptions.reconBinding,
-			reconOptions.reconAuthToken,
-			'CT_LOOKALIKE',
-			{ domain },
-			undefined,
-			reconOptions.onBindingDegradation,
-		);
-		const hit = reconResult && isReconHit(reconResult.status);
-		if (hit && reconResult) {
-			const matchedDomain = extractReconMatchedDomain(reconResult, domain);
-			const detail = reconResult.details ?? `Threat intelligence corroborates CT-observed lookalike signal for ${domain}.`;
-
-			if (matchedDomain) {
-				// A named candidate — reuse the SAME ownership assessment the local
-				// classification loop above computed when we also generated/probed
-				// this permutation ourselves. When bv-recon names a domain outside
-				// our own generated permutation set, default to `unattributed`
-				// (never `owned_by_seed` — an externally-sourced, unverified match
-				// is never sufficient to claim the candidate is the customer's own).
-				const reconOwnership: OwnershipAssessment = ownershipByDomain.get(matchedDomain) ?? {
-					// #832: when the seed's NS lookup failed, an externally-named
-					// candidate is exactly as uncomparable as the locally-generated
-					// ones — the run's attribution lane is down, so it inherits the
-					// unmeasured verdict rather than a definitive-sounding default.
-					verdict: seedNsUnmeasured ? 'unmeasured' : 'unattributed',
-					strength: 'none',
-					signals: [],
-					rationale: seedNsUnmeasured
-						? `Ownership of ${matchedDomain} was not assessed in this run: the nameserver lookup for ${domain} did not resolve, so no comparison was possible.`
-						: `No ownership signal is available for ${matchedDomain}.`,
-				};
-				// Task 7b requirement 5: a candidate already known to be the
-				// customer's own domain gets no threat_observation finding — this
-				// enrichment is additive-only and adds nothing new for one.
-				// #832: an `unmeasured` candidate gets none either — the recon
-				// corroboration is a per-candidate impersonation-shaped claim, and
-				// the run's degraded comparison cannot rule out that the candidate
-				// is the customer's own (the scan_status notice covers the run).
-				if (reconOwnership.verdict !== 'owned_by_seed' && reconOwnership.verdict !== 'unmeasured') {
-					findings.push(buildReconCandidateFinding(matchedDomain, detail, reconOwnership));
-				}
-			} else {
-				findings.push(buildReconScanStatusFinding(domain, detail));
-			}
-		}
 	}
 
 	attachMxOwnershipPredicateReporting(findings, results, domain, primaryMxList);
