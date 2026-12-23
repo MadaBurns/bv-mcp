@@ -303,7 +303,7 @@ describe('discoverBrandDomains', () => {
 		// returned `passed: true, score: 95`, while a healthy `facebook.com` sweep
 		// that surfaced 27 returned `passed: false, score: 0`. Score moved inversely
 		// to measurement success. That is the #662/#670 false-green shape.
-		const { discoverBrandDomains } = await import('../src/tools/discover-brand-domains');
+		const { discoverBrandDomains, discoveryCompleteness } = await import('../src/tools/discover-brand-domains');
 		const deps = makeDeps({
 			// Primary channel dies...
 			correlateSans: vi.fn().mockResolvedValue({
@@ -341,13 +341,14 @@ describe('discoverBrandDomains', () => {
 		const summary = result.findings.find((f) => f.metadata?.summary === true);
 		expect(summary?.metadata?.inconclusive).toBe(true);
 		expect(summary?.metadata?.degradedPrimarySignals).toEqual(['san']);
+		expect(discoveryCompleteness(result)).toBe('incomplete');
 	});
 
 	it('scores a sweep normally when every primary signal completed (#734 control)', async () => {
 		// The discriminating half: same shape, primary signal HEALTHY. If this ever
 		// starts returning checkStatus 'error' too, the guard above has over-fired
 		// and made the category permanently unmeasurable.
-		const { discoverBrandDomains } = await import('../src/tools/discover-brand-domains');
+		const { discoverBrandDomains, discoveryCompleteness } = await import('../src/tools/discover-brand-domains');
 		const deps = makeDeps({
 			correlateSans: vi.fn().mockResolvedValue(okSan([])),
 			correlateNs: vi.fn().mockResolvedValue(okNs([{ domain: 'sister.example', confidence: 1 }])),
@@ -359,6 +360,7 @@ describe('discoverBrandDomains', () => {
 		expect(result.partial).toBeFalsy();
 		const summary = result.findings.find((f) => f.metadata?.summary === true);
 		expect(summary?.metadata?.degradedPrimarySignals).toBeUndefined();
+		expect(discoveryCompleteness(result)).toBe('complete');
 	});
 
 	it('makes a brand audit report the same failure as unmeasured, not as a clean result', async () => {
@@ -396,7 +398,7 @@ describe('discoverBrandDomains', () => {
 	});
 
 	it('reports an all-signals-failed sweep as UNMEASURED, never as "control absent" (#670)', async () => {
-		const { discoverBrandDomains } = await import('../src/tools/discover-brand-domains');
+		const { discoverBrandDomains, discoveryCompleteness } = await import('../src/tools/discover-brand-domains');
 		const deps = makeDeps({
 			correlateSans: vi.fn().mockResolvedValue({
 				seedDomain: 'example.com',
@@ -431,6 +433,7 @@ describe('discoverBrandDomains', () => {
 		expect(result.partial).toBe(true);
 		expect(result.passed).toBe(false);
 		expect(result.score).toBe(0);
+		expect(discoveryCompleteness(result)).toBe('failed');
 	});
 
 	it('does not let a hanging SAN signal block the rest of the sweep when an abort deadline fires', async () => {
@@ -1522,7 +1525,7 @@ describe('D6 — NS as a discovery signal (2026-07-26 correctness-defects design
 	});
 
 	it('names every non-completed signal in the summary finding text', async () => {
-		const { discoverBrandDomains } = await import('../src/tools/discover-brand-domains');
+		const { discoverBrandDomains, discoveryCompleteness } = await import('../src/tools/discover-brand-domains');
 		const deps = makeDeps({
 			correlateNs: vi.fn().mockResolvedValue({
 				seedDomain: 'example.com',
@@ -1546,5 +1549,6 @@ describe('D6 — NS as a discovery signal (2026-07-26 correctness-defects design
 		// present, so it goes RED if the degraded list is omitted from the
 		// summary OR if `partial` is dropped from the degraded-status set.
 		expect(summary!.detail).toMatch(/degraded=.*ns:partial/);
+		expect(discoveryCompleteness(result)).toBe('incomplete');
 	});
 });

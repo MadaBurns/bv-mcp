@@ -63,13 +63,14 @@ describe('Phase 6 Fingerprint Pre-flight Integration', () => {
 		e.BV_MCP_TENANT_KEY = TEST_INTERNAL_KEY;
 		e.REQUIRE_INTERNAL_AUTH = 'true';
 
-		const lastScanResult = { score: 95, findings: [] };
+		const lastScanResult = { score: 95, grade: 'A+', maturityStage: 3, findings: [] };
+		const measuredAt = Date.now() - 1000;
 		const registry = makeMockD1({
 			[REGISTRY_LOOKUP_SQL]: [{ id: TEST_TENANT_ID, super_tenant_id: 'super-tenant-1', d1_db_id: 'fake-d1-uuid', active: 1 }],
 		});
 		const tenant = makeMockD1({
 			['SELECT result_json, scan_at FROM scans WHERE domain = ? ORDER BY scan_at DESC LIMIT 1']: [
-				{ result_json: JSON.stringify(lastScanResult), scan_at: Date.now() - 1000 }
+				{ result_json: JSON.stringify(lastScanResult), scan_at: measuredAt }
 			],
 			['SELECT fingerprint FROM domains WHERE domain = ?']: [{ fingerprint: 'match' }]
 		});
@@ -108,9 +109,10 @@ describe('Phase 6 Fingerprint Pre-flight Integration', () => {
 		expect(handleToolsCall).not.toHaveBeenCalled();
 		expect(fpSpy).toHaveBeenCalled();
 		
-		// Persistence should be skipped (no INSERT INTO scans for this domain in this cycle)
+		// The reused scan is saved for this cycle, so the report holds what `completed` counts,
+		// under the time it was measured.
 		const persistenceCall = tenant.calls.find(c => c.sql.includes('INSERT INTO scans'));
-		expect(persistenceCall).toBeUndefined();
+		expect(persistenceCall?.binds.slice(1, 5)).toEqual(['test.com', measuredAt, 95, 'A+']);
 	});
 
 	it('should perform full scan when force_refresh is true', async () => {
