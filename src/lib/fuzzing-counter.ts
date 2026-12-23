@@ -5,10 +5,11 @@
  *
  * Key shape: `fuzz:p:<principalId>:e:<bucketEpoch10s>:<kind>` → integer count.
  * Each write coalesces into the 10-second bucket (`floor(epochSec / 10) * 10`)
- * to keep KV op counts bounded under high-volume bursts. CF KV is eventually
- * consistent — two parallel writes to the same key may lose one increment;
- * acceptable for fuzzing detection where exact counts don't matter, only
- * that the magnitude trips the threshold.
+ * to keep KV op counts bounded under high-volume bursts. The count is a floor,
+ * not a total: each write reads the old value and puts back one more, so requests
+ * that run in parallel overwrite each other and a whole burst in one bucket may
+ * count as about one. Sequential probing counts correctly; a parallel burst can
+ * stay under the threshold.
  *
  * TTL is {@link COUNTER_TTL_SECONDS}: long enough that a burst recorded right after one
  * 15-minute cron tick is still readable at the next tick (see handleFuzzingScan).
