@@ -78,22 +78,30 @@ export async function checkNs(
 
 	try {
 		const evidence = await fetchDelegationConsistencyEvidence(resolvedZone.zoneApex, options.infraProbe);
-		// A cut-short probe never rescores, so a slow server cannot move the score.
+		const analysis = analyzeDelegationConsistency(evidence);
+		const riskFindings = analysis.findings.filter((finding) => finding.severity !== 'info');
+		// The analyzer draws nothing from a server that did not answer, so a defect it finds in a
+		// cut-short probe was proved and is scored. Its info findings are not kept: they would
+		// be a clean verdict on servers nobody heard from.
 		if (evidence.partial) {
 			const answered = evidence.childObservations.filter((observation) => !observation.error).map((observation) => observation.nameserver);
+			const outcome =
+				riskFindings.length > 0
+					? buildCheckResult('ns', [...base.findings.filter((finding) => finding.title !== HEALTHY_TITLE), ...riskFindings])
+					: { findings: withDirectCheckNote(base.findings, CUT_SHORT_NOTE) };
 			return {
 				...base,
-				findings: withDirectCheckNote(base.findings, CUT_SHORT_NOTE),
+				...outcome,
 				metadata: {
 					...base.metadata,
 					delegationEvidenceMode: 'partial',
 					delegationCheckedAt: evidence.checkedAt,
 					delegationAnswered: answered,
 					delegationUnanswered: evidence.parentDelegationNs.filter((nameserver) => !answered.includes(nameserver)),
+					...(riskFindings.length > 0 ? { delegationFailedChecks: analysis.failedChecks } : {}),
 				},
 			};
 		}
-		const analysis = analyzeDelegationConsistency(evidence);
 		if (analysis.findings.length === 0) {
 			return {
 				...base,
@@ -102,7 +110,7 @@ export async function checkNs(
 			};
 		}
 
-		const hasRiskFinding = analysis.findings.some((finding) => finding.severity !== 'info');
+		const hasRiskFinding = riskFindings.length > 0;
 		// No server answered authoritatively and nothing was found wrong: report who was
 		// asked without recomputing the core result.
 		if (!hasRiskFinding && !analysis.conclusive) {

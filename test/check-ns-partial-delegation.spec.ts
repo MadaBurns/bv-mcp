@@ -1,59 +1,24 @@
 // SPDX-License-Identifier: BUSL-1.1
 
+/** A cut probe keeps the defects it proved, never gives a clean verdict, and never blames a server it did not hear. */
+
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { RecordType } from '../src/lib/dns';
 import type { DelegationConsistencyEvidence } from '../src/lib/authoritative-dns-infra/delegation-types';
-import { createDohResponse, setupFetchMock } from './helpers/dns-mock';
+import { delegationProbeWorker, mockCoreNsDns, NS1, NS2, type ChildState } from './helpers/delegation-probe';
+import { setupFetchMock } from './helpers/dns-mock';
+
+const HEALTHY = 'Nameservers properly configured';
+const CONSISTENT = 'Parent/child delegation and glue are consistent';
+const LAME = 'Delegated nameserver is not authoritative';
 
 const { restore } = setupFetchMock();
-afterEach(() => restore());
+afterEach(() => {
+	vi.useRealTimers();
+	restore();
+});
 
-function mockCoreNsDns() {
-	globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
-		const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
-		const name = (url.searchParams.get('name') ?? '').replace(/\.$/, '').toLowerCase();
-		const type = url.searchParams.get('type');
-		if (type === 'NS') {
-			return createDohResponse(
-				[{ name: 'example.com', type: RecordType.NS }],
-				[
-					{ name: 'example.com', type: RecordType.NS, TTL: 300, data: 'ns1.provider-a.com.' },
-					{ name: 'example.com', type: RecordType.NS, TTL: 300, data: 'ns2.provider-b.net.' },
-				],
-			);
-		}
-		if (type === 'SOA') {
-			return createDohResponse(
-				[{ name: 'example.com', type: RecordType.SOA }],
-				[{ name: 'example.com', type: RecordType.SOA, TTL: 300, data: 'ns1.provider-a.com. hostmaster.example.com. 1 3600 900 604800 300' }],
-			);
-		}
-		if (type === 'A' && !name.startsWith('_bv-probe-')) {
-			return createDohResponse([{ name, type: RecordType.A }], [{ name, type: RecordType.A, TTL: 300, data: '192.0.2.53' }]);
-		}
-		return createDohResponse([{ name, type: type === 'AAAA' ? RecordType.AAAA : RecordType.A }], []);
-	});
-}
-
-// One server answered with defects the full check would score; the other was cut.
-const partialEvidence: DelegationConsistencyEvidence = {
-	hostname: 'example.com',
-	parentZone: 'com',
-	checkedAt: '2026-08-07T00:00:00.000Z',
-	parentNameservers: ['a.gtld-servers.net'],
-	parentDelegationNs: ['ns1.provider-a.com', 'ns2.provider-b.net'],
-	parentObservations: [{ nameserver: 'a.gtld-servers.net', delegationNs: ['ns1.provider-a.com', 'ns2.provider-b.net'], rcode: 0 }],
-	childObservations: [
-		{ nameserver: 'ns1.provider-a.com', aaFlag: true, publishedNs: ['ns1.provider-a.com'], rcode: 0 },
-		{ nameserver: 'ns2.provider-b.net', error: 'child_query_failed' },
-	],
-	glue: [{ nameserver: 'ns1.example.com', parentIpv4: [], parentIpv6: [] }],
-	partial: true,
-};
-
-async function check(evidence: unknown) {
+async function checkWith(infraProbe: { fetch: typeof fetch }) {
 	mockCoreNsDns();
-	const probeFetch = vi.fn(async () => new Response(JSON.stringify(evidence)));
 	const { checkNs } = await import('../src/tools/check-ns');
 	return checkNs(
 		'example.com',
@@ -66,26 +31,85 @@ async function check(evidence: unknown) {
 			apexNsRecords: [],
 			delegationStatus: 'apex',
 		},
-		{ infraProbe: { fetch: probeFetch as unknown as typeof globalThis.fetch } },
+		{ infraProbe },
 	);
 }
 
+const checkEvidence = (evidence: unknown) =>
+	checkWith({ fetch: vi.fn(async () => new Response(JSON.stringify(evidence))) as unknown as typeof fetch });
+
 describe('checkNs with partial delegation evidence', () => {
-	it('keeps the core score, says the check was cut short and names who did not answer', async () => {
-		const result = await check(partialEvidence);
-		expect(result.score).toBe(100);
+	it.each([1_000, 1_150])('keeps the score of a lame server when each of the four stages takes %i ms', async (stageMs) => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		let settled = false;
+		const pending = checkWith(delegationProbeWorker({ [NS1]: 'lame', [NS2]: 'healthy' }, { stageMs })).finally(() => {
+			settled = true;
+		});
+		while (!settled) await vi.advanceTimersByTimeAsync(50);
+		const result = await pending;
+
+		// Only the slower run passes the probe's own limit. Both proved the same defect.
+		expect(result.metadata?.delegationEvidenceMode).toBe(stageMs === 1_000 ? 'direct_dns_tcp' : 'partial');
+		expect(result.score).toBe(75);
+		expect(result.metadata?.delegationFailedChecks).toEqual(['authoritative_aa']);
+		expect(result.findings.find((finding) => finding.title === LAME)).toMatchObject({ severity: 'high' });
+		expect(result.findings.some((finding) => finding.title === HEALTHY)).toBe(false);
+	});
+
+	it('scores a lame server that answered beside one that hung, and does not blame the hung one', async () => {
+		const result = await checkWith(delegationProbeWorker({ [NS1]: 'lame', [NS2]: 'hung' }, { deadlineMs: 50 }));
+		expect(result.score).toBe(75);
 		expect(result.metadata).toMatchObject({
 			delegationEvidenceMode: 'partial',
-			delegationAnswered: ['ns1.provider-a.com'],
-			delegationUnanswered: ['ns2.provider-b.net'],
+			delegationAnswered: [NS1],
+			delegationUnanswered: [NS2],
 		});
-		expect(result.findings.find((finding) => finding.title === 'Nameservers properly configured')?.detail).toContain('cut short');
-		expect(result.findings.some((finding) => finding.title === 'Parent/child delegation and glue are consistent')).toBe(false);
-		expect(result.findings.some((finding) => finding.severity === 'high')).toBe(false);
+		const lame = result.findings.find((finding) => finding.title === LAME);
+		expect(lame?.metadata?.nonAuthoritativeNameservers).toEqual([NS1]);
+		expect(lame?.detail).not.toContain(NS2);
+		expect(result.findings.some((finding) => finding.title === HEALTHY)).toBe(false);
+	});
+
+	it.each<Record<string, ChildState>>([
+		{ [NS1]: 'healthy', [NS2]: 'hung' },
+		{ [NS1]: 'hung', [NS2]: 'hung' },
+	])('gives a healthy domain neither a defect nor a clean verdict when a server is not heard: %j', async (children) => {
+		const result = await checkWith(delegationProbeWorker(children, { deadlineMs: 50 }));
+		expect(result.score).toBe(100);
+		expect(result.metadata?.delegationEvidenceMode).toBe('partial');
+		expect(result.metadata?.delegationUnanswered).toEqual(Object.keys(children).filter((server) => children[server] === 'hung'));
+		expect(result.findings.filter((finding) => finding.severity !== 'info')).toEqual([]);
+		expect(result.findings.some((finding) => finding.title === CONSISTENT)).toBe(false);
+		expect(result.findings.find((finding) => finding.title === HEALTHY)?.detail).toContain('cut short');
+	});
+
+	// One server answered with a name server set that differs from the parent's; the other was cut.
+	const mismatchEvidence: DelegationConsistencyEvidence = {
+		hostname: 'example.com',
+		parentZone: 'com',
+		checkedAt: '2026-08-07T00:00:00.000Z',
+		parentNameservers: ['a.gtld-servers.net'],
+		parentDelegationNs: [NS1, NS2],
+		parentObservations: [{ nameserver: 'a.gtld-servers.net', delegationNs: [NS1, NS2], rcode: 0 }],
+		childObservations: [
+			{ nameserver: NS1, aaFlag: true, publishedNs: [NS1], rcode: 0 },
+			{ nameserver: NS2, error: 'child_query_failed' },
+		],
+		glue: [{ nameserver: NS1, parentIpv4: ['192.0.2.53'], parentIpv6: [] }],
+		partial: true,
+	};
+
+	it('scores a name server set that a server which answered proved to differ', async () => {
+		const result = await checkEvidence(mismatchEvidence);
+		expect(result.score).toBe(75);
+		expect(result.metadata).toMatchObject({ delegationEvidenceMode: 'partial', delegationFailedChecks: ['parent_child_ns_match'] });
+		expect(result.findings.find((finding) => finding.title === 'Parent and child NS sets do not match')).toMatchObject({
+			severity: 'high',
+		});
 	});
 
 	it('rejects a partial marker that is not a boolean', async () => {
-		const result = await check({ ...partialEvidence, partial: 'yes' });
+		const result = await checkEvidence({ ...mismatchEvidence, partial: 'yes' });
 		expect(result.metadata?.delegationEvidenceMode).toBe('probe_unavailable');
 	});
 });

@@ -92,7 +92,12 @@ describe('brand nameserver verification reading partial evidence', () => {
 				slow.includes(server)
 					? never<DirectDnsResponse>()
 					: server.endsWith('gtld-servers.net')
-						? response({ authority: [{ name: 'example.com', type: RecordType.NS, data: 'ns1.brand.com' }, { name: 'example.com', type: RecordType.NS, data: 'ns2.brand.com' }] })
+						? response({
+								authority: [
+									{ name: 'example.com', type: RecordType.NS, data: 'ns1.brand.com' },
+									{ name: 'example.com', type: RecordType.NS, data: 'ns2.brand.com' },
+								],
+							})
 						: response({ aa: true, answers: [{ name: 'example.com', type: RecordType.NS, data: 'ns1.brand.com' }] }),
 			deadlineMs: 50,
 		});
