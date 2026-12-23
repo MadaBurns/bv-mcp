@@ -22,7 +22,14 @@
  */
 
 import { buildNotAssessedResult, createFinding } from './check-utils';
-import type { CheckCategory, CheckResult, DNSQueryFunction, DNSQueryOutcome } from './types';
+import type {
+	CheckCategory,
+	CheckResult,
+	DNSQueryFunction,
+	DNSQueryOutcome,
+	RawDNSQueryFunction,
+	RawDNSResponse,
+} from './types';
 
 /** DNS response codes (RFC 1035 §4.1.1) this codebase names explicitly. */
 export const DNS_RCODE = {
@@ -89,6 +96,32 @@ export async function queryWithRcode(
 ): Promise<DNSQueryOutcome> {
 	if (queryDNS.withRcode) return queryDNS.withRcode(name, recordType, { timeout });
 	return { records: await queryDNS(name, recordType, { timeout }) };
+}
+
+/**
+ * {@link queryWithRcode}, asked once more when the resolver did not answer (SERVFAIL, REFUSED).
+ * A thrown lookup is not repeated here: retrying a failed connection is the adapter's job.
+ */
+export async function queryWithRetry(
+	queryDNS: DNSQueryFunction,
+	name: string,
+	recordType: string,
+	timeout: number,
+): Promise<DNSQueryOutcome> {
+	const first = await queryWithRcode(queryDNS, name, recordType, timeout);
+	return isInconclusiveRcode(first.rcode) ? queryWithRcode(queryDNS, name, recordType, timeout) : first;
+}
+
+/** {@link queryWithRetry} for the raw-response query. */
+export async function rawQueryWithRetry(
+	rawQueryDNS: RawDNSQueryFunction,
+	name: string,
+	recordType: string,
+	dnssecCheck: boolean,
+	timeout: number,
+): Promise<RawDNSResponse> {
+	const first = await rawQueryDNS(name, recordType, dnssecCheck, { timeout });
+	return isInconclusiveRcode(first.Status) ? rawQueryDNS(name, recordType, dnssecCheck, { timeout }) : first;
 }
 
 /**

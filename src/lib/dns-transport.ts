@@ -217,7 +217,14 @@ export async function queryDns(domain: string, type: RecordTypeName, dnssecCheck
 
 	const promise = queryDnsUncached(domain, type, dnssecCheck, opts);
 	cache.set(cacheKey, promise);
-	promise.catch(() => cache.delete(cacheKey));
+	// A lookup that failed, or that the resolver did not answer (SERVFAIL, REFUSED), is not kept:
+	// asking again must reach the resolver.
+	promise.then(
+		(response) => {
+			if (isInconclusiveRcode(response.Status)) cache.delete(cacheKey);
+		},
+		() => cache.delete(cacheKey),
+	);
 	return promise;
 }
 

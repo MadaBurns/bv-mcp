@@ -10,7 +10,7 @@
 
 import type { CheckResult, DNSQueryFunction, Finding } from '../types';
 import { buildCheckResult, buildNotAssessedResult, createFinding } from '../check-utils';
-import { isInconclusiveRcode, queryWithRcode } from '../dns-rcode';
+import { isInconclusiveRcode, queryWithRetry } from '../dns-rcode';
 import { SUBJECT_TERMS_METADATA_KEY } from '../scoring/model';
 import { sanitizeStructuredString } from '../scoring/metadata-sanitize';
 import {
@@ -65,7 +65,7 @@ async function probeSelectorWithCname(
 	let records: string[] = [];
 	let answered = true;
 	try {
-		const outcome = await queryWithRcode(queryDNS, name, 'TXT', timeout);
+		const outcome = await queryWithRetry(queryDNS, name, 'TXT', timeout);
 		// A SERVFAIL/REFUSED arrives as an EMPTY answer set over HTTP 200, so without the
 		// rcode it is byte-identical to "this selector publishes no key" — the same
 		// zero-evidence state as the throw below, and it clears `answered` the same way.
@@ -520,31 +520,31 @@ export async function checkDKIM(
 		findings.push(wildcardUnreadFinding(revokedOnly.size, hasValidKey));
 	}
 
-	// Issue #948 — abstain when ZERO selector probes answered.
+	// Issue #948 — abstain when no key was found and any selector probe went unanswered.
 	//
-	// Every selector query threw, so the "no DKIM records found" verdict below would be a
-	// confident claim of absence drawn from a measurement that never happened: 41 selectors
-	// read absent, a `high` finding, and the category floored to 50 for a domain nobody
-	// looked at. `checkStatus: 'error'` is what makes the scoring engine EXCLUDE the category
-	// (`isCheckMeasured`, scoring/evidence.ts) and what arms scan_domain's transient-zero
-	// retry (`shouldRetry` requires `'error'` — a `'timeout'` status is never retried);
-	// `partial: true` keeps the non-answer out of the 5-minute per-check cache.
+	// A failed query is not a selector without a key: the key may sit at exactly the name that
+	// could not be looked up, so the "no DKIM records found" verdict below would be a claim of
+	// absence drawn from a measurement that never happened. `checkStatus: 'error'` is what makes
+	// the scoring engine EXCLUDE the category (`isCheckMeasured`, scoring/evidence.ts) and what
+	// arms scan_domain's transient-zero retry (`shouldRetry` requires `'error'` — a `'timeout'`
+	// status is never retried); `partial: true` keeps the non-answer out of the cache.
 	//
 	// The finding deliberately carries NO `missingControl` — a probe that never reached a
 	// resolver cannot assert the control is absent (#638 law, enforced by both #946 audits).
 	//
-	// A positive result is NOT gated on this: `foundSelectors.length > 0` returns a completed
-	// result above regardless of how many siblings failed, because a discovered key is
-	// monotone evidence that an unmeasured sibling cannot invalidate. This branch also covers
-	// the `options.selector` single-probe path (probed = 1, throw → zero evidence).
-	if (!anyKeyRecord && answeredSelectors.length === 0) {
+	// A found key is not gated on this: it is evidence that an unmeasured sibling cannot
+	// invalidate, and the unanswered names are listed in a note below instead.
+	if (!anyKeyRecord && unmeasuredSelectors.length > 0) {
+		const allFailed = answeredSelectors.length === 0;
 		return buildNotAssessedResult(
 			'dkim',
 			createFinding(
 				'dkim',
-				'DKIM not assessed — every selector probe failed',
+				allFailed ? 'DKIM not assessed — every selector probe failed' : 'DKIM not assessed — a selector lookup failed',
 				'info',
-				`No DKIM selector probe for ${domain} completed: all ${selectorsToCheck.length} DNS query/queries for <selector>._domainkey.${domain} failed, so DKIM was not measured. This is not evidence that DKIM is missing — the category is excluded from scoring rather than penalised. Re-run the check once name resolution is working.`,
+				allFailed
+					? `No DKIM selector probe for ${domain} completed: all ${selectorsToCheck.length} DNS query/queries for <selector>._domainkey.${domain} failed, so DKIM was not measured. This is not evidence that DKIM is missing — the category is excluded from scoring rather than penalised. Re-run the check once name resolution is working.`
+					: `No DKIM key was seen for ${domain}, but ${unmeasuredSelectors.length} of ${selectorsToCheck.length} selector lookups failed (${unmeasuredSelectors.join(', ')}), so DKIM was not measured. This is not evidence that DKIM is missing — the category is excluded from scoring rather than penalised. Re-run the check once name resolution is working.`,
 				{
 					signalType: 'dkim',
 					inconclusive: true,
@@ -589,9 +589,7 @@ export async function checkDKIM(
 					// instead; see the #948 block.
 					missingControl: false,
 					detectionMethod: 'selector-probing',
-					// Narrowed to the selectors whose probe actually answered (#948): a partial
-					// resolver failure still emits this verdict, but it may only claim absence
-					// over the selectors that were measured.
+					// Every probe answered here; a failed one takes the abstention above (#948).
 					selectorsChecked: answeredSelectors,
 					selectorsFound: [],
 					selectorsUnmeasured: unmeasuredSelectors,
@@ -610,6 +608,25 @@ export async function checkDKIM(
 				selectorsChecked: selectorsToCheck,
 				selectorsFound: foundSelectors,
 			}),
+		);
+	}
+
+	// A key was found, so the verdict stands; the names that were never looked up are named.
+	if (unmeasuredSelectors.length > 0) {
+		findings.push(
+			createFinding(
+				'dkim',
+				'Some DKIM selectors could not be looked up',
+				'info',
+				`The DNS lookup failed for these DKIM selectors of ${domain}: ${unmeasuredSelectors.join(', ')}. This result covers only the selectors that answered. Re-run the check once name resolution is working.`,
+				{
+					signalType: 'dkim',
+					inconclusive: true,
+					errorKind: 'dns_error',
+					detectionMethod: 'selector-probing',
+					selectorsUnmeasured: unmeasuredSelectors,
+				},
+			),
 		);
 	}
 
@@ -638,5 +655,5 @@ export async function checkDKIM(
 	}
 
 	// `partial` keeps a result with an unread lookup out of the per-check cache.
-	return wildcardUnread ? { ...result, partial: true } : result;
+	return wildcardUnread || unmeasuredSelectors.length > 0 ? { ...result, partial: true } : result;
 }

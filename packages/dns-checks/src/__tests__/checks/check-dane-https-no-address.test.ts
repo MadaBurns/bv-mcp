@@ -102,7 +102,8 @@ describe('checkDANEHTTPS — the TLSA lookup is still sent', () => {
 	])('when the A lookup answers $label (not a measured absence)', async ({ status }) => {
 		const { rawQueryDNS, types } = rawResolver({ A: { AD: false, Status: status } });
 		await runExpectingTlsa(rawQueryDNS);
-		expect(types).toEqual(['A']);
+		// An unanswered lookup is asked once more.
+		expect(types).toEqual(['A', 'A']);
 	});
 
 	it('when the A answer carries no response code (an adapter without an rcode channel)', async () => {
