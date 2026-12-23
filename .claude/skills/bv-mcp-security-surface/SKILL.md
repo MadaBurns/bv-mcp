@@ -136,7 +136,6 @@ Beyond that guard the capabilities are **distinct keys, not one shared secret**:
 | Key | Capability |
 |---|---|
 | `BV_WEB_INTERNAL_KEY` | general web tools + analytics |
-| `BV_MOBILE_INTERNAL_KEY` | scan-only mobile calls |
 | `BV_MCP_TENANT_KEY` | tenant orchestration |
 | `BV_MCP_TOOL_DELEGATION_KEY` | web Brand Watch register/list/delete |
 | `BV_MCP_WATCH_CLEANUP_KEY` | ops-only list/delete |
@@ -198,17 +197,16 @@ class and `handleBoundPublicDoorRequest` in `src/index.ts`; tests
 - ⚠️ A plain binding (no `entrypoint`) still reaches the default handler and is
   logged as `public` with no client IP. Use the named entry point.
 
-## Keyless doors (`TrackerDoor`, `MobileDoor`, `OperatorDoor`)
+## Keyless doors (`TrackerDoor`, `OperatorDoor`)
 
 Named entry points for this account's own callers, usable with **no API key**.
 Being able to bind to the name is the grant, so the rights are fixed per door in
-one table, `KEYLESS_DOORS` (`src/lib/keyless-door.ts`). All three share
+one table, `KEYLESS_DOORS` (`src/lib/keyless-door.ts`). Both share
 `handleKeylessDoorRequest` in `src/index.ts`; tests `test/keyless-doors.spec.ts`.
 
 | Entry point | Path and methods | Rights | `client_type` in the log |
 |---|---|---|---|
 | `TrackerDoor` | `/mcp`; GET, POST, DELETE | `developer` tier on its own principal | `tracker` |
-| `MobileDoor` | `/internal/tools/call`; POST | the internal `mobile` principal: `scan_domain` only, no batch, no tenant headers | `mobile` |
 | `OperatorDoor` | `/mcp`; GET, POST, DELETE | `owner` tier; `OWNER_ALLOW_IPS` does not apply, because there is no client IP | `operator` |
 
 - Any other path is **404** and any other method **405**, before the app runs.
@@ -225,8 +223,6 @@ one table, `KEYLESS_DOORS` (`src/lib/keyless-door.ts`). All three share
   carries no rights and is not tied to the door that opened it: any caller who
   has the id can use or close that session, with that caller's own rights. Items created earlier under an API key
   belong to that key's principal and are not visible through the door.
-- `MobileDoor` picks the `mobile` principal before the bearer gate, so
-  `REQUIRE_INTERNAL_AUTH=false` does not widen it.
 - Access-log rows carry `source = 'binding'` and the caller name in `client_type`.
   As on every door, only calls that name a domain write a row.
 - ⚠️ Any Worker on the same Cloudflare account can bind to these names, and so can

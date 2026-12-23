@@ -218,8 +218,6 @@ type BvMcpEnv = Env & {
 	WATCH_WEBHOOK_SIGNING_SECRET?: string;
 	/** Dedicated inbound capability for /internal/tenants/* orchestration. */
 	BV_MCP_TENANT_KEY?: string;
-	/** Least-privilege mobile capability accepted only for scan_domain on /internal/tools/call. */
-	BV_MOBILE_INTERNAL_KEY?: string;
 	/**
 	 * Enables M365 client-tenant reads (`identity_secops` tools). Fail-closed:
 	 * only the exact string `'true'` wires the `BV_WEB` M365 proxy + its bearer.
@@ -1643,13 +1641,6 @@ export function handleKeylessDoorRequest(
 export class TrackerDoor extends WorkerEntrypoint<BvMcpEnv> {
 	async fetch(req: Request): Promise<Response> {
 		return handleKeylessDoorRequest('tracker', req, this.env, this.ctx);
-	}
-}
-
-/** Keyless door for the mobile backend: `POST /internal/tools/call` as the scan-only `mobile` principal. */
-export class MobileDoor extends WorkerEntrypoint<BvMcpEnv> {
-	async fetch(req: Request): Promise<Response> {
-		return handleKeylessDoorRequest('mobile', req, this.env, this.ctx);
 	}
 }
 

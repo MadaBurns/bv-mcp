@@ -141,7 +141,6 @@ describe('defaultDeliverWebhook', () => {
 				'BV_MCP_TOOL_DELEGATION_KEY',
 				'BV_MCP_WATCH_CLEANUP_KEY',
 				'BV_MCP_TENANT_KEY',
-				'BV_MOBILE_INTERNAL_KEY',
 				'BV_INTERNAL_DEV_KEY',
 				'BV_INTERNAL_DEV_KEY_2',
 				'CERTSPOTTER_TOKEN',

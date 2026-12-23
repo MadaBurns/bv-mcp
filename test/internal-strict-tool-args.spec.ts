@@ -27,7 +27,6 @@ vi.mock('../src/lib/brand-audit-owner-reconciliation', async (importOriginal) =>
 }));
 
 const WEB_KEY = 'web-internal-capability-key-32-bytes-minimum';
-const MOBILE_KEY = 'mobile-internal-capability-key-32-bytes-minimum';
 const TENANT_TOOL_KEY = 'tenant-tool-delegation-key-32-bytes-minimum';
 const WATCH_CLEANUP_KEY = 'watch-cleanup-capability-key-32-bytes-minimum';
 const FINGERPRINT = 'f'.repeat(64);
@@ -50,7 +49,6 @@ const ctx = { waitUntil: vi.fn(), passThroughOnException: vi.fn() } as unknown a
 function env(): Record<string, unknown> {
 	return {
 		BV_WEB_INTERNAL_KEY: WEB_KEY,
-		BV_MOBILE_INTERNAL_KEY: MOBILE_KEY,
 		BV_MCP_TOOL_DELEGATION_KEY: TENANT_TOOL_KEY,
 		BV_MCP_WATCH_CLEANUP_KEY: WATCH_CLEANUP_KEY,
 		OAUTH_ISSUER: 'https://issuer.example',

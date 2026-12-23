@@ -8,6 +8,10 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+### Removed
+
+- The phone app's keyless entry point, its internal key and its scan-only internal principal. A bearer holding that key is now refused on every internal route; the other keys and entry points are unchanged.
+
 ## [3.134.0] - 2026-12-23
 
 Scans of several domains in one call now use more of a key's daily limits. Scores and findings are unchanged.

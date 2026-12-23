@@ -13,7 +13,6 @@ type TestEnv = typeof env & {
 	BV_WEB_INTERNAL_KEY?: string;
 	BV_MCP_TOOL_DELEGATION_KEY?: string;
 	BV_MCP_WATCH_CLEANUP_KEY?: string;
-	BV_MOBILE_INTERNAL_KEY?: string;
 	BV_MCP_BRAND_WEBHOOK_KEY?: string;
 	BV_API_KEY?: string;
 	BRAND_AUDIT_DB?: D1Database;
@@ -151,7 +150,7 @@ describe('internal tool-door tenant identity', () => {
 		expect(response.headers.get('cache-control')).toBe('no-store');
 	});
 
-	it.each(['BV_WEB_INTERNAL_KEY', 'BV_MOBILE_INTERNAL_KEY', 'BV_MCP_TOOL_DELEGATION_KEY', 'BV_MCP_WATCH_CLEANUP_KEY'] as const)(
+	it.each(['BV_WEB_INTERNAL_KEY', 'BV_MCP_TOOL_DELEGATION_KEY', 'BV_MCP_WATCH_CLEANUP_KEY'] as const)(
 		'fails closed when %s aliases the Brand Drift sender capability',
 		async (keyName) => {
 			const shared = 'brand-webhook-alias-capability-32-bytes-minimum';
