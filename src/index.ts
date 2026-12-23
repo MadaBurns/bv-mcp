@@ -67,6 +67,7 @@ import {
 	mcpMethodLabel,
 	type McpHttpFailure,
 } from './lib/analytics';
+import { withInfraProbeTelemetry } from './lib/binding-degradation';
 import { detectMcpClient } from './lib/client-detection';
 import type { JsonRpcRequest } from './lib/json-rpc';
 import { buildControlPlaneRateLimitResponse, resolveSseSession, validateSessionRequest } from './mcp/route-gates';
@@ -1762,6 +1763,8 @@ export default {
 		// will not redeliver. See `logBindingMissing` for why that field is the only
 		// channel an operator can alarm on.
 		let bindingDrops = 0;
+		// Queue jobs call the delegation probe too, so the alert's rate must see their calls and failures.
+		const infraProbe = withInfraProbeTelemetry(env.BV_INFRA_PROBE, undefined, createAnalyticsClient(env.MCP_ANALYTICS));
 		/**
 		 * A queue whose bindings are missing cannot retry — it either acks (the
 		 * batch is destroyed) or defers the whole batch (nothing is lost yet).
@@ -1811,7 +1814,7 @@ export default {
 							perCheckTimeoutMs: parsePerCheckTimeout(env.PER_CHECK_TIMEOUT_MS),
 							webPostureEnabled: parseWebPostureEnabled(env.WEB_POSTURE_ENABLED),
 							secondaryDoh: env.BV_DOH_ENDPOINT ? { endpoint: env.BV_DOH_ENDPOINT, token: env.BV_DOH_TOKEN } : undefined,
-							infraProbe: env.BV_INFRA_PROBE,
+							infraProbe,
 							profileAccumulator: env.PROFILE_ACCUMULATOR,
 							profileAccumulatorShardMode: resolveAccumulatorShardModeFromEnv(env.PROFILE_ACCUMULATOR_SHARDING),
 						},
@@ -1865,7 +1868,7 @@ export default {
 						webPostureEnabled: parseWebPostureEnabled(queueEnv.WEB_POSTURE_ENABLED),
 						secondaryDoh: queueEnv.BV_DOH_ENDPOINT ? { endpoint: queueEnv.BV_DOH_ENDPOINT, token: queueEnv.BV_DOH_TOKEN } : undefined,
 						whoisBinding: queueEnv.BV_WHOIS,
-						infraProbe: queueEnv.BV_INFRA_PROBE,
+						infraProbe,
 						...ctSourceOptions(queueEnv),
 						profileAccumulator: queueEnv.PROFILE_ACCUMULATOR,
 						profileAccumulatorShardMode: resolveAccumulatorShardModeFromEnv(queueEnv.PROFILE_ACCUMULATOR_SHARDING),
@@ -1882,7 +1885,7 @@ export default {
 					watchWebhookSigningSecret: resolveWatchWebhookSigningSecret(env),
 					discoveryModeDefault,
 					whoisBinding: env.BV_WHOIS,
-					infraProbe: env.BV_INFRA_PROBE,
+					infraProbe,
 					...ctSourceOptions(env),
 					internalCall,
 					...tierLookups,

@@ -34,6 +34,7 @@
  * HTTP failures (mcp_http_error): blob1=method category, blob2=clientType, blob3=reason, double1=HTTP status.
  */
 
+import { DELEGATION_PROBE_COMPONENT } from './binding-degradation';
 import { LONG_RUNNING_TOOLS } from './config';
 
 /**
@@ -509,21 +510,20 @@ ORDER BY event_count DESC`;
 }
 
 /**
- * Uncached `check_ns` calls: the denominator for the `BV_INFRA_PROBE` timeout rate,
- * the same scale the alert's baseline was measured on. Timeouts from other users of
- * the probe (scans, certificate checks, brand audits) raise the rate, towards
- * alerting. A `check_ns` on a non-apex name never probes, so it lowers it slightly.
+ * Calls of the delegation probe: the denominator for its timeout and cut-short rate.
+ * `withInfraProbeTelemetry` records one event per call at the point where it also records
+ * the failures, so both sides cover the same callers: direct checks, scans and brand
+ * audits, through every door and queue. The other BV_INFRA_PROBE routes are in neither.
  *
- * Blob positions (tool_call): blob1=toolName, blob8=cacheStatus.
+ * Blob positions (binding_call): blob1=component.
  */
-export function queryInfraProbeCalls(minutes: string, dataset?: string): string {
+export function queryDelegationProbeCalls(minutes: string, dataset?: string): string {
 	minutes = safeInterval(minutes);
 	return `SELECT
   SUM(_sample_interval) AS probe_calls
 FROM ${resolveAnalyticsDataset(dataset)}
-WHERE index1 = 'tool_call'
-  AND blob1 = 'check_ns'
-  AND blob8 != 'hit'
+WHERE index1 = 'binding_call'
+  AND blob1 = '${DELEGATION_PROBE_COMPONENT}'
   AND timestamp > NOW() - INTERVAL '${minutes}' MINUTE`;
 }
 

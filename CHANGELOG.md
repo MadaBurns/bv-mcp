@@ -8,6 +8,14 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+### Changed
+
+- The operator alert for the direct name server check fires on a share of its calls, because one slow name server caused one alert. Timeouts and cut-short answers alert from a quarter of the calls and at least three, or when both of two calls fail. If the calls cannot be counted, the first failure alerts as before. Every other service-binding failure still alerts on the first event.
+
+### Fixed
+
+- `check_ns` no longer loses the whole direct check of the delegated nameservers when one of them is slow. The check stops at 4.5 seconds and keeps the answers it has. A defect they prove is reported and scored, so a domain whose direct check used to time out can now score lower. A nameserver that was not heard from is never reported as a defect, and the result says that the check was cut short. Self-hosted deployments that use `BV_INFRA_PROBE` deploy that Worker first.
+
 ## [3.133.0] - 2026-12-23
 
 A monitored domain can send a change alert after this release, because some findings have a new name. Scores move only where noted under Fixed.

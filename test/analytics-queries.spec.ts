@@ -23,7 +23,7 @@ import {
 	queryKeyUsage,
 	queryTierDigest,
 	queryBindingDegradation,
-	queryInfraProbeCalls,
+	queryDelegationProbeCalls,
 	queryQueueFailures,
 	queryTailExceptions,
 	queryToolOutcomeReasons,
@@ -187,11 +187,12 @@ describe('analytics query builders', () => {
 		expect(sql).toContain("INTERVAL '15' MINUTE");
 	});
 
-	it('queryInfraProbeCalls counts uncached check_ns calls only, the scale the timeout rate was measured on', () => {
-		const sql = queryInfraProbeCalls('15');
-		expect(sql).toContain("blob1 = 'check_ns'");
-		expect(sql).toContain("blob8 != 'hit'");
-		expect(sql).not.toContain('scan_domain');
+	it('queryDelegationProbeCalls counts the recorded calls of the delegation route, not tool calls', () => {
+		const sql = queryDelegationProbeCalls('15');
+		expect(sql).toContain("index1 = 'binding_call'");
+		expect(sql).toContain("blob1 = 'infra_probe_delegation'");
+		expect(sql).toContain('SUM(_sample_interval) AS probe_calls');
+		expect(sql).not.toContain('tool_call');
 		expect(sql).toContain("INTERVAL '15' MINUTE");
 	});
 

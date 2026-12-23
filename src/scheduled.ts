@@ -29,7 +29,7 @@ import {
 	queryLatencyByWorkloadClass,
 	queryRateLimitSurge,
 	queryTierDigest,
-	queryInfraProbeCalls,
+	queryDelegationProbeCalls,
 	queryBindingDegradation,
 	queryQueueFailures,
 	queryTailExceptions,
@@ -40,6 +40,7 @@ import { buildAlertPayload, buildDigestPayload, sendAlert, sendFuzzingAlert } fr
 import { shouldSendRepeat, armRepeatCooldown, recoverRepeatAlert } from './lib/alert-repeat';
 import type { SendAlertOptions } from './lib/alerting';
 import { queryAnalyticsEngine, type AnalyticsRow } from './lib/analytics-engine';
+import { DELEGATION_PROBE_COMPONENT } from './lib/binding-degradation';
 import { runAbuseWatch } from './lib/abuse-watch';
 import { logEvent, logError } from './lib/log';
 import { scoreWindow } from './lib/fuzzing-detector';
@@ -372,17 +373,24 @@ const CRON_INTERVAL_MINUTES = 15;
 /** A single present-binding failure (mis-rotated key, bv-recon 5xx) is worth surfacing. */
 const DEFAULT_BINDING_DEGRADATION_THRESHOLD = 1;
 /**
- * Infra-probe timeouts are the exception to the above: one slow name server
- * causes one, and about 8% of name server checks timed out in normal running
- * (54 of 672 over seven days, about 2 in a batch of 24). They alert only when
- * they reach this share of the window's `check_ns` calls AND this many. At an 8%
- * baseline, 6 or more of 24 happens in about 1% of batches; 5 or more would be
- * about 4%. The count floor keeps one or two timeouts in a quiet window silent.
+ * Delegation probe timeouts and cut-short answers are the exception to the above: one
+ * slow name server causes one, and about 8% of direct name server checks timed out in
+ * normal running (54 of 672 over seven days, about 2 in a batch of 24). They alert only
+ * when they reach this share of the window's calls of that route AND this many. If 8% of
+ * calls fail independently, 6 or more of 24 happens in about 1% of batches; 5 or more
+ * would be about 4%.
  */
-const PROBE_TIMEOUT_MIN_RATE = 0.25;
-const PROBE_TIMEOUT_MIN_COUNT = 3;
-/** From this share the probe is closer to down than slow, and the alert is critical. */
-const PROBE_TIMEOUT_CRITICAL_RATE = 0.5;
+const PROBE_FAILURE_MIN_RATE = 0.25;
+const PROBE_FAILURE_MIN_COUNT = 3;
+/**
+ * In a window too quiet to reach that count, this many calls alert when every one of them
+ * failed. That keeps an outage visible, as a warning, at the cost of an occasional false one:
+ * a brand audit asks about an unanswered domain twice, so one slow domain can be 2 of 2.
+ * One of one says nothing.
+ */
+const PROBE_FAILURE_MIN_COUNT_ALL_FAILED = 2;
+/** From this share, and the full count, the probe is closer to down than slow, and the alert is critical. */
+const PROBE_FAILURE_CRITICAL_RATE = 0.5;
 /** A single errored async-path batch (brand-audit queue throw, cron failure) is worth surfacing. */
 const DEFAULT_QUEUE_FAILURE_THRESHOLD = 1;
 /** A single fatal Worker exception exported by the tail consumer is worth surfacing. */
@@ -935,29 +943,38 @@ export async function handleScheduled(env: ScheduledEnv, scheduledTime = Date.no
 					queryBindingDegradation(lookback, dataset),
 				)) as BindingDegradationRow[],
 		);
-		const isProbeTimeout = (r: BindingDegradationRow) => r.component === 'infra_probe' && r.degradation_type === 'binding_timeout';
+		const isProbeFailure = (r: BindingDegradationRow) =>
+			r.component === DELEGATION_PROBE_COMPONENT && (r.degradation_type === 'binding_timeout' || r.degradation_type === 'binding_partial');
 		const sumEvents = (rows: BindingDegradationRow[]) => rows.reduce((sum, r) => sum + (Number(r.event_count) || 0), 0);
-		const probeTimeouts = sumEvents(allDegradationRows.filter(isProbeTimeout));
-		let probeTimeoutsSustained = probeTimeouts >= PROBE_TIMEOUT_MIN_COUNT;
-		let probeTimeoutRate = 0;
-		if (probeTimeoutsSustained) {
-			// No count (failed query or no rows) leaves the minimum count to decide alone, so it never silences.
+		const probeFailures = sumEvents(allDegradationRows.filter(isProbeFailure));
+		let probeCalls = 0;
+		if (probeFailures > 0) {
 			const callRows = await lane<Array<{ probe_calls?: number }>>(
-				'infra_probe_calls',
+				'delegation_probe_calls',
 				[],
 				async () =>
-					(await queryAnalyticsEngine(env.CF_ACCOUNT_ID!, env.CF_ANALYTICS_TOKEN!, queryInfraProbeCalls(lookback, dataset))) as Array<{
-						probe_calls?: number;
-					}>,
+					(await queryAnalyticsEngine(
+						env.CF_ACCOUNT_ID!,
+						env.CF_ANALYTICS_TOKEN!,
+						queryDelegationProbeCalls(lookback, dataset),
+					)) as Array<{ probe_calls?: number }>,
 			);
-			const probeCalls = Number(callRows[0]?.probe_calls) || 0;
-			probeTimeoutRate = probeCalls > 0 ? probeTimeouts / probeCalls : 0;
-			probeTimeoutsSustained = probeCalls === 0 || probeTimeoutRate >= PROBE_TIMEOUT_MIN_RATE;
+			probeCalls = Number(callRows[0]?.probe_calls) || 0;
 		}
-		const degradationRows = probeTimeoutsSustained ? allDegradationRows : allDegradationRows.filter((r) => !isProbeTimeout(r));
+		// Each failure is also a call. Fewer calls than failures (a failed query, no rows, lost
+		// events) is no rate at all, and then the probe alerts like any other binding: on the
+		// first event, with the severity taken from the count.
+		const isRated = (r: BindingDegradationRow) => isProbeFailure(r) && probeCalls >= probeFailures;
+		const probeFailureRate = probeCalls > 0 ? probeFailures / probeCalls : 0;
+		const probeFailuresSustained =
+			(probeFailures >= PROBE_FAILURE_MIN_COUNT && probeFailureRate >= PROBE_FAILURE_MIN_RATE) ||
+			(probeFailures >= PROBE_FAILURE_MIN_COUNT_ALL_FAILED && probeFailures === probeCalls);
+		const degradationRows = allDegradationRows.filter((r) => !isRated(r) || probeFailuresSustained);
 		const totalDegradations = sumEvents(degradationRows);
-		// Probe timeouts are graded by their rate, so their count does not also raise the severity.
-		const firstEventDegradations = sumEvents(degradationRows.filter((r) => !isProbeTimeout(r)));
+		// Rated failures are graded by their rate, so their count does not also raise the severity.
+		const firstEventDegradations = sumEvents(degradationRows.filter((r) => !isRated(r)));
+		const probeFailuresCritical =
+			degradationRows.some(isRated) && probeFailures >= PROBE_FAILURE_MIN_COUNT && probeFailureRate >= PROBE_FAILURE_CRITICAL_RATE;
 
 		if (totalDegradations >= bindingDegradationThreshold) {
 			const components = [...new Set(degradationRows.map((r) => r.component ?? 'unknown'))].join(', ');
@@ -976,15 +993,14 @@ export async function handleScheduled(env: ScheduledEnv, scheduledTime = Date.no
 				webhookUrl,
 				buildAlertPayload({
 					title: `${subject}: ${totalDegradations} event(s) (${components}, last ${lookback}m)`,
-					severity:
-						firstEventDegradations > bindingDegradationThreshold * 5 || probeTimeoutRate >= PROBE_TIMEOUT_CRITICAL_RATE
-							? 'critical'
-							: 'warning',
+					severity: firstEventDegradations > bindingDegradationThreshold * 5 || probeFailuresCritical ? 'critical' : 'warning',
 					metrics: { total_events: totalDegradations, breakdown: breakdown || '(none)' },
 					threshold: [
 						...(firstEventDegradations > 0 ? [`binding_degradation_events >= ${bindingDegradationThreshold}`] : []),
-						...(degradationRows.some(isProbeTimeout)
-							? [`infra_probe timeouts >= ${PROBE_TIMEOUT_MIN_COUNT} and >= ${PROBE_TIMEOUT_MIN_RATE * 100}% of check_ns calls`]
+						...(degradationRows.some(isRated)
+							? [
+									`${DELEGATION_PROBE_COMPONENT} timeouts and cut-short answers >= ${PROBE_FAILURE_MIN_COUNT} and >= ${PROBE_FAILURE_MIN_RATE * 100}% of delegation probe calls, or all of ${PROBE_FAILURE_MIN_COUNT_ALL_FAILED} or more (${probeFailures} of ${probeCalls})`,
+								]
 							: []),
 					].join('; '),
 				}),

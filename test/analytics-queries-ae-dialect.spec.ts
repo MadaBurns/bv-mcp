@@ -131,7 +131,7 @@ describe('AE SQL dialect contract', () => {
 			builders.queryRecentAnomaliesByColo('15'),
 			builders.queryRateLimitSurge('15'),
 			builders.queryBindingDegradation('15'),
-			builders.queryInfraProbeCalls('15'),
+			builders.queryDelegationProbeCalls('15'),
 			builders.queryQueueFailures('15'),
 			builders.queryTailExceptions('15'),
 			builders.queryToolOutcomeReasons('15'),
