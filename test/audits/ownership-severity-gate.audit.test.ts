@@ -393,7 +393,7 @@ const LOOKALIKES_SEED = 'testco.com';
 const LOOKALIKES_MUST_BE_OWNED = new Set(['testc0.com']);
 const LOOKALIKES_MUST_NOT_BE_OWNED = new Set(['twstco.com', 'trstco.com']);
 
-/** DNS mock shared by every checkLookalikes fixture below (shared by the fixtures below). */
+/** DNS mock shared by every checkLookalikes fixture below. */
 function mockLookalikesFixtureDns() {
 	globalThis.fetch = vi.fn().mockImplementation((input: string | URL | Request) => {
 		const q = parseDohQuery(input);
