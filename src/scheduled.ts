@@ -1583,7 +1583,7 @@ export async function handleDailyDigest(env: ScheduledEnv): Promise<void> {
 		const rows = await queryAnalyticsEngine(
 			env.CF_ACCOUNT_ID,
 			env.CF_ANALYTICS_TOKEN,
-			queryTierDigest('1', resolveAnalyticsDataset(env.ANALYTICS_DATASET)),
+			queryTierDigest('24', resolveAnalyticsDataset(env.ANALYTICS_DATASET)),
 		);
 		// #896 positive control: the client-IP lane's verdict rides along in the
 		// digest so `unknown` / `error` is seen by a human daily, not only logged.

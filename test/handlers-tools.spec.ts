@@ -1115,6 +1115,17 @@ describe('handleToolsCall - non-registry tool routing', () => {
 		expect(result.content[0].text).toContain('spf1');
 	});
 
+	it('logs an SPF record withheld after a failed lookup as withheld, not generated', async () => {
+		globalThis.fetch = vi.fn().mockResolvedValue(createDohResponse([{ name: 'example.com', type: 16 }], [], { status: 2 }));
+		const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+		await call('generate', { artifact: 'spf_record', domain: 'example.com' });
+		const lines = log.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('"tool":"generate"'));
+		log.mockRestore();
+		expect(lines).toHaveLength(1);
+		expect(lines[0]).toContain('withheld');
+		expect(lines[0]).not.toContain('"generated"');
+	});
+
 	it('generate(artifact=dmarc_record) returns a DMARC record', async () => {
 		globalThis.fetch = vi.fn().mockResolvedValue(createDohResponse([], []));
 		const result = await call('generate', { artifact: 'dmarc_record', domain: 'example.com' });

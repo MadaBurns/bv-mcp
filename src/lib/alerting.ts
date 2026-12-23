@@ -192,13 +192,14 @@ async function postWebhookJson(
 	}
 }
 
+/** The columns of `queryTierDigest` that the message prints. */
 export interface TierDigestRow {
 	tier?: string;
 	total_calls?: number;
 	unique_domains?: number;
-	unique_keys?: number;
-	error_rate?: number;
-	avg_latency_ms?: number;
+	/** Already a percentage. */
+	error_pct?: number;
+	p50_ms?: number;
 }
 
 /**
@@ -223,10 +224,9 @@ export function buildDigestPayload(rows: TierDigestRow[], days: number, extraLin
 		const tier = r.tier ?? 'unknown';
 		const calls = r.total_calls ?? 0;
 		const domains = r.unique_domains ?? 0;
-		const keys = r.unique_keys ?? 0;
-		const errRate = r.error_rate != null ? `${(Number(r.error_rate) * 100).toFixed(1)}%` : 'n/a';
-		const latency = r.avg_latency_ms != null ? `${Math.round(Number(r.avg_latency_ms))}ms` : 'n/a';
-		return `  ${tier}: ${calls} calls, ${domains} domains, ${keys} keys, err=${errRate}, p50=${latency}`;
+		const errRate = r.error_pct != null ? `${Number(r.error_pct).toFixed(1)}%` : 'n/a';
+		const latency = r.p50_ms != null ? `${Math.round(Number(r.p50_ms))}ms` : 'n/a';
+		return `  ${tier}: ${calls} calls, ${domains} domains, err=${errRate}, p50=${latency}`;
 	});
 
 	const totalCalls = rows.reduce((sum, r) => sum + (Number(r.total_calls) || 0), 0);
