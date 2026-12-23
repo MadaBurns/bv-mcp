@@ -29,6 +29,10 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 - The unused scan scheduler and its two cron triggers (every minute and every 30 minutes), with the `SCAN_DISPATCH_ENABLED` and `SCAN_DISPATCH_BATCH_SIZE` settings and the `SCAN_SCHEDULE_DB` and `BV_SCANNER_SLOW_QUEUE` bindings. Scans and weekly portfolio scans are unchanged.
 
+### Fixed
+
+- `check_txt_hygiene`, `check_mx_reputation`, `check_subdomailing` and the `check_dmarc` report authorisation say a lookup was not checked when the resolver could not answer (SERVFAIL, REFUSED), instead of reporting a clean result or a takeover risk. An IPv6-only mail host is no longer called unreachable.
+
 ## [3.132.0] - 2026-12-23
 
 ### Changed

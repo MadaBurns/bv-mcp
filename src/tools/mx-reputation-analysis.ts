@@ -287,7 +287,7 @@ export function analyzeDnsblResults(ip: string, results: DnsblZoneResult[], shar
 					'mx_reputation',
 					`DNSBL query failed on ${result.zone}`,
 					'info',
-					`The query for ${ip} on ${result.zone} could not be completed, so this zone contributes no verdict in either direction.`,
+					`The query for ${ip} on ${result.zone} could not be completed, so ${result.zone} was not checked and contributes no verdict in either direction.`,
 					{ ip, zone: result.zone, queryError: true },
 				),
 			);
