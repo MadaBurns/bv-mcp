@@ -23,6 +23,7 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 - **The weekly portfolio alert no longer reports findings as lost, then gained, when a check could not run.** Changes in other checks are still sent.
 - **`check_dnssec_chain` matches the parent DS record to a published key** by key tag, algorithm and digest, so a stale DS is a broken chain. **`check_nsec_walkability` no longer rates the NSEC3 setup RFC 9276 recommends (0 iterations, no salt) as a fault**, and rates iterations and salt as `check_dnssec` does.
 - **Brand audit answers say what was found instead of "Clean, 100/100".** `brand_audit_get_report`, `brand_audit_status` and `discover_brand_domains_findings` take the verdict of the stored result and list the domains by group. A failed audit says failed, a queued one has no score, and stored discovery evidence comes back complete. `list_brand_audit_watches` names each domain, its interval, the outcome of its last run, and a webhook delivery that is still waiting.
+- **`map_compliance` cites the published clause for each control.** NIST 800-177 sections are corrected and the CAA row removed; PCI DSS 6.4.2 is no longer judged from response headers, and 6.4.1 and 11.3.1 are removed; CIS 9.2, 9.3 and 12.1 are removed and 9.5 added; an MTA-STS policy in testing mode is partial, not a pass.
 
 ### Removed
 
