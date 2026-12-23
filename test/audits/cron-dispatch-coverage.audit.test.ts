@@ -42,6 +42,15 @@ describe('cron dispatch coverage audit', () => {
 		expect(declaredCrons.length).toBeGreaterThan(0);
 	});
 
+	it('declares exactly the daily, weekly and 15-minute triggers, each routed to its own handler', () => {
+		expect(declaredCrons.map((cron) => routeCron(cron)).sort()).toEqual(['daily-digest', 'periodic', 'weekly-tenant-rescan']);
+	});
+
+	it('runs nothing for a schedule with no handler, so a trigger left registered after an upgrade is inert', () => {
+		expect(routeCron('* * * * *')).toBe('unknown');
+		expect(routeCron('*/30 * * * *')).toBe('unknown');
+	});
+
 	it('every declared cron routes to a dedicated branch (or the explicit periodic fallback)', () => {
 		const misrouted = declaredCrons.filter((cron) => {
 			if (KNOWN_PERIODIC_FALLBACK.has(normalizeCron(cron))) return false;

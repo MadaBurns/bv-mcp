@@ -8,20 +8,11 @@ changing its Decision line, not deleting the entry.
 ## SCAN_DISPATCH_ENABLED
 
 - Merged: 2026-06-29 (#460).
-- State today: off. Switching it on today would do nothing: the dispatcher
-  returns before any schedule row is claimed, first because no schedule
-  database is bound and then at its `consumerBlocksDispatch` guard.
-- Needs: four things.
-  1. Something that calls `upsertSchedule` to enrol domains into the schedule.
-  2. A queue consumer that accepts the dispatcher's message
-     (`ScanQueueMessageSchema` requires `cycle_id` and `sub_tenant_id`, which the
-     message lacks).
-  3. Something that calls `markCompleted` when a scan finishes.
-  4. A D1 database holding `scan_schedule`, bound as `SCAN_SCHEDULE_DB`. No
-     deploy config in this repository binds it.
-- Decision (2026-12-19): the remaining build is planned as its own piece of
-  work; the flag stays off until then.
-- Next review: when that plan is agreed.
+- State today: removed. The scheduler, its two timers, its schedule database
+  binding and the flag are no longer in the code.
+- Decision (2026-12-23): removed by the owner. The weekly tenant cycle and the
+  website's own scans cover today's domains.
+- Next review: none.
 
 ## TENANT_ROUTING_MODE
 
