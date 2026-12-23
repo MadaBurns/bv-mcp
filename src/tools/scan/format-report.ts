@@ -256,9 +256,13 @@ export function isCategoryNonApplicable(check: CheckResult | undefined, category
 	// where an anti-spoof SPF `-all` is published but findings happen to all be info.
 	if (EMAIL_CATEGORIES_HEURISTIC_NA.has(category)) {
 		if (check) {
-			const allInfo = check.findings.length > 0 && check.findings.every((f: Finding) => f.severity === 'info');
+			// SPF defect findings carry no score, so they decide nothing here. One that replaced
+			// the clean "configured" status keeps that status's applicability.
+			if (check.findings.some((f: Finding) => f.metadata?.spfRecordOtherwiseClean === true)) return false;
+			const findings = check.findings.filter((f: Finding) => f.metadata?.spfDefect !== true);
+			const allInfo = findings.length > 0 && findings.every((f: Finding) => f.severity === 'info');
 			const noFindings = check.findings.length === 0 && check.score === 100;
-			const hasPositiveSignal = check.findings.some((f: Finding) => {
+			const hasPositiveSignal = findings.some((f: Finding) => {
 				const t = f.title.toLowerCase();
 				return (
 					/record (found|configured)|properly configured|valid|configured/.test(t) &&

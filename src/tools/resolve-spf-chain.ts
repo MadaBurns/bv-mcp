@@ -31,7 +31,10 @@ export interface SpfIssue {
 		| 'redundant_include'
 		| 'lookup_limit_exceeded'
 		| 'lookup_inconclusive'
-		| 'redirect_ignored';
+		| 'redirect_ignored'
+		| 'missing_record'
+		| 'duplicate_record'
+		| 'open_redirect';
 	severity: 'critical' | 'high' | 'medium' | 'low';
 	detail: string;
 	/** Set on `lookup_inconclusive`: the probe never concluded, so nothing is claimed about the record. */
@@ -167,13 +170,22 @@ async function resolveNode(
 			return { domain: normalized, record: null, lookups: 0, mechanisms: [], children: [], error: 'DNS query failed' };
 		}
 
+		const published = txtRecords.filter((r) => /^v=spf1(\s|$)/i.test(r.trim()));
+		if (published.length > 1) {
+			issues.push({
+				type: 'duplicate_record',
+				severity: 'low',
+				detail: `${normalized} publishes ${published.length} SPF records. RFC 7208 has receivers return PermError; only the first is expanded here.`,
+			});
+		}
+
 		const spfRecord = txtRecords.find((r) => r.toLowerCase().startsWith('v=spf1'));
 		if (!spfRecord) {
-			issues.push({
-				type: 'void_lookup',
-				severity: 'medium',
-				detail: `${normalized} has no SPF record. This include wastes a DNS lookup.`,
-			});
+			issues.push(
+				depth === 0
+					? { type: 'missing_record', severity: 'low', detail: `${normalized} has no SPF record.` }
+					: { type: 'void_lookup', severity: 'medium', detail: `${normalized} has no SPF record. This lookup is wasted.` },
+			);
 			return { domain: normalized, record: null, lookups: 0, mechanisms: [], children: [] };
 		}
 
@@ -202,7 +214,16 @@ async function resolveNode(
 				state.truncated = true;
 				continue;
 			}
-			children.push(await resolveNode(target, path, allSeen, depth + 1, issues, state, dnsOptions));
+			const child = await resolveNode(target, path, allSeen, depth + 1, issues, state, dnsOptions);
+			children.push(child);
+			const childAll = /^redirect=/i.test(mech) ? child.mechanisms.find((m) => ALL_MECHANISM.test(m)) : undefined;
+			if (childAll && /^([+?]|all)/i.test(childAll)) {
+				issues.push({
+					type: 'open_redirect',
+					severity: 'low',
+					detail: `${normalized} redirects to ${child.domain}, whose record ends in "${childAll}": ${childAll.startsWith('?') ? 'no server is refused' : 'any server is allowed to send'}.`,
+				});
+			}
 		}
 
 		const childLookups = children.reduce((sum, c) => sum + c.lookups, 0);
