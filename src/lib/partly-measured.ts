@@ -47,34 +47,21 @@ export function unreadParts(findings: readonly Observation[]): Map<string, Unrea
 
 /** `Weak RSA key: selector1` is the issue `Weak RSA key` at the subject `selector1`. */
 export function splitTitle(title: string): { issue: string; subject: string | null } {
-	const at = title.lastIndexOf(': ');
+	const at = typeof title === 'string' ? title.lastIndexOf(': ') : -1;
 	return at === -1 ? { issue: title, subject: null } : { issue: title.slice(0, at), subject: title.slice(at + 2) };
 }
 
-/** True when `finding` is about something that a scan with these unread parts could not look up. */
-export function isUnread({ category, title }: Pick<Finding, 'category' | 'title'>, parts: ReadonlyMap<string, UnreadParts>): boolean {
+/**
+ * True when `finding` is about something that a scan of `domain` with these unread parts could not
+ * look up. A swept name is given in full or relative to the domain; the title always has it in full.
+ */
+export function isUnread(
+	{ category, title }: Pick<Finding, 'category' | 'title'>,
+	parts: ReadonlyMap<string, UnreadParts>,
+	domain: string,
+): boolean {
 	const names = parts.get(category);
 	if (names === undefined || names === 'all') return names === 'all';
-	const { subject } = splitTitle(title);
-	return subject !== null && names.some((name) => subject === name || subject.startsWith(`${name}.`));
-}
-
-/**
- * True when `finding` is one issue seen under another name. The DKIM check reports one key fault
- * that several selectors share under one of them, so when that selector cannot be read the same
- * fault appears under the next. `others` holds the findings of the other scan, and `unread` says
- * which findings the scan that lacks them could not read.
- */
-export function isSameIssueElsewhere<T extends { category: string; title: string; severity: string }>(
-	finding: T,
-	others: Iterable<T>,
-	unread: (other: T) => boolean,
-): boolean {
-	if (finding.category !== 'dkim') return false;
-	const { issue } = splitTitle(finding.title);
-	for (const other of others) {
-		if (other.category !== 'dkim' || other.title === finding.title || other.severity !== finding.severity) continue;
-		if (splitTitle(other.title).issue === issue && unread(other)) return true;
-	}
-	return false;
+	const name = splitTitle(title).subject?.split(' → ')[0];
+	return name !== undefined && names.some((unread) => name === unread || name === `${unread}.${domain}`);
 }

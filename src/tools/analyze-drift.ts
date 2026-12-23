@@ -16,7 +16,7 @@
 import type { OutputFormat } from '../handlers/tool-args';
 import { declaredMissingControl, type Finding, type ScanScore } from '@blackveil/dns-checks/scoring';
 import { sanitizeOutputText } from '../lib/output-sanitize';
-import { isSameIssueElsewhere, isUnread, unreadParts } from '../lib/partly-measured';
+import { isUnread, unreadParts } from '../lib/partly-measured';
 import { isGraded } from '../lib/scoring';
 // The leaf module, not the `scan/format-report` re-export: that re-export drags the
 // scan orchestrator's import graph in for one string constant.
@@ -251,22 +251,23 @@ export function computeDrift(domain: string, baseline: ScanScore, current: ScanS
 				.map((f) => f.category),
 		);
 
-		// An issue that the other scan could not look up is neither resolved nor, under another name, new.
+		// An issue that the current scan could not look up is not resolved.
 		const unreadNow = unreadParts(current.findings ?? []);
 		const unreadBefore = unreadParts(baseline.findings ?? []);
-		pointsUncertain = notComparable.size > 0 || unreadNow.size > 0 || unreadBefore.size > 0;
+		// Without category scores on both sides the total is all there is to go by.
+		const hasCategories = Object.keys(baseScores).length > 0 && Object.keys(curScores).length > 0;
+		pointsUncertain = hasCategories && (notComparable.size > 0 || unreadNow.size > 0 || unreadBefore.size > 0);
 
 		// Issues in baseline but not in current → improvements (resolved)
 		for (const [key, f] of baselineMap) {
 			const cur = currentMap.get(key);
 			if (!cur) {
 				if (f.severity === 'info' || controlAbsent.has(f.category)) continue;
-				if (isUnread(f, unreadNow)) {
+				if (isUnread(f, unreadNow, domain)) {
 					// The points it cost came back for the same reason.
 					if ((categoryDeltas[f.category]?.delta ?? 0) > 0) delete categoryDeltas[f.category];
 					continue;
 				}
-				if (isSameIssueElsewhere(f, currentMap.values(), (other) => isUnread(other, unreadBefore))) continue;
 				improvements.push({ category: f.category, title: f.title, severity: f.severity, detail: f.detail });
 			} else if (cur.severity !== f.severity) {
 				changed.push({
@@ -282,7 +283,6 @@ export function computeDrift(domain: string, baseline: ScanScore, current: ScanS
 		// Issues in current but not in baseline → regressions (new issues)
 		for (const [key, f] of currentMap) {
 			if (!baselineMap.has(key) && f.severity !== 'info') {
-				if (isSameIssueElsewhere(f, baselineMap.values(), (other) => isUnread(other, unreadNow) || isUnread(f, unreadBefore))) continue;
 				regressions.push({ category: f.category, title: f.title, severity: f.severity, detail: f.detail });
 			}
 		}

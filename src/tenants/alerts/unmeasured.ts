@@ -18,7 +18,7 @@
  * can move. A real change elsewhere in the dependent check is reported as usual.
  */
 
-import { isSameIssueElsewhere, splitTitle } from '../../lib/partly-measured';
+import { splitTitle } from '../../lib/partly-measured';
 import type { FindingRow } from './diff';
 
 interface Dependency {
@@ -76,8 +76,9 @@ export interface StoredScan {
 
 const dependenciesOf = (category: string) => DEPENDENCIES.filter(({ check }) => check === category);
 
-/** The entry that says the selector this finding is about was not read. */
+/** What else a finding of the DKIM check rests on: its own selector, and for one selector the check itself. */
 function selectorNeeds(category: string, title: string): string[] {
+	if (category.startsWith('dkim:')) return ['dkim'];
 	const subject = category === 'dkim' ? splitTitle(title).subject : null;
 	return subject === null ? [] : [`dkim:${subject}`];
 }
@@ -183,17 +184,5 @@ export function comparableFindings(current: StoredScan, earlier: readonly Stored
 		const known = before?.rows ?? [];
 		out.baseline.push(...(before?.graded === false && after.graded ? regrade(after.rows, known, known.length) : known));
 	}
-	if (earlier.length === 0) return out;
-	const unreadIn = (scan: StoredScan, row: FindingRow) => !completed(selectorNeeds(row.category, row.title), scan);
-	const inBoth = (row: FindingRow, others: FindingRow[]) => others.some((other) => sameFinding(other, row));
-	return {
-		current: out.current.filter(
-			(row) =>
-				inBoth(row, out.baseline) ||
-				!isSameIssueElsewhere(row, out.baseline, (other) => unreadIn(current, other) || unreadIn(earlier[0], row)),
-		),
-		baseline: out.baseline.filter(
-			(row) => inBoth(row, out.current) || !isSameIssueElsewhere(row, out.current, (other) => unreadIn(earlier[0], other)),
-		),
-	};
+	return out;
 }

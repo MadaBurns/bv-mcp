@@ -94,18 +94,6 @@ describe('one unread DKIM selector beside others that were read', () => {
 		expect(report.classification).toBe('improving');
 	});
 
-	it('does not report a fault that several selectors share as new when it shows under the next selector', () => {
-		const both = [weak('selector2')];
-		const one = [weak('selector1'), notRead('selector2')];
-		expect(weekly(one, both)).toEqual(NOTHING);
-		expect(weekly(both, one, both)).toEqual(NOTHING);
-		expect(weekly(both, one)).toEqual(NOTHING);
-		for (const report of [drift(both, one, 60, 60), drift(one, both, 60, 60)]) {
-			expect([report.regressions, report.improvements]).toEqual([[], []]);
-			expect(report.classification).toBe('stable');
-		}
-	});
-
 	it('reports a fault on a selector that no earlier scan could read', () => {
 		const partial = [strong('selector1'), notRead('selector2')];
 		expect(weekly([strong('selector1'), weak('selector2')], partial, partial).gained).toEqual(['critical Weak RSA key: selector2']);
@@ -115,6 +103,60 @@ describe('one unread DKIM selector beside others that were read', () => {
 		const before = [strong('selector1'), strong('selector2')];
 		expect(weekly([weak('selector1'), notRead('selector2')], before).gained).toEqual(['critical Weak RSA key: selector1']);
 		expect(drift(before, [weak('selector1'), notRead('selector2')], 90, 60).classification).toBe('regressing');
+	});
+});
+
+describe('a real change beside an unread selector or name', () => {
+	const malformed = (selector: string) => createFinding('dkim', `Malformed DKIM key: ${selector}`, 'high', 'x');
+	const small = (selector: string) => createFinding('dkim', `Weak RSA key: ${selector}`, 'high', 'x');
+
+	it('reports a new fault that reads like the one on the unread selector', () => {
+		for (const fault of [malformed, weak]) {
+			const before = [fault('selector2'), strong('selector1')];
+			const after = [fault('selector1'), notRead('selector2')];
+			expect(weekly(after, before)).toEqual({
+				gained: rowsOf([fault('selector1')] as unknown as Row[]),
+				lost: ['info Strong RSA key: selector1'],
+			});
+			const report = drift(before, after, 60, 60);
+			expect(report.regressions.map((f) => f.title)).toEqual([fault('selector1').title]);
+			expect(report.improvements).toEqual([]);
+		}
+	});
+
+	it('reports one selector fixed and another newly weak', () => {
+		const before = [small('selector1'), notRead('selector2')];
+		const after = [strong('selector1'), small('selector2')];
+		expect(weekly(after, before)).toEqual({
+			gained: ['high Weak RSA key: selector2', 'info Strong RSA key: selector1'],
+			lost: ['high Weak RSA key: selector1'],
+		});
+	});
+
+	it('reports nothing when the whole check fails in the week after a selector was not read', () => {
+		const { current, baseline } = comparableFindings({ findings: [], unmeasured: new Set(['dkim']) }, [
+			stored('dkim', [strong('selector1'), notRead('selector2')]),
+			stored('dkim', [strong('selector1'), weak('selector2')]),
+		]);
+		expect(rowsOf(current)).toEqual(rowsOf(baseline));
+	});
+
+	it('matches an unread name exactly, whether the sweep gives it in full or relative to the domain', () => {
+		const skipped = (name: string) =>
+			createFinding('subdomain_takeover', '1 of 15 names were not checked', 'info', 'x', {
+				...unread,
+				reason: 'names_not_checked',
+				uncheckedNames: [name],
+			});
+		const fixed = (host: string, unreadName: string) =>
+			computeDrift(
+				'example.com',
+				score('subdomain_takeover', 80, 75, [dangling(host)]),
+				score('subdomain_takeover', 85, 100, [skipped(unreadName)]),
+			).improvements.length;
+		expect(fixed('shop', 'shop.example.com')).toBe(0);
+		expect(fixed('api.eu', 'api')).toBe(1);
+		expect(fixed('api.eu', 'eu')).toBe(1);
 	});
 });
 
@@ -138,6 +180,19 @@ describe('drift when part of the score change was not measured', () => {
 		const without = scan(83, { spf: 100 }, []);
 		expect(computeDrift('example.com', withDkim, without).classification).toBe('stable');
 		expect(computeDrift('example.com', without, withDkim).classification).toBe('stable');
+	});
+
+	it('goes by the total when a pasted baseline has no category scores', () => {
+		const bare = (overall: number) => ({ overall, grade: 'B', findings: [], summary: '' }) as unknown as ScanScore;
+		const now = scan(70, { spf: 100, dkim: 60 }, [notRead('selector2')]);
+		expect(computeDrift('example.com', bare(90), now).classification).toBe('regressing');
+		expect(computeDrift('example.com', bare(50), now).classification).toBe('improving');
+	});
+
+	it('accepts a pasted finding without a title', () => {
+		const untitled = { category: 'dkim', severity: 'high', detail: 'x' } as unknown as Finding;
+		const now = scan(80, { dkim: 80 }, [notRead('selector2')]);
+		expect(() => computeDrift('example.com', scan(80, { dkim: 80 }, [untitled]), now)).not.toThrow();
 	});
 
 	it('still reports a takeover fix while another name keeps failing', () => {
