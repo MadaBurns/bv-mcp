@@ -198,4 +198,37 @@ describe('checkFastFlux', () => {
 		// Verify IPv6 IPs are included in the unique IP set
 		expect((highFinding!.metadata?.unique_ips as number)).toBeGreaterThan(1);
 	});
+
+	/** A answers by round; `null` is a failed lookup. AAAA is always empty. */
+	function rounds(answers: Array<string[] | null>, ttl = 60) {
+		let call = 0;
+		globalThis.fetch = vi.fn().mockImplementation((input: string | URL | Request) => {
+			const url = new URL(input instanceof Request ? input.url : input.toString());
+			if (url.searchParams.get('type') !== 'A') return Promise.resolve(emptyResponse('example.com', 28));
+			const ips = answers[call++];
+			if (ips === null) return Promise.resolve(createDohResponse([{ name: 'example.com', type: 1 }], [], { status: 2 }));
+			return Promise.resolve(aResponse('example.com', ips, ttl));
+		});
+	}
+
+	it('does not raise a high alarm for two alternating addresses', async () => {
+		rounds([['192.0.2.1'], ['192.0.2.2'], ['192.0.2.1']]);
+		const result = await run();
+		expect(result.findings.find((f) => f.severity === 'high')).toBeUndefined();
+		expect(primaryFinding(result.findings)?.metadata).toMatchObject({ flux_detected: false, unique_ips: 2, ip_set_changes: 2 });
+	});
+
+	it('does not count a failed lookup as an address change, and discloses it', async () => {
+		rounds([['192.0.2.1'], null, ['192.0.2.1']]);
+		const result = await run();
+		expect(primaryFinding(result.findings)?.metadata).toMatchObject({ flux_detected: false, ip_set_changes: 0 });
+		expect(result.findings.find((f) => f.title === 'Some DNS lookups failed')?.metadata).toMatchObject({ failed_lookups: 1 });
+		expect(result.partial).toBe(true);
+	});
+
+	it('abstains when too few lookups completed to compare rounds', async () => {
+		rounds([['192.0.2.1'], null, null]);
+		const result = await run();
+		expect(result).toMatchObject({ checkStatus: 'error', passed: false, partial: true });
+	});
 });

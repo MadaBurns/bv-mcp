@@ -403,6 +403,59 @@ describe('checkRbl', () => {
 		expect(result.findings.find((f) => f.title === 'No valid public IPv4 addresses found')).toBeDefined();
 		expect(result.findings.find((f) => f.title.includes('clean'))).toBeUndefined();
 	});
+	describe('mail servers that were not checked', () => {
+		/** MX lists `hosts`; names in `servfail` answer SERVFAIL; everything else resolves or is empty. */
+		function mock(hosts: string[], servfail: string[], records: Record<string, string> = {}) {
+			globalThis.fetch = vi.fn().mockImplementation((input: string | URL | Request) => {
+				const url = new URL(input instanceof Request ? input.url : input.toString());
+				const name = url.searchParams.get('name') ?? '';
+				const type = url.searchParams.get('type');
+				if (servfail.includes(`${name}:${type}`)) {
+					return Promise.resolve(createDohResponse([{ name, type: 1 }], [], { status: 2 }));
+				}
+				if (type === 'MX') return Promise.resolve(mxResponse(name, hosts.map((exchange) => ({ priority: 10, exchange }))));
+				return Promise.resolve(records[name] ? aResponse(name, [records[name]]) : emptyResponse(name));
+			});
+		}
+
+		it('abstains instead of using the apex when the MX lookup fails', async () => {
+			mock([], ['example.com:MX'], { 'example.com': '198.51.100.1' });
+			const result = await run();
+			expect(result).toMatchObject({ score: 0, passed: false, checkStatus: 'error', partial: true });
+			expect(result.findings.find((f) => /no mx|clean/i.test(f.title))).toBeUndefined();
+		});
+
+		it('names the mail server whose lookup failed', async () => {
+			mock(['a.example.com', 'b.example.com'], ['b.example.com:A'], { 'a.example.com': '203.0.113.1' });
+			const result = await run();
+			const note = result.findings.find((f) => f.title === 'Mail servers not checked');
+			expect(note?.detail).toContain('b.example.com (address lookup failed)');
+			expect(result.findings.find((f) => f.title.includes('IP reputation clean'))).toBeUndefined();
+			expect(result.partial).toBe(true);
+		});
+
+		it('names mail servers beyond the limit', async () => {
+			const hosts = [1, 2, 3, 4, 5].map((n) => `mx${n}.example.com`);
+			mock(hosts, [], Object.fromEntries(hosts.map((h, i) => [h, `203.0.113.${i + 1}`])));
+			const result = await run();
+			expect(result.findings.find((f) => f.title === 'Mail servers not checked')?.detail).toContain('mx5.example.com');
+		});
+
+		it('is not clean when no mail server could be checked', async () => {
+			mock(['a.example.com'], [], { 'example.com': '198.51.100.1' });
+			const result = await run();
+			expect(result).toMatchObject({ score: 0, passed: false, checkStatus: 'error' });
+			expect(result.findings.find((f) => f.title === 'Mail servers not checked')?.detail).toContain('a.example.com');
+			expect(result.findings.find((f) => /no mx|clean/i.test(f.title))).toBeUndefined();
+		});
+
+		it('is not clean when every blocklist answers SERVFAIL', async () => {
+			mock(['a.example.com'], RBL_ZONES.map((z) => `1.113.0.203.${z}:A`), { 'a.example.com': '203.0.113.1' });
+			const result = await run();
+			expect(result).toMatchObject({ passed: false, checkStatus: 'error' });
+		});
+	});
+
 	describe('blocklist refusal codes', () => {
 		const mx = {
 			mxEntries: [{ priority: 10, exchange: 'mail.example.com' }],
