@@ -14,7 +14,7 @@ import { clientRateKey } from './client-ip';
 import type { McpApiKeyTier } from './config';
 import { OAUTH_JWT_CLOCK_SKEW_SECONDS, OAUTH_JWT_TTL_SECONDS, parseOwnerAllowIps, TRIAL_KEY_CACHE_TTL } from './config';
 import { TierCacheEntrySchema, ValidateKeyResponseSchema } from '../schemas/auth';
-import { resolveTrialKey } from './trial-keys';
+import { peekTrialKey, resolveTrialKey } from './trial-keys';
 import { parseEnvelopeKey } from './kv-envelope';
 import { ExpiredJwtError, verifyJwt, type JwtClaims } from '../oauth/jwt';
 import { EMA_SUBJECT_PREFIX, emaSubjectTenantId, isEmaTokenLive } from '../oauth/ema-tenants';
@@ -231,6 +231,91 @@ async function resolveViaBvWeb(
 	if (verdict.kind !== 'tier') return { authenticated: false };
 	const resolvedTier = applyOwnerIpGate(verdict.tier, ownerAllowIps, clientIp);
 	return { authenticated: true, tier: resolvedTier, keyHash, legacyOwnerId: keyHash.slice(0, 16), credentialHash: keyHash };
+}
+
+/**
+ * The stored-credential steps of `resolveTier` (cache, trial, bv-web) for the access-context diagnostic:
+ * no trial use is reserved and nothing is cached or deleted. A call to the key service counts against the same
+ * limit as on the ordinary path, so the diagnostic is no extra allowance for guessing keys. A plain `authenticated: false` means the key is not accepted; `storageUnavailable` means a
+ * store or the key service could not answer, so validity is unknown.
+ */
+async function resolveStoredCredentialReadOnly(
+	env: {
+		OWNER_ALLOW_IPS?: string;
+		RATE_LIMIT?: KVNamespace;
+		BV_WEB?: Fetcher;
+		BV_WEB_INTERNAL_KEY?: string;
+		QUOTA_COORDINATOR?: DurableObjectNamespace<QuotaCoordinator>;
+		KV_ENVELOPE_KEY?: string;
+	},
+	keyHash: string,
+	clientIp: string | undefined,
+	ratePrincipal: string | undefined,
+): Promise<TierAuthResult> {
+	const accepted = (tier: McpApiKeyTier): TierAuthResult => ({
+		authenticated: true,
+		tier: applyOwnerIpGate(tier, env.OWNER_ALLOW_IPS, clientIp),
+		keyHash,
+		legacyOwnerId: keyHash.slice(0, 16),
+		credentialHash: keyHash,
+		ownerIpGate: ownerIpGateDisposition(tier, env.OWNER_ALLOW_IPS, clientIp),
+	});
+	const rejected: TierAuthResult = { authenticated: false };
+	const unavailable: TierAuthResult = { authenticated: false, storageUnavailable: true };
+	let storeFailed = false;
+
+	if (env.RATE_LIMIT) {
+		let cached: string | null = null;
+		try {
+			cached = await env.RATE_LIMIT.get(`tier:${keyHash}`);
+		} catch {
+			storeFailed = true;
+		}
+		if (cached) {
+			let entry;
+			try {
+				entry = TierCacheEntrySchema.safeParse(JSON.parse(cached));
+			} catch {
+				// An unparseable entry is ignored, as on the ordinary path.
+			}
+			if (entry?.success) {
+				const { tier, revokedAt, trialExpiresAt } = entry.data;
+				if (revokedAt || (trialExpiresAt !== undefined && trialExpiresAt < Date.now())) return rejected;
+				if (trialExpiresAt === undefined) return accepted(tier);
+			}
+		}
+		try {
+			const trial = await peekTrialKey(
+				env.RATE_LIMIT,
+				keyHash,
+				parseEnvelopeKey(env.KV_ENVELOPE_KEY) ?? undefined,
+				env.QUOTA_COORDINATOR,
+			);
+			if (trial?.authenticated) return accepted(trial.tier);
+			if (trial) return trial.reason === 'unavailable' ? unavailable : rejected;
+		} catch {
+			storeFailed = true;
+		}
+	}
+
+	if (env.BV_WEB && env.BV_WEB_INTERNAL_KEY) {
+		const rate = await checkControlPlaneRateLimit(
+			await authResolutionRateKey(ratePrincipal ?? clientIp),
+			env.RATE_LIMIT,
+			env.QUOTA_COORDINATOR,
+		);
+		if (!rate.allowed) return { authenticated: false, rateLimited: true, retryAfterMs: rate.retryAfterMs };
+		let verdict: BvWebVerdict;
+		try {
+			verdict = classifyBvWebValidation(await fetchBvWebValidateKey(env.BV_WEB, env.BV_WEB_INTERNAL_KEY, keyHash));
+		} catch (error) {
+			return reportBvWebUnavailable(bvWebFailureReason(error));
+		}
+		if (verdict.kind === 'unavailable') return reportBvWebUnavailable(verdict.reason);
+		if (verdict.kind === 'tier') return accepted(verdict.tier);
+	}
+	// A key the unreadable store might have held is unknown, not rejected.
+	return storeFailed ? unavailable : rejected;
 }
 
 /** SHA-256 digest as raw bytes (for constant-time comparison and hex derivation). */
@@ -540,9 +625,8 @@ export async function resolveTier(
 	}
 
 	// 1. Try KV cache
-	// Metadata authentication must not consume trials, mutate entitlement caches,
-	// or invoke remote validation. Unresolved credentials are UNKNOWN, never free.
-	if (options.readOnly) return { authenticated: false, storageUnavailable: true };
+	// Metadata authentication must not consume trials or change a stored key.
+	if (options.readOnly) return resolveStoredCredentialReadOnly(env, keyHash, clientIp, options.ratePrincipal);
 	if (env.RATE_LIMIT) {
 		try {
 			const cached = await env.RATE_LIMIT.get(`tier:${keyHash}`);

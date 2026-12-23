@@ -297,15 +297,20 @@ results. It is a `vars` entry, so changing it needs a redeploy.
   pre-encryption; a DLQ would persist raw PII outside the encrypt path. Failed
   messages drop (fail-open). Do not add a DLQ here.
 - `BRAND_AUDIT_QUEUE` / `BRAND_AUDIT_PDF_QUEUE`: currently `max_retries: 3` then
-  drop; the stuck-job reaper marks orphaned audits failed. To add DLQs:
+  drop. The stuck-job reaper only looks at targets that a consumer started: one
+  that is still `running` after 10 minutes is marked failed, or goes back to its
+  first result, with its PDF queued, when only its second pass died. A message
+  dropped before a consumer started it leaves its target `queued`, and nothing
+  changes that: the audit stays `queued` or `running`, and the `warnings`
+  field of `brand_audit_status` says so after 5 minutes. To add DLQs:
 
       npx wrangler queues create brand-audit-dlq
       # then in .dev/wrangler.deploy.jsonc, on each consumer:
       #   "dead_letter_queue": "brand-audit-dlq"
 
   and add DLQ depth to the §4 notification set. Until then, this is a recorded,
-  accepted tradeoff: a dropped brand-audit job surfaces as a failed audit the
-  customer can re-run.
+  accepted tradeoff: a dropped brand-audit job surfaces as an audit that stays
+  queued, and the customer has to start a new one.
 
 ## 6. R2 report retention (operator console — one-time setup)
 

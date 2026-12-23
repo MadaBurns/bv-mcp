@@ -11,7 +11,7 @@
 import { describe, it, expect } from 'vitest';
 import type { CheckResult } from '../src/lib/scoring';
 import { BRAND_DISCOVERY_CATEGORY } from '../src/lib/brand-audit-category';
-import { findRetryableCandidates, shouldRetryAudit } from '../src/lib/registrar-retry';
+import { findRetryableCandidates, isWorseSecondPass, shouldRetryAudit } from '../src/lib/registrar-retry';
 
 function summary(targetSource: string, opts: { failureReason?: string } = {}): CheckResult['findings'][number] {
 	return {
@@ -160,5 +160,37 @@ describe('shouldRetryAudit', () => {
 			candidate('c.com', 'redacted'),
 		]);
 		expect(shouldRetryAudit(result)).toBe(false);
+	});
+});
+
+describe('isWorseSecondPass', () => {
+	const withCheck = (nameserverCheck?: string) =>
+		makeResult([
+			summary('rdap'),
+			{
+				...candidate('a.com', 'rdap'),
+				metadata: { candidate: 'a.com', registrarSource: 'rdap', ...(nameserverCheck ? { nameserverCheck } : {}) },
+			},
+		]);
+
+	it.each([
+		['verified', 'unavailable', true],
+		['not_confirmed', 'unavailable', true],
+		['verified', 'not_confirmed', false],
+		['unavailable', 'verified', false],
+		['unavailable', 'unavailable', false],
+		['verified', undefined, false],
+	])('nameserver check %s, then %s: worse is %s', (first, second, worse) => {
+		expect(isWorseSecondPass(withCheck(first), withCheck(second))).toBe(worse);
+	});
+
+	it('compares registrar lookups per domain, not by how many failed', () => {
+		const failed = { failureReason: 'whois_timeout' };
+		const first = makeResult([summary('rdap'), candidate('a.com', 'lookup_failed', failed), candidate('b.com', 'rdap')]);
+		const swapped = makeResult([summary('rdap'), candidate('a.com', 'rdap'), candidate('b.com', 'lookup_failed', failed)]);
+		const better = makeResult([summary('rdap'), candidate('a.com', 'rdap'), candidate('b.com', 'rdap')]);
+		expect(isWorseSecondPass(first, swapped)).toBe(true);
+		expect(isWorseSecondPass(first, better)).toBe(false);
+		expect(isWorseSecondPass(first, first)).toBe(false);
 	});
 });

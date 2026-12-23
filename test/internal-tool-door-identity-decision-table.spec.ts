@@ -21,11 +21,11 @@
  *                        OAUTH_ISSUER unset                   -> 503 oauth_issuer_not_configured
  *                        OAUTH_ISSUER not https               -> 503 oauth_issuer_invalid
  *                        valid                                -> canonical principal + the asserted tier
- *   web / mobile / network
+ *   web / network
  *                        X-Tenant or X-Auth-Tier present      -> 403 tenant_context_not_allowed
  *                        web, valid X-BV-Caller               -> system:web:<caller>, owner
  *                        web, missing/invalid X-BV-Caller     -> system:web:default, owner
- *                        mobile / network                     -> system:<principal>, free
+ *                        network                              -> system:network, free
  *
  * reconcileTrustedTenantBrandOwner (tenant-tool / watch-cleanup, owner-scoped brand tool)
  *   no BRAND_AUDIT_DB                                          -> skipped, tool runs
@@ -37,7 +37,6 @@
  *   proof ok                                                   -> adopt; ambiguous -> 409 legacy_watch_ambiguous
  *   adopt throws                                               -> 503 brand_owner_reconciliation_unavailable
  */
-import { createExecutionContext, env as workerEnv, waitOnExecutionContext } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const reconcileMock = vi.fn();
@@ -56,7 +55,6 @@ vi.mock('../src/handlers/tools', async (importOriginal) => ({
 }));
 
 const WEB_KEY = 'web-internal-capability-key-32-bytes-minimum';
-const MOBILE_KEY = 'mobile-internal-capability-key-32-bytes-minimum';
 const TENANT_TOOL_KEY = 'tenant-tool-delegation-key-32-bytes-minimum';
 const WATCH_CLEANUP_KEY = 'watch-cleanup-capability-key-32-bytes-minimum';
 const ISSUER = 'https://issuer.example';
@@ -72,7 +70,6 @@ type Env = Record<string, unknown>;
 function baseEnv(over: Env = {}): Env {
 	return {
 		BV_WEB_INTERNAL_KEY: WEB_KEY,
-		BV_MOBILE_INTERNAL_KEY: MOBILE_KEY,
 		BV_MCP_TOOL_DELEGATION_KEY: TENANT_TOOL_KEY,
 		BV_MCP_WATCH_CLEANUP_KEY: WATCH_CLEANUP_KEY,
 		OAUTH_ISSUER: ISSUER,
@@ -97,28 +94,6 @@ async function call(opts: {
 		opts.env ?? baseEnv(),
 		ctx,
 	);
-}
-
-/**
- * The mobile credential is only accepted on the exact public path `/internal/tools/call`, which the
- * gate selection reads from the full URL, so mobile rows must enter through the whole Worker.
- */
-async function callViaWorker(opts: {
-	key: string;
-	headers?: Record<string, string>;
-	name: string;
-	args?: Record<string, unknown>;
-}): Promise<Response> {
-	const { default: worker } = await import('../src');
-	const request = new Request('https://example.com/internal/tools/call', {
-		method: 'POST',
-		headers: { 'content-type': 'application/json', authorization: `Bearer ${opts.key}`, ...opts.headers },
-		body: JSON.stringify({ name: opts.name, arguments: opts.args ?? {} }),
-	});
-	const executionCtx = createExecutionContext();
-	const response = await worker.fetch(request, { ...workerEnv, ...baseEnv() } as never, executionCtx);
-	await waitOnExecutionContext(executionCtx);
-	return response;
 }
 
 const tenantHeaders = (tenant = 'tenant_123', tier = 'developer') => ({ 'x-tenant': tenant, 'x-auth-tier': tier });
@@ -227,18 +202,6 @@ describe('resolveToolDoorIdentity — system principals', () => {
 		expect(handleToolsCallMock).not.toHaveBeenCalled();
 	});
 
-	it('mobile + tenant context -> 403 tenant_context_not_allowed', async () => {
-		const res = await callViaWorker({
-			key: MOBILE_KEY,
-			headers: tenantHeaders('victim', 'enterprise'),
-			name: 'scan_domain',
-			args: { domain: 'example.com' },
-		});
-		expect(res.status).toBe(403);
-		expect(await res.json()).toEqual({ error: 'tenant_context_not_allowed' });
-		expect(handleToolsCallMock).not.toHaveBeenCalled();
-	});
-
 	it('network principal (REQUIRE_INTERNAL_AUTH=false) + tenant context -> 403', async () => {
 		const res = await call({
 			key: null,
@@ -274,17 +237,6 @@ describe('resolveToolDoorIdentity — system principals', () => {
 		expect(res.status).toBe(200);
 		const options = handleToolsCallMock.mock.calls[0][2] as { principalId: string; authTier: string };
 		expect(options).toMatchObject({ principalId: 'system:web:default', authTier: 'owner' });
-	});
-
-	it('mobile -> system:mobile / free, regardless of the caller header', async () => {
-		const res = await callViaWorker({
-			key: MOBILE_KEY,
-			headers: { 'x-bv-caller': 'recon-sweep' },
-			name: 'scan_domain',
-			args: { domain: 'example.com' },
-		});
-		expect(res.status).toBe(200);
-		expect(handleToolsCallMock.mock.calls[0][2]).toMatchObject({ principalId: 'system:mobile', authTier: 'free' });
 	});
 
 	it('network (REQUIRE_INTERNAL_AUTH=false) -> system:network / free', async () => {

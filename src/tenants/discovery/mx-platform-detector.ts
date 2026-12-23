@@ -22,6 +22,8 @@ export interface MxPlatformResult {
 	seedDomain: string;
 	coOwnedDomains: MxPlatformCandidate[];
 	queryStatus: 'ok' | 'partial' | 'failed';
+	/** Candidates this lookup got no answer for. One that is in neither list was looked up and has no match. */
+	unansweredDomains?: string[];
 }
 
 function platform(records: Array<{ data?: string }>): string | null {
@@ -72,7 +74,7 @@ export async function detectSharedMxPlatform(
 	});
 
 	const coOwnedDomains = probed.flatMap((result) => (result.candidate ? [result.candidate] : []));
-	const partial = probed.some((result) => result.failed);
+	const unansweredDomains = options.candidateDomains.filter((_, index) => probed[index].failed);
 
-	return { seedDomain, coOwnedDomains, queryStatus: partial ? 'partial' : 'ok' };
+	return { seedDomain, coOwnedDomains, queryStatus: unansweredDomains.length > 0 ? 'partial' : 'ok', unansweredDomains };
 }

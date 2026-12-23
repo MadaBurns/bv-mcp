@@ -105,6 +105,35 @@ describe('updateServerJsonVersion', () => {
 		const spaceIndented = REAL_SERVER_JSON.replace('\t"version": "3.63.0",\n', '  "version": "3.63.0",\n');
 		expect(() => updateServerJsonVersion(spaceIndented, '3.64.0')).toThrow();
 	});
+
+	it('moves the npm package version together with the top-level version, and nothing else', () => {
+		const withPackage = REAL_SERVER_JSON.replace(
+			'\t"version": "3.63.0",\n',
+			'\t"version": "3.63.0",\n' +
+				'\t"packages": [\n' +
+				'\t\t{\n' +
+				'\t\t\t"registryType": "npm",\n' +
+				'\t\t\t"identifier": "blackveil-dns",\n' +
+				'\t\t\t"version": "3.63.0",\n' +
+				'\t\t\t"transport": {\n' +
+				'\t\t\t\t"type": "stdio"\n' +
+				'\t\t\t}\n' +
+				'\t\t}\n' +
+				'\t],\n',
+		);
+		const after = updateServerJsonVersion(withPackage, '3.64.0');
+		const beforeLines = withPackage.split('\n');
+		const afterLines = after.split('\n');
+		const changed = beforeLines.flatMap((line, i) => (line === afterLines[i] ? [] : [[line, afterLines[i]]]));
+
+		expect(afterLines.length).toBe(beforeLines.length);
+		expect(changed).toEqual([
+			['\t"version": "3.63.0",', '\t"version": "3.64.0",'],
+			['\t\t\t"version": "3.63.0",', '\t\t\t"version": "3.64.0",'],
+		]);
+		const parsed = JSON.parse(after) as { version: string; packages: { version: string }[] };
+		expect(parsed.packages[0].version).toBe(parsed.version);
+	});
 });
 
 describe('insertChangelogEntry', () => {

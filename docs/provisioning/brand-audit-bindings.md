@@ -153,6 +153,11 @@ it never applies the migration for the operator.
   out of the tick until the next UTC month, then it runs again by itself. The
   log records `brand_watch_budget_spent`. `list_brand_audit_watches` shows such a
   watch with `pausedReason: "monthly_budget_spent"` and `pausedUntil` (epoch ms).
+- **Last run.** `list_brand_audit_watches` gives each watch a `lastRun` with the
+  `auditId` and the outcome: `queued`, `running`, `completed`, `incomplete` (a
+  lookup it depends on failed) or `failed`. `lastRunAt` is when the run was
+  queued. `deliveryPending` is true while a change report has not reached the
+  webhook; it is sent again at the next scheduled run.
 - **No budget.** A caller whose tier has a monthly budget of 0 cannot register a
   watch.
 - **Watches registered by the first-party website** use no budget. This needs

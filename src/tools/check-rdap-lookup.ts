@@ -10,6 +10,8 @@ import { buildCheckResult, createFinding } from '../lib/scoring';
 import type { CheckResult, CheckCategory } from '../lib/scoring';
 import { safeFetch } from '../lib/safe-fetch';
 import { disposeUnreadResponseBody, readBoundedOrNull, readJsonResponseCapped } from '../lib/response-body';
+import { getIcannRegistrableDomain, getRegistrableDomain } from '../lib/public-suffix';
+import { markUnmeasured } from '../lib/unmeasured-result';
 import { FALLBACK_RDAP_SERVERS, IANA_BOOTSTRAP_URL } from './rdap-fallback-servers';
 import { MAX_RESPONSE_BYTES as WHOIS_RESPONSE_MAX_BYTES } from '@blackveil/dns-checks/whois';
 
@@ -151,6 +153,11 @@ interface RdapDomainResponse {
 	status?: string[];
 	events?: RdapEvent[];
 	entities?: RdapEntity[];
+}
+
+/** Did the server send any registration data? Some answer HTTP 200 with an empty or an error object. */
+function rdapHasRegistrationData(data: RdapDomainResponse): boolean {
+	return [data.entities, data.events, data.status].some((field) => Array.isArray(field) && field.length > 0);
 }
 
 /** The first server URL of a bootstrap service entry, or null when the entry is unusable. */
@@ -767,11 +774,12 @@ function isTransientFailureReason(reason: string): boolean {
 function finishRdapResult(findings: ReturnType<typeof createFinding>[]): CheckResult {
 	const result = buildCheckResult(CATEGORY, findings) as CheckResult;
 	const transient = findings.some((f) => {
-		const reason = f.metadata?.registrarFailureReason;
+		const reason = f.metadata?.registrarFailureReason ?? f.metadata?.rdapFailureReason;
 		return typeof reason === 'string' && isTransientFailureReason(reason);
 	});
 	if (transient) result.partial = true;
-	return result;
+	// A lookup no source answered is not a clean result: withhold the verdict.
+	return markUnmeasured(result);
 }
 
 /**
@@ -796,12 +804,101 @@ function reconcileWithWhois(rdap: RegistrarOutcome, w: WhoisFallbackPayload | nu
 	return rdap;
 }
 
+const MS_PER_DAY = 1000 * 60 * 60 * 24;
+
+/** Whole days from `from` to `to` (both epoch ms or parseable dates); null when either is unreadable. */
+function daysBetween(from: string | number, to: string | number): number | null {
+	const days = Math.floor((new Date(to).getTime() - new Date(from).getTime()) / MS_PER_DAY);
+	return Number.isFinite(days) ? days : null;
+}
+
+/**
+ * The instant an expiry takes effect. A date reported without a clock time holds until the end
+ * of that day (UTC), so a domain expiring today has not passed yet.
+ */
+function expiryDeadline(raw: string | null | undefined): number | null {
+	if (!raw) return null;
+	const ms = Date.parse(raw.trim());
+	if (!Number.isFinite(ms)) return null;
+	return /\d:\d\d/.test(raw) ? ms : ms + MS_PER_DAY - 1;
+}
+
+/** Domain age and time to expiry, present only for dates that could be read. */
+function registrationAges(creationDate: string | null, expiresAt: number | null) {
+	const domainAgeDays = creationDate ? daysBetween(creationDate, Date.now()) : null;
+	const daysUntilExpiration = expiresAt !== null ? daysBetween(Date.now(), expiresAt) : null;
+	return {
+		...(domainAgeDays !== null ? { domainAgeDays } : {}),
+		...(daysUntilExpiration !== null ? { daysUntilExpiration } : {}),
+	};
+}
+
+/** Warnings derived from the registration and expiry dates, whichever source reported them. */
+function dateFindings(
+	domain: string,
+	creationDate: string | null,
+	expirationDate: string | null,
+	expiresAt: number | null,
+	metadata: Record<string, unknown>,
+) {
+	const { domainAgeDays, daysUntilExpiration } = registrationAges(creationDate, expiresAt);
+	const findings: ReturnType<typeof createFinding>[] = [];
+	const days = (n: number) => `${n} day${n !== 1 ? 's' : ''}`;
+
+	// Medium: newly registered (< 30 days)
+	if (domainAgeDays !== undefined && domainAgeDays < 30) {
+		findings.push(
+			createFinding(
+				CATEGORY,
+				'Newly registered domain',
+				'medium',
+				`${domain} was registered ${days(domainAgeDays)} ago (${creationDate}). Newly registered domains are commonly used for phishing and spam.`,
+				metadata,
+			),
+		);
+	}
+
+	if (daysUntilExpiration !== undefined && daysUntilExpiration < 0) {
+		findings.push(
+			createFinding(
+				CATEGORY,
+				'Domain registration expired',
+				'high',
+				`The expiry date for ${domain} passed ${days(-daysUntilExpiration)} ago (${expirationDate}). It may be in a renewal grace period, or the record may not yet show a renewal. A registration that is not renewed can stop resolving and be registered by someone else.`,
+				// The expiry date was read, so nothing is missing; the domain's own name must not suggest it.
+				{ ...metadata, missingControl: false },
+			),
+		);
+	} else if (daysUntilExpiration !== undefined && daysUntilExpiration <= 30) {
+		// Low: expiring within 30 days
+		findings.push(
+			createFinding(
+				CATEGORY,
+				'Domain expiring soon',
+				'low',
+				`${domain} expires ${daysUntilExpiration === 0 ? 'within a day' : `in ${days(daysUntilExpiration)}`} (${expirationDate}). Expired domains can be re-registered by attackers.`,
+				metadata,
+			),
+		);
+	}
+	return findings;
+}
+
+/**
+ * A WHOIS date safe to compute with. Day-first and month-first numeric forms cannot be told
+ * apart, so they are shown as received and never turned into an age or an expiry warning.
+ */
+function computableWhoisDate(raw: string | null | undefined): string | null {
+	if (typeof raw !== 'string' || /^\s*\d{1,2}[./-]\d{1,2}[./-]\d{4}/.test(raw)) return null;
+	return normalizeWhoisDate(raw)?.value ?? null;
+}
+
 /**
  * Emit a Registration details finding carrying the WHOIS-sourced registrar
  * (or marking the source as lookup_failed / unknown / redacted / notfound).
  * Used by the RDAP-failure code paths to surface fallback data with provenance.
  */
-function buildWhoisFallbackFinding(domain: string, w: WhoisFallbackPayload | null, rdapOutcome: RegistrarOutcome) {
+function buildWhoisFallbackFindings(domain: string, w: WhoisFallbackPayload | null, rdapOutcome: RegistrarOutcome) {
 	const outcome = reconcileWithWhois(rdapOutcome, w);
 	const registrar = w?.registrar ?? null;
 	const registrarIanaId = w?.registrarIanaId ?? null;
@@ -825,11 +922,21 @@ function buildWhoisFallbackFinding(domain: string, w: WhoisFallbackPayload | nul
 	if (creation) detailParts.push(`Created: ${creation.display}`);
 	if (updated) detailParts.push(`Updated: ${updated.display}`);
 	if (expiry) detailParts.push(`Expires: ${expiry.display}`);
+	const creationForMaths = computableWhoisDate(w?.creationDate);
+	const expiryForMaths = computableWhoisDate(w?.expiryDate);
+	const expiresAt = expiryForMaths ? expiryDeadline(w?.expiryDate) : null;
+	const ages = registrationAges(creationForMaths, expiresAt);
+	if (ages.domainAgeDays !== undefined) detailParts.push(`Age: ${ages.domainAgeDays} days`);
 	if (registrantOrg) detailParts.push(`Registrant: ${registrantOrg}`);
 	if (registrantPrivacy) detailParts.push('Registrant privacy: enabled');
 	detailParts.push(`Source: ${outcome.source}`);
 	if (outcome.failureReason) detailParts.push(`Reason: ${outcome.failureReason}`);
-	return createFinding(CATEGORY, 'Registration details', 'info', detailParts.join('. ') + '.', {
+	// Only registration data counts as an answer: some registries are reported as `redacted` without
+	// being asked, and `notfound` leaves nothing to assess. "Not found" is kept apart from "did not answer".
+	const answered = whoisHasRegistrationData(w);
+	const notRegistered = !answered && outcome.source === 'notfound';
+	const noRecord = notRegistered || rdapOutcome.source === 'unknown' || rdapOutcome.failureReason === 'rdap_http_404';
+	const metadata = {
 		domain,
 		registrar,
 		registrarIanaId,
@@ -844,7 +951,25 @@ function buildWhoisFallbackFinding(domain: string, w: WhoisFallbackPayload | nul
 		registrantOrg,
 		// `null` = not measured. NEVER a default `false` on a failed lookup (#931).
 		registrantPrivacy,
-	});
+		...ages,
+		...(answered ? {} : { [noRecord ? 'upstreamNotFound' : 'upstreamUnavailable']: true }),
+		// A withheld registrar answers nothing about a failed RDAP call, so that failure still decides caching.
+		...(!answered && !outcome.failureReason && !notRegistered && rdapOutcome.failureReason
+			? { rdapFailureReason: rdapOutcome.failureReason }
+			: {}),
+	};
+	return [
+		...(notRegistered
+			? [
+					createFinding(CATEGORY, 'Domain not registered', 'info', `The WHOIS server reports no registration for ${domain}.`, {
+						domain,
+						missingControl: false,
+					}),
+				]
+			: []),
+		createFinding(CATEGORY, 'Registration details', 'info', detailParts.join('. ') + '.', metadata),
+		...dateFindings(domain, creationForMaths, expiryForMaths, expiresAt, metadata),
+	];
 }
 
 export interface RdapCheckOptions {
@@ -884,6 +1009,50 @@ function composeFetchSignal(callerSignal: AbortSignal | undefined, remainingBudg
 }
 
 /**
+ * Look up registration data for the registered domain behind `domain`: registries hold no
+ * record for a subdomain, so `www.example.com` is looked up as `example.com`.
+ *
+ * A name under a private suffix (`tenant.github.io`) is queried as it stands, because some such
+ * suffixes register names; when nothing answers, the result points at the ICANN registered
+ * domain instead of attributing that domain's registration to the tenant.
+ *
+ * @param domain - The domain to look up
+ * @param options - Optional fallback bindings
+ * @returns CheckResult with registration findings
+ */
+export async function checkRdapLookup(domain: string, options: RdapCheckOptions = {}): Promise<CheckResult> {
+	const name = domain.toLowerCase();
+	const target = getRegistrableDomain(name) ?? name;
+	const result = await lookupRegistration(target, options);
+
+	const notes: ReturnType<typeof createFinding>[] = [];
+	if (target !== name) {
+		notes.push(
+			createFinding(
+				CATEGORY,
+				'Looked up the registered domain',
+				'info',
+				`${name} is a subdomain, so the registration data here is for ${target}.`,
+				{ queriedDomain: name, registeredDomain: target },
+			),
+		);
+	}
+	const parent = getIcannRegistrableDomain(target);
+	if (result.verdictWithheld && parent && parent !== target) {
+		notes.push(
+			createFinding(
+				CATEGORY,
+				'Name sits under another registered domain',
+				'info',
+				`No registration was read for ${target}. It sits under ${parent}; look up ${parent} for that registration.`,
+				{ queriedDomain: name, registeredDomain: parent },
+			),
+		);
+	}
+	return notes.length > 0 ? { ...result, findings: [...notes, ...result.findings] } : result;
+}
+
+/**
  * Look up domain registration data via RDAP, falling back to WHOIS (via the
  * BV_WHOIS service binding) when RDAP can't answer.
  *
@@ -891,7 +1060,7 @@ function composeFetchSignal(callerSignal: AbortSignal | undefined, remainingBudg
  * @param options - Optional fallback bindings
  * @returns CheckResult with registration findings
  */
-export async function checkRdapLookup(domain: string, options: RdapCheckOptions = {}): Promise<CheckResult> {
+async function lookupRegistration(domain: string, options: RdapCheckOptions): Promise<CheckResult> {
 	const findings: ReturnType<typeof createFinding>[] = [];
 	const callerSignal = options.signal;
 	const deadlineMs = options.deadlineMs;
@@ -907,6 +1076,7 @@ export async function checkRdapLookup(domain: string, options: RdapCheckOptions 
 				registrarIanaId: null,
 				registrarSource: 'lookup_failed',
 				registrarFailureReason: 'caller_aborted',
+				upstreamUnavailable: true,
 			}),
 		);
 		return finishRdapResult(findings);
@@ -949,7 +1119,7 @@ export async function checkRdapLookup(domain: string, options: RdapCheckOptions 
 			),
 		);
 		findings.push(
-			buildWhoisFallbackFinding(
+			...buildWhoisFallbackFindings(
 				domain,
 				whois,
 				bootstrapUnavailable ? { source: 'lookup_failed', failureReason: 'rdap_bootstrap_error' } : { source: 'unknown' },
@@ -979,14 +1149,14 @@ export async function checkRdapLookup(domain: string, options: RdapCheckOptions 
 					'info',
 					hasData
 						? `RDAP server returned HTTP ${resp.status} for ${domain}; registration details sourced from WHOIS instead.`
-						: `RDAP server returned HTTP ${resp.status} for ${domain}. Registration data unavailable.`,
+						: `RDAP server returned HTTP ${resp.status} for ${domain}. ${resp.status === 404 ? 'The registry reports no record of it, so it may not be registered.' : 'Registration data unavailable.'}`,
 					{
 						domain,
 						httpStatus: resp.status,
 					},
 				),
 			);
-			findings.push(buildWhoisFallbackFinding(domain, whois, { source: 'lookup_failed', failureReason: `rdap_http_${resp.status}` }));
+			findings.push(...buildWhoisFallbackFindings(domain, whois, { source: 'lookup_failed', failureReason: `rdap_http_${resp.status}` }));
 			return finishRdapResult(findings);
 		}
 
@@ -1014,7 +1184,30 @@ export async function checkRdapLookup(domain: string, options: RdapCheckOptions 
 				},
 			),
 		);
-		findings.push(buildWhoisFallbackFinding(domain, whois, { source: 'lookup_failed', failureReason: reason }));
+		findings.push(...buildWhoisFallbackFindings(domain, whois, { source: 'lookup_failed', failureReason: reason }));
+		return finishRdapResult(findings);
+	}
+
+	if (!rdapHasRegistrationData(rdapData)) {
+		const whois = await fetchWhoisRegistrar(domain, options.whoisBinding, callerSignal, deadlineMs);
+		const notFound = (rdapData as { errorCode?: unknown }).errorCode === 404;
+		// A failed WHOIS call names the reason, so a timeout is not cached behind an empty RDAP answer. "No such domain" is an answer and is.
+		const whoisFailure = whois?.source === 'error' ? reconcileWithWhois({ source: 'unknown' }, whois).failureReason : undefined;
+		findings.push(
+			createFinding(
+				CATEGORY,
+				'RDAP lookup failed',
+				'info',
+				`The RDAP server answered for ${domain} without any registration data${whoisHasRegistrationData(whois) ? '; registration details sourced from WHOIS instead' : ''}.`,
+				{ domain },
+			),
+		);
+		findings.push(
+			...buildWhoisFallbackFindings(domain, whois, {
+				source: 'lookup_failed',
+				failureReason: notFound ? 'rdap_http_404' : (whoisFailure ?? 'rdap_no_data'),
+			}),
+		);
 		return finishRdapResult(findings);
 	}
 
@@ -1029,6 +1222,9 @@ export async function checkRdapLookup(domain: string, options: RdapCheckOptions 
 	}
 	let registrarSource: RegistrarSourceTag = registrarName ? 'rdap' : 'unknown';
 	let registrarFailureReason: string | undefined;
+	let whoisCreation: string | null = null;
+	let whoisExpiry: string | null = null;
+	let whoisExpiryRaw: string | null = null;
 	if (!registrarName) {
 		const whois = await fetchWhoisRegistrar(domain, options.whoisBinding, callerSignal, deadlineMs);
 		// Phase 7: this path is the success-side RDAP-rescue branch; keep the
@@ -1053,6 +1249,9 @@ export async function checkRdapLookup(domain: string, options: RdapCheckOptions 
 		registrarFailureReason = outcome.failureReason;
 		if (whois?.registrar) registrarName = whois.registrar;
 		if (whois?.registrarIanaId) registrarIanaId = whois.registrarIanaId;
+		whoisCreation = computableWhoisDate(whois?.creationDate);
+		whoisExpiry = computableWhoisDate(whois?.expiryDate);
+		whoisExpiryRaw = whoisExpiry ? (whois?.expiryDate ?? null) : null;
 	}
 
 	// Parse registrant
@@ -1065,23 +1264,11 @@ export async function checkRdapLookup(domain: string, options: RdapCheckOptions 
 	const expirationEvent = findEvent(rdapData.events, 'expiration');
 	const lastChangedEvent = findEvent(rdapData.events, 'last changed');
 
-	// Calculate domain age
-	let domainAgeDays: number | null = null;
-	if (registrationEvent?.eventDate) {
-		const creationTime = new Date(registrationEvent.eventDate).getTime();
-		if (Number.isFinite(creationTime)) {
-			domainAgeDays = Math.floor((Date.now() - creationTime) / (1000 * 60 * 60 * 24));
-		}
-	}
-
-	// Calculate days until expiration
-	let daysUntilExpiration: number | null = null;
-	if (expirationEvent?.eventDate) {
-		const expirationTime = new Date(expirationEvent.eventDate).getTime();
-		if (Number.isFinite(expirationTime)) {
-			daysUntilExpiration = Math.floor((expirationTime - Date.now()) / (1000 * 60 * 60 * 24));
-		}
-	}
+	// RDAP dates win; the WHOIS fallback fills only what RDAP left out.
+	const creationDate = registrationEvent?.eventDate ?? whoisCreation;
+	const expirationDate = expirationEvent?.eventDate ?? whoisExpiry;
+	const expiresAt = expiryDeadline(expirationEvent?.eventDate ?? whoisExpiryRaw);
+	const ages = registrationAges(creationDate, expiresAt);
 
 	// EPP status
 	const eppStatus = Array.isArray(rdapData.status) ? rdapData.status : [];
@@ -1096,48 +1283,18 @@ export async function checkRdapLookup(domain: string, options: RdapCheckOptions 
 		...(registrarFailureReason ? { registrarFailureReason } : {}),
 		registrant: registrantName,
 		registrantCountry,
-		creationDate: registrationEvent?.eventDate ?? null,
-		expirationDate: expirationEvent?.eventDate ?? null,
+		creationDate,
+		expirationDate,
 		lastChanged: lastChangedEvent?.eventDate ?? null,
 		eppStatus,
 		lockPosture,
 		rdapServer: rdapServerUrl,
 	};
 
-	if (domainAgeDays !== null) {
-		metadata.domainAgeDays = domainAgeDays;
-	}
-	if (daysUntilExpiration !== null) {
-		metadata.daysUntilExpiration = daysUntilExpiration;
-	}
+	Object.assign(metadata, ages);
 
 	// Findings
-
-	// Medium: newly registered (< 30 days)
-	if (domainAgeDays !== null && domainAgeDays < 30) {
-		findings.push(
-			createFinding(
-				CATEGORY,
-				'Newly registered domain',
-				'medium',
-				`${domain} was registered ${domainAgeDays} day${domainAgeDays !== 1 ? 's' : ''} ago (${registrationEvent!.eventDate}). Newly registered domains are commonly used for phishing and spam.`,
-				metadata,
-			),
-		);
-	}
-
-	// Low: expiring within 30 days
-	if (daysUntilExpiration !== null && daysUntilExpiration <= 30 && daysUntilExpiration >= 0) {
-		findings.push(
-			createFinding(
-				CATEGORY,
-				'Domain expiring soon',
-				'low',
-				`${domain} expires in ${daysUntilExpiration} day${daysUntilExpiration !== 1 ? 's' : ''} (${expirationEvent!.eventDate}). Expired domains can be re-registered by attackers.`,
-				metadata,
-			),
-		);
-	}
+	findings.push(...dateFindings(domain, creationDate, expirationDate, expiresAt, metadata));
 
 	// Lock posture finding (transfer-driven; at most one). Severities per Spec A:
 	// only a genuine gap (unlocked) escalates above info; the registry lock upsell is
@@ -1179,12 +1336,12 @@ export async function checkRdapLookup(domain: string, options: RdapCheckOptions 
 	if (registrarName) parts.push(`Registrar: ${registrarName}`);
 	if (registrantName) parts.push(`Registrant: ${registrantName}`);
 	if (registrantCountry) parts.push(`Country: ${registrantCountry}`);
-	if (registrationEvent?.eventDate) parts.push(`Created: ${registrationEvent.eventDate.split('T')[0]}`);
-	if (expirationEvent?.eventDate) parts.push(`Expires: ${expirationEvent.eventDate.split('T')[0]}`);
+	if (creationDate) parts.push(`Created: ${creationDate.split('T')[0]}`);
+	if (expirationDate) parts.push(`Expires: ${expirationDate.split('T')[0]}`);
 	if (lastChangedEvent?.eventDate) parts.push(`Updated: ${lastChangedEvent.eventDate.split('T')[0]}`);
 	if (eppStatus.length > 0) parts.push(`Status: ${eppStatus.join(', ')}`);
 	if (lockPosture.level !== 'unknown') parts.push(`Lock posture: ${lockPosture.level}`);
-	if (domainAgeDays !== null) parts.push(`Age: ${domainAgeDays} days`);
+	if (ages.domainAgeDays !== undefined) parts.push(`Age: ${ages.domainAgeDays} days`);
 
 	findings.push(
 		createFinding(

@@ -24,6 +24,8 @@ import {
  *     unmatched current/baseline occurrences counted as `gained`/`lost`.
  *     Persisted rows have no stable cross-scan finding code, so a title change
  *     is a loss plus a gain, not a severity transition.
+ *   - Both sides must already be comparable: `./unmeasured` picks them when a
+ *     check did not complete in one of the scans.
  *   - `highlights` is a top-N list ordered by severity desc then by domain for
  *     stability, capped at MAX_HIGHLIGHTS = 20 (the schema also enforces this).
  *   - `totals.by_severity` counts each individual delta (not just highlights)

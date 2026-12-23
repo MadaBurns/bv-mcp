@@ -231,8 +231,6 @@ export interface RecordInternalAccessLogInput {
 	status: string;
 	/** x-bv-caller header value, stored in the `client_type` column. */
 	clientType?: string | null;
-	/** Door label for the `source` column. Defaults to `'internal'`. */
-	source?: string;
 	intelligenceDb?: D1Database;
 	analyticsQueue?: { send(message: unknown, options?: { contentType?: 'json' }): Promise<void> };
 	analyticsPiiLevel?: import('../lib/analytics-pii').AnalyticsPiiLevel;
@@ -275,7 +273,7 @@ export function recordInternalAccessLog(input: RecordInternalAccessLogInput): vo
 		keyHash: undefined,
 		clientType: input.clientType ?? undefined,
 		country: undefined,
-		source: input.source ?? 'internal',
+		source: 'internal',
 		intelligenceDb: input.intelligenceDb,
 		analyticsQueue: input.analyticsQueue,
 		analyticsPiiLevel: input.analyticsPiiLevel,

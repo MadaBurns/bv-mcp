@@ -173,7 +173,7 @@ export function validateOverlayKeys(privateConfig, publicConfig) {
  * Spotter and the PDF renderer are all designed to degrade when their key is unset, so
  * requiring them would block deploys over a supported configuration:
  *   BV_RECON_KEY, BV_TLS_PROBE_KEY, CERTSPOTTER_TOKEN, BV_BROWSER_RENDERER_KEY,
- *   BV_CERTSTREAM_ADMIN_KEY, BV_MOBILE_INTERNAL_KEY, BV_INTERNAL_DEV_KEY(_2).
+ *   BV_CERTSTREAM_ADMIN_KEY, BV_INTERNAL_DEV_KEY(_2).
  *
  * Entries are added only once the secret is provisioned on the Worker: declaring a name
  * before it exists turns the gate into a deploy outage. KV_ENVELOPE_KEY is required

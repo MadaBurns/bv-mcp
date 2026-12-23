@@ -188,6 +188,7 @@ export interface ScheduledEnv {
 	// DEFAULT_* constants used directly at each call site below.
 	RATE_LIMIT?: KVNamespace;
 	BRAND_AUDIT_DB?: D1Database;
+	BRAND_AUDIT_PDF_QUEUE?: { send(message: unknown, options?: { contentType?: 'json' }): Promise<void> };
 	INTELLIGENCE_DB?: D1Database;
 	ANALYTICS_RETENTION_DAYS?: string;
 	/**
@@ -502,7 +503,7 @@ export async function handleScheduled(env: ScheduledEnv, scheduledTime = Date.no
 	// AND created_at < threshold), bounded MAX_REAP_PER_TICK.
 	if (env.BRAND_AUDIT_DB) {
 		try {
-			const reap = await reapStuckBrandAudits({ db: env.BRAND_AUDIT_DB });
+			const reap = await reapStuckBrandAudits({ db: env.BRAND_AUDIT_DB, pdfQueue: env.BRAND_AUDIT_PDF_QUEUE });
 			if (reap.reapedTargets > 0 || reap.scannedRows > 0) {
 				logEvent({
 					timestamp: new Date().toISOString(),
@@ -512,6 +513,7 @@ export async function handleScheduled(env: ScheduledEnv, scheduledTime = Date.no
 					details: {
 						scanned: reap.scannedRows,
 						reaped: reap.reapedTargets,
+						restored: reap.restoredTargets,
 						finalized: reap.finalizedAudits,
 						skippedOverCap: reap.skippedOverCap,
 					},
@@ -1640,7 +1642,7 @@ export async function handleDailyDigest(env: ScheduledEnv): Promise<void> {
 		const rows = await queryAnalyticsEngine(
 			env.CF_ACCOUNT_ID,
 			env.CF_ANALYTICS_TOKEN,
-			queryTierDigest('1', resolveAnalyticsDataset(env.ANALYTICS_DATASET)),
+			queryTierDigest('24', resolveAnalyticsDataset(env.ANALYTICS_DATASET)),
 		);
 		// #896 positive control: the client-IP lane's verdict rides along in the
 		// digest so `unknown` / `error` is seen by a human daily, not only logged.

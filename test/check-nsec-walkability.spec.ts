@@ -105,19 +105,19 @@ describe('checkNsecWalkability', () => {
 		return checkNsecWalkability(domain);
 	}
 
-	it('should parse NSEC3PARAM with salt and iterations as info', async () => {
+	it('should rate NSEC3PARAM with salt and iterations below the RFC 9276 setup', async () => {
 		// "1 0 10 AABBCCDD" → algorithm=1 (SHA-1), flags=0, iterations=10, salt=AABBCCDD
 		globalThis.fetch = vi.fn().mockResolvedValue(nsec3paramResponse('example.com', ['1 0 10 AABBCCDD']));
 
 		const result = await run();
 		expect(result.category).toBe('nsec_walkability');
 
-		// Standard NSEC3 with salt + iterations → info
-		const paramFinding = result.findings.find((f) => f.severity === 'info' && f.detail.includes('NSEC3'));
-		expect(paramFinding).toBeDefined();
+		const paramFinding = result.findings.find((f) => f.title === 'NSEC3 iteration count non-zero (10)');
+		expect(paramFinding?.severity).toBe('medium');
 		expect(paramFinding!.metadata?.algorithm).toBe('SHA-1');
 		expect(paramFinding!.metadata?.iterations).toBe(10);
 		expect(paramFinding!.metadata?.salt).toBe('AABBCCDD');
+		expect(result.findings.find((f) => f.title === 'NSEC3 uses non-empty salt')?.severity).toBe('low');
 	});
 
 	it('does not follow DoH redirects', async () => {
@@ -130,16 +130,34 @@ describe('checkNsecWalkability', () => {
 		}
 	});
 
-	it('should flag 0 iterations with no salt as medium severity', async () => {
-		// "1 0 0 -" → RFC 9276 default params: 0 iterations, no salt
+	it('should not penalise 0 iterations with no salt', async () => {
 		globalThis.fetch = vi.fn().mockResolvedValue(nsec3paramResponse('example.com', ['1 0 0 -']));
 
 		const result = await run();
-		expect(result.category).toBe('nsec_walkability');
 
-		const mediumFinding = result.findings.find((f) => f.severity === 'medium');
-		expect(mediumFinding).toBeDefined();
-		expect(mediumFinding!.detail).toMatch(/low enumeration cost|RFC 9276/i);
+		expect(result.findings.map((f) => f.severity)).toEqual(['info']);
+		expect(result.score).toBe(100);
+	});
+
+	it.each(['1 0 0 -', '1 0 10 -', '1 0 150 -', '1 0 0 AABB'])('check_dnssec and check_nsec_walkability rate "%s" alike', async (record) => {
+		const types: Record<string, [number, string]> = { NSEC3PARAM: [51, record], DNSKEY: [48, '257 3 13 a2V5'], DS: [43, '1 13 2 00'] };
+		globalThis.fetch = vi.fn().mockImplementation(async (input: string | URL | Request) => {
+			const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+			const name = url.searchParams.get('name') ?? '';
+			const [type, data] = types[url.searchParams.get('type') ?? ''] ?? [1, '192.0.2.1'];
+			return createDohResponse([{ name, type }], [{ name, type, TTL: 300, data }], { ad: true });
+		});
+		const { checkDnssec } = await import('../src/tools/check-dnssec');
+		const nsec3 = (findings: Array<{ title: string; severity: string }>) =>
+			findings.filter((f) => f.title.startsWith('NSEC3')).map((f) => [f.title, f.severity]);
+
+		const walkability = await run();
+		const dnssec = await checkDnssec('example.com');
+
+		expect(nsec3(walkability.findings)).toEqual(nsec3(dnssec.findings));
+		expect(nsec3(walkability.findings).length).toBeGreaterThan(0);
+		if (record === '1 0 0 -') expect(walkability.score).toBe(100);
+		else expect(walkability.score).toBeLessThan(100);
 	});
 
 	it('should flag a GENUINELY walkable plain-NSEC zone (signed, no NSEC3PARAM, real different next-name) as high', async () => {

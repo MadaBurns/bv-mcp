@@ -16,8 +16,9 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { toTenantScanSnapshot } from '../../src/tenants/scan-snapshot';
+import { parseTenantScanSnapshot, toTenantScanSnapshot } from '../../src/tenants/scan-snapshot';
 import type { ScanDomainResult } from '../../src/tools/scan-domain';
+import { makeScanDomainResult } from '../helpers/scan-capture';
 
 describe('toTenantScanSnapshot maturityStage', () => {
 	it('nulls maturity_stage for an NXDOMAIN-shaped (ungraded) scan, even though the raw stage is 0', () => {
@@ -49,6 +50,7 @@ describe('toTenantScanSnapshot maturityStage', () => {
 			grade: null,
 			maturityStage: null,
 			findings: [],
+			unmeasured: [],
 		});
 	});
 
@@ -79,6 +81,47 @@ describe('toTenantScanSnapshot maturityStage', () => {
 			grade: 'D',
 			maturityStage: 0,
 			findings: [],
+			unmeasured: [],
 		});
+	});
+});
+
+describe('unmeasured checks in the stored scan copy', () => {
+	it('lists the checks that timed out or errored, and only those', () => {
+		const result = makeScanDomainResult('example.com');
+		const check = result.checks[0];
+		result.checks = [
+			check,
+			{ ...check, category: 'dmarc', checkStatus: 'error' },
+			{ ...check, category: 'ssl', checkStatus: 'timeout' },
+			{ ...check, category: 'mx', checkStatus: undefined },
+		];
+		expect(toTenantScanSnapshot(result).unmeasured).toEqual(['dmarc', 'ssl']);
+	});
+
+	it.each([
+		['a name whose lookup failed', { reason: 'names_not_checked' }, true],
+		['a fingerprint request that was cut short', { errorKind: 'timeout' }, true],
+		['a certificate index that did not answer', { ctIndexFallback: 'failed' }, true],
+		['no certificate index configured', { ctIndexFallback: 'unbound' }, false],
+		['a platform DNS can never answer for', { errorKind: 'wildcard_suffix' }, false],
+	])('takeover sweep with %s', (_label, metadata, listed) => {
+		const result = makeScanDomainResult('example.com');
+		const check = result.checks[0];
+		const finding = { category: 'subdomain_takeover' as const, title: 'Note', severity: 'info' as const, detail: '', metadata };
+		result.checks = [{ ...check, category: 'subdomain_takeover', checkStatus: undefined, findings: [finding] }];
+		expect(toTenantScanSnapshot(result).unmeasured).toEqual(listed ? ['subdomain_takeover'] : []);
+	});
+
+	it('keeps the list when a stored scan is replayed under a new cycle', () => {
+		const stored = { score: 73, grade: 'C+', maturityStage: 2, findings: [], unmeasured: ['dmarc'] };
+		expect(parseTenantScanSnapshot(JSON.stringify(stored))).toEqual(stored);
+	});
+
+	it('still accepts a scan stored before the list existed, without inventing one', () => {
+		const older = { score: 73, grade: 'C+', maturityStage: 2, findings: [] };
+		const parsed = parseTenantScanSnapshot(JSON.stringify(older));
+		expect(parsed).toEqual(older);
+		expect(parsed).not.toHaveProperty('unmeasured');
 	});
 });

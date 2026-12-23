@@ -90,7 +90,7 @@ describe('discoverBrandDomainsFindings — gates', () => {
 		const f = onlyFinding(await findings('op-1', 'owner-1', db));
 		expect(f.title).toBe('Brand-domain discovery op-1: failed');
 		expect(f.severity).toBe('info');
-		expect(f.detail).toBe('status=failed target=example.com');
+		expect(f.detail).toBe('status=failed target=example.com — the discovery failed, so it has no verdict. Audit target processing failed.');
 		expect(f.metadata).toMatchObject({
 			summary: true,
 			auditId: 'op-1',

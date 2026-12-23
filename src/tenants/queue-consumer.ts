@@ -30,7 +30,6 @@ import { createAnalyticsClient, hashDomain } from '../lib/analytics';
 import { parseScoringConfigCached } from '../lib/scoring-config';
 import { parseCacheTtl, parsePerCheckTimeout, parseScanTimeout } from '../lib/config';
 import { ScanQueueMessageSchema, TENANT_ID_REGEX, type ScanQueueMessage } from '../schemas/tenant-internal';
-import { streamScanResult } from '../lib/hooks/analytics-stream';
 import { synchronizeCycleProgress } from './cycle-progress';
 import { resolveTenant, type ResolverEnv, type TenantDbHandle } from './tenant-resolver';
 import { certificateIndexOptions, type CertificateIndexEnv } from '../worker/runtime-config';
@@ -161,8 +160,6 @@ async function persistFindings(tenantDb: TenantDbHandle, scanId: string, domain:
 
 export type ScanQueueConsumerEnv = ResolverEnv & CertificateIndexEnv & {
 	SCAN_CACHE?: KVNamespace;
-	BV_WEB?: Fetcher;
-	BV_WEB_INTERNAL_KEY?: string;
 	PROFILE_ACCUMULATOR?: DurableObjectNamespace;
 	/** R10 - ProfileAccumulator write-sharding mode (default-off). See BvMcpEnv in index.ts. */
 	PROFILE_ACCUMULATOR_SHARDING?: string;
@@ -223,8 +220,18 @@ async function writeDlqRow(
 		.run();
 }
 
-/** Persist a successful scan + its findings to the per-tenant D1. */
-async function persistScan(
+/** Delete one scan row and its findings (findings first: they reference the scan). */
+async function deleteScan(tenantDb: TenantDbHandle, scanId: string): Promise<void> {
+	await tenantDb.prepare(DELETE_FINDINGS_FOR_SCAN_SQL).bind(scanId).run();
+	await tenantDb.prepare(DELETE_SCAN_SQL).bind(scanId).run();
+}
+
+/**
+ * Persist a successful scan + its findings to the per-tenant D1. Shared with the
+ * synchronous scan route. Throws when the scan was not saved; `now` supplies the
+ * time the domain was measured.
+ */
+export async function persistScan(
 	tenantDb: TenantDbHandle,
 	msg: ScanQueueMessage,
 	captured: TenantScanSnapshot | null,
@@ -248,7 +255,14 @@ async function persistScan(
 		.run();
 
 	if (captured?.findings.length) {
-		await persistFindings(tenantDb, scanId, msg.domain, captured.findings);
+		try {
+			await persistFindings(tenantDb, scanId, msg.domain, captured.findings);
+		} catch (err) {
+			// The cycle report counts scan rows, so a scan reported as failed must not
+			// leave one behind. Best-effort: a retry repairs what this cannot delete.
+			await deleteScan(tenantDb, scanId).catch(() => undefined);
+			throw err;
+		}
 	}
 
 	// Last, so a failed scan or findings write never marks the domain scanned.
@@ -311,7 +325,16 @@ async function restampCompletedScan(tenantDb: TenantDbHandle, cycleId: string, d
 	}
 }
 
-async function repairPartialScanIfNeeded(tenantDb: TenantDbHandle, cycleId: string, domain: string): Promise<'complete' | 'repaired' | 'missing'> {
+/** True when the cycle holds a scan of this domain with all of its findings. Changes nothing. */
+export async function cycleHoldsScan(tenantDb: TenantDbHandle, cycleId: string, domain: string): Promise<boolean> {
+	const existing = await tenantDb
+		.prepare(SCAN_COMPLETION_PROBE_SQL)
+		.bind(cycleId, domain)
+		.first<{ finding_count: number | null; persisted_findings: number | null }>();
+	return existing !== null && Number(existing.persisted_findings ?? 0) >= Number(existing.finding_count ?? 0);
+}
+
+export async function repairPartialScanIfNeeded(tenantDb: TenantDbHandle, cycleId: string, domain: string): Promise<'complete' | 'repaired' | 'missing'> {
 	const existing = await tenantDb
 		.prepare(SCAN_COMPLETION_PROBE_SQL)
 		.bind(cycleId, domain)
@@ -325,8 +348,7 @@ async function repairPartialScanIfNeeded(tenantDb: TenantDbHandle, cycleId: stri
 		return 'complete';
 	}
 
-	await tenantDb.prepare(DELETE_FINDINGS_FOR_SCAN_SQL).bind(existing.id).run();
-	await tenantDb.prepare(DELETE_SCAN_SQL).bind(existing.id).run();
+	await deleteScan(tenantDb, existing.id);
 	return 'repaired';
 }
 
@@ -566,13 +588,6 @@ export async function processScanMessage(
 	try {
 		const snapshot = captured as TenantScanSnapshot | null;
 		await persistScan(tenantDb, parsed, snapshot, clock);
-		ctx.waitUntil(streamScanResult(env, {
-			domain: parsed.domain,
-			grade: snapshot?.grade ?? null,
-			score: snapshot?.score ?? null,
-			sub_tenant_id: parsed.sub_tenant_id,
-			cycle_id: parsed.cycle_id
-		}));
 	} catch (err) {
 		// Persistence failure is transient (D1 contention, throttling). Retry.
 		// SQ-179: the prior `catch {}` discarded the thrown error entirely, so a

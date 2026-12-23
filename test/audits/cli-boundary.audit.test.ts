@@ -13,7 +13,13 @@ const sources = [commandSource, evidenceSource, clientSource, schemasSource].joi
 describe('CLI distribution boundary', () => {
 	it('preserves the MCP bin and adds the CLI build entry', () => {
 		const pkg = JSON.parse(packageJsonText) as { bin?: Record<string, string> };
-		expect(pkg.bin).toEqual({ 'blackveil-dns-mcp': 'dist/stdio.js', blackveil: 'dist/cli.js' });
+		// `blackveil-dns` (the package name) is the stdio server too, so `npx blackveil-dns`
+		// starts it. MCP Registry clients run the npm package by its name alone.
+		expect(pkg.bin).toEqual({
+			'blackveil-dns': 'dist/stdio.js',
+			'blackveil-dns-mcp': 'dist/stdio.js',
+			blackveil: 'dist/cli.js',
+		});
 		expect(tsupSource).toContain("entry: { cli: 'src/cli.ts' }");
 	});
 

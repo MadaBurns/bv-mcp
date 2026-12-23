@@ -22,6 +22,7 @@
  */
 
 import type { Finding } from '@blackveil/dns-checks/scoring';
+import { isCompletedCheck } from '../lib/ungraded-display';
 import type { ScanDomainResult } from '../tools/scan-domain';
 
 /**
@@ -41,6 +42,29 @@ export interface TenantScanSnapshot {
 	grade: string | null;
 	maturityStage: number | null;
 	findings: Finding[];
+	/**
+	 * Categories whose check did not complete (timed out or errored). Their findings are left
+	 * out of `findings`, so without this list "could not look" reads as "problem gone" in the
+	 * cycle comparison. `subdomain_takeover` is also listed when its sweep completed only in
+	 * part; what that sweep did find stays in `findings`. Absent on rows written before the
+	 * field existed: such a scan is compared as if every check had completed.
+	 */
+	unmeasured?: string[];
+}
+
+/**
+ * True for a takeover sweep that counts as completed but could not look everywhere this time:
+ * a name's lookup failed, a fingerprint request was cut short, or the certificate index did not
+ * answer. A target DNS can never judge does not count, because no later sweep judges it either.
+ */
+function isPartialTakeoverSweep(check: ScanDomainResult['checks'][number]): boolean {
+	return (
+		check.category === 'subdomain_takeover' &&
+		check.findings.some(
+			({ metadata }) =>
+				metadata?.reason === 'names_not_checked' || metadata?.errorKind === 'timeout' || metadata?.ctIndexFallback === 'failed',
+		)
+	);
 }
 
 /**
@@ -71,6 +95,7 @@ export function toTenantScanSnapshot(result: ScanDomainResult): TenantScanSnapsh
 		maturityStage:
 			result.score.overall === null || result.maturity?.indeterminate === true ? null : (result.maturity?.stage ?? null),
 		findings: result.score.findings ?? [],
+		unmeasured: result.checks.filter((check) => !isCompletedCheck(check) || isPartialTakeoverSweep(check)).map((check) => check.category),
 	};
 }
 
@@ -106,5 +131,7 @@ export function parseTenantScanSnapshot(json: string | null | undefined): Tenant
 		grade: typeof candidate.grade === 'string' ? candidate.grade : null,
 		maturityStage: typeof candidate.maturityStage === 'number' ? candidate.maturityStage : null,
 		findings: Array.isArray(candidate.findings) ? (candidate.findings as Finding[]) : [],
+		// Carried through so a replayed scan stays as honest as the one it copies.
+		...(Array.isArray(candidate.unmeasured) ? { unmeasured: candidate.unmeasured.filter((c) => typeof c === 'string') } : {}),
 	};
 }

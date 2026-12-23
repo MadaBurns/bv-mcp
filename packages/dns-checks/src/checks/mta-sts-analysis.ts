@@ -175,7 +175,7 @@ export function getMtaStsPolicyFindings(body: string, policyUrl: string): Findin
 					'mta_sts',
 					'MTA-STS max_age exceeds one year',
 					'info',
-					`MTA-STS max_age is ${maxAge} seconds (more than 1 year). This is acceptable but noted.`,
+					`MTA-STS max_age is ${maxAge} seconds (more than 1 year), above the RFC 8461 maximum of 31557600. Lower it to that value or less.`,
 				),
 			);
 		}

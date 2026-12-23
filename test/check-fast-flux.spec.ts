@@ -75,9 +75,9 @@ describe('checkFastFlux', () => {
 				aCallCount++;
 				// Each round returns different IPs
 				const roundIps = [
-					['192.0.2.1', '5.6.7.8'],
-					['9.10.11.12', '13.14.15.16'],
-					['17.18.19.20', '21.22.23.24'],
+					[1, 2, 3, 4].map((n) => `192.0.2.${n}`),
+					[5, 6, 7, 8].map((n) => `192.0.2.${n}`),
+					[9, 10, 11, 12].map((n) => `192.0.2.${n}`),
 				];
 				const idx = Math.min(aCallCount - 1, roundIps.length - 1);
 				return Promise.resolve(aResponse('flux.example.com', roundIps[idx], 60));
@@ -177,9 +177,9 @@ describe('checkFastFlux', () => {
 				aaaaCallCount++;
 				// Rotating AAAA records
 				const roundIps = [
-					['2001:db8::1'],
-					['2001:db8::2'],
-					['2001:db8::3'],
+					[1, 2, 3, 4].map((n) => `2001:db8::${n}`),
+					[5, 6, 7, 8].map((n) => `2001:db8::${n}`),
+					['a', 'b', 'c', 'd'].map((n) => `2001:db8::${n}`),
 				];
 				const idx = Math.min(aaaaCallCount - 1, roundIps.length - 1);
 				return Promise.resolve(aaaaResponse('v6flux.example.com', roundIps[idx], 60));
@@ -197,5 +197,75 @@ describe('checkFastFlux', () => {
 		expect(highFinding!.metadata?.flux_detected).toBe(true);
 		// Verify IPv6 IPs are included in the unique IP set
 		expect((highFinding!.metadata?.unique_ips as number)).toBeGreaterThan(1);
+	});
+
+	/** A answers by round; `null` is a failed lookup. AAAA is always empty. */
+	function rounds(answers: Array<string[] | null>, ttl = 60) {
+		let call = 0;
+		globalThis.fetch = vi.fn().mockImplementation((input: string | URL | Request) => {
+			const url = new URL(input instanceof Request ? input.url : input.toString());
+			if (url.searchParams.get('type') !== 'A') return Promise.resolve(emptyResponse('example.com', 28));
+			const ips = answers[call++];
+			if (ips === null) return Promise.resolve(createDohResponse([{ name: 'example.com', type: 1 }], [], { status: 2 }));
+			return Promise.resolve(aResponse('example.com', ips, ttl));
+		});
+	}
+
+	it('does not raise a high alarm for two alternating addresses', async () => {
+		rounds([['192.0.2.1'], ['192.0.2.2'], ['192.0.2.1']]);
+		const result = await run();
+		expect(result.findings.find((f) => f.severity === 'high')).toBeUndefined();
+		expect(primaryFinding(result.findings)?.metadata).toMatchObject({ flux_detected: false, unique_ips: 2, ip_set_changes: 2 });
+	});
+
+	it('does not raise a high alarm for a CDN swapping one set of four addresses for another', async () => {
+		const first = [1, 2, 3, 4].map((n) => `192.0.2.${n}`);
+		const second = [5, 6, 7, 8].map((n) => `192.0.2.${n}`);
+		rounds([first, second, first]);
+		const result = await run();
+		expect(result.findings.find((f) => f.severity === 'high')).toBeUndefined();
+		expect(primaryFinding(result.findings)?.metadata).toMatchObject({ flux_detected: false, unique_ips: 8, ip_set_changes: 2 });
+	});
+
+	const ips = (from: number, count: number) => Array.from({ length: count }, (_, i) => `192.0.2.${from + i}`);
+
+	it.each([
+		[10, false],
+		[11, true],
+	])('%i rotating addresses: flux %s', async (count, flux) => {
+		rounds([ips(1, 5), ips(6, count - 5), ips(1, 5)]);
+		const result = await run();
+		expect(primaryFinding(result.findings)?.metadata).toMatchObject({ flux_detected: flux, unique_ips: count });
+	});
+
+	it('does not count addresses that stay the same', async () => {
+		rounds([[...ips(1, 10), '198.51.100.1'], [...ips(1, 10), '198.51.100.2'], [...ips(1, 10), '198.51.100.1']]);
+		const result = await run();
+		expect(primaryFinding(result.findings)?.metadata).toMatchObject({ flux_detected: false, unique_ips: 12 });
+	});
+
+	it('does not combine a low AAAA TTL with rotation of long-lived A records', async () => {
+		let call = 0;
+		globalThis.fetch = vi.fn().mockImplementation((input: string | URL | Request) => {
+			const url = new URL(input instanceof Request ? input.url : input.toString());
+			if (url.searchParams.get('type') !== 'A') return Promise.resolve(aaaaResponse('example.com', ['2001:db8::1'], 60));
+			return Promise.resolve(aResponse('example.com', ips(1 + 6 * call++, 6), 3600));
+		});
+		const result = await run();
+		expect(primaryFinding(result.findings)?.metadata).toMatchObject({ flux_detected: false, unique_ips: 19 });
+	});
+
+	it('does not count a failed lookup as an address change, and discloses it', async () => {
+		rounds([['192.0.2.1'], null, ['192.0.2.1']]);
+		const result = await run();
+		expect(primaryFinding(result.findings)?.metadata).toMatchObject({ flux_detected: false, ip_set_changes: 0 });
+		expect(result.findings.find((f) => f.title === 'Some DNS lookups failed')?.metadata).toMatchObject({ failed_lookups: 1 });
+		expect(result.partial).toBe(true);
+	});
+
+	it('abstains when too few lookups completed to compare rounds', async () => {
+		rounds([['192.0.2.1'], null, null]);
+		const result = await run();
+		expect(result).toMatchObject({ checkStatus: 'error', passed: false, partial: true });
 	});
 });

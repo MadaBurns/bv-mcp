@@ -381,11 +381,11 @@ describe('mapCompliance — producer wiring for an unmeasured domain', () => {
 
 		expect(report.assessed).toBe(true);
 		expect(report.caveat).toBeNull();
-		// spf passes, dmarc fails → NIST §4.3.1 pass, §4.3.3 fail; the categories with
+		// spf passes, dmarc fails → NIST §4.4 pass, §4.6 fail; the categories with
 		// no check (mta_sts, dane, …) abstain rather than fabricating a failure.
 		const nist = report.frameworks.nist_800_177;
-		expect(nist.mappings.find((m) => m.controlId === '§4.3.1')!.status).toBe('pass');
-		expect(nist.mappings.find((m) => m.controlId === '§4.3.3')!.status).toBe('fail');
+		expect(nist.mappings.find((m) => m.controlId === '§4.4')!.status).toBe('pass');
+		expect(nist.mappings.find((m) => m.controlId === '§4.6')!.status).toBe('fail');
 		expect(nist.percentage).not.toBeNull();
 		expect(nist.assessedControls).toBeGreaterThan(0);
 	});
@@ -401,7 +401,7 @@ describe('mapCompliance — producer wiring for an unmeasured domain', () => {
 		expect(report.score).toBeNull();
 		expect(report.assessed).toBe(true);
 		expect(report.caveat).toBeNull();
-		expect(report.frameworks.nist_800_177.mappings.find((m) => m.controlId === '§4.3.3')!.status).toBe('fail');
+		expect(report.frameworks.nist_800_177.mappings.find((m) => m.controlId === '§4.6')!.status).toBe('fail');
 
 		const text = formatCompliance(report, 'full');
 		expect(text).toContain('not measured');

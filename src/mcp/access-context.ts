@@ -9,6 +9,8 @@ import { validateJsonRpcRequest } from './request';
 export interface AccessContextOptions {
 	serverVersion: string;
 	pseudonymSecret?: string;
+	/** The request carried a credential, so an unauthenticated result means it was rejected. */
+	credentialPresented?: boolean;
 }
 
 export interface AccessContextResponse {
@@ -89,6 +91,7 @@ export async function handleAccessContextRequest(
 	const receipt = {
 		available: true,
 		authenticated: auth.authenticated,
+		...(!auth.authenticated && options.credentialPresented ? { reason: 'credential_rejected' } : {}),
 		effectiveTier,
 		ownerVerified: auth.authenticated && effectiveTier === 'owner' && (ownerIpGate === 'allowed' || ownerIpGate === 'not_required'),
 		ownerIpGate,
