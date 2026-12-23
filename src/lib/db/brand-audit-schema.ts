@@ -139,6 +139,12 @@ export const brandAuditWatches = sqliteTable(
 		/** 1=active, 0=paused. Deletion is via the watch tool, not soft-delete here. */
 		active: integer('active', { mode: 'boolean' }).notNull().default(true),
 		created_at: integer('created_at').notNull(),
+		/** Who the watch limit and the monthly budget count against: the organisation, else owner_id. Null on older rows. Never ownership. */
+		quota_principal_id: text('quota_principal_id'),
+		/** Caller's tier at registration. Null on older rows and first-party watches, whose scheduled runs are not charged. */
+		quota_tier: text('quota_tier'),
+		/** Epoch ms until which the cron skips a watch whose monthly budget is spent. */
+		quota_resume_at: integer('quota_resume_at'),
 	},
 	(t) => [
 		index('idx_brand_audit_watches_owner').on(t.owner_id, t.created_at),

@@ -69,14 +69,6 @@ function createOutageD1(message = 'D1_ERROR: database is locked: SQLITE_BUSY') {
 	return { db: { prepare } as unknown as D1Database, prepare };
 }
 
-/** D1 stub whose every write succeeds — used as the "sibling" binding a D1 outage must not block. */
-function createHealthyD1() {
-	const run = vi.fn(async () => ({ success: true }) as unknown as D1Response);
-	const bind = vi.fn(() => ({ run }));
-	const prepare = vi.fn((sql: string) => ({ bind, sql }));
-	return { db: { prepare } as unknown as D1Database, prepare, bind, run };
-}
-
 /** Drains every promise handed to a captured `waitUntil` mock (fire-and-forget tails). */
 async function drain(waitUntil: ReturnType<typeof vi.fn>): Promise<void> {
 	await Promise.allSettled(waitUntil.mock.calls.map((c) => c[0] as Promise<unknown>));
@@ -200,18 +192,21 @@ describe('Chaos B: access-log D1 (INTELLIGENCE_DB) outage', () => {
 		 * chain and by `checkAccessRollupProvisioned`'s own try/catch (both in
 		 * src/scheduled.ts). Removing either `.catch`/try-catch — letting the
 		 * rejection propagate out of `handleScheduled` — would make the
-		 * `resolves` assertion below reject instead, and the SCAN_SCHEDULE_DB
-		 * sibling assertion would never even run (a rejected handleScheduled
-		 * aborts the awaiting test before it gets there).
+		 * `resolves` assertion below reject instead, and the later alerting-lane
+		 * assertion would never even run (a rejected handleScheduled aborts the
+		 * awaiting test before it gets there).
 		 */
-		it('Given INTELLIGENCE_DB throws on the retention DELETE and the rollup-missing SELECT, handleScheduled resolves and the sibling SCAN_SCHEDULE_DB prune still runs', async () => {
+		it('Given INTELLIGENCE_DB throws on the retention DELETE and the rollup-missing SELECT, handleScheduled resolves and the later alerting lanes still run', async () => {
 			const { handleScheduled } = await import('../../src/scheduled');
 			const outage = createOutageD1();
-			const sibling = createHealthyD1();
+			const fetchSpy = vi.fn(async (_input: RequestInfo | URL) => Response.json({ data: [] }));
+			globalThis.fetch = fetchSpy as typeof fetch;
 
 			const env = {
 				INTELLIGENCE_DB: outage.db,
-				SCAN_SCHEDULE_DB: sibling.db,
+				CF_ACCOUNT_ID: 'test-account',
+				CF_ANALYTICS_TOKEN: 'test-token',
+				SCAN_CANARY_ENABLED: 'false',
 				// The rollup probe only runs with the rollup flag on (SQ-500); the outage case needs it exercised.
 				ANALYTICS_ROLLUP_INTERNAL: 'true',
 				ALERT_WEBHOOK_URL: 'https://hooks.example.com/test',
@@ -222,8 +217,8 @@ describe('Chaos B: access-log D1 (INTELLIGENCE_DB) outage', () => {
 			// Both D1 call sites named in the ticket were actually exercised, not skipped.
 			expect(outage.prepare).toHaveBeenCalledWith(expect.stringContaining('DELETE FROM mcp_access_log'));
 			expect(outage.prepare).toHaveBeenCalledWith(expect.stringContaining('FROM mcp_access_rollup'));
-			// Sibling periodic work in the same tick still ran.
-			expect(sibling.prepare).toHaveBeenCalledWith(expect.stringContaining('DELETE FROM scan_rollup'));
+			// Later periodic work in the same tick, which does not depend on D1, still ran.
+			expect(fetchSpy.mock.calls.some(([input]) => String(input).includes('/analytics_engine/sql'))).toBe(true);
 		});
 	});
 

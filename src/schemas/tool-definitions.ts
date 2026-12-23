@@ -640,14 +640,14 @@ const TOOL_DEFS = {
 	},
 	list_brand_audit_watches: {
 		description:
-			"Returns the caller's recurring brand-audit watches: watchId, domain, interval, webhook presence, last-run time, and active state. Owner-scoped. Read-only.",
+			"Returns the caller's recurring brand-audit watches: watchId, domain, interval, webhook presence, last run, active state and pause. Owner-scoped. Read-only.",
 		group: 'discovery',
 		scanIncluded: false,
 		openWorld: false,
 	},
 	register_brand_audit_watch: {
 		description:
-			'Creates a recurring brand-audit watch for a domain on a daily/weekly/monthly cadence. Each run enqueues a fresh brand_audit_batch_start and (when a webhook is configured) POSTs a diff webhook on classification drift. Returns the new watchId. Owner-scoped; per-principal cap of 20 active watches.',
+			'Creates a recurring brand-audit watch for a domain on a daily/weekly/monthly cadence. Each run uses the monthly brand audit budget and (with a webhook set) POSTs a diff webhook on classification drift. Returns the new watchId. Owner-scoped; at most 20 active watches per person or sign-in organization.',
 		group: 'discovery',
 		scanIncluded: false,
 		mutating: true,

@@ -148,6 +148,9 @@ describe('registerBrandAuditWatch — persistence outcomes', () => {
 			1,
 			1_750_000_000_000,
 			'owner-1',
+			null,
+			'owner-1',
+			'owner-1',
 			20,
 		]);
 		expect(f.title).toBe('Brand audit watch registered: apple.com (weekly)');
