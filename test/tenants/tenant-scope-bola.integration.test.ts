@@ -31,7 +31,6 @@ type TestEnv = typeof env & {
 	BV_MCP_TENANT_KEY?: string;
 	BV_MCP_BRAND_WEBHOOK_KEY?: string;
 	BV_WEB_INTERNAL_KEY?: string;
-	BV_MOBILE_INTERNAL_KEY?: string;
 	BV_MCP_OAUTH_MINT_KEY?: string;
 	BV_MCP_OAUTH_REVOKE_KEY?: string;
 	BV_MCP_TOOL_DELEGATION_KEY?: string;
@@ -128,7 +127,6 @@ describe('FINDING #5: fail-closed tenant-scope assertion (BOLA)', () => {
 
 	it.each([
 		'BV_WEB_INTERNAL_KEY',
-		'BV_MOBILE_INTERNAL_KEY',
 		'BV_MCP_OAUTH_MINT_KEY',
 		'BV_MCP_OAUTH_REVOKE_KEY',
 		'BV_MCP_TOOL_DELEGATION_KEY',

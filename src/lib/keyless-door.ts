@@ -18,22 +18,20 @@ import { BOUND_DOOR_METHODS, BOUND_DOOR_PATH, markBoundDoorRequest } from './bou
 import { LEGACY_BRAND_OWNER_PROOF_HEADER } from './brand-audit-legacy-owner-proof';
 
 /** Who is calling. Also the stable name written to the access log's `client_type` column. */
-export type KeylessCaller = 'tracker' | 'mobile' | 'operator';
+export type KeylessCaller = 'tracker' | 'operator';
 
 interface KeylessDoorRights {
 	/** The only path the door serves. Exact match. */
 	path: string;
 	methods: readonly string[];
-	/** Tier on `/mcp`. `null` = no rights there; the door's path is authorized by its own route. */
-	tier: McpApiKeyTier | null;
+	/** Tier on `/mcp`. */
+	tier: McpApiKeyTier;
 }
 
 /** The whole grant of each door. A new caller gets its own row and its own entry point class. */
 export const KEYLESS_DOORS: Readonly<Record<KeylessCaller, KeylessDoorRights>> = {
 	/** `developer`: the lowest tier that includes every tool this caller uses (`map_supply_chain` is paid-only). */
 	tracker: { path: BOUND_DOOR_PATH, methods: BOUND_DOOR_METHODS, tier: 'developer' },
-	/** Runs as the internal door's `mobile` principal (`src/internal.ts`): `scan_domain` only, no batch. */
-	mobile: { path: '/internal/tools/call', methods: ['POST'], tier: null },
 	/** Owner rights. `OWNER_ALLOW_IPS` does not apply: a bound call has no client IP to check. */
 	operator: { path: BOUND_DOOR_PATH, methods: BOUND_DOOR_METHODS, tier: 'owner' },
 };
@@ -75,7 +73,6 @@ export function keylessRatePrincipal(caller: KeylessCaller): string {
  */
 export async function keylessDoorAuth(caller: KeylessCaller): Promise<TierAuthResult> {
 	const { tier } = KEYLESS_DOORS[caller];
-	if (!tier) return { authenticated: false };
 	const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`keyless-door\0${caller}`)));
 	const keyHash = Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
 	return { authenticated: true, tier, keyHash, ownerIpGate: tier === 'owner' ? 'not_required' : 'not_applicable' };

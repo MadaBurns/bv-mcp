@@ -15,6 +15,7 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 ### Removed
 
 - A finished tenant scan no longer sends a copy (domain, grade, score) to the website, where nothing read it. Scans are still saved in the tenant database.
+- The phone app's keyless entry point, its internal key and its scan-only internal principal. A bearer holding that key is now refused on every internal route; the other keys and entry points are unchanged.
 
 ## [3.134.0] - 2026-12-23
 

@@ -38,7 +38,6 @@ import { parseWebPostureEnabled } from './tools/scan/web-posture';
 import { handleToolsCall, INTERNAL_BATCH_SAFE_TOOLS } from './handlers/tools';
 import { isAuthorizedRequest } from './lib/auth';
 import { BOUND_DOOR_SOURCE } from './lib/bound-door';
-import { keylessDoorCaller } from './lib/keyless-door';
 import { createAnalyticsClient } from './lib/analytics';
 import { parseScoringConfigCached } from './lib/scoring-config';
 import { buildBrandTierLookups } from './lib/brand-tier-lookups';
@@ -196,20 +195,6 @@ type InternalEnv = Partial<Record<McpSecurityCriticalSecretKey, string | undefin
 	/** OPTIONAL server secret deriving per-watch webhook signing keys; absent = unsigned. */
 	WATCH_WEBHOOK_SIGNING_SECRET?: string;
 	/**
-	 * Independent internal-door credential for the BizFit mobile Worker (`claude-proxy`),
-	 * accepted on /internal/tools/* ONLY — never /analytics/* or /tenants/*.
-	 *
-	 * Exists so a lower-trust consumer is not handed `BV_WEB_INTERNAL_KEY`, which is a
-	 * BIDIRECTIONAL shared bearer with bv-web-prod (bv-web-prod → here, and here → bv-web-prod's
-	 * validate-key / get_domain_rank benchmark / M365 proxy). A separate slot means the mobile
-	 * Worker can be rotated or revoked without touching bv-web-prod, and a leak on the mobile
-	 * side does not expose bv-web-prod's credential in either direction.
-	 *
-	 * Same rationale as the BV_INTERNAL_DEV_KEY / BV_INTERNAL_DEV_KEY_2 pair in
-	 * src/lib/tier-auth.ts: add a per-consumer key without rotating the incumbent.
-	 */
-	BV_MOBILE_INTERNAL_KEY?: string;
-	/**
 	 * Opt-out flag for the defense-in-depth bearer gate on /tools/* and /analytics/*.
 	 * Default: gate is ACTIVE (bearer required). Set to 'false' to disable the bearer
 	 * requirement and rely solely on the cf-connecting-ip network guard.
@@ -268,7 +253,7 @@ type InternalEnv = Partial<Record<McpSecurityCriticalSecretKey, string | undefin
 	ENFORCE_CONTRACT_FLAG_GATE?: string;
 };
 
-type InternalPrincipal = 'web' | 'mobile' | 'tenant' | 'tenant-tool' | 'watch-cleanup' | 'dmarc-enrichment' | 'network';
+type InternalPrincipal = 'web' | 'tenant' | 'tenant-tool' | 'watch-cleanup' | 'dmarc-enrichment' | 'network';
 type InternalAppEnv = { Bindings: InternalEnv; Variables: { internalPrincipal: InternalPrincipal } };
 
 /** Printable, non-whitespace HTTP token bounded before it reaches strong state. */
@@ -322,7 +307,6 @@ const WATCH_CLEANUP_TOOLS: ReadonlySet<string> = new Set(['list_brand_audit_watc
 const INTERNAL_TOOL_AUTHORITY: Record<InternalPrincipal, { capabilityAuthenticated: boolean; fullAuthority: boolean }> = {
 	web: { capabilityAuthenticated: true, fullAuthority: true },
 	network: { capabilityAuthenticated: false, fullAuthority: true },
-	mobile: { capabilityAuthenticated: true, fullAuthority: false },
 	tenant: { capabilityAuthenticated: true, fullAuthority: false },
 	'tenant-tool': { capabilityAuthenticated: true, fullAuthority: false },
 	'watch-cleanup': { capabilityAuthenticated: true, fullAuthority: false },
@@ -633,7 +617,7 @@ function warnOptionalCapabilityDisabledOnce(env: InternalEnv, name: OptionalDedi
  *
  * Takes the list of env var names whose values are accepted on the routes it fronts, so a
  * per-consumer credential can be granted to one route group without granting it everywhere.
- * `/tools/*` accepts general web/mobile credentials plus the separate web
+ * `/tools/*` accepts the web credential plus the separate web
  * delegation and ops cleanup capabilities; only those two narrow principals
  * may send tenant context, and each has an exact tool allowlist.
  * `/analytics/*` accepts only `BV_WEB_INTERNAL_KEY`; `/tenants/*` accepts only
@@ -654,7 +638,7 @@ function warnOptionalCapabilityDisabledOnce(env: InternalEnv, name: OptionalDedi
  */
 const internalLenientAuthGate = (
 	acceptedKeys: ReadonlyArray<
-		'BV_WEB_INTERNAL_KEY' | 'BV_MOBILE_INTERNAL_KEY' | 'BV_MCP_TENANT_KEY' | OptionalDedicatedCapability
+		'BV_WEB_INTERNAL_KEY' | 'BV_MCP_TENANT_KEY' | OptionalDedicatedCapability
 	>,
 ): import('hono').MiddlewareHandler<InternalAppEnv> => {
 	return async (c, next) => {
@@ -681,7 +665,7 @@ const internalLenientAuthGate = (
 			.filter(
 				(entry): entry is { name: (typeof acceptedKeys)[number]; key: string } => typeof entry.key === 'string' && entry.key.length > 0,
 			)
-			// Tenant delegation is higher trust than the fleet/mobile credentials. A weak or
+			// Tenant delegation is higher trust than the fleet credential. A weak or
 			// reused optional capability is never an auth match (otherwise a holder of the
 			// colliding lower-trust secret inherits tenant assertion authority), but it
 			// disables only that capability: the primary credentials keep working.
@@ -702,25 +686,22 @@ const internalLenientAuthGate = (
 		// Retain the authenticated principal for authorization. Dedicated tenant
 		// delegation collisions have already failed closed above.
 		const matchedNames = expected.filter((_entry, index) => matches[index]).map((entry) => entry.name);
-		const principal: InternalPrincipal = matchedNames.includes('BV_MOBILE_INTERNAL_KEY')
-			? 'mobile'
-			: matchedNames.includes('BV_MCP_TENANT_KEY')
-				? 'tenant'
-				: matchedNames.includes('BV_MCP_TOOL_DELEGATION_KEY')
-					? 'tenant-tool'
-					: matchedNames.includes('BV_MCP_WATCH_CLEANUP_KEY')
-						? 'watch-cleanup'
-						: matchedNames.includes('BV_MCP_DMARC_ENRICHMENT_KEY')
-							? 'dmarc-enrichment'
-							: 'web';
+		const principal: InternalPrincipal = matchedNames.includes('BV_MCP_TENANT_KEY')
+			? 'tenant'
+			: matchedNames.includes('BV_MCP_TOOL_DELEGATION_KEY')
+				? 'tenant-tool'
+				: matchedNames.includes('BV_MCP_WATCH_CLEANUP_KEY')
+					? 'watch-cleanup'
+					: matchedNames.includes('BV_MCP_DMARC_ENRICHMENT_KEY')
+						? 'dmarc-enrichment'
+						: 'web';
 		c.set('internalPrincipal', principal);
 		return next();
 	};
 };
 const webOnlyGate = internalLenientAuthGate(['BV_WEB_INTERNAL_KEY']);
 const webAndTenantToolGate = internalLenientAuthGate(['BV_MCP_TOOL_DELEGATION_KEY', 'BV_MCP_WATCH_CLEANUP_KEY', 'BV_WEB_INTERNAL_KEY']);
-const webMobileAndTenantToolGate = internalLenientAuthGate([
-	'BV_MOBILE_INTERNAL_KEY',
+const toolCallGate = internalLenientAuthGate([
 	'BV_MCP_DMARC_ENRICHMENT_KEY',
 	'BV_MCP_TOOL_DELEGATION_KEY',
 	'BV_MCP_WATCH_CLEANUP_KEY',
@@ -742,32 +723,14 @@ const tenantOnlyGate: import('hono').MiddlewareHandler<InternalAppEnv> = async (
 	return next();
 };
 
-/**
- * The exact internal paths `BV_MOBILE_INTERNAL_KEY` may reach. Everything else under
- * /internal/* stays web-key-only.
- *
- * Deliberately `/tools/call` and NOT all of `/tools/*`: `/tools/batch` takes `domains: string[]`
- * plus a caller-set `concurrency`, so one request there fans out a scan across many domains. The
- * mobile Worker's client posts to `/tools/call` and nothing else, so a leak of its key must not
- * become a bulk-scanning capability. Full mount path — `internalRoutes` is mounted at `/internal`
- * in src/index.ts.
- */
-const MOBILE_ACCESSIBLE_PATHS: ReadonlySet<string> = new Set(['/internal/tools/call']);
-
+// `/tools/call` alone also accepts the DMARC enrichment capability; every other `/tools/*` path does not.
 // One registration, not two: Hono runs EVERY matching middleware in registration order, so a
 // narrow `.use('/tools/call', …)` plus a broad `.use('/tools/*', …)` would run both on
-// /tools/call and the broader web-only gate would then reject a valid mobile bearer. Selecting
-// the gate per-request inside a single registration is what keeps that correct.
-internalRoutes.use('/tools/*', (c, next) => {
-	if (!MOBILE_ACCESSIBLE_PATHS.has(new URL(c.req.url).pathname)) return webAndTenantToolGate(c, next);
-	// The keyless mobile door stands in for the mobile bearer, with the same principal and rights. It is
-	// decided before the gate, so REQUIRE_INTERNAL_AUTH=false cannot widen it to the `network` principal.
-	if (keylessDoorCaller(c.req.raw) === 'mobile') {
-		c.set('internalPrincipal', 'mobile');
-		return next();
-	}
-	return webMobileAndTenantToolGate(c, next);
-});
+// /tools/call and the broader gate would then reject a valid DMARC bearer. Full mount path:
+// `internalRoutes` is mounted at `/internal` in src/index.ts.
+internalRoutes.use('/tools/*', (c, next) =>
+	new URL(c.req.url).pathname === '/internal/tools/call' ? toolCallGate(c, next) : webAndTenantToolGate(c, next),
+);
 internalRoutes.use('/analytics/*', webOnlyGate);
 internalRoutes.use('/tenants/*', tenantOnlyGate);
 
@@ -845,12 +808,6 @@ internalRoutes.post('/tools/call', async (c) => {
 	});
 	if (!brandOwnerReconciliation.ok) {
 		return c.json({ error: brandOwnerReconciliation.error }, brandOwnerReconciliation.status, { 'Cache-Control': 'no-store' });
-	}
-
-	// The mobile credential is a scan-only capability. Authorization is derived
-	// from the matched bearer, never from the caller-controlled X-BV-Caller header.
-	if (principal === 'mobile' && normalizedToolName !== 'scan_domain') {
-		return c.json({ error: 'mobile_tool_not_allowed' }, 403, { 'Cache-Control': 'no-store' });
 	}
 
 	// Agent-chat caller: enforce the read-only allowlist (defense-in-depth; bv-web
@@ -946,14 +903,12 @@ internalRoutes.post('/tools/call', async (c) => {
 	// key_hash null, x-bv-caller → client_type. Best-effort via waitUntil.
 	const accessLogDomains = extractAccessLogDomains(body.arguments);
 	if (accessLogDomains.length > 0) {
-		const doorCaller = keylessDoorCaller(c.req.raw);
 		recordInternalAccessLog({
 			toolName: normalizeToolName(body.name),
 			domain: accessLogDomains[0],
 			domains: accessLogDomains,
 			status: result.isError ? 'error' : 'pass',
-			clientType: doorCaller ?? c.req.header(AGENT_CALLER_HEADER) ?? null,
-			source: doorCaller ? BOUND_DOOR_SOURCE : undefined,
+			clientType: c.req.header(AGENT_CALLER_HEADER) ?? null,
 			intelligenceDb: c.env.INTELLIGENCE_DB,
 			analyticsQueue: c.env.MCP_ANALYTICS_QUEUE,
 			analyticsPiiLevel: parseAnalyticsPiiLevel(c.env.ANALYTICS_PII_LEVEL),

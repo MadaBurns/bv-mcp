@@ -82,13 +82,13 @@ describe('evaluateToolPolicy — internal surface', () => {
 	const web = { surface: 'internal', authenticated: true, tier: 'owner', fullInternalAuthority: true } as const;
 	/** REQUIRE_INTERNAL_AUTH=false: the cf-connecting-ip guard alone, no key presented. */
 	const network = { surface: 'internal', authenticated: false, tier: 'free', fullInternalAuthority: true } as const;
-	/** The BizFit mobile Worker: a real key, but a narrow one. */
-	const mobile = { surface: 'internal', authenticated: true, tier: 'free', fullInternalAuthority: false } as const;
+	/** DMARC enrichment: a real key, but a narrow one. */
+	const narrow = { surface: 'internal', authenticated: true, tier: 'free', fullInternalAuthority: false } as const;
 	/** bv-web tenant delegation, carrying the tenant's own paid tier. */
 	const tenantTool = { surface: 'internal', authenticated: true, tier: 'developer', fullInternalAuthority: false } as const;
 
 	it('allows internal-only tools — that is what the set means', () => {
-		for (const caller of [web, network, mobile, tenantTool]) {
+		for (const caller of [web, network, narrow, tenantTool]) {
 			expect(evaluateToolPolicy({ ...caller, tool: 'map_registrar_products' })).toEqual({ allowed: true });
 		}
 	});
@@ -99,7 +99,7 @@ describe('evaluateToolPolicy — internal surface', () => {
 		// internal bearer into a customer's Entra tenant.
 		expect(evaluateToolPolicy({ ...network, tool: 'query_signins' })).toEqual({ allowed: false, block: 'auth_required' });
 		// A real key, but a narrow capability.
-		expect(evaluateToolPolicy({ ...mobile, tool: 'query_signins' })).toEqual({ allowed: false, block: 'auth_required' });
+		expect(evaluateToolPolicy({ ...narrow, tool: 'query_signins' })).toEqual({ allowed: false, block: 'auth_required' });
 		expect(evaluateToolPolicy({ ...tenantTool, tool: 'query_signins' })).toEqual({ allowed: false, block: 'auth_required' });
 	});
 
@@ -112,9 +112,9 @@ describe('evaluateToolPolicy — internal surface', () => {
 	});
 
 	it('applies the paid-only quota rule to every narrower internal principal', () => {
-		// The mobile credential is free-tier: if its scan-only allowlist were ever
+		// A narrow credential is free-tier: if its tool allowlist were ever
 		// widened, the paid surface still stays shut.
-		expect(evaluateToolPolicy({ ...mobile, tool: 'discover_subdomains' })).toEqual({ allowed: false, block: 'paid_only' });
+		expect(evaluateToolPolicy({ ...narrow, tool: 'discover_subdomains' })).toEqual({ allowed: false, block: 'paid_only' });
 		// Tenant delegation carries the tenant's paid tier, so its three brand-watch
 		// tools (all paid-only) keep working.
 		expect(evaluateToolPolicy({ ...tenantTool, tool: 'register_brand_audit_watch' })).toEqual({ allowed: true });
@@ -130,7 +130,7 @@ describe('evaluateToolPolicy — internal surface', () => {
 	});
 
 	it('leaves an ordinary hygiene tool alone for every internal principal', () => {
-		for (const caller of [web, network, mobile, tenantTool]) {
+		for (const caller of [web, network, narrow, tenantTool]) {
 			expect(evaluateToolPolicy({ ...caller, tool: 'check_spf' })).toEqual({ allowed: true });
 		}
 	});

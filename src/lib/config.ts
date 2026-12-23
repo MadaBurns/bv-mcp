@@ -867,8 +867,8 @@ export type ToolPolicyInput = {
 	/**
 	 * `internal` surface only: this principal carries the operator's full internal
 	 * tool authority (the bv-web capability, or the operator's explicit
-	 * network-guard-only opt-out). Lower-trust internal principals (the mobile
-	 * Worker, tenant delegation, ops cleanup) leave it false and are policed by
+	 * network-guard-only opt-out). Lower-trust internal principals (tenant
+	 * delegation, ops cleanup, DMARC enrichment) leave it false and are policed by
 	 * the tier rules below in addition to their own tool allowlists.
 	 */
 	fullInternalAuthority?: boolean;
