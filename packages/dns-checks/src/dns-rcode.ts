@@ -93,35 +93,49 @@ export async function queryWithRcode(
 	name: string,
 	recordType: string,
 	timeout: number,
+	fresh = false,
 ): Promise<DNSQueryOutcome> {
-	if (queryDNS.withRcode) return queryDNS.withRcode(name, recordType, { timeout });
-	return { records: await queryDNS(name, recordType, { timeout }) };
+	const options = fresh ? { timeout, fresh } : { timeout };
+	if (queryDNS.withRcode) return queryDNS.withRcode(name, recordType, options);
+	return { records: await queryDNS(name, recordType, options) };
+}
+
+/**
+ * A resolver that took longer than this to say SERVFAIL or REFUSED is not asked again. A zone whose
+ * servers are slow and broken would otherwise double the cost of every lookup and use up the scan.
+ */
+const SECOND_TRY_LIMIT_MS = 1_000;
+
+/** Run `ask`, and once more past any HTTP cache when the resolver quickly said it could not answer. */
+async function askTwice<T>(ask: (fresh: boolean) => Promise<T>, rcodeOf: (reply: T) => number | undefined): Promise<T> {
+	const startedAt = Date.now();
+	const first = await ask(false);
+	return isInconclusiveRcode(rcodeOf(first)) && Date.now() - startedAt <= SECOND_TRY_LIMIT_MS ? ask(true) : first;
 }
 
 /**
  * {@link queryWithRcode}, asked once more when the resolver did not answer (SERVFAIL, REFUSED).
  * A thrown lookup is not repeated here: retrying a failed connection is the adapter's job.
  */
-export async function queryWithRetry(
-	queryDNS: DNSQueryFunction,
-	name: string,
-	recordType: string,
-	timeout: number,
-): Promise<DNSQueryOutcome> {
-	const first = await queryWithRcode(queryDNS, name, recordType, timeout);
-	return isInconclusiveRcode(first.rcode) ? queryWithRcode(queryDNS, name, recordType, timeout) : first;
+export function queryWithRetry(queryDNS: DNSQueryFunction, name: string, recordType: string, timeout: number): Promise<DNSQueryOutcome> {
+	return askTwice(
+		(fresh) => queryWithRcode(queryDNS, name, recordType, timeout, fresh),
+		(reply) => reply.rcode,
+	);
 }
 
 /** {@link queryWithRetry} for the raw-response query. */
-export async function rawQueryWithRetry(
+export function rawQueryWithRetry(
 	rawQueryDNS: RawDNSQueryFunction,
 	name: string,
 	recordType: string,
 	dnssecCheck: boolean,
 	timeout: number,
 ): Promise<RawDNSResponse> {
-	const first = await rawQueryDNS(name, recordType, dnssecCheck, { timeout });
-	return isInconclusiveRcode(first.Status) ? rawQueryDNS(name, recordType, dnssecCheck, { timeout }) : first;
+	return askTwice(
+		(fresh) => rawQueryDNS(name, recordType, dnssecCheck, fresh ? { timeout, fresh } : { timeout }),
+		(reply) => reply.Status,
+	);
 }
 
 /**

@@ -17,10 +17,11 @@ One failed DNS lookup is no longer reported as a fault. Scores can move up, or a
 ### Fixed
 
 - `check_ns` no longer loses the whole direct check of the delegated nameservers when one of them is slow. The check stops at 4.5 seconds and keeps the answers it has. A defect they prove is reported and scored, so a domain whose direct check used to time out can now score lower. A nameserver that was not heard from is never reported as a defect, and the result says that the check was cut short. Self-hosted deployments that use `BV_INFRA_PROBE` deploy that Worker first. A result cut short always says so, and a direct `check_ns` call does not keep it in the cache.
-- **DKIM is "not assessed" when a selector lookup failed and no key was found**, instead of "No DKIM records found". When a key was found, the score is the same and the result names the selectors that could not be looked up.
+- **DKIM is "not assessed" when a selector lookup failed and no working key was seen**, instead of "No DKIM records found" or "DKIM keys revoked". When a working key was found, the score is the same and the result names the selectors that could not be looked up.
 - **A DNSSEC lookup that gets no answer no longer reads as "DANE without DNSSEC"** for a mail host or a web host. The result says DNSSEC status was not determined.
 - **A takeover sweep lists an alias whose target address lookup was not answered as not checked**, instead of dangling. A target that answers NXDOMAIN or an empty answer is still dangling.
-- A lookup the resolver does not answer (SERVFAIL, REFUSED) is asked once more in these three places, and is not reused from the scan's lookup cache.
+- A lookup the resolver does not answer (SERVFAIL, REFUSED) is asked once more in these three places when that reply came within a second, and is not reused from the scan's lookup cache.
+- **`analyze_drift` and the weekly portfolio alert do not call an issue resolved because its lookup failed** in a DKIM, DANE or takeover check that completed only in part.
 
 ## [3.135.0] - 2026-12-23
 

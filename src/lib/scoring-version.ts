@@ -960,11 +960,11 @@
  *   with reports, open SPF, BIMI, web-only HSTS); stages move, scores and grades do not. Population impact is UNMEASURED against the corpus. No scoring
  *   weights, severity penalties, thresholds or profile rules changed.
  * - 2.12.0 — One failed lookup is not a fault (dns-checks 2.17.0). SCORE-BEARING for affected domains.
- *   (1) `dkim` with any unanswered selector lookup and no key found is not assessed and excluded from
- *   scoring; it scored 50 before. With a key found the score is unchanged. (2) `dane` and `dane_https`
+ *   (1) `dkim` with any unanswered selector lookup and no working key seen is not assessed and excluded
+ *   from scoring; it scored 50, or 75 beside a revoked key. With a working key the score is unchanged. (2) `dane` and `dane_https`
  *   read a DNSSEC (AD) lookup answered SERVFAIL or REFUSED as not determined, not as unsigned. (3) A
  *   takeover alias target whose A lookup is answered SERVFAIL or REFUSED is not checked, not dangling.
- *   Each is asked once more first. NXDOMAIN and empty NOERROR answers score as before. Population
+ *   Each is asked once more first, unless the reply took over a second. NXDOMAIN and empty NOERROR answers score as before. Population
  *   impact is UNMEASURED against the corpus. No scoring weights, severity penalties, thresholds or
  *   profile rules changed.
  */

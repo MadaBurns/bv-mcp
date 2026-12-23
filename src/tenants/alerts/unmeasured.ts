@@ -81,7 +81,7 @@ const sameFinding = (a: FindingRow, b: FindingRow): boolean => a.category === b.
 
 /**
  * Problems stored for a check that is also listed as unmeasured. Only a check that completed
- * in part stores any (a takeover sweep that missed names). What it did see is there, whatever
+ * in part stores any (a takeover sweep that missed names, a DKIM probe that missed a selector). What it did see is there, whatever
  * it missed; its `info` rows only describe the sweep.
  */
 const sightings = (scan: StoredScan): FindingRow[] =>

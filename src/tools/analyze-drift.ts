@@ -16,6 +16,7 @@
 import type { OutputFormat } from '../handlers/tool-args';
 import { declaredMissingControl, type Finding, type ScanScore } from '@blackveil/dns-checks/scoring';
 import { sanitizeOutputText } from '../lib/output-sanitize';
+import { isPartlyMeasured } from '../lib/partly-measured';
 import { isGraded } from '../lib/scoring';
 // The leaf module, not the `scan/format-report` re-export: that re-export drags the
 // scan orchestrator's import graph in for one string constant.
@@ -172,7 +173,8 @@ export function classifyDrift(scoreDelta: number | null, newCriticalHighCount: n
  * are regressions; vanished issues (in baseline but not current) are improvements.
  * `info` findings are observations ("SPF record configured"), not issues, so neither
  * list carries them. A category whose control the current scan measured as absent
- * resolves nothing: the old record's weaknesses vanished with the record.
+ * resolves nothing: the old record's weaknesses vanished with the record. Neither does a
+ * category the current scan could read only in part.
  * Same finding with different severity is reported as changed.
  *
  * @param baselineTakenAt - When the baseline was scanned; untrusted, may be anything.
@@ -207,6 +209,8 @@ export function computeDrift(domain: string, baseline: ScanScore, current: ScanS
 	const improvements: DriftFinding[] = [];
 	const regressions: DriftFinding[] = [];
 	const changed: DriftReport['changed'] = [];
+	/** An issue of the baseline is gone only because the current scan could not read it. */
+	let unreadIssue = false;
 
 	if (bothGraded) {
 		// --- Category deltas (only changed categories) ---
@@ -217,6 +221,13 @@ export function computeDrift(domain: string, baseline: ScanScore, current: ScanS
 		const baseScores = (baseline.categoryScores ?? {}) as Record<string, number>;
 		const curScores = (current.categoryScores ?? {}) as Record<string, number>;
 		const notComparable = new Set<string>();
+		// What such a category no longer shows may only be what it could not read: nothing in it is resolved.
+		const currentFindings = current.findings ?? [];
+		const partlyMeasured = new Set(
+			currentFindings
+				.map((f) => f.category)
+				.filter((category) => isPartlyMeasured(category, currentFindings.filter((f) => f.category === category))),
+		) as ReadonlySet<string>;
 		for (const cat of new Set([...Object.keys(baseScores), ...Object.keys(curScores)])) {
 			if (!(cat in baseScores) || !(cat in curScores)) {
 				notComparable.add(cat);
@@ -224,7 +235,7 @@ export function computeDrift(domain: string, baseline: ScanScore, current: ScanS
 			}
 			const baseVal = baseScores[cat];
 			const curVal = curScores[cat];
-			if (baseVal !== curVal) {
+			if (baseVal !== curVal && !(partlyMeasured.has(cat) && curVal > baseVal)) {
 				categoryDeltas[cat] = { from: baseVal, to: curVal, delta: curVal - baseVal };
 			}
 		}
@@ -252,6 +263,10 @@ export function computeDrift(domain: string, baseline: ScanScore, current: ScanS
 			const cur = currentMap.get(key);
 			if (!cur) {
 				if (f.severity === 'info' || controlAbsent.has(f.category)) continue;
+				if (partlyMeasured.has(f.category)) {
+					unreadIssue = true;
+					continue;
+				}
 				improvements.push({ category: f.category, title: f.title, severity: f.severity, detail: f.detail });
 			} else if (cur.severity !== f.severity) {
 				changed.push({
@@ -283,7 +298,9 @@ export function computeDrift(domain: string, baseline: ScanScore, current: ScanS
 				(f.severity === 'critical' || f.severity === 'high') && (SEVERITY_RANK[f.severity] ?? 0) > (SEVERITY_RANK[f.previousSeverity] ?? 0),
 		).length;
 
-	const classification = bothGraded ? classifyDrift(scoreDelta ?? 0, newCriticalHighCount, improvements.length) : 'inconclusive';
+	// Points gained by not reading an issue are no improvement.
+	const comparableDelta = unreadIssue ? Math.min(scoreDelta ?? 0, 0) : (scoreDelta ?? 0);
+	const classification = bothGraded ? classifyDrift(comparableDelta, newCriticalHighCount, improvements.length) : 'inconclusive';
 
 	return {
 		domain,

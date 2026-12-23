@@ -82,6 +82,46 @@ describe('DKIM selector lookup failure', () => {
 		expect(titles(result)).toContain('DKIM configured');
 	});
 
+	it.each<[string, Zone]>([
+		['one selector is revoked', (name) => (name === selector('google') ? { data: ['v=DKIM1; p='] } : undefined)],
+		['a wildcard revokes every name', (name, type) => (type === 'TXT' && name.endsWith(`._domainkey.${DOMAIN}`) ? { data: ['v=DKIM1; p='] } : undefined)],
+	])('does not call the keys revoked when %s and another selector could not be read', async (_label, revoked) => {
+		stubDns((name, type, attempt) => (name === selector('k1') ? { fault: 'servfail' } : revoked(name, type, attempt)));
+		const unread = await dkim();
+		expect(unread.checkStatus).toBe('error');
+		expect(unread.partial).toBe(true);
+		expect(unread.findings.every((f) => f.severity === 'info')).toBe(true);
+		expect(unread.findings[0].detail).toContain('k1');
+
+		// With every selector answered the keys really are revoked, and that stays a high finding.
+		IN_MEMORY_CACHE.clear();
+		stubDns(revoked);
+		const read = await dkim();
+		expect(read.checkStatus).toBeUndefined();
+		expect(read.findings.some((f) => f.severity === 'high' && /revoked/i.test(f.title))).toBe(true);
+	});
+
+	it('asks again past the edge cache, and only when the first answer came quickly', async () => {
+		const attempts = async (delayMs: number) => {
+			stubDns((name) => (name === selector('google') ? { fault: 'servfail' } : undefined));
+			const stub = globalThis.fetch;
+			const cached: boolean[] = [];
+			globalThis.fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+				const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+				if (url.hostname !== 'cloudflare-dns.com' || url.searchParams.get('name') !== selector('google')) return stub(input, init);
+				cached.push('cf' in (init ?? {}));
+				await new Promise((resolve) => setTimeout(resolve, delayMs));
+				return stub(input, init);
+			}) as unknown as typeof fetch;
+			const result = await dkim();
+			expect(result.checkStatus).toBe('error');
+			return cached;
+		};
+		expect(await attempts(0)).toEqual([true, false]);
+		IN_MEMORY_CACHE.clear();
+		expect(await attempts(1_100)).toEqual([true]);
+	});
+
 	it('keeps the finding and score of a domain that answers and has no DKIM', async () => {
 		stubDns((name) => (name === selector('google') ? { status: 3 } : undefined));
 		const result = await dkim();

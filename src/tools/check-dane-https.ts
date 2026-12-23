@@ -85,8 +85,8 @@ export async function checkDaneHttps(
 		: undefined;
 	return checkDANEHTTPS(domain, makeQueryDNS(dnsOptions), {
 		timeout: dnsOptions?.timeoutMs ?? 5000,
-		rawQueryDNS: async (d, type, dnssecFlag) => {
-			const resp = await queryDns(d, type as Parameters<typeof queryDns>[1], dnssecFlag ?? false, dnsOptions);
+		rawQueryDNS: async (d, type, dnssecFlag, queryOptions) => {
+			const resp = await queryDns(d, type as Parameters<typeof queryDns>[1], dnssecFlag ?? false, queryOptions?.fresh ? { ...dnsOptions, skipEdgeCache: true } : dnsOptions);
 			// `Status` lets the package tell NOERROR/NXDOMAIN (an empty set is an answer) from
 			// SERVFAIL/REFUSED (an empty set that measured nothing).
 			return { AD: resp.AD, Status: resp.Status, Answer: resp.Answer };

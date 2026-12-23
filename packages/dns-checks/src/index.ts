@@ -12,6 +12,7 @@
 // Types
 export type {
 	DNSQueryFunction,
+	DNSQueryOptions,
 	RawDNSQueryFunction,
 	RawDNSResponse,
 	FetchFunction,

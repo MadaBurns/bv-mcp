@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 
-import type { DNSQueryFunction } from '@blackveil/dns-checks';
+import type { DNSQueryFunction, DNSQueryOptions } from '@blackveil/dns-checks';
 import { DNS_TIMEOUT_MS } from './config';
 import { queryDnsRecords, queryDnsRecordsWithRcode, queryTxtRecords, queryTxtRecordsWithRcode } from './dns';
 import type { QueryDnsOptions } from './dns-types';
@@ -47,7 +47,7 @@ import type { QueryDnsOptions } from './dns-types';
 export function makeQueryDNS(dnsOptions?: QueryDnsOptions): DNSQueryFunction {
 	const workerTimeoutMs = dnsOptions?.timeoutMs ?? DNS_TIMEOUT_MS;
 
-	const resolveOptions = (options?: { timeout?: number }): QueryDnsOptions | undefined => {
+	const resolveOptions = (options?: DNSQueryOptions): QueryDnsOptions | undefined => {
 		const requested = options?.timeout;
 		// Clamp DOWN only. A non-positive/non-finite request is treated as absent.
 		const effective =
@@ -57,10 +57,11 @@ export function makeQueryDNS(dnsOptions?: QueryDnsOptions): DNSQueryFunction {
 		// actually lowers the timeout — the no-options path (every current caller of
 		// the underlying check helpers) must stay byte-for-byte identical, including
 		// the `queryCache` / `dnsSemaphore` / `signal` identities carried on it.
-		return effective === workerTimeoutMs ? dnsOptions : { ...dnsOptions, timeoutMs: effective };
+		const resolved = effective === workerTimeoutMs ? dnsOptions : { ...dnsOptions, timeoutMs: effective };
+		return options?.fresh ? { ...resolved, skipEdgeCache: true } : resolved;
 	};
 
-	const queryDNS: DNSQueryFunction = async (domain: string, type: string, options?: { timeout?: number }): Promise<string[]> => {
+	const queryDNS: DNSQueryFunction = async (domain: string, type: string, options?: DNSQueryOptions): Promise<string[]> => {
 		const opts = resolveOptions(options);
 
 		if (type === 'TXT') {
@@ -74,7 +75,7 @@ export function makeQueryDNS(dnsOptions?: QueryDnsOptions): DNSQueryFunction {
 	// the query, cache entry and subrequest are the SAME one — so a check that opts in
 	// through `queryWithRcode` costs nothing extra and simply stops being told an empty
 	// SERVFAIL answer is an empty NOERROR answer.
-	queryDNS.withRcode = async (domain: string, type: string, options?: { timeout?: number }) => {
+	queryDNS.withRcode = async (domain: string, type: string, options?: DNSQueryOptions) => {
 		const opts = resolveOptions(options);
 
 		if (type === 'TXT') {

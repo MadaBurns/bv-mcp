@@ -257,7 +257,7 @@ async function queryDnsUncached(domain: string, type: RecordTypeName, dnssecChec
 					headers: { Accept: 'application/dns-json' },
 					signal: fetchSignal,
 					redirect: 'manual',
-					cf: { cacheTtl: DOH_EDGE_CACHE_TTL, cacheEverything: true },
+					...(opts?.skipEdgeCache ? {} : { cf: { cacheTtl: DOH_EDGE_CACHE_TTL, cacheEverything: true } }),
 				});
 			};
 			response = await (sem ? sem.run(dispatch, callerSignal) : dispatch());

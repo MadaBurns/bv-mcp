@@ -460,6 +460,44 @@ export async function checkDKIM(
 		foundSelectors.splice(0, foundSelectors.length, ...foundSelectors.filter((name) => !revokedOnly.has(name)));
 	}
 
+	// Issue #948 — abstain when no working key was seen and any selector probe went unanswered.
+	//
+	// A failed query is not a selector without a key: the key may sit at exactly the name that
+	// could not be looked up. So neither "no DKIM records found" nor "every key is revoked" was
+	// measured. `checkStatus: 'error'` is what makes the scoring engine EXCLUDE the category
+	// (`isCheckMeasured`, scoring/evidence.ts) and what arms scan_domain's transient-zero retry
+	// (`shouldRetry` requires `'error'` — a `'timeout'` status is never retried); `partial: true`
+	// keeps the non-answer out of the cache.
+	//
+	// The finding deliberately carries NO `missingControl` — a probe that never reached a
+	// resolver cannot assert the control is absent (#638 law, enforced by both #946 audits).
+	//
+	// A working key is not gated on this: an unmeasured sibling cannot invalidate it, and the
+	// unanswered names are listed in a note below instead.
+	if (!hasValidKey && unmeasuredSelectors.length > 0) {
+		const allFailed = answeredSelectors.length === 0;
+		const revokedSeen = foundSelectors.length > 0 || wildcardRevocation;
+		return buildNotAssessedResult(
+			'dkim',
+			createFinding(
+				'dkim',
+				allFailed ? 'DKIM not assessed — every selector probe failed' : 'DKIM not assessed — a selector lookup failed',
+				'info',
+				allFailed
+					? `No DKIM selector probe for ${domain} completed: all ${selectorsToCheck.length} DNS query/queries for <selector>._domainkey.${domain} failed, so DKIM was not measured. This is not evidence that DKIM is missing — the category is excluded from scoring rather than penalised. Re-run the check once name resolution is working.`
+					: `${revokedSeen ? `The DKIM keys that could be read for ${domain} cannot verify a signature` : `No DKIM key was seen for ${domain}`}, but ${unmeasuredSelectors.length} of ${selectorsToCheck.length} selector lookups failed (${unmeasuredSelectors.join(', ')}), so DKIM was not measured. This is not evidence that DKIM is missing — the category is excluded from scoring rather than penalised. Re-run the check once name resolution is working.`,
+				{
+					signalType: 'dkim',
+					inconclusive: true,
+					errorKind: 'dns_error',
+					detectionMethod: 'selector-probing',
+					selectorsUnmeasured: unmeasuredSelectors,
+				},
+			),
+			'error',
+		);
+	}
+
 	const anyKeyRecord = foundSelectors.length > 0 || wildcardRevocation;
 
 	// Retiring an old selector alongside an active one keeps its existing medium
@@ -518,43 +556,6 @@ export async function checkDKIM(
 			return wildcardUnreadResult(domain, revokedOnly.size, findings, keyInventory);
 		}
 		findings.push(wildcardUnreadFinding(revokedOnly.size, hasValidKey));
-	}
-
-	// Issue #948 — abstain when no key was found and any selector probe went unanswered.
-	//
-	// A failed query is not a selector without a key: the key may sit at exactly the name that
-	// could not be looked up, so the "no DKIM records found" verdict below would be a claim of
-	// absence drawn from a measurement that never happened. `checkStatus: 'error'` is what makes
-	// the scoring engine EXCLUDE the category (`isCheckMeasured`, scoring/evidence.ts) and what
-	// arms scan_domain's transient-zero retry (`shouldRetry` requires `'error'` — a `'timeout'`
-	// status is never retried); `partial: true` keeps the non-answer out of the cache.
-	//
-	// The finding deliberately carries NO `missingControl` — a probe that never reached a
-	// resolver cannot assert the control is absent (#638 law, enforced by both #946 audits).
-	//
-	// A found key is not gated on this: it is evidence that an unmeasured sibling cannot
-	// invalidate, and the unanswered names are listed in a note below instead.
-	if (!anyKeyRecord && unmeasuredSelectors.length > 0) {
-		const allFailed = answeredSelectors.length === 0;
-		return buildNotAssessedResult(
-			'dkim',
-			createFinding(
-				'dkim',
-				allFailed ? 'DKIM not assessed — every selector probe failed' : 'DKIM not assessed — a selector lookup failed',
-				'info',
-				allFailed
-					? `No DKIM selector probe for ${domain} completed: all ${selectorsToCheck.length} DNS query/queries for <selector>._domainkey.${domain} failed, so DKIM was not measured. This is not evidence that DKIM is missing — the category is excluded from scoring rather than penalised. Re-run the check once name resolution is working.`
-					: `No DKIM key was seen for ${domain}, but ${unmeasuredSelectors.length} of ${selectorsToCheck.length} selector lookups failed (${unmeasuredSelectors.join(', ')}), so DKIM was not measured. This is not evidence that DKIM is missing — the category is excluded from scoring rather than penalised. Re-run the check once name resolution is working.`,
-				{
-					signalType: 'dkim',
-					inconclusive: true,
-					errorKind: 'dns_error',
-					detectionMethod: 'selector-probing',
-					selectorsUnmeasured: unmeasuredSelectors,
-				},
-			),
-			'error',
-		);
 	}
 
 	if (!anyKeyRecord) {
