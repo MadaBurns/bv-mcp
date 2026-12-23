@@ -952,8 +952,14 @@
  *   lookup now leaves an include unprobed. An excluded category can move a score either way. The new SPF and web header findings carry
  *   no penalty. Population impact is UNMEASURED against the corpus. No scoring weights, severity
  *   penalties, thresholds or profile rules changed.
+ * - 2.11.0 — A takeover sweep whose names all go unanswered is not a clean result (dns-checks
+ *   2.16.0). SCORE-BEARING for affected names: a CNAME lookup answered SERVFAIL or REFUSED counts as
+ *   not checked, as a lookup that throws already did. When no name could be checked,
+ *   `subdomain_takeover` is not assessed and is excluded from scoring; it scored 100 before. A partly
+ *   unanswered sweep keeps its score. Population impact is UNMEASURED against the corpus. No scoring
+ *   weights, severity penalties, thresholds or profile rules changed.
  */
-export const SCORING_MODEL_VERSION = '2.10.0';
+export const SCORING_MODEL_VERSION = '2.11.0';
 
 /** Marker returned for an unset / default (un-overridden) scoring config. */
 const DEFAULT_CONFIG_MARKER = 'default';
