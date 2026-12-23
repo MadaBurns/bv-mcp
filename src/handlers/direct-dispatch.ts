@@ -519,6 +519,7 @@ const DIRECT_HANDLERS = Object.freeze(
 			const baselineStr = typeof validatedArgs.baseline === 'string' ? validatedArgs.baseline : '';
 
 			let baselineScore: import('@blackveil/dns-checks/scoring').ScanScore;
+			let baselineTakenAt: unknown;
 			if (baselineStr === 'cached') {
 				// MUST match scanDomain's default-profile top-level key (resolveScanCacheKey, which
 				// carries the caller's TLS-probe partition) so the cache written by scan_domain is readable here.
@@ -528,10 +529,11 @@ const DIRECT_HANDLERS = Object.freeze(
 					: undefined;
 				if (!cached) {
 					return buildToolErrorResult(
-						`Invalid baseline: no cached scan found for ${validDomain}. Run scan_domain first or provide a baseline JSON.`,
+						`Invalid baseline: no cached scan found for ${validDomain}. Cached scans are kept for 5 minutes: to compare over a longer period, pass the JSON of an earlier scan_domain result as the baseline.`,
 					);
 				}
 				baselineScore = cached.score;
+				baselineTakenAt = cached.timestamp;
 				// A CACHED scan can legitimately be ungraded (NXDOMAIN, unresolvable zone).
 				// There is nothing to measure drift against, so abstain rather than diff
 				// against it and report a fabricated delta — e.g. a domain that NXDOMAINed
@@ -560,6 +562,7 @@ const DIRECT_HANDLERS = Object.freeze(
 						);
 					}
 					baselineScore = parsed;
+					baselineTakenAt = (raw as { timestamp?: unknown }).timestamp;
 				} catch {
 					return buildToolErrorResult('Invalid baseline: could not parse JSON. Provide a valid ScanScore JSON or "cached".');
 				}
@@ -592,7 +595,7 @@ const DIRECT_HANDLERS = Object.freeze(
 					`Domain ${validDomain} could not be scored on this run (it does not resolve, or its zone is unresolvable), so there is nothing to compare against the baseline. Drift cannot be measured.`,
 				);
 			}
-			const drift = computeDrift(validDomain, baselineScore, scanResult.score);
+			const drift = computeDrift(validDomain, baselineScore, scanResult.score, baselineTakenAt);
 			const logResult = drift.classification;
 			const logDetails = drift;
 			logToolSuccess({ ...ctx(), status: 'pass', logResult, logDetails, severity: 'info' });

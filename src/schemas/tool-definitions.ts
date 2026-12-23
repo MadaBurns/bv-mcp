@@ -437,7 +437,7 @@ const TOOL_DEFS = {
 	},
 	analyze_drift: {
 		description:
-			'Measure whether a domain\'s DNS security posture improved or regressed versus a prior scan snapshot; returns a drift classification (improving/stable/regressing/mixed), score delta, and lists of improvements and regressions. Use for "did our score improve or regress since last time?"; not compare_baseline, which checks compliance with a fixed policy.',
+			'Measure whether a domain\'s DNS security posture improved or regressed versus a prior scan snapshot: drift classification (improving/stable/regressing/mixed), score delta, improvements and regressions. Use for "did our score improve or regress since last time?"; "cached" only reaches 5 minutes; pass saved scan JSON for longer. Not compare_baseline.',
 		group: 'intelligence',
 		scanIncluded: false,
 	},

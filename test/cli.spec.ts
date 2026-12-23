@@ -234,7 +234,14 @@ describe('blackveil CLI', () => {
 				name: 'analyze_drift',
 				arguments: {
 					domain: 'example.com',
-					baseline: JSON.stringify({ overall: overrides.score, grade: overrides.grade, categoryScores: { dnssec: 100 }, findings: [] }),
+					// The scan's timestamp is carried so the report can state the baseline's age.
+					baseline: JSON.stringify({
+						overall: overrides.score,
+						grade: overrides.grade,
+						categoryScores: { dnssec: 100 },
+						findings: [],
+						timestamp,
+					}),
 				},
 			},
 		});
