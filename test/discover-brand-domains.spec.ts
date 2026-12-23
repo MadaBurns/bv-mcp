@@ -361,6 +361,40 @@ describe('discoverBrandDomains', () => {
 		expect(summary?.metadata?.degradedPrimarySignals).toBeUndefined();
 	});
 
+	it('makes a brand audit report the same failure as unmeasured, not as a clean result', async () => {
+		const { discoverBrandDomains } = await import('../src/tools/discover-brand-domains');
+		const { runBrandAuditPipeline } = await import('../src/lib/brand-audit-pipeline');
+		const discovery = await discoverBrandDomains(
+			'example.com',
+			{ signals: ['san'] },
+			makeDeps({
+				correlateSans: vi.fn().mockResolvedValue({
+					seedDomain: 'example.com',
+					coOwnedDomains: [],
+					certIds: [],
+					queryStatus: 'timeout',
+					coverage: buildCtCoverage([]),
+				} satisfies SanCorrelationResult),
+			}),
+		);
+
+		const audit = await runBrandAuditPipeline(
+			'example.com',
+			{},
+			{
+				discoverBrandDomains: vi.fn().mockResolvedValue(discovery),
+				checkRdapLookup: vi.fn().mockRejectedValue(new Error('no registry lookup in this test')),
+			},
+		);
+
+		expect(audit).toMatchObject({ checkStatus: 'error', passed: false, score: 0, partial: true });
+		expect(audit.findings[0]).toMatchObject({
+			title: 'Brand audit: discovery could not complete for example.com',
+			severity: 'high',
+			metadata: { inconclusive: true, errorKind: 'dns_error' },
+		});
+	});
+
 	it('reports an all-signals-failed sweep as UNMEASURED, never as "control absent" (#670)', async () => {
 		const { discoverBrandDomains } = await import('../src/tools/discover-brand-domains');
 		const deps = makeDeps({

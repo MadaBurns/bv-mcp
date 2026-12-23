@@ -847,8 +847,11 @@ export async function runBrandAuditPipeline(
 		// files cannot drift on where that line sits.
 		const zeroCandidateSignalStatus = (discoverySummary?.metadata?.signalStatus ?? {}) as Record<string, { status?: string } | undefined>;
 		const attemptedSignals = Object.keys(zeroCandidateSignalStatus);
+		const failedSignals = attemptedSignals.filter((k) => signalCouldNotComplete(zeroCandidateSignalStatus[k]?.status));
+		// Discovery's own verdict comes first: its status map also lists side lookups (app links, bounty
+		// scope), and one of those succeeding does not mean the brand was measured.
 		const discoveryNeverRan =
-			attemptedSignals.length > 0 && attemptedSignals.every((k) => signalCouldNotComplete(zeroCandidateSignalStatus[k]?.status));
+			discovery.checkStatus === 'error' || (attemptedSignals.length > 0 && failedSignals.length === attemptedSignals.length);
 		const result = buildCheckResult(CATEGORY, [
 			createFinding(
 				CATEGORY,
@@ -857,7 +860,7 @@ export async function runBrandAuditPipeline(
 					: `Brand audit: no candidates surfaced for ${seedDomain}`,
 				discoveryNeverRan ? 'high' : 'info',
 				discoveryNeverRan
-					? `All ${attemptedSignals.length} discovery signal(s) failed, so no candidate could be observed either way. Discovery signalStatus: ${JSON.stringify(zeroCandidateSignalStatus)}.`
+					? `${failedSignals.length} of ${attemptedSignals.length} discovery lookups failed, so no candidate could be observed either way. Discovery signalStatus: ${JSON.stringify(zeroCandidateSignalStatus)}.`
 					: `Discovery returned 0 candidates at confidence ≥ ${options.min_confidence ?? 0.5}. Discovery signalStatus: ${JSON.stringify(discoverySummary?.metadata?.signalStatus ?? {})}.`,
 				{
 					summary: true,

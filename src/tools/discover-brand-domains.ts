@@ -1723,6 +1723,8 @@ export async function discoverBrandDomains(
 				'high',
 				`All ${signals.length} requested signal(s) failed; see signalStatus metadata for details.`,
 				{
+					// The brand audit finds the discovery status through this flag; without it, it reads a failed sweep as a clean one.
+					summary: true,
 					inconclusive: true,
 					confidence: 'heuristic',
 					errorKind: 'dns_error',
