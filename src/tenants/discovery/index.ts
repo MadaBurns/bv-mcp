@@ -4,7 +4,7 @@
  * Brand-discovery primitives (Phase-4 of the customer-domain expansion roadmap).
  */
 
-export { correlateSans, correlateSansRecursive } from './san-correlator';
+export { correlateSans, correlateSansRecursive, sanListIsComplete, sanLookupAnswered } from './san-correlator';
 export type {
 	SanCorrelationOptions,
 	SanCorrelationResult,

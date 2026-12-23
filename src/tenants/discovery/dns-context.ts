@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 
+import { describeRcode, isInconclusiveRcode } from '@blackveil/dns-checks';
 import { queryDns } from '../../lib/dns-transport';
 import type { DohResponse, RecordTypeName } from '../../lib/dns-types';
 import { Semaphore } from '../../lib/semaphore';
@@ -11,6 +12,7 @@ export type DiscoveryDnsQuery = (
 ) => Promise<DohResponse>;
 
 export interface DiscoveryDnsContext {
+	/** Rejects when the resolver gave no answer, a server failure included, so that no detector reads one as "no records". */
 	query: DiscoveryDnsQuery;
 	metrics(): { queries: number; cacheHits: number; errors: number };
 }
@@ -61,7 +63,7 @@ export function createDiscoveryDnsContext(options: DiscoveryDnsContextOptions = 
 
 		const call = () => baseQuery(normalizedName, type, contextSignal ? { signal: contextSignal } : undefined);
 		const runQuery = options.baseQuery ? () => semaphore.run(call) : call;
-		const promise = runQuery().catch((err) => {
+		const promise = runQuery().then(rejectUnanswered).catch((err) => {
 			counters.errors++;
 			discoveryCache.delete(cacheKey);
 			throw err;
@@ -74,6 +76,13 @@ export function createDiscoveryDnsContext(options: DiscoveryDnsContextOptions = 
 		query,
 		metrics: () => ({ ...counters }),
 	};
+}
+
+function rejectUnanswered(response: DohResponse): DohResponse {
+	if (isInconclusiveRcode(response.Status) && !response.Answer?.length) {
+		throw new Error(`DNS query returned ${describeRcode(response.Status)}`);
+	}
+	return response;
 }
 
 function normalizeDnsName(name: string): string {

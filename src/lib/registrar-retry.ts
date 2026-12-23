@@ -96,22 +96,36 @@ export function shouldRetryAudit(result: CheckResult): boolean {
 	return retryable.target !== null || retryable.candidates.length > 0;
 }
 
-function candidateDomains(result: CheckResult): string[] {
-	return result.findings.flatMap((f) => readMetaString(f.metadata, 'candidate') ?? []);
+/** Which registrar lookup and nameserver check have an answer, per domain. The brand itself is under `''`. */
+function answersByDomain(result: CheckResult): Map<string, { registrar: boolean; nameservers: boolean }> {
+	const answers = new Map<string, { registrar: boolean; nameservers: boolean }>();
+	for (const { metadata } of result.findings) {
+		const isTarget = readMetaBool(metadata, 'summary');
+		const domain = isTarget ? '' : readMetaString(metadata, 'candidate');
+		if (domain === null) continue;
+		answers.set(domain, {
+			registrar:
+				readMetaString(metadata, isTarget ? 'targetRegistrarSource' : 'registrarSource') !== 'lookup_failed' &&
+				readMetaString(metadata, 'registrarEnrichmentStatus') !== 'skipped_deadline',
+			nameservers: readMetaString(metadata, 'nameserverCheck') !== 'unavailable',
+		});
+	}
+	return answers;
 }
 
 /**
- * True when the second pass must not replace the first result. A second pass only exists to fill in registrar
- * lookups, so it is worse when it lost the discovery, lost a domain, or left more lookups failed than before.
+ * True when the second pass must not replace the first result. A second pass only exists to fill in what the first
+ * could not look up, so it is worse when it lost the discovery, a domain, or an answer the first had about a
+ * domain. Compared per domain: one lookup gained does not make up for another one lost.
  */
 export function isWorseSecondPass(first: CheckResult, second: CheckResult): boolean {
 	const firstCompleted = isCompletedCheck(first);
 	if (firstCompleted !== isCompletedCheck(second)) return firstCompleted;
-	const kept = new Set(candidateDomains(second));
-	if (candidateDomains(first).some((domain) => !kept.has(domain))) return true;
-	const before = findRetryableCandidates(first);
-	const after = findRetryableCandidates(second);
-	return (after.target !== null && before.target === null) || after.candidates.length > before.candidates.length;
+	const after = answersByDomain(second);
+	return [...answersByDomain(first)].some(([domain, before]) => {
+		const now = after.get(domain);
+		return !now || (before.registrar && !now.registrar) || (before.nameservers && !now.nameservers);
+	});
 }
 
 /**

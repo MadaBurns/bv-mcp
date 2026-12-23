@@ -1,18 +1,21 @@
 // SPDX-License-Identifier: BUSL-1.1
 
 /**
- * Integration (real pipeline, queue consumer, reaper and report tools on a real D1; stubbed discovery, registrar and
- * queues): a failed lookup never reads as a change on a watch, and a failed second pass never costs the first result.
+ * Integration (real pipeline, queue consumer, reaper and report tools on a real D1; stubbed registrar and queues; the
+ * discovery is stubbed too, except in the block that runs the real lookups on a stubbed network): a failed lookup never reads as a change on a watch, and a failed second pass never costs the first result.
  */
 
 import { env } from 'cloudflare:test';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runBrandAuditPipeline } from '../src/lib/brand-audit-pipeline';
 import { BRAND_AUDIT_TARGET_DEADLINE_MS, reapStuckBrandAudits, STUCK_TARGET_THRESHOLD_MS } from '../src/lib/brand-audit-reaper';
 import { buildCheckResult, createFinding, type CheckResult } from '../src/lib/scoring';
+import type { DohResponse } from '../src/lib/dns-types';
 import { processBrandAuditMessage, type BrandAuditConsumerDeps, type BrandAuditQueueMessage } from '../src/queue/brand-audit-consumer';
+import { createDiscoveryDnsContext } from '../src/tenants/discovery/dns-context';
 import { brandAuditGetReport } from '../src/tools/brand-audit-get-report';
 import { brandAuditStatus } from '../src/tools/brand-audit-status';
+import { discoverBrandDomains, type DiscoverBrandDomainsDeps } from '../src/tools/discover-brand-domains';
 
 const db = (env as unknown as { BRAND_AUDIT_DB: D1Database }).BRAND_AUDIT_DB;
 const BRAND = 'example.com';
@@ -128,7 +131,7 @@ async function watchHistory() {
 		.bind(watchId, OWNER, BRAND, NOW)
 		.run();
 	return {
-		async run(found: CheckResult) {
+		async run(found: CheckResult | Single) {
 			const sent: Array<{ added: string[]; removed: string[]; modified: string[] }> = [];
 			const auditId = await seedAudit('json');
 			await processBrandAuditMessage(
@@ -136,7 +139,7 @@ async function watchHistory() {
 				{
 					db,
 					now: () => NOW,
-					brandAuditSingle: pipeline(found),
+					brandAuditSingle: typeof found === 'function' ? found : pipeline(found),
 					deliverWebhook: async (_url, payload) => {
 						const { changes } = payload as { changes: Record<'added' | 'removed' | 'modified', Array<{ domain: string }>> };
 						const list = (kind: keyof typeof changes) => changes[kind].map(({ domain }) => domain);
@@ -146,6 +149,14 @@ async function watchHistory() {
 				},
 			);
 			return sent;
+		},
+		/** The latest audit as its report shows it. */
+		lastAudit: async () => {
+			const row = await db
+				.prepare('SELECT result_json FROM brand_audit_targets WHERE target = ? ORDER BY rowid DESC LIMIT 1')
+				.bind(BRAND)
+				.first<{ result_json: string }>();
+			return JSON.parse(row!.result_json) as CheckResult;
 		},
 		baseline: async () =>
 			(await db
@@ -220,6 +231,249 @@ describe('brand watch: a lookup that failed is not a change', () => {
 		await watch.run(discovery([declared, other], skipped, tiers('ok')));
 		expect(await watch.run(discovery([], skipped, tiers('degraded')))).toEqual([]);
 		expect(await watch.run(discovery([declared], skipped, tiers('ok')))).toEqual(removed('other.net'));
+	});
+});
+
+type DnsAnswer = string[] | 'fails';
+
+/** The outside world of one run. A name it does not mention does not exist. */
+interface World {
+	/** `TYPE name` to its records. */
+	dns?: Record<string, DnsAnswer>;
+	/** Host, or host and path, to its answer to an HTTPS request. */
+	http?: Record<string, { redirect: string } | { status: number; body?: unknown } | 'timeout'>;
+	/** Queried domain to the names on its certificates, per certificate. */
+	certificates?: Record<string, string[][]>;
+	/** Certspotter's list never ends for these domains. */
+	endless?: string[];
+	certspotter?: 'throttled';
+	/** Generated lookalike names, which differ from run to run in production. */
+	generated?: string[];
+}
+
+const DNS_TYPES: Record<string, number> = { A: 1, NS: 2, CNAME: 5, MX: 15, TXT: 16, AAAA: 28 };
+
+describe('brand watch on the real discovery lookups', () => {
+	let world: World = {};
+
+	/** Answers in place of the resolver transport, which tells a server failure only by its response code. */
+	async function answerDns(name: string, type: string): Promise<DohResponse> {
+		const answer = world.dns?.[`${type} ${name}`];
+		const exists = Object.keys(world.dns ?? {}).some((key) => key.endsWith(` ${name}`)) || name === BRAND;
+		const Status = answer === 'fails' ? 2 : exists ? 0 : 3;
+		const Answer = Array.isArray(answer) ? answer.map((data) => ({ name, type: DNS_TYPES[type], TTL: 60, data })) : [];
+		return { Status, TC: false, RD: true, RA: true, AD: false, CD: false, Question: [], Answer };
+	}
+
+	function answerCertspotter(domain: string): Response {
+		if (world.certspotter === 'throttled') return new Response('', { status: 429 });
+		const issuances = (world.certificates?.[domain] ?? []).map((dns_names, id) => ({ id: String(id + 1), dns_names }));
+		const next = world.endless?.includes(domain) ? { Link: '<https://api.certspotter.com/v1/issuances?after=9>; rel="next"' } : undefined;
+		return Response.json(issuances, { headers: next });
+	}
+
+	beforeEach(() => {
+		vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+			const url = new URL(input instanceof Request ? input.url : String(input));
+			if (url.hostname === 'crt.sh') return Response.json([]);
+			if (url.hostname === 'api.certspotter.com') return answerCertspotter(url.searchParams.get('domain')!);
+			const site = world.http?.[url.hostname + url.pathname] ?? world.http?.[url.hostname];
+			if (site === 'timeout') throw new DOMException('timed out', 'TimeoutError');
+			if (site && 'redirect' in site) return new Response(null, { status: 301, headers: { Location: site.redirect } });
+			if (site) return new Response(JSON.stringify(site.body ?? null), { status: site.status });
+			// What a Worker sees for a host without DNS.
+			return new Response('error code: 1016', { status: url.hostname === BRAND ? 404 : 530 });
+		});
+	});
+	afterEach(() => vi.unstubAllGlobals());
+
+	const audit: Single = (target, options) =>
+		runBrandAuditPipeline(target, options, {
+			discoverBrandDomains: (seed, discoveryOptions) =>
+				discoverBrandDomains(seed, discoveryOptions, {
+					generateMarkovLookalikes: () => world.generated ?? [],
+					createDnsContext: (contextOptions) => createDiscoveryDnsContext({ ...contextOptions, baseQuery: answerDns }),
+				} as Partial<DiscoverBrandDomainsDeps> as DiscoverBrandDomainsDeps),
+			checkRdapLookup: registrar(),
+		});
+	/** Run one history: a world per run, and what its webhook announced. */
+	async function history(...worlds: World[]) {
+		const watch = await watchHistory();
+		const announced = [];
+		for (const next of worlds) {
+			world = next;
+			announced.push(await watch.run(audit));
+		}
+		return { announced, audit: await watch.lastAudit() };
+	}
+
+	const toBrand = { redirect: `https://${BRAND}/` };
+	const LIVE = { 'A example.net': ['192.0.2.1'] };
+	const MX = [`10 mx.${BRAND}.`];
+	const KEY = ['"v=DKIM1; p=c2hhcmVk"'];
+	const SPF = [`"v=spf1 include:_spf.${BRAND} -all"`];
+
+	// Every lookup that asks about one name at a time: [name, a world where it finds example.net, what fails, what is really gone].
+	const perDomain: Array<[string, World, World, World]> = [
+		[
+			'the redirect times out',
+			{ dns: LIVE, http: { 'example.net': toBrand } },
+			{ http: { 'example.net': 'timeout' } },
+			{ http: { 'example.net': { status: 200 } } },
+		],
+		[
+			'the site answers 503',
+			{ dns: LIVE, http: { 'example.net': toBrand } },
+			{ http: { 'example.net': { status: 503 } } },
+			{ http: { 'example.net': { status: 200 } } },
+		],
+		[
+			'the MX lookup fails',
+			{
+				dns: {
+					[`MX ${BRAND}`]: MX,
+					'MX example.net': MX,
+					'NS example.net': ['ns1.example.com.'],
+					[`NS ${BRAND}`]: ['ns1.example.com.', 'ns9.example.org.'],
+				},
+				http: {},
+			},
+			{ dns: { 'MX example.net': 'fails', 'NS example.net': [] } },
+			{ dns: { 'MX example.net': [], 'NS example.net': [] } },
+		],
+		[
+			"the brand's own MX lookup fails",
+			{
+				dns: {
+					[`MX ${BRAND}`]: MX,
+					'MX example.net': MX,
+					'NS example.net': ['ns1.example.com.'],
+					[`NS ${BRAND}`]: ['ns1.example.com.', 'ns9.example.org.'],
+				},
+			},
+			{ dns: { [`MX ${BRAND}`]: 'fails' } },
+			{ dns: { 'MX example.net': [], 'NS example.net': [] } },
+		],
+		[
+			'the site verification lookup fails',
+			{ dns: { [`TXT ${BRAND}`]: ['"MS=ms123"'], 'TXT example.net': ['"MS=ms123"'] } },
+			{ dns: { 'TXT example.net': 'fails' } },
+			{ dns: { 'TXT example.net': [] } },
+		],
+		[
+			'the lookup that authorizes a report address fails',
+			{
+				dns: {
+					[`TXT _dmarc.${BRAND}`]: ['"v=DMARC1; p=reject; rua=mailto:d@example.net"'],
+					[`TXT ${BRAND}._report._dmarc.example.net`]: ['"v=DMARC1"'],
+					[`MX ${BRAND}`]: MX,
+					'MX example.net': MX,
+				},
+			},
+			{ dns: { [`TXT ${BRAND}._report._dmarc.example.net`]: 'fails', 'MX example.net': 'fails' } },
+			{ dns: { [`TXT _dmarc.${BRAND}`]: ['"v=DMARC1; p=reject"'] } },
+		],
+		[
+			'the CNAME lookup fails',
+			{ dns: { 'CNAME example.net': [`www.${BRAND}.`] } },
+			{ dns: { 'CNAME example.net': 'fails' } },
+			{ dns: { 'CNAME example.net': [] } },
+		],
+		[
+			'the SPF lookup fails',
+			{ dns: { 'TXT example.net': SPF } },
+			{ dns: { 'TXT example.net': 'fails' } },
+			{ dns: { 'TXT example.net': [] } },
+		],
+		[
+			'a DKIM lookup fails',
+			{ dns: { [`TXT s1._domainkey.${BRAND}`]: KEY, 'TXT s1._domainkey.example.net': KEY } },
+			{ dns: { 'TXT s1._domainkey.example.net': 'fails' } },
+			{ dns: { 'TXT s1._domainkey.example.net': [] } },
+		],
+		[
+			"the seed's own DKIM lookup fails",
+			{
+				dns: { [`TXT s1._domainkey.${BRAND}`]: KEY, 'TXT s1._domainkey.example.net': KEY, [`TXT s2._domainkey.${BRAND}`]: ['"p=b3RoZXI"'] },
+			},
+			{ dns: { [`TXT s1._domainkey.${BRAND}`]: 'fails' } },
+			{ dns: { 'TXT s1._domainkey.example.net': [] } },
+		],
+		[
+			'the nested record of the SPF chain fails',
+			{
+				dns: { [`TXT ${BRAND}`]: [`"v=spf1 include:spf.${BRAND} -all"`], [`TXT spf.${BRAND}`]: ['"v=spf1 include:mail.example.net -all"'] },
+			},
+			{ dns: { [`TXT spf.${BRAND}`]: 'fails' } },
+			{ dns: { [`TXT spf.${BRAND}`]: ['"v=spf1 -all"'] } },
+		],
+	];
+	const over = (base: World, change: World): World => ({
+		...base,
+		...change,
+		dns: { ...base.dns, ...change.dns },
+		http: { ...base.http, ...change.http },
+	});
+
+	it.each(perDomain)('says nothing while %s, and reports the removal once it is answered', async (_case, healthy, failing, gone) => {
+		const { announced } = await history(healthy, over(healthy, failing), healthy, over(healthy, failing), over(healthy, gone));
+		expect(announced).toEqual([added('example.net'), [], [], [], removed('example.net')]);
+	});
+
+	it('reports a domain that left the DNS as removed, though its site can no longer answer', async () => {
+		const healthy: World = { dns: LIVE, http: { 'example.net': toBrand } };
+		expect((await history(healthy, {})).announced).toEqual([added('example.net'), removed('example.net')]);
+	});
+
+	it('asks again about a domain that only a generated name found', async () => {
+		const found: World = { generated: ['exampel.com'], dns: { 'A exampel.com': ['192.0.2.1'] }, http: { 'exampel.com': toBrand } };
+		const { announced } = await history(
+			found,
+			{ ...found, generated: [] },
+			{ ...found, generated: [], http: { 'exampel.com': { status: 200 } } },
+		);
+		expect(announced).toEqual([added('exampel.com'), [], removed('exampel.com')]);
+	});
+
+	it('a lookup that fails on every run hides no removal it could not have caused', async () => {
+		const android = `${BRAND}/.well-known/assetlinks.json`;
+		const statement = {
+			relation: ['delegate_permission/common.handle_all_urls'],
+			target: { namespace: 'web', site: 'https://example.net' },
+		};
+		const refused: World = { http: { [`${BRAND}/.well-known/apple-app-site-association`]: { status: 403 } } };
+		const listed = over(refused, { http: { [android]: { status: 200, body: [statement] } } });
+		const { announced } = await history(listed, over(refused, { http: { [android]: { status: 500 } } }), refused);
+		expect(announced).toEqual([added('example.net'), [], removed('example.net')]);
+
+		// Both files refused, and another lookup found the domain.
+		const healthy: World = { dns: LIVE, http: { 'example.net': toBrand, [BRAND]: { status: 403 } } };
+		const other = await history(healthy, over(healthy, { http: { 'example.net': { status: 200 } } }));
+		expect(other.announced).toEqual([added('example.net'), removed('example.net')]);
+	});
+
+	describe('certificates', () => {
+		const shared = [BRAND, 'sibling.net'];
+		const healthy: World = { certificates: { [BRAND]: [shared], 'sibling.net': [shared] } };
+
+		it('says the audit is incomplete and announces nothing when crt.sh cannot name siblings and Certspotter is throttled', async () => {
+			const throttled = await history(healthy, { ...healthy, certspotter: 'throttled' });
+			expect(throttled.announced).toEqual([added('sibling.net'), []]);
+			expect(throttled.audit.checkStatus).toBe('error');
+			expect(throttled.audit.findings[0].metadata).toMatchObject({ summary: true, inconclusive: true });
+			// Control: the same silence of crt.sh with an answer from Certspotter is a removal.
+			expect((await history(healthy, {})).announced).toEqual([added('sibling.net'), removed('sibling.net')]);
+		});
+
+		it('settles a domain by its own certificates when the list of the brand never ends', async () => {
+			const endless: World = { ...healthy, endless: [BRAND] };
+			// The brand's list no longer reaches the shared certificate, but the certificate is still there.
+			const cutOff: World = { ...endless, certificates: { [BRAND]: [[BRAND]], 'sibling.net': [shared] } };
+			const gone: World = { ...endless, certificates: { [BRAND]: [[BRAND]], 'sibling.net': [['sibling.net']] } };
+			const unreadable: World = { ...gone, endless: [BRAND, 'sibling.net'] };
+			const { announced } = await history(endless, cutOff, unreadable, gone);
+			expect(announced).toEqual([added('sibling.net'), [], [], removed('sibling.net')]);
+		});
 	});
 });
 
@@ -303,6 +557,7 @@ describe('brand audit second pass', () => {
 		['measured nothing', () => measured(discovery([], ALL_FAILED))],
 		['lost a domain', () => measured(discovery([SHOP]))],
 		['failed more registrar lookups', () => measured(discovery([SHOP, STORE]), ['shop.net', 'store.net'])],
+		['found one registrar and lost another', () => measured(discovery([SHOP, STORE]), ['store.net'])],
 		['lost the registrar of the brand itself', () => measured(discovery([SHOP, STORE]), [BRAND])],
 	])('keeps the first result and queues its PDF when the second pass %s', async (_case, single) => {
 		const { id, pdfs, second, deps, first } = await firstPass();

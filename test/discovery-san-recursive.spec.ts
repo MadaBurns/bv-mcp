@@ -100,5 +100,25 @@ describe('correlateSansRecursive', () => {
 		expect(result.probed.length).toBe(20);
 		expect(result.probed.every((p) => p.length <= 8)).toBe(true);
 		expect((fetchFn as ReturnType<typeof vi.fn>).mock.calls.length).toBe(20);
+		expect(result.unansweredDomains).toEqual(expect.arrayContaining(firstOrder.filter((name) => !result.probed.includes(name))));
+	});
+
+	it('probes the names to ask first whatever their length, and says which ones got no answer', async () => {
+		const fetchFn = vi.fn(async (input: RequestInfo | URL) =>
+			// crt.sh is empty for every name; Certspotter answers for one and is down for the other.
+			String(input).includes('certspotter') && String(input).includes('long-known-name')
+				? Response.json([{ id: '1', dns_names: ['long-known-name.com'] }])
+				: String(input).includes('certspotter')
+					? new Response('', { status: 500 })
+					: jsonResponse([]),
+		) as unknown as typeof fetch;
+		const result = await correlateSansRecursive('seed.com', ['a.com', 'b.com', 'long-known-name.com'], {
+			fetchFn,
+			maxRetries: 0,
+			maxCandidates: 2,
+			askFirst: ['long-known-name.com'],
+		});
+		expect(result.probed).toEqual(['long-known-name.com', 'a.com']);
+		expect(result.unansweredDomains).toEqual(['a.com', 'b.com']);
 	});
 });

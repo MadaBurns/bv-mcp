@@ -36,6 +36,7 @@ import {
 	type DiscoverBrandDomainsOptions,
 	type DiscoverBrandDomainsDeps,
 	type DiscoverSignal,
+	type KnownCandidate,
 } from '../tools/discover-brand-domains';
 import type { CheckResult, Finding } from '../lib/scoring';
 import { BrandAuditStepStoreError, createD1BrandAuditStepStore } from '../lib/brand-audit-step-store';
@@ -49,6 +50,7 @@ import {
 	computeDiff,
 	hasCandidates,
 	keepUnansweredCandidates,
+	knownCandidates,
 	reconcileNameserverChecks,
 } from '../lib/brand-audit-classification-diff';
 import { isCompletedCheck } from '../lib/ungraded-display';
@@ -431,6 +433,18 @@ export async function processBrandAuditMessage(rawBody: unknown, deps: BrandAudi
 		return 'ack';
 	}
 
+	// A watch compares this run with its baseline, so the discovery has to say which baseline domains it got no
+	// answer about. Without the baseline a failed lookup could read as a removal, so a D1 failure here is a retry.
+	let known: KnownCandidate[] = [];
+	if (message.watchId) {
+		try {
+			known = await loadWatchedCandidates(deps.db, message.watchId, message.ownerId ?? null);
+		} catch {
+			await releaseClaim();
+			return 'retry';
+		}
+	}
+
 	// 3. Run the orchestrator under an AbortController-driven budget.
 	//
 	// Two layers of cancellation, chosen for what each CAN guarantee:
@@ -506,6 +520,7 @@ export async function processBrandAuditMessage(rawBody: unknown, deps: BrandAudi
 		planner_mode: message.planner_mode,
 		brand_aliases: message.brand_aliases,
 		candidate_domains: message.candidate_domains,
+		...(known.length > 0 ? { known_candidates: known } : {}),
 		// Explicit per-target discovery mode from the batch_start payload
 		// (the caller's `discovery_mode` arg). Wins over discoveryModeDefault
 		// in the pipeline's effective-mode resolution.
@@ -1087,6 +1102,36 @@ function parsePersistedClassificationResult(raw: string | null | undefined): Che
 	try {
 		const parsed = PersistedClassificationResultSchema.safeParse(JSON.parse(raw));
 		return parsed.success ? (parsed.data as unknown as CheckResult) : null;
+	} catch {
+		return null;
+	}
+}
+
+/** Every domain this run may be compared with: those of the stored baseline and of an undelivered result, which becomes the baseline once sent. */
+async function loadWatchedCandidates(db: D1Database, watchId: string, ownerId: string | null): Promise<KnownCandidate[]> {
+	const watch = await db
+		.prepare('SELECT owner_id, last_classification_result_json, pending_webhook_json FROM brand_audit_watches WHERE id = ? LIMIT 1')
+		.bind(watchId)
+		.first<Pick<WatchSlim, 'owner_id' | 'last_classification_result_json' | 'pending_webhook_json'>>();
+	if (!watch || (ownerId !== null && watch.owner_id !== ownerId)) return [];
+	const signalsByDomain = new Map<string, Set<string>>();
+	for (const result of [
+		parsePersistedClassificationResult(watch.last_classification_result_json),
+		parsePendingResult(watch.pending_webhook_json),
+	]) {
+		for (const { domain, signals } of result ? knownCandidates(result) : []) {
+			signalsByDomain.set(domain, new Set([...(signalsByDomain.get(domain) ?? []), ...signals]));
+		}
+	}
+	return [...signalsByDomain].map(([domain, signals]) => ({ domain, signals: [...signals] }));
+}
+
+/** The result an undelivered webhook carries, or null. Whether it may still be sent is decided at delivery. */
+function parsePendingResult(raw: string | null): CheckResult | null {
+	if (!raw) return null;
+	try {
+		const parsed = PendingWatchWebhookSchema.safeParse(JSON.parse(raw));
+		return parsed.success ? (parsed.data.currentResult as unknown as CheckResult) : null;
 	} catch {
 		return null;
 	}

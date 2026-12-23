@@ -16,6 +16,7 @@
  *   - Different tenants on same SaaS provider → no signal
  */
 
+import { isInconclusiveRcode } from '@blackveil/dns-checks';
 import { validateDomain } from '../../lib/sanitize';
 import { mapConcurrent } from '../../lib/map-concurrent';
 import { safeFetch } from '../../lib/safe-fetch';
@@ -55,7 +56,10 @@ export interface MxOverlapResult {
 		/** `sharedTenant` (`<suffix>:<id>`) is set only when an isolated per-customer id matched. */
 		evidence: { matched: string[]; sharedSaas: boolean; sharedTenant?: string };
 	}>;
+	/** `error`: the seed's own MX lookup gave no answer, so nothing could be compared. */
 	queryStatus: 'ok' | 'error';
+	/** Candidates this lookup got no answer for. One that is in neither list was looked up and has no match. */
+	unansweredDomains?: string[];
 }
 
 type MxOverlapCandidate = MxOverlapResult['coOwnedDomains'][number];
@@ -65,8 +69,8 @@ interface DohResponse {
 	Answer?: Array<{ name: string; type: number; TTL: number; data: string }>;
 }
 
-/** Query MX records via DoH. Returns the host list (lowercased, sorted) or [] on failure. */
-async function queryMx(name: string, dohFn: typeof fetch, dohUrl: string, timeoutMs: number): Promise<string[]> {
+/** Query MX records via DoH. Returns the host list (lowercased, sorted), or null when the lookup gave no answer. */
+async function queryMx(name: string, dohFn: typeof fetch, dohUrl: string, timeoutMs: number): Promise<string[] | null> {
 	const url = `${dohUrl}?name=${encodeURIComponent(name)}&type=MX`;
 	const controller = new AbortController();
 	const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
@@ -78,10 +82,10 @@ async function queryMx(name: string, dohFn: typeof fetch, dohUrl: string, timeou
 		});
 		if (!resp.ok) {
 			await disposeUnreadResponseBody(resp);
-			return [];
+			return null;
 		}
 		const json = await readJsonResponseCapped<DohResponse>(resp, MAX_DOH_BODY_BYTES);
-		if (!json) return [];
+		if (!json || (isInconclusiveRcode(json.Status) && !json.Answer?.length)) return null;
 		if (json.Status !== 0 || !json.Answer) return [];
 		// MX rdata is "<priority> <hostname>"; extract just the host.
 		return json.Answer
@@ -90,13 +94,13 @@ async function queryMx(name: string, dohFn: typeof fetch, dohUrl: string, timeou
 			.filter((h) => h.length > 0)
 			.sort();
 	} catch {
-		return [];
+		return null;
 	} finally {
 		clearTimeout(timeoutId);
 	}
 }
 
-async function queryMxWithContext(name: string, dnsContext: DiscoveryDnsContext): Promise<string[]> {
+async function queryMxWithContext(name: string, dnsContext: DiscoveryDnsContext): Promise<string[] | null> {
 	try {
 		const json = await dnsContext.query(name, 'MX');
 		if (json.Status !== 0 || !json.Answer) return [];
@@ -106,7 +110,7 @@ async function queryMxWithContext(name: string, dnsContext: DiscoveryDnsContext)
 			.filter((h) => h.length > 0)
 			.sort();
 	} catch {
-		return [];
+		return null;
 	}
 }
 
@@ -228,15 +232,21 @@ export async function detectMxOverlap(seedDomain: string, options: MxOverlapOpti
 	}
 
 	const seedMx = await queryMxRecords(seedLower);
+	if (seedMx === null) return { coOwnedDomains: [], queryStatus: 'error' };
 	if (seedMx.length === 0) {
 		return { coOwnedDomains: [], queryStatus: 'ok' };
 	}
 
+	const unansweredDomains: string[] = [];
 	const settled = await mapConcurrent(options.candidateDomains, 6, async (cand): Promise<PromiseSettledResult<MxOverlapCandidate | null>> => {
 		try {
 			const candLower = cand.trim().toLowerCase().replace(/\.$/, '');
 			if (!validateDomain(candLower).valid) return { status: 'fulfilled', value: null };
 			const candMx = await queryMxRecords(candLower);
+			if (candMx === null) {
+				unansweredDomains.push(candLower);
+				return { status: 'fulfilled', value: null };
+			}
 			if (candMx.length === 0) return { status: 'fulfilled', value: null };
 
 			// Determine overlap class.
@@ -288,5 +298,5 @@ export async function detectMxOverlap(seedDomain: string, options: MxOverlapOpti
 		.filter((r): r is PromiseFulfilledResult<MxOverlapCandidate> => r.status === 'fulfilled' && r.value !== null)
 		.map((r) => r.value);
 
-	return { coOwnedDomains, queryStatus: 'ok' };
+	return { coOwnedDomains, queryStatus: 'ok', unansweredDomains };
 }

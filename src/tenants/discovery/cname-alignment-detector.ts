@@ -9,6 +9,7 @@
  * pattern (e.g. `brand-zeta.example.com.akadns.net` for `brand-zeta.example.com`'s Akamai tenant).
  */
 
+import { isInconclusiveRcode } from '@blackveil/dns-checks';
 import { validateDomain } from '../../lib/sanitize';
 import { mapConcurrent } from '../../lib/map-concurrent';
 import { safeFetch } from '../../lib/safe-fetch';
@@ -49,6 +50,8 @@ export interface CnameAlignmentResult {
 		evidence: { chain: string[]; matchType: 'seed-rooted' | 'edge-alias' };
 	}>;
 	queryStatus: 'ok' | 'error';
+	/** Candidates this lookup got no answer for. One that is in neither list was looked up and has no match. */
+	unansweredDomains?: string[];
 }
 
 type CnameAlignmentCandidate = CnameAlignmentResult['coOwnedDomains'][number];
@@ -58,6 +61,7 @@ interface DohResponse {
 	Answer?: Array<{ name: string; type: number; TTL: number; data: string }>;
 }
 
+/** The CNAME target, or null when the name has none. Throws when the lookup gave no answer. */
 async function queryCname(name: string, dohFn: typeof fetch, dohUrl: string, timeoutMs: number): Promise<string | null> {
 	const url = `${dohUrl}?name=${encodeURIComponent(name)}&type=CNAME`;
 	const controller = new AbortController();
@@ -70,31 +74,25 @@ async function queryCname(name: string, dohFn: typeof fetch, dohUrl: string, tim
 		});
 		if (!resp.ok) {
 			await disposeUnreadResponseBody(resp);
-			return null;
+			throw new Error(`DoH returned HTTP ${resp.status}`);
 		}
 		const json = await readJsonResponseCapped<DohResponse>(resp, MAX_DOH_BODY_BYTES);
-		if (!json) return null;
+		if (!json || (isInconclusiveRcode(json.Status) && !json.Answer?.length)) throw new Error('CNAME lookup gave no answer');
 		if (json.Status !== 0 || !json.Answer || json.Answer.length === 0) return null;
 		const cname = json.Answer[0]?.data;
 		if (!cname) return null;
 		return cname.toLowerCase().replace(/\.$/, '');
-	} catch {
-		return null;
 	} finally {
 		clearTimeout(timeoutId);
 	}
 }
 
 async function queryCnameWithContext(name: string, dnsContext: DiscoveryDnsContext): Promise<string | null> {
-	try {
-		const json = await dnsContext.query(name, 'CNAME');
-		if (json.Status !== 0 || !json.Answer || json.Answer.length === 0) return null;
-		const cname = json.Answer[0]?.data;
-		if (!cname) return null;
-		return cname.toLowerCase().replace(/\.$/, '');
-	} catch {
-		return null;
-	}
+	const json = await dnsContext.query(name, 'CNAME');
+	if (json.Status !== 0 || !json.Answer || json.Answer.length === 0) return null;
+	const cname = json.Answer[0]?.data;
+	if (!cname) return null;
+	return cname.toLowerCase().replace(/\.$/, '');
 }
 
 function isSeedRooted(host: string, seed: string): boolean {
@@ -194,6 +192,9 @@ export async function detectCnameAlignment(
 	const coOwnedDomains = settled
 		.filter((r): r is PromiseFulfilledResult<CnameAlignmentCandidate> => r.status === 'fulfilled' && r.value !== null)
 		.map((r) => r.value);
+	const unansweredDomains = options.candidateDomains
+		.filter((_, index) => settled[index].status === 'rejected')
+		.map((cand) => cand.trim().toLowerCase().replace(/\.$/, ''));
 
-	return { coOwnedDomains, queryStatus: 'ok' };
+	return { coOwnedDomains, queryStatus: 'ok', unansweredDomains };
 }
