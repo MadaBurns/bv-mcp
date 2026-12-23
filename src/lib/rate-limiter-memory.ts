@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 
+import type { ToolDailyCharge } from './quota-coordinator';
 import type { GlobalRateLimitResult, RateLimitResult, ToolDailyRateLimitResult } from './rate-limiter';
 
 interface RateLimitWindow {
@@ -128,7 +129,12 @@ export function checkScopedRateLimitInMemory(ip: string, scope: RateLimitScope, 
 	};
 }
 
-export function checkToolDailyRateLimitInMemory(principalId: string, toolName: string, limit: number): ToolDailyRateLimitResult {
+export function checkToolDailyRateLimitInMemory(
+	principalId: string,
+	toolName: string,
+	limit: number,
+	{ units = 1, peek = false }: ToolDailyCharge = {},
+): ToolDailyRateLimitResult {
 	const now = Date.now();
 	cleanupExpiredEntries(now);
 
@@ -137,18 +143,20 @@ export function checkToolDailyRateLimitInMemory(principalId: string, toolName: s
 	entry.timestamps = pruneTimestamps(entry.timestamps, DAY_MS, now);
 
 	const count = entry.timestamps.length;
-	if (count >= limit) {
-		const oldestInWindow = entry.timestamps[0];
-		const retryAfterMs = oldestInWindow + DAY_MS - now;
+	if (count + units > limit) {
+		// The call fits once enough of the oldest units have left the window.
+		const blocking = entry.timestamps[Math.min(count + units - limit, count) - 1] ?? now;
+		const retryAfterMs = blocking + DAY_MS - now;
 		return {
 			allowed: false,
 			retryAfterMs: Math.max(retryAfterMs, 0),
-			remaining: 0,
+			remaining: Math.max(limit - count, 0),
 			limit,
 		};
 	}
+	if (peek) return { allowed: true, remaining: limit - count - units, limit };
 
-	entry.timestamps.push(now);
+	for (let i = 0; i < units; i++) entry.timestamps.push(now);
 	return {
 		allowed: true,
 		remaining: Math.max(limit - entry.timestamps.length, 0),

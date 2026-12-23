@@ -275,7 +275,8 @@ describe('discovery report model', () => {
 		expect(sidecar.depthMode).toBe('deep');
 		expect(sidecar.freshness.sameRun).toBe(true);
 		expect(sidecar.counts.indeterminate).toBe(1);
-		expect(sidecar.arrOpportunity.domainCount).toBe(0);
+		// Revenue figures belong to the internal sales PDF, never to the data file.
+		expect(sidecar).not.toHaveProperty('arrOpportunity');
 		expect(sidecar.dataQuality.unknownRegistrarCount).toBe(1);
 		expect(sidecar.dataQuality.registrarSourceCounts).toMatchObject({ unknown: 1 });
 		expect(sidecar.buckets.indeterminate[0]).toMatchObject({

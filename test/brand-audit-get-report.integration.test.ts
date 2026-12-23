@@ -76,6 +76,48 @@ describe('brandAuditGetReport', () => {
 		expect(summary?.metadata?.result).toMatchObject({ category: 'brand_discovery' });
 	});
 
+	it('keeps deeply nested report details and still sanitizes every stored string', async () => {
+		const { brandAuditGetReport } = await import('../src/tools/brand-audit-get-report');
+		const depth = {
+			candidateUniverse: { seeded: 40, probed: 30, surfaced: 3, dropped: { cap: 2 }, sources: { ct: 5 } },
+			signalCoverage: { requested: 12, ok: 11, failed: 0, partial: 1, timeout: 0, skipped: 0 },
+			registrarCoverage: { total: 3, rdap: 3, knownRatio: 1 },
+			warnings: ['one method returned partial results'],
+		};
+		const performance = { elapsedMs: 58010, steps: [{ name: 'discovery', status: 'completed' }], dns: { queries: 4 } };
+		const stored = {
+			category: 'brand_discovery',
+			passed: true,
+			score: 100,
+			findings: [
+				{ category: 'brand_discovery', title: 'Summary', severity: 'info', detail: '', metadata: { summary: true, depth, performance } },
+				{
+					category: 'brand_discovery',
+					title: '```title',
+					severity: 'low',
+					detail: '<b>detail</b>',
+					metadata: { candidate: 'a.example', graphEvidence: { signalTypes: ['ns', '```run`'] }, deep: { a: { b: { c: { d: { e: { f: 1 } } } } } } },
+				},
+			],
+		};
+		const { db } = makeMockD1({
+			audit: { id: 'aud-1', owner_id: 'owner-abc', status: 'completed', format: 'json' },
+			target: { audit_id: 'aud-1', target: 'a.example', status: 'completed', result_json: JSON.stringify(stored), error: null, completed_at: 1 },
+		});
+		const payload = { a: { b: { c: { d: { e: 'x`y' } } } } };
+		const stepStore = { get: async () => ({ status: 'completed', payload }) };
+
+		const report = await brandAuditGetReport({ auditId: 'aud-1', target: 'a.example' }, 'owner-abc', { db, stepStore: stepStore as never });
+
+		const metadata = report.findings[0].metadata as { result: typeof stored; registrarComplement: unknown };
+		expect(metadata.result.findings[0].metadata).toEqual({ summary: true, depth, performance });
+		expect(metadata.result.findings[1]).toMatchObject({ title: 'title', detail: 'b detail /b' });
+		expect(metadata.result.findings[1].metadata.graphEvidence).toEqual({ signalTypes: ['ns', 'run'] });
+		// The per-finding nesting bound still applies.
+		expect(JSON.stringify(metadata.result.findings[1].metadata.deep)).toBe('{"a":{"b":{"c":{"d":{}}}}}');
+		expect(metadata.registrarComplement).toEqual({ a: { b: { c: { d: { e: 'x y' } } } } });
+	});
+
 	it('returns notReady when target is still queued/running', async () => {
 		const { brandAuditGetReport } = await import('../src/tools/brand-audit-get-report');
 		const { db } = makeMockD1({

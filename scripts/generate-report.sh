@@ -3,6 +3,7 @@
 # Usage: npm run generate-report <domain>
 # Through the deployed worker with no key: node scripts/operator-door.mjs -- npm run generate-report <domain>
 # (or set BV_MCP_TOKEN).
+# Writes the customer report, its JSON data and an internal sales version (the only one with revenue figures).
 
 if [ -z "$1" ]; then
   echo "Usage: npm run generate-report <domain>"
@@ -53,12 +54,15 @@ else
 fi
 
 FINAL_PDF="reports/$TARGET_DOMAIN-discovery-report.pdf"
+FINAL_SALES_PDF="reports/$TARGET_DOMAIN-sales-discovery-report.pdf"
 FINAL_JSON="reports/$TARGET_DOMAIN-discovery-report.json"
 TMP_DIR="reports/.tmp"
 mkdir -p "$TMP_DIR"
 BV_REPORT_PDF_PATH="$TMP_DIR/$TARGET_DOMAIN-$BV_REPORT_RUN_ID-discovery-report.pdf"
+BV_REPORT_SALES_PDF_PATH="$TMP_DIR/$TARGET_DOMAIN-$BV_REPORT_RUN_ID-sales-discovery-report.pdf"
 BV_REPORT_JSON_PATH="$TMP_DIR/$TARGET_DOMAIN-$BV_REPORT_RUN_ID-discovery-report.json"
 export BV_REPORT_PDF_PATH
+export BV_REPORT_SALES_PDF_PATH
 export BV_REPORT_JSON_PATH
 
 SPEC_FILE="test/generate-discovery-report.spec.ts"
@@ -72,15 +76,21 @@ if [ $EXIT_CODE -ne 0 ]; then
   exit $EXIT_CODE
 fi
 
-node scripts/audits/brand-report-qa.mjs "$TARGET_DOMAIN" --json "$BV_REPORT_JSON_PATH" --pdf "$BV_REPORT_PDF_PATH"
+node scripts/audits/brand-report-qa.mjs "$TARGET_DOMAIN" --json "$BV_REPORT_JSON_PATH" --pdf "$BV_REPORT_PDF_PATH" &&
+  node scripts/audits/brand-report-qa.mjs "$TARGET_DOMAIN" --json "$BV_REPORT_JSON_PATH" --pdf "$BV_REPORT_SALES_PDF_PATH" --sales
 QA_EXIT_CODE=$?
 if [ $QA_EXIT_CODE -ne 0 ]; then
   echo "❌ Report QA failed; previous reports were left untouched."
   exit $QA_EXIT_CODE
 fi
 
-mv "$BV_REPORT_PDF_PATH" "$FINAL_PDF"
-mv "$BV_REPORT_JSON_PATH" "$FINAL_JSON"
+if ! { mv "$BV_REPORT_PDF_PATH" "$FINAL_PDF" &&
+  mv "$BV_REPORT_SALES_PDF_PATH" "$FINAL_SALES_PDF" &&
+  mv "$BV_REPORT_JSON_PATH" "$FINAL_JSON"; }; then
+  echo "❌ Could not move every report file into place. Files in reports/ can come from different runs." >&2
+  exit 1
+fi
 
-echo "✅ Success! PDF generated at $FINAL_PDF"
+echo "✅ Success! Customer PDF generated at $FINAL_PDF"
+echo "✅ Internal sales PDF generated at $FINAL_SALES_PDF"
 echo "✅ Data sidecar generated at $FINAL_JSON"

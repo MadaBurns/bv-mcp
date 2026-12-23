@@ -6,13 +6,13 @@ import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 
 function usage() {
-	console.error('Usage: node scripts/audits/brand-report-qa.mjs <domain> [domain...] [--json path --pdf path]');
+	console.error('Usage: node scripts/audits/brand-report-qa.mjs <domain> [domain...] [--json path --pdf path] [--sales]');
 	process.exit(1);
 }
 
 function parseArgs(argv) {
 	const domains = [];
-	const options = { json: null, pdf: null, reportsDir: 'reports' };
+	const options = { json: null, pdf: null, reportsDir: 'reports', sales: false };
 	for (let i = 0; i < argv.length; i++) {
 		const arg = argv[i];
 		if (arg === '--json') {
@@ -21,6 +21,8 @@ function parseArgs(argv) {
 			options.pdf = argv[++i] ?? null;
 		} else if (arg === '--reports-dir') {
 			options.reportsDir = argv[++i] ?? 'reports';
+		} else if (arg === '--sales') {
+			options.sales = true;
 		} else if (arg.startsWith('--')) {
 			usage();
 		} else {
@@ -62,6 +64,12 @@ function pdfPageCount(path) {
 	return { available: true, pages: Number(match[1]), error: null };
 }
 
+/** The text of the PDF, or null when pdftotext is not installed or cannot read it. */
+function pdfText(path) {
+	const result = spawnSync('pdftotext', [path, '-'], { encoding: 'utf8' });
+	return result.error || result.status !== 0 ? null : result.stdout;
+}
+
 function validateDomain(domain, options) {
 	const jsonPath = options.json ?? join(options.reportsDir, `${domain}-discovery-report.json`);
 	const pdfPath = options.pdf ?? join(options.reportsDir, `${domain}-discovery-report.pdf`);
@@ -83,6 +91,7 @@ function validateDomain(domain, options) {
 		if (typeof sidecar.generatedAt !== 'string' || Number.isNaN(Date.parse(sidecar.generatedAt))) errors.push('missing/invalid generatedAt');
 		if (!isObject(sidecar.counts)) errors.push('missing counts');
 		if (!isObject(sidecar.depth)) errors.push('missing depth');
+		if ('arrOpportunity' in sidecar) errors.push('revenue figures in the JSON file (arrOpportunity)');
 		if (!isObject(sidecar.dataQuality)) errors.push('missing dataQuality');
 		if (typeof sidecar.depthMode !== 'string') errors.push('missing depthMode');
 		const qaSchemaVersion = sidecar.qaSchemaVersion;
@@ -131,6 +140,16 @@ function validateDomain(domain, options) {
 
 	const pdfStat = statSync(pdfPath);
 	if (pdfStat.size <= 0) errors.push('PDF is empty');
+	const text = pdfText(pdfPath);
+	if (text !== null) {
+		// Fixed phrases, not the word "revenue": a domain name can contain it.
+		const marked = /internal\s+sales\s+version/i.test(text);
+		const hasRevenue = marked || /revenue\s+estimate\s+\(internal\)|annual\s+recurring\s+revenue/i.test(text);
+		if (options.sales && !marked) errors.push('the sales PDF is not marked as the internal sales version');
+		if (!options.sales && hasRevenue) errors.push('the customer PDF has internal revenue content');
+	} else {
+		console.error(`note: pdftotext could not read ${pdfPath}, so its text was not checked for revenue content`);
+	}
 	const pageInfo = pdfPageCount(pdfPath);
 	const pages = pageInfo.pages;
 	if (pageInfo.available && pageInfo.error) errors.push(`pdfinfo failed: ${pageInfo.error}`);

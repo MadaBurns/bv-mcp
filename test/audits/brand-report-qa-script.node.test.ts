@@ -24,6 +24,43 @@ describe('brand report QA script behavior', () => {
 		}
 	});
 
+	it('rejects a JSON file that carries revenue figures', () => {
+		const workspace = makeWorkspace();
+		try {
+			writeReportPair(workspace.reportsDir, { qaSchemaVersion: 1, arrOpportunity: { total: 1 } });
+			const result = runQa(workspace.reportsDir, fakePdfinfo(workspace.root, { status: 0, stdout: 'Pages: 1\n' }));
+
+			expect(result.status).toBe(1);
+			expect(result.stdout).toContain('revenue figures in the JSON file');
+		} finally {
+			rmSync(workspace.root, { recursive: true, force: true });
+		}
+	});
+
+	it('rejects sales text in a customer PDF and a sales PDF without its mark', () => {
+		for (const [text, args, message] of [
+			['Internal sales version', [], 'the customer PDF has internal revenue content'],
+			['Estimated Annual Recurring\nRevenue (ARR) Gain', [], 'the customer PDF has internal revenue content'],
+			['Report for inlandrevenue.example', ['--sales'], 'the sales PDF is not marked'],
+			['Report for inlandrevenue.example', [], '"ok": true'],
+		] as const) {
+			const workspace = makeWorkspace();
+			try {
+				writeReportPair(workspace.reportsDir, { qaSchemaVersion: 1 });
+				const env = fakePdfinfo(workspace.root, { status: 0, stdout: 'Pages: 1\n' });
+				const pdftotext = join(workspace.root, 'bin', 'pdftotext');
+				writeFileSync(pdftotext, `#!/usr/bin/env node\nprocess.stdout.write(${JSON.stringify(text)});`);
+				chmodSync(pdftotext, 0o755);
+				const result = runQa(workspace.reportsDir, env, args);
+
+				expect(result.status).toBe(message === '"ok": true' ? 0 : 1);
+				expect(result.stdout).toContain(message);
+			} finally {
+				rmSync(workspace.root, { recursive: true, force: true });
+			}
+		}
+	});
+
 	it('rejects qa schema v2 sidecars without performance metadata', () => {
 		const workspace = makeWorkspace();
 		try {
@@ -175,8 +212,8 @@ function makeWorkspace(): { root: string; reportsDir: string } {
 	return { root, reportsDir };
 }
 
-function runQa(reportsDir: string, env: NodeJS.ProcessEnv) {
-	return spawnSync(process.execPath, [qaScript, 'example.com', '--reports-dir', reportsDir], {
+function runQa(reportsDir: string, env: NodeJS.ProcessEnv, args: readonly string[] = []) {
+	return spawnSync(process.execPath, [qaScript, 'example.com', '--reports-dir', reportsDir, ...args], {
 		cwd: repoRoot,
 		encoding: 'utf8',
 		env: { ...process.env, ...env },

@@ -10,6 +10,7 @@ import {
 	checkDistinctDomainDailyLimit,
 	acquireConcurrencySlot,
 	releaseConcurrencySlot,
+	type ToolDailyRateLimitResult,
 } from '../lib/rate-limiter';
 import { logEvent, logError } from '../lib/log';
 import { jsonRpcError, JSON_RPC_ERRORS, JsonRpcClientError, isJsonRpcNotification, sanitizeErrorMessage } from '../lib/json-rpc';
@@ -33,9 +34,10 @@ import { shardIndexForKey, isQuotaShardSaltMissing } from '../lib/quota-coordina
 import { acceptsSSE } from '../lib/sse';
 import { dispatchMcpMethod } from './dispatch';
 import { validateJsonRpcRequest } from './request';
+import { dailyQuotaUnits } from './quota-units';
 import { handleAccessContextRequest, isAccessContextToolCall } from './access-context';
 import type { JsonRpcRequest } from '../lib/json-rpc';
-import type { QuotaCoordinator } from '../lib/quota-coordinator';
+import type { QuotaCoordinator, ToolDailyCharge } from '../lib/quota-coordinator';
 import type { AnalyticsClient } from '../lib/analytics';
 import { hashDomain } from '../lib/analytics';
 import { piiAllows } from '../lib/analytics-pii';
@@ -342,6 +344,18 @@ interface PendingTierQuota {
 	toolName: string;
 	dailyLimit: number;
 	aggregateLimit: number;
+	/** Requests this call counts as: one per domain for a multi-domain scan, else 1. */
+	units: number;
+}
+
+/** Refusal text when some of the allowance is left, but not enough for this call. Undefined when none is left. */
+function partialQuotaMessage(result: ToolDailyRateLimitResult, units: number, tier: McpApiKeyTier, counter: string): string | undefined {
+	if (units === 1 || result.remaining <= 0) return undefined;
+	const scope = counter === AGGREGATE_QUOTA_COUNTER ? 'across all tools' : `for ${counter}`;
+	return (
+		`Rate limit exceeded. This call counts as ${units} requests, one for each domain it can scan, and ${result.remaining} of ${result.limit} ` +
+		`are left today ${scope} on the ${tier} tier. Send fewer domains or wait for the daily reset.`
+	);
 }
 
 /**
@@ -349,35 +363,44 @@ interface PendingTierQuota {
  * key's total across all tools (SQ-494). Writes the x-quota-* headers for the counter that decided,
  * plus x-quota-total-remaining for a capped total, and returns the denial when either is exhausted.
  * Uncapped (Infinity) limits short-circuit inside checkToolDailyRateLimit with no counter round trip.
+ *
+ * A call that counts as several requests is charged for all of them or refused. The total is peeked at
+ * first, so a batch the total has no room for does not spend its units on the per-tool counter. (Two
+ * batches racing for the last of the total can still both pass the peek; the loser then spends them.)
  */
 async function consumeTierQuota(
 	quota: PendingTierQuota,
 	options: ExecuteMcpRequestOptions,
 	rateHeaders: Record<string, string>,
 ): Promise<TierQuotaDenial | undefined> {
-	const { tier, principalId, toolName, dailyLimit, aggregateLimit } = quota;
-	const perTool = await checkToolDailyRateLimit(principalId, toolName, dailyLimit, options.rateLimitKv, options.quotaCoordinator);
-	rateHeaders['x-quota-limit'] = String(perTool.limit);
-	rateHeaders['x-quota-remaining'] = String(perTool.remaining);
-	rateHeaders['x-quota-reset'] = String(Math.ceil(Date.now() / 86_400_000) * 86_400);
-	rateHeaders['x-quota-tier'] = tier;
-	if (!perTool.allowed) {
-		const message = `Rate limit exceeded. ${tier} tier is limited to ${dailyLimit} requests per day.`;
-		return { tier, counter: toolName, limit: dailyLimit, result: perTool, message };
-	}
-	const total = await checkToolDailyRateLimit(
-		principalId,
-		AGGREGATE_QUOTA_COUNTER,
-		aggregateLimit,
-		options.rateLimitKv,
-		options.quotaCoordinator,
-	);
-	if (!total.allowed) {
+	const { tier, principalId, toolName, dailyLimit, aggregateLimit, units } = quota;
+	const check = (counter: string, limit: number, charge: ToolDailyCharge) =>
+		checkToolDailyRateLimit(principalId, counter, limit, options.rateLimitKv, options.quotaCoordinator, undefined, charge);
+	const deny = (counter: string, limit: number, result: ToolDailyRateLimitResult, scope: string): TierQuotaDenial => {
+		const message =
+			partialQuotaMessage(result, units, tier, counter) ??
+			`Rate limit exceeded. ${tier} tier is limited to ${limit} requests per day${scope}.`;
+		return { tier, counter, limit, result, message };
+	};
+	const denyTotal = (total: ToolDailyRateLimitResult): TierQuotaDenial => {
 		rateHeaders['x-quota-limit'] = String(total.limit);
 		rateHeaders['x-quota-remaining'] = String(total.remaining);
-		const message = `Rate limit exceeded. ${tier} tier is limited to ${aggregateLimit} requests per day across all tools.`;
-		return { tier, counter: AGGREGATE_QUOTA_COUNTER, limit: aggregateLimit, result: total, message };
+		return deny(AGGREGATE_QUOTA_COUNTER, aggregateLimit, total, ' across all tools');
+	};
+	rateHeaders['x-quota-reset'] = String(Math.ceil(Date.now() / 86_400_000) * 86_400);
+	rateHeaders['x-quota-tier'] = tier;
+
+	if (units > 1) {
+		const fits = await check(AGGREGATE_QUOTA_COUNTER, aggregateLimit, { units, peek: true });
+		if (!fits.allowed) return denyTotal(fits);
 	}
+	const perTool = await check(toolName, dailyLimit, { units });
+	rateHeaders['x-quota-limit'] = String(perTool.limit);
+	rateHeaders['x-quota-remaining'] = String(perTool.remaining);
+	if (!perTool.allowed) return deny(toolName, dailyLimit, perTool, '');
+
+	const total = await check(AGGREGATE_QUOTA_COUNTER, aggregateLimit, { units });
+	if (!total.allowed) return denyTotal(total);
 	if (Number.isFinite(aggregateLimit)) rateHeaders['x-quota-total-remaining'] = String(total.remaining);
 	return undefined;
 }
@@ -890,7 +913,9 @@ export async function executeMcpRequest(options: ExecuteMcpRequestOptions): Prom
 
 		// SQ-494/SQ-520/SQ-560: both daily counters (per tool, then the per-key total) are only recorded
 		// here and consumed after the concurrency gate below, so a call that gate rejects spends neither.
-		tierQuota = { tier, principalId, toolName, dailyLimit, aggregateLimit: TIER_AGGREGATE_DAILY_LIMITS[tier] };
+		const toolArgs = typeof params === 'object' && params !== null ? (params as Record<string, unknown>).arguments : undefined;
+		const units = dailyQuotaUnits(toolName, toolArgs);
+		tierQuota = { tier, principalId, toolName, dailyLimit, aggregateLimit: TIER_AGGREGATE_DAILY_LIMITS[tier], units };
 	}
 
 	if (isNotification && method !== 'initialize') return acknowledgeNotification(options, method);

@@ -27,6 +27,7 @@
  * hasn't landed yet; `format=json` callers never see a pending signal.
  */
 
+import { sanitizeFindingMetadata, sanitizeMetadataValue } from '@blackveil/dns-checks/scoring';
 import { buildCheckResult, createFinding, withVerdict, type CheckResult } from '../lib/scoring';
 import type { BrandAuditStatus } from '../lib/db/brand-audit-schema';
 import { BRAND_AUDIT_TARGET_DEADLINE_MS, targetRunningSince } from '../lib/brand-audit-reaper';
@@ -90,6 +91,33 @@ function safeParse(json: string | null): unknown {
 	} catch {
 		return null;
 	}
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Sanitize a stored audit result for embedding in the report finding.
+ *
+ * `createFinding` drops containers nested deeper than `MAX_META_DEPTH`, counted
+ * from the metadata it is given. Passing the stored result through it starts the
+ * count four levels too early, which emptied the discovery depth summary, the
+ * performance steps and the graph evidence. Each stored finding therefore gets
+ * its own count, the same bound it had when it was created. Strings are
+ * sanitized exactly as before.
+ */
+function sanitizeStoredResult(stored: unknown): unknown {
+	if (!isRecord(stored) || !Array.isArray(stored.findings)) return sanitizeMetadataValue(stored);
+	const { findings, ...rest } = stored;
+	return {
+		...(sanitizeMetadataValue(rest) as Record<string, unknown>),
+		findings: findings.map((finding: unknown) => {
+			if (!isRecord(finding) || !isRecord(finding.metadata)) return sanitizeMetadataValue(finding);
+			const { metadata, ...fields } = finding;
+			return { ...(sanitizeMetadataValue(fields) as Record<string, unknown>), metadata: sanitizeFindingMetadata(metadata) };
+		}),
+	};
 }
 
 interface AggregateTargetRow {
@@ -340,27 +368,30 @@ export async function brandAuditGetReport(
 			}
 		}
 
-		return buildCheckResult(CATEGORY, [
-			createFinding(
-				CATEGORY,
-				`Brand audit ${auditId} target ${target}: ${targetRow.status}`,
-				'info',
-				`status=${renderedStatus} completedAt=${targetRow.completed_at ? new Date(targetRow.completed_at).toISOString() : '—'}`,
-				{
-					summary: true,
-					auditId,
-					target: targetRow.target,
-					status: renderedStatus,
-					result: parsed,
-					error: isStuck
-						? `read-path: target stuck >${Math.floor(BRAND_AUDIT_TARGET_DEADLINE_MS / 60_000)}min; consumer cap did not flip status`
-						: publicBrandAuditTargetError(targetRow.error),
-					pdfUrl,
-					pdfPending,
-					...(registrarComplement !== undefined ? { registrarComplement } : {}),
-				},
-			),
-		]);
+		const finding = createFinding(
+			CATEGORY,
+			`Brand audit ${auditId} target ${target}: ${targetRow.status}`,
+			'info',
+			`status=${renderedStatus} completedAt=${targetRow.completed_at ? new Date(targetRow.completed_at).toISOString() : '—'}`,
+			{
+				summary: true,
+				auditId,
+				target: targetRow.target,
+				status: renderedStatus,
+				error: isStuck
+					? `read-path: target stuck >${Math.floor(BRAND_AUDIT_TARGET_DEADLINE_MS / 60_000)}min; consumer cap did not flip status`
+					: publicBrandAuditTargetError(targetRow.error),
+				pdfUrl,
+				pdfPending,
+			},
+		);
+		// Attached after createFinding, already sanitized: its depth cap would empty them (see sanitizeStoredResult).
+		finding.metadata = {
+			...finding.metadata,
+			result: sanitizeStoredResult(parsed),
+			...(registrarComplement !== undefined ? { registrarComplement: sanitizeMetadataValue(registrarComplement) } : {}),
+		};
+		return buildCheckResult(CATEGORY, [finding]);
 	}
 
 	// Aggregate-mode dead-zone closure (2026-05-21 production fix). Mirror the

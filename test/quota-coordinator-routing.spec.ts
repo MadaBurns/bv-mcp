@@ -74,6 +74,11 @@ const QUOTA_CALLS: Array<[string, Call, string | null]> = [
 	['scoped-rate', (ns, r) => checkScopedRateLimitWithCoordinator('203.0.113.5', 'tools', 5, 50, ns, r), '203.0.113.5'],
 	['session-create', (ns, r) => checkSessionCreateRateLimitWithCoordinator('203.0.113.6', 5, 60_000, ns, r), '203.0.113.6'],
 	['tool-daily', (ns, r) => checkToolDailyRateLimitWithCoordinator('principal-a', 'check_spf', 5, ns, r), 'principal-a'],
+	[
+		'tool-daily-peek',
+		(ns, r) => checkToolDailyRateLimitWithCoordinator('principal-a', 'batch_scan', 5, ns, r, { units: 2, peek: true }),
+		'principal-a',
+	],
 	['distinct-domain-daily', (ns, r) => checkDistinctDomainDailyLimitWithCoordinator('principal-b', 'fp', 5, ns, r), 'principal-b'],
 	[
 		'evaluate',
