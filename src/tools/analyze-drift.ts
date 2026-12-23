@@ -14,7 +14,7 @@
  */
 
 import type { OutputFormat } from '../handlers/tool-args';
-import type { Finding, ScanScore } from '@blackveil/dns-checks/scoring';
+import { declaredMissingControl, type Finding, type ScanScore } from '@blackveil/dns-checks/scoring';
 import { sanitizeOutputText } from '../lib/output-sanitize';
 import { isGraded } from '../lib/scoring';
 // The leaf module, not the `scan/format-report` re-export: that re-export drags the
@@ -66,6 +66,10 @@ export interface DriftReport {
 	regressions: DriftFinding[];
 	/** Empty when `classification` is `'inconclusive'` — nothing real to diff. */
 	changed: Array<DriftFinding & { previousSeverity: string }>;
+	/** When the baseline was scanned, or `null` when the baseline carries no usable timestamp. */
+	baselineTimestamp: string | null;
+	/** Age of the baseline at report time, or `null` when `baselineTimestamp` is. */
+	baselineAgeSeconds: number | null;
 	timestamp: string;
 }
 
@@ -161,11 +165,19 @@ export function classifyDrift(scoreDelta: number | null, newCriticalHighCount: n
 /**
  * Compute drift between a baseline and current ScanScore.
  *
- * Matches findings by `category + title`. New findings (in current but not baseline)
- * are regressions; missing findings (in baseline but not current) are improvements.
+ * Matches findings by `category + title`. New issues (in current but not baseline)
+ * are regressions; vanished issues (in baseline but not current) are improvements.
+ * `info` findings are observations ("SPF record configured"), not issues, so neither
+ * list carries them. A category whose control the current scan measured as absent
+ * resolves nothing: the old record's weaknesses vanished with the record.
  * Same finding with different severity is reported as changed.
+ *
+ * @param baselineTakenAt - When the baseline was scanned; untrusted, may be anything.
  */
-export function computeDrift(domain: string, baseline: ScanScore, current: ScanScore): DriftReport {
+export function computeDrift(domain: string, baseline: ScanScore, current: ScanScore, baselineTakenAt?: unknown): DriftReport {
+	const now = Date.now();
+	const takenAt = typeof baselineTakenAt === 'string' ? Date.parse(baselineTakenAt) : Number.NaN;
+	const hasTakenAt = Number.isFinite(takenAt) && takenAt <= now;
 	// Two separate `const`s, not one combined expression: TypeScript's aliased-
 	// condition narrowing (4.4+) then lets the ternary below see both sides as
 	// non-null, so no `!` assertion is needed (eslint bans them here).
@@ -224,10 +236,15 @@ export function computeDrift(domain: string, baseline: ScanScore, current: ScanS
 			if (!notComparable.has(f.category)) currentMap.set(findingKey(f), f);
 		}
 
-		// Findings in baseline but not in current → improvements (resolved)
+		const controlAbsent = new Set<string>(
+			(current.findings ?? []).filter((f) => declaredMissingControl(f) === true).map((f) => f.category),
+		);
+
+		// Issues in baseline but not in current → improvements (resolved)
 		for (const [key, f] of baselineMap) {
 			const cur = currentMap.get(key);
 			if (!cur) {
+				if (f.severity === 'info' || controlAbsent.has(f.category)) continue;
 				improvements.push({ category: f.category, title: f.title, severity: f.severity, detail: f.detail });
 			} else if (cur.severity !== f.severity) {
 				changed.push({
@@ -240,9 +257,9 @@ export function computeDrift(domain: string, baseline: ScanScore, current: ScanS
 			}
 		}
 
-		// Findings in current but not in baseline → regressions (new issues)
+		// Issues in current but not in baseline → regressions (new issues)
 		for (const [key, f] of currentMap) {
-			if (!baselineMap.has(key)) {
+			if (!baselineMap.has(key) && f.severity !== 'info') {
 				regressions.push({ category: f.category, title: f.title, severity: f.severity, detail: f.detail });
 			}
 		}
@@ -270,7 +287,9 @@ export function computeDrift(domain: string, baseline: ScanScore, current: ScanS
 		improvements,
 		regressions,
 		changed,
-		timestamp: new Date().toISOString(),
+		baselineTimestamp: hasTakenAt ? new Date(takenAt).toISOString() : null,
+		baselineAgeSeconds: hasTakenAt ? Math.floor((now - takenAt) / 1000) : null,
+		timestamp: new Date(now).toISOString(),
 	};
 }
 
@@ -296,11 +315,27 @@ function driftGradeText(grade: string | null): string {
 	return grade ?? UNGRADED_DISPLAY;
 }
 
+/** When the baseline was taken and how old it is, so "no change" can be read against the gap it covers. */
+function driftBaselineText(report: DriftReport): string {
+	const age = report.baselineAgeSeconds;
+	if (age === null) return 'age unknown (no timestamp in the baseline)';
+	const [value, unit] =
+		age < 60
+			? [age, 'second']
+			: age < 3600
+				? [Math.floor(age / 60), 'minute']
+				: age < 86_400
+					? [Math.floor(age / 3600), 'hour']
+					: [Math.floor(age / 86_400), 'day'];
+	return `scanned ${report.baselineTimestamp}, ${value} ${unit}${value === 1 ? '' : 's'} old`;
+}
+
 function formatDriftCompact(report: DriftReport): string {
 	const lines: string[] = [];
 	lines.push(
 		`Drift: ${report.domain} — ${report.classification.toUpperCase()} (${driftDeltaText(report.scoreDelta)}, ${driftGradeText(report.gradeChange.from)} -> ${driftGradeText(report.gradeChange.to)})`,
 	);
+	lines.push(`Baseline: ${driftBaselineText(report)}`);
 
 	if (Object.keys(report.categoryDeltas).length > 0) {
 		const deltas = Object.entries(report.categoryDeltas)
@@ -335,6 +370,7 @@ function formatDriftFull(report: DriftReport): string {
 	lines.push(
 		`**Score:** ${driftDeltaText(report.scoreDelta)} (${driftGradeText(report.gradeChange.from)} → ${driftGradeText(report.gradeChange.to)})`,
 	);
+	lines.push(`**Baseline:** ${driftBaselineText(report)}`);
 	lines.push('');
 
 	// Category deltas

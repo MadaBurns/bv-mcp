@@ -288,7 +288,7 @@ describe('analyzeDrift', () => {
 		function cachedScan(): ScanDomainResult {
 			return {
 				domain: 'drift-probe.com',
-				score: makeScanScore(99, 'A+', { spf: 100, dmarc: 100 }, [makeFinding('dmarc', CACHED_ONLY_FINDING, 'high')]),
+				score: makeScanScore(99, 'A+', { spf: 100, dnssec: 40 }, [makeFinding('dnssec', CACHED_ONLY_FINDING, 'high')]),
 				checks: [],
 				maturity: { stage: 4, label: 'Enforced', description: 'x', nextStep: null },
 				context: { profile: 'mail_enabled', signals: [], detectedProvider: null },
