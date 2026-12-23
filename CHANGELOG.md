@@ -8,6 +8,15 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+### Changed
+
+- `npm run generate-report` writes two PDFs from one run: the customer report and an internal sales version. Only the sales version has the revenue estimate. The JSON file no longer has `arrOpportunity`.
+- The generated report claims and recommends only what the run found, states how complete the run was, and says that large shared platforms are left out of the vendor list.
+
+### Fixed
+
+- `brand_audit_get_report` returns the discovery coverage, performance steps and graph evidence of a target. They came back empty because the nesting limit counted from the outer reply.
+
 ## [3.133.0] - 2026-12-23
 
 A monitored domain can send a change alert after this release, because some findings have a new name. Scores move only where noted under Fixed.

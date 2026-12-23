@@ -9,7 +9,6 @@
 import { describe, expect, it } from 'vitest';
 import { writeFileSync, mkdirSync, readFileSync } from 'fs';
 import { dirname, join } from 'path';
-import { marked } from 'marked';
 import { discoverBrandDomains } from '../src/tools/discover-brand-domains';
 import { checkRdapLookup } from '../src/tools/check-rdap-lookup';
 import { buildBrandAuditDepthSummary, type CandidateUniverseDepth } from '../src/lib/brand-audit-depth';
@@ -34,6 +33,7 @@ import {
     buildLocalDiscoveryOptions,
     parseReportGenerationEnv,
 } from './helpers/report-generation-options';
+import { renderDiscoveryReportHtml, type DiscoveryReportVariant } from './helpers/discovery-report-template';
 import { fetchBrandAuditReportWithRetry } from './helpers/brand-audit-report-fetch';
 
 const CONSUMER_REGISTRARS = [
@@ -399,346 +399,36 @@ describe.skipIf(isPlaceholder)('Automated Report Generation', () => {
         if (!sourceResult) throw new Error('No discovery result available for report generation.');
 
         const reportModel = buildDiscoveryReportModel({ target, primaryRegistrar, result: sourceResult });
-        const { consolidated, impersonation } = reportModel.buckets;
-        const registrarSprawl = reportModel.registrarSprawl;
-        const vendorDependencies = reportModel.vendorDependencies;
-        const indeterminate = reportModel.buckets.indeterminate.filter(c => c.relationshipType !== 'authorized_vendor_dependency');
         const generatedAt = new Date();
         const dateStr = generatedAt.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
-        const targetUpper = target.toUpperCase();
-        const registrarCell = (cand: DiscoveryReportCandidate): string => cand.registrarSource === 'unknown'
-            ? cand.registrar
-            : `${cand.registrar} (${cand.registrarSource})`;
-        const depth = reportModel.depth;
-        const depthWarnings = depth?.warnings ?? [];
-        const executiveScope = depthWarnings.length > 0
-            ? `This intelligence report maps observed domain architecture and cryptographic footprint associated with **${target}**. Discovery depth warnings are present, so the results should be treated as a coverage-qualified portfolio view rather than a definitive mapping.`
-            : `This intelligence report provides a definitive mapping of the domain architecture and cryptographic footprint associated with **${target}**.`;
-        const discoveryDepthSection = depth
-            ? `
-## Discovery Depth
-This run seeded **${depth.candidateUniverse.seeded}** candidate domain(s), probed **${depth.candidateUniverse.probed}**, and surfaced **${depth.candidateUniverse.surfaced}** for classification. Registrar coverage known ratio: **${Math.round(depth.registrarCoverage.knownRatio * 100)}%**.
-
-${depthWarnings.length > 0
-    ? `Depth warnings:\n${depthWarnings.map(warning => `- ${warning}`).join('\n')}`
-    : 'No discovery-depth warnings were emitted for this run.'}
-`
-            : '';
-
-        let md = `<style>
-  @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@300;500;700&family=JetBrains+Mono:wght@400;700&family=Manrope:wght@200;400;600&display=swap');
-
-  body {
-    font-family: 'Manrope', sans-serif;
-    background-color: #000000;
-    color: #E0E0E0;
-    line-height: 1.6;
-    font-weight: 300;
-    margin: 0;
-    padding: 0;
-  }
-  .header {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    border-bottom: 1px solid #2A2A2A;
-    padding-bottom: 32px;
-    margin-bottom: 48px;
-  }
-  .header-info {
-    text-align: right;
-    color: #888888;
-    font-size: 0.75rem;
-    font-family: 'JetBrains Mono', monospace;
-    text-transform: uppercase;
-    letter-spacing: 0.1em;
-    line-height: 1.8;
-  }
-  .header-info strong {
-    color: #00FF9D;
-    font-weight: 700;
-  }
-  h1, h2, h3, h4 {
-    font-family: 'Space Grotesk', sans-serif;
-    color: #FFFFFF;
-    letter-spacing: -0.02em;
-    margin-top: 2em;
-    margin-bottom: 1em;
-  }
-  h1 {
-    font-size: 3rem;
-    font-weight: 700;
-    line-height: 1;
-    margin-top: 0;
-    background: linear-gradient(to bottom, #FFFFFF 0%, #888888 100%);
-    -webkit-background-clip: text;
-    -webkit-text-fill-color: transparent;
-  }
-  h2 {
-    font-size: 1.5rem;
-    font-weight: 500;
-    border-left: 3px solid #00FF9D;
-    padding-left: 16px;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-  }
-  p { margin-bottom: 1.5em; }
-  
-  table {
-    width: 100%;
-    border-collapse: separate;
-    border-spacing: 0;
-    margin: 32px 0;
-    background-color: #0A0A0A;
-    border: 1px solid #1A1A1A;
-    border-radius: 8px;
-    overflow: hidden;
-  }
-  th {
-    background-color: #111111;
-    color: #888888;
-    text-align: left;
-    padding: 14px 20px;
-    font-size: 0.7rem;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.1em;
-    border-bottom: 1px solid #1A1A1A;
-  }
-  td {
-    padding: 16px 20px;
-    border-bottom: 1px solid #111111;
-    font-size: 0.85rem;
-  }
-  tr:last-child td { border-bottom: none; }
-  
-  .status-pass { color: #00FF9D; font-weight: 600; font-family: 'JetBrains Mono', monospace; }
-  .status-warn { color: #FFB300; font-weight: 600; font-family: 'JetBrains Mono', monospace; }
-  .status-fail { color: #FF3B30; font-weight: 600; font-family: 'JetBrains Mono', monospace; }
-  
-  .evidence { 
-    font-family: 'JetBrains Mono', monospace; 
-    font-size: 0.7rem; 
-    color: #AAAAAA; 
-    background: #151515; 
-    padding: 4px 10px; 
-    border-radius: 4px; 
-    border: 1px solid #222222; 
-  }
-  
-  .revenue-box {
-    background: linear-gradient(135deg, #0A0A0A 0%, #111111 100%);
-    border: 1px solid #1A1A1A;
-    border-left: 4px solid #00FF9D;
-    padding: 32px;
-    margin: 48px 0;
-    border-radius: 0 12px 12px 0;
-  }
-  .revenue-box h3 { margin-top: 0; color: #00FF9D; font-size: 1.2rem; }
-  .revenue-box table { background: transparent; border: none; margin: 16px 0 0 0; }
-  .revenue-box th { background: transparent; border-bottom: 1px solid #222222; }
-  .revenue-box td { border-bottom: 1px solid #151515; }
-  
-  .logo {
-    filter: brightness(1.2);
-  }
-</style>
-
-<div class="header">
-  <div>
-    <img src="data:image/png;base64,${logoFullBase64}" width="220" class="logo" alt="Blackveil Security" />
-  </div>
-  <div class="header-info">
-    <strong>Discovery Intel Report</strong><br>
-    Asset: ${targetUpper}<br>
-    Ref: BV-${target.substring(0,3).toUpperCase()}-${generatedAt.getTime().toString().slice(-6)}<br>
-    Auth: Enterprise Tier
-  </div>
-</div>
-
-# Infrastructure Audit: ${target}
-
-## Executive Summary
-${executiveScope} Leveraging the Blackveil Multi-Signal Correlation Engine, we have identified primary infrastructure, real registrar-sprawl Shadow IT, authorized vendor dependencies, and potential impersonation risks.
-
-Our analysis separates verified infrastructure, owned domains registered away from the primary registrar, authorized vendor dependencies, indeterminate candidates that require manual review, and likely impersonation risk. Vendor dependencies and registrar gaps are preserved in the JSON sidecar instead of being silently folded into revenue counts.
-
-${discoveryDepthSection}
-
-## 1. Primary Corporate Infrastructure
-The following assets are verified as core components of the ${target} portfolio, currently consolidated under the master enterprise registrar (**${primaryRegistrar}**).
-
-| Verified Asset | Correlation Signal | Registrar | State |
-| :--- | :--- | :--- | :--- |
-| **${target}** | [ROOT SEED] | ${primaryRegistrar} | <span class="status-pass">CONSOLIDATED</span> |
-`;
-
-        for (const cand of consolidated) {
-            md += `| **${cand.domain}** | <span class="evidence">${cand.evidence}</span> | ${registrarCell(cand)} | <span class="status-pass">✅ Consolidated</span> |\n`;
-        }
-
-        if (consolidated.length === 0) {
-            md += `| *No additional consolidated domains found* | - | - | - |\n`;
-        }
-
-        md += `
----
-
-## 2. Registrar Sprawl / Real Shadow IT
-The Blackveil engine correlated the following domains as likely owned or controlled by ${target}. Registrar analysis shows they are registered outside the primary registrar family (**${primaryRegistrar}**), indicating real portfolio fragmentation.
-
-*These represent immediate consolidation opportunities for the primary registrar.*
-
-| Discovered Domain | Correlation Evidence | Verified Registrar | Status |
-| :--- | :--- | :--- | :--- |
-`;
-
-        for (const cand of registrarSprawl) {
-            md += `| **${cand.domain}** | <span class="evidence">${cand.evidence}</span> | ${registrarCell(cand)} | <span class="status-warn">🟡 Consolidation Target</span> |\n`;
-        }
-
-        if (registrarSprawl.length === 0) {
-            md += `| *No off-primary owned domains found* | - | - | - |\n`;
-        }
-
-        md += `
----
-
-## 3. Authorized Vendor Dependencies
-These domains are authorized external service dependencies surfaced through delegation signals such as SPF includes, DMARC reporting, or shared mail infrastructure. They are useful security/supply-chain findings but are not registrar-transfer opportunities unless separate ownership evidence exists.
-
-| Vendor Domain | Delegation Evidence | Verified Registrar | Status |
-| :--- | :--- | :--- | :--- |
-`;
-
-        for (const cand of vendorDependencies) {
-            const reason = cand.reasons[0] ?? cand.evidence;
-            md += `| **${cand.domain}** | <span class="evidence">${reason}</span> | ${registrarCell(cand)} | <span class="status-warn">Authorized Vendor</span> |\n`;
-        }
-
-        if (vendorDependencies.length === 0) {
-            md += `| *No authorized vendor dependencies found* | - | - | - |\n`;
-        }
-
-        md += `
----
-
-## 4. Indeterminate / Manual Review
-These candidates have incomplete registrar data, redacted ownership metadata, or non-deterministic correlation signals. They are preserved for review but excluded from the revenue projection until ownership is verified.
-
-| Review Domain | Evidence Gap | Verified Registrar | Status |
-| :--- | :--- | :--- | :--- |
-`;
-
-        for (const cand of indeterminate) {
-            const reason = cand.reasons[0] ?? cand.evidence;
-            md += `| **${cand.domain}** | <span class="evidence">${reason}</span> | ${registrarCell(cand)} | <span class="status-warn">Manual Review</span> |\n`;
-        }
-
-        if (indeterminate.length === 0) {
-            md += `| *No indeterminate domains found* | - | - | - |\n`;
-        }
-
-        md += `
----
-
-## 5. High-Risk Impersonation Threats
-During the analysis, external domains exhibiting high visual similarity (lookalikes) or low confidence signal overlaps were evaluated against the infrastructure correlation engine. The following domains are registered at consumer-grade registrars or exhibit no strong shared infrastructure with ${target}, indicating they are unauthorized and potentially adversarial.
-
-| Threat Domain | Discrepancy Evidence | Verified Registrar | Status |
-| :--- | :--- | :--- | :--- |
-`;
-
-        for (const cand of impersonation) {
-            md += `| **${cand.domain}** | <span class="evidence">${cand.evidence}</span> | ${registrarCell(cand)} | <span class="status-fail">🚨 High Risk (Phishing)</span> |\n`;
-        }
-
-        if (impersonation.length === 0) {
-            md += `| *No high-risk impersonation domains found* | - | - | - |\n`;
-        }
-
-        const arrOpportunity = reportModel.arrOpportunity;
-
-        md += `
----
-
-## 6. Revenue & Consolidation Opportunity
-
-Based on the discovery of ${arrOpportunity.domainCount} verified owned off-primary registrar domain(s), the following is a projection of the immediate revenue opportunity for the primary registrar to consolidate and secure this fragmented infrastructure. ${vendorDependencies.length} authorized vendor dependency candidate(s) and ${indeterminate.length} indeterminate candidate(s) are excluded from transfer economics.
-
-<div class="revenue-box">
-  <h3>Estimated Annual Recurring Revenue (ARR) Gain</h3>
-  <table style="margin-top: 10px;">
-    <tr>
-      <th>Service Line</th>
-      <th>Unit Economics</th>
-      <th>Opportunity Value</th>
-    </tr>
-    <tr>
-	      <td><strong>Domain Transfer & Renewals</strong></td>
-	      <td>${arrOpportunity.domainCount} domains @ $150/yr (Enterprise Tier)</td>
-	      <td><strong>$${arrOpportunity.domainRenewals.toLocaleString()} / yr</strong></td>
-	    </tr>
-	    <tr>
-	      <td><strong>Managed Premium DNS</strong></td>
-	      <td>${arrOpportunity.domainCount} domains @ $2,000/yr (UltraDNS SLA match)</td>
-	      <td><strong>$${arrOpportunity.managedDns.toLocaleString()} / yr</strong></td>
-	    </tr>
-	    <tr>
-	      <td><strong>Advanced Security Monitoring (Blackveil)</strong></td>
-	      <td>${arrOpportunity.domainCount} domains @ $1,200/yr (Continuous Auditing)</td>
-	      <td><strong>$${arrOpportunity.securityMonitoring.toLocaleString()} / yr</strong></td>
-	    </tr>
-	    <tr>
-	      <td colspan="2" style="text-align: right; font-weight: bold; font-size: 16px;">Total Identified ARR Opportunity:</td>
-	      <td style="font-weight: bold; font-size: 16px; color: #00FF9D;">$${arrOpportunity.total.toLocaleString()} / yr</td>
-    </tr>
-  </table>
-  <p style="font-size: 12px; margin-top: 10px; color: #bfbfbf;"><em>* Note: This represents the opportunity from a single discovery run on a small subset of candidate domains. A full portfolio scan typically yields 10x-50x more candidates.</em></p>
-</div>
-
-## Strategic Recommendations
-1. **Portfolio Consolidation:** Present the ownership evidence to the ${target} security team to initiate transfer procedures for the ${registrarSprawl.length} verified off-primary registrar domain(s).
-2. **Manual Review:** Resolve registrar gaps for the ${indeterminate.length} indeterminate candidates before including them in commercial opportunity totals.
-3. **Vendor Governance:** Review the ${vendorDependencies.length} authorized vendor dependency candidate(s) with mail/security owners to confirm each delegation is still needed and monitored.
-4. **Defensive Action:** Forward the details of the unauthorized lookalike domains to the brand protection and legal teams for immediate takedown or UDRP proceedings.
-5. **Continuous Monitoring:** Enroll verified registrar-sprawl domains and vendor dependencies into the Blackveil automated security scanning tier to ensure compliance with corporate baseline policies (DMARC, DNSSEC, etc.).
-
-***
-*Generated automatically by the Blackveil DNS Multi-Tenant Orchestrator. Powered by Blackveil Security.*
-`;
-
-        const html = await marked.parse(md);
-        const pdfBuffer = await generatePdf(html, {
-            displayHeaderFooter: true,
-            headerTemplate: `
-                <div style="width: 100%; font-size: 8px; padding: 10px 40px; display: flex; justify-content: space-between; align-items: center; font-family: 'Space Grotesk', sans-serif; color: #bfbfbf;">
-                    <div style="display: flex; align-items: center; gap: 8px;">
-                        <img src="data:image/png;base64,${logoMarkBase64}" width="16" style="filter: invert(1) brightness(2);" />
-                        <span style="letter-spacing: 0.05em;">BLACKVEIL SECURITY - PROPRIETARY & CONFIDENTIAL</span>
-                    </div>
-                    <span>${targetUpper} INFRASTRUCTURE AUDIT</span>
-                </div>`,
-            footerTemplate: `
-                <div style="width: 100%; font-size: 8px; padding: 10px 40px; display: flex; justify-content: space-between; font-family: 'Space Grotesk', sans-serif; color: #bfbfbf; border-top: 1px solid #1f1f1f;">
-                    <span>Generated on ${dateStr}</span>
-                    <span style="color: #00FF9D; font-weight: 600;">BLACKVEIL DNS ORCHESTRATOR v${SERVER_VERSION}</span>
-                    <span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span>
-                </div>`,
-            margin: {
-                top: '60px',
-                bottom: '60px',
-                left: '40px',
-                right: '40px'
-            }
-        });
+        const renderPdf = async (variant: DiscoveryReportVariant, filePath: string): Promise<void> => {
+            const html = await renderDiscoveryReportHtml({ model: reportModel, variant, generatedAt, logoBase64: logoFullBase64 });
+            const pdf = await generatePdf(html, {
+                displayHeaderFooter: true,
+                headerTemplate: `
+                    <div style="width: 100%; font-size: 8px; padding: 0 48px; display: flex; justify-content: space-between; align-items: center; font-family: sans-serif; color: #444444;">
+                        <span style="display: flex; align-items: center; gap: 8px;">
+                            <img src="data:image/png;base64,${logoMarkBase64}" width="16" />
+                            Blackveil Security: ${variant === 'sales' ? 'internal sales version' : 'confidential'}
+                        </span>
+                        <span>${target}</span>
+                    </div>`,
+                footerTemplate: `
+                    <div style="width: 100%; font-size: 8px; padding: 0 48px; display: flex; justify-content: space-between; font-family: sans-serif; color: #444444;">
+                        <span>Generated on ${dateStr}</span>
+                        <span>Blackveil DNS v${SERVER_VERSION}</span>
+                        <span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span>
+                    </div>`,
+                margin: { top: '60px', bottom: '60px', left: '0', right: '0' },
+            });
+            mkdirSync(dirname(filePath), { recursive: true });
+            writeFileSync(filePath, pdf);
+        };
 
         const reportsDir = join(__dirname, '../reports');
-        try { mkdirSync(reportsDir, { recursive: true }); } catch {}
-        
         const filePath = process.env.BV_REPORT_PDF_PATH || join(reportsDir, `${target}-discovery-report.pdf`);
-        mkdirSync(dirname(filePath), { recursive: true });
-        writeFileSync(filePath, pdfBuffer);
+        const salesPath = process.env.BV_REPORT_SALES_PDF_PATH || join(reportsDir, `${target}-sales-discovery-report.pdf`);
+        await Promise.all([renderPdf('customer', filePath), renderPdf('sales', salesPath)]);
         const sidecarPath = process.env.BV_REPORT_JSON_PATH || join(reportsDir, `${target}-discovery-report.json`);
         mkdirSync(dirname(sidecarPath), { recursive: true });
         // Forward pipeline-stamped tiered-mode metadata from the brand_audit
@@ -763,6 +453,7 @@ Based on the discovery of ${arrOpportunity.domainCount} verified owned off-prima
         writeFileSync(sidecarPath, JSON.stringify(sidecar, null, 2));
         
         console.log(`[4/4] PDF report generated: ${filePath}`);
+        console.log(`[4/4] Internal sales PDF generated: ${salesPath}`);
         console.log(`[4/4] JSON sidecar generated: ${sidecarPath}`);
     }, REPORT_GENERATION_TIMEOUT_MS); // Large discoveries can use the full queued target budget plus rendering time.
 });

@@ -42,7 +42,7 @@ const SIGNAL_LABELS: Record<string, string> = {
 	mx_overlap: 'MX Overlap',
 	http_redirect: 'HTTP Redirect',
 	cname_alignment: 'CNAME Alignment',
-	markov_gen: 'Markov Variant',
+	markov_gen: 'Similar Name',
 };
 
 export interface BrandAuditFindingLike {
@@ -108,6 +108,7 @@ export interface DiscoveryReportModel {
 	registrarSprawl: DiscoveryReportCandidate[];
 	/** Authorized external vendor/service domains found through SPF, DMARC, MX, or similar delegation signals. */
 	vendorDependencies: DiscoveryReportCandidate[];
+	/** Revenue estimate. Rendered in the internal sales PDF only; the JSON file and the customer PDF leave it out. */
 	arrOpportunity: {
 		domainCount: number;
 		domainRenewals: number;
@@ -174,7 +175,6 @@ interface DiscoveryReportSidecarBase {
 	serverVersion: string;
 	primaryRegistrar: string;
 	counts: Record<ClassicReportBucket, number>;
-	arrOpportunity: DiscoveryReportModel['arrOpportunity'];
 	dataQuality: {
 		unknownRegistrarCount: number;
 		unknownRegistrarCandidates: string[];
@@ -494,7 +494,6 @@ export function buildDiscoveryReportSidecar(
 		serverVersion: options.serverVersion,
 		primaryRegistrar: model.primaryRegistrar,
 		counts: model.counts,
-		arrOpportunity: model.arrOpportunity,
 		dataQuality: {
 			unknownRegistrarCount: model.dataQuality.unknownRegistrarCandidates.length,
 			unknownRegistrarCandidates: model.dataQuality.unknownRegistrarCandidates,
