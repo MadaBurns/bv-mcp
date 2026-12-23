@@ -1067,7 +1067,7 @@ function checkDidNotComplete(checkType: string): DetailSignatureRule {
 	return {
 		id: `${checkType}_CHECK_ERROR`,
 		checkType,
-		pattern: /^check (?:failed|timed out)|check timed out/i,
+		pattern: /^(?:check failed|.*check timed out)/i,
 		appliesToInfo: true,
 		template: {
 			title: 'Check Did Not Complete',
