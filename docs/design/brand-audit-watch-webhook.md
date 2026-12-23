@@ -68,11 +68,13 @@ check for arming a watch lives in bv-web-prod (G1), at the call site — not in
   change can move a domain between buckets.
 - Does NOT fire because a nameserver check could not run. A candidate whose
   bucket depends on that check carries `nameserverCheck`: `verified`,
-  `not_confirmed` or `unavailable`. While the check is unavailable, an owned
-  domain keeps its stored baseline, so the hash and the diff do not move. When
+  `not_confirmed` or `unavailable`. While the check is unavailable, a domain
+  owned on a verified check keeps its stored baseline, so the hash and the diff
+  do not move. A domain owned on other evidence, such as an app-association file,
+  fires when that evidence goes, whatever the state of the check. When
   the baseline itself was taken without the check, the first verified answer
   updates it without a webhook. A `not_confirmed` answer on an owned domain is a
-  change and fires. The audit report shows the result as measured
+  change and fires. That includes a name every parent server says does not exist. The audit report shows the result as measured
   (`reconcileNameserverChecks`, `src/lib/brand-audit-classification-diff.ts`).
 
 ---

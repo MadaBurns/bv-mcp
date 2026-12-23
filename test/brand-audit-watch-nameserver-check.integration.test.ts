@@ -17,13 +17,15 @@ import { processBrandAuditMessage, type BrandAuditConsumerDeps } from '../src/qu
 const BRAND = 'example.com';
 const BRAND_NS = ['ns1.example.com', 'ns2.example.com'];
 
-type Probe = 'up' | 'down' | 'moved';
+type Probe = 'up' | 'down' | 'moved' | 'gone';
 
 interface Run {
 	/** Domains that claim the brand's nameservers. */
 	claims: string[];
 	/** Domains found some other way, with the signals they carry. */
 	others?: Record<string, string[]>;
+	/** Domains that claim the brand's nameservers and also carry these signals. `tenant` is the tenant's own declaration. */
+	both?: Record<string, string[]>;
 	probe: Probe;
 }
 
@@ -35,9 +37,12 @@ function finding(domain: string, signals: string[], claimsNs: boolean): Finding 
 		detail: '',
 		metadata: {
 			candidate: domain,
-			signals,
+			signals: signals.map((signal) => (signal === 'tenant' ? 'san' : signal)),
 			combinedConfidence: 0.95,
-			evidenceObservations: signals.map((signal) => (claimsNs ? { signal, metadata: { matchType: 'in_bailiwick' } } : { signal })),
+			evidenceObservations: signals.map((signal) => {
+				if (signal === 'tenant') return { signal: 'san', metadata: { tier: 0 } };
+				return claimsNs && signal === 'ns' ? { signal, metadata: { matchType: 'in_bailiwick' } } : { signal };
+			}),
 		},
 	};
 }
@@ -51,14 +56,16 @@ function probeBinding(state: Probe): { fetch: typeof fetch } {
 		fetch: async (_url: RequestInfo | URL, init?: RequestInit) => {
 			if (state === 'down') return new Response('unavailable', { status: 502 });
 			const { hostname } = JSON.parse(String(init?.body)) as { hostname: string };
-			const ns = state === 'up' ? BRAND_NS : ['ns1.other.example', 'ns2.other.example'];
+			// `gone`: the parent zone says the name does not exist.
+			const gone = state === 'gone';
+			const ns = gone ? [] : state === 'up' ? BRAND_NS : ['ns1.other.example', 'ns2.other.example'];
 			return Response.json({
 				hostname,
 				parentZone: 'net',
 				checkedAt: '2026-01-01T00:00:00.000Z',
 				parentNameservers: [],
 				parentDelegationNs: ns,
-				parentObservations: [],
+				parentObservations: [{ nameserver: 'a.parent.example', delegationNs: ns, rcode: gone ? 3 : 0 }],
 				childObservations: ns.map((nameserver) => ({ nameserver, aaFlag: true, publishedNs: ns, rcode: 0 })),
 				glue: [],
 			});
@@ -110,12 +117,13 @@ function watchHistory() {
 
 	let runs = 0;
 	let report: CheckResult | undefined;
-	async function audit({ claims, others = {}, probe }: Run) {
+	async function audit({ claims, others = {}, both = {}, probe }: Run) {
 		const deliverWebhook = vi.fn(async (_url: string, _payload: unknown) => true);
 		const discovery = result([
 			{ category: 'brand_discovery', title: 'Discovery', severity: 'info', detail: '', metadata: { summary: true } },
 			...claims.map((domain) => finding(domain, ['ns'], true)),
 			...Object.entries(others).map(([domain, signals]) => finding(domain, signals, false)),
+			...Object.entries(both).map(([domain, signals]) => finding(domain, ['ns', ...signals], true)),
 		]);
 		const registrar = result([
 			{
@@ -181,6 +189,29 @@ describe('brand-audit watch: a nameserver check that could not run', () => {
 			{ added: [], removed: [], modified: ['a.net:indeterminate'] },
 		]);
 		expect(await history.audit({ claims: ['a.net'], probe: 'up' })).toEqual([{ added: [], removed: [], modified: ['a.net:consolidated'] }]);
+	});
+
+	it('alerts when the parent zone no longer knows an owned domain', async () => {
+		const history = watchHistory();
+		await history.audit({ claims: ['a.net'], probe: 'up' });
+		expect(await history.audit({ claims: ['a.net'], probe: 'gone' })).toEqual([
+			{ added: [], removed: [], modified: ['a.net:indeterminate'] },
+		]);
+	});
+
+	it.each(['app_links', 'bounty_scope', 'tenant'])('alerts when the evidence that owned a domain (%s) goes during an outage', async (signal) => {
+		const history = watchHistory();
+		// Control: the domain is owned with the probe down, so the nameserver check did not decide it.
+		expect(await history.audit({ claims: [], both: { 'a.net': [signal] }, probe: 'down' })).toEqual([
+			{ added: ['a.net:consolidated'], removed: [], modified: [] },
+		]);
+		expect(history.reported('a.net')).not.toHaveProperty('nameserverCheck');
+		expect(await history.audit({ claims: ['a.net'], probe: 'down' })).toEqual([
+			{ added: [], removed: [], modified: ['a.net:indeterminate'] },
+		]);
+		expect(await history.audit({ claims: ['a.net'], probe: 'down' })).toEqual([]);
+		// The nameservers turn out to be the brand's: the baseline takes that over without an alert.
+		expect(await history.audit({ claims: ['a.net'], probe: 'up' })).toEqual([]);
 	});
 
 	it('sends only the unrelated change of an outage run, and keeps the owned baseline', async () => {

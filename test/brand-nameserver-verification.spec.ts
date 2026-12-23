@@ -70,6 +70,14 @@ describe('assessBrandDelegation', () => {
 			'a brand nameserver answers with authority but without the zone',
 			{ childObservations: [{ nameserver: NS[0], aaFlag: true, publishedNs: [], rcode: 0 }] },
 		],
+		[
+			'every parent server says the name does not exist',
+			{
+				parentDelegationNs: [],
+				parentObservations: ['a.parent.example', 'b.parent.example'].map((nameserver) => ({ nameserver, delegationNs: [], rcode: 3 })),
+				childObservations: [],
+			},
+		],
 	])('does not confirm when %s', (_name, overrides) => {
 		expect(assessBrandDelegation(CANDIDATE, BRAND, evidence(overrides))).toEqual({ status: 'not_confirmed' });
 	});
@@ -84,6 +92,27 @@ describe('assessBrandDelegation', () => {
 
 	it.each<[string, Partial<DelegationConsistencyEvidence>]>([
 		['the parent zone gave no delegation', { parentDelegationNs: [] }],
+		['no parent server was asked', { parentDelegationNs: [], parentObservations: [] }],
+		[
+			'one parent server says the name does not exist and the other stayed silent',
+			{
+				parentDelegationNs: [],
+				parentObservations: [
+					{ nameserver: 'a.parent.example', delegationNs: [], rcode: 3 },
+					{ nameserver: 'b.parent.example', error: 'parent_query_failed' },
+				],
+			},
+		],
+		[
+			'one parent server says the name does not exist and the other failed',
+			{
+				parentDelegationNs: [],
+				parentObservations: [
+					{ nameserver: 'a.parent.example', delegationNs: [], rcode: 3 },
+					{ nameserver: 'b.parent.example', delegationNs: [], rcode: 2 },
+				],
+			},
+		],
 		['no brand nameserver was asked', { childObservations: [] }],
 		[
 			'one brand nameserver refused and the other stayed silent',
@@ -187,7 +216,21 @@ describe('verifyBrandNameservers', () => {
 		expect(fetchProbe).toHaveBeenCalledTimes(1);
 	});
 
-	it('stops after three unavailable answers in a row', async () => {
+	it('keeps asking when the probe answers but the domains themselves are broken', async () => {
+		const broken = ['a.example.net', 'b.example.net', 'c.example.net', 'd.example.net'];
+		const answer = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+			const { hostname } = JSON.parse(String(init?.body)) as { hostname: string };
+			const childObservations = NS.map((nameserver) => ({ nameserver, aaFlag: false, rcode: 2 }));
+			return Response.json(evidence({ hostname, ...(broken.includes(hostname) ? { childObservations } : {}) }));
+		});
+		const results = await verifyBrandNameservers([...broken, 'e.example.net'], BRAND, { infraProbe: { fetch: answer } });
+		expect(results.get('e.example.net')?.status).toBe('verified');
+		expect(broken.map((name) => results.get(name)?.status)).toEqual(Array(4).fill('unavailable'));
+		// Five first calls and one repeat for each broken domain.
+		expect(answer).toHaveBeenCalledTimes(9);
+	});
+
+	it('stops after three failed calls in a row', async () => {
 		const down = vi.fn(async () => new Response('unavailable', { status: 502 }));
 		const names = Array.from({ length: 10 }, (_, index) => `c${index}.example.net`);
 		await verifyBrandNameservers(names, BRAND, { infraProbe: { fetch: down } });

@@ -25,10 +25,11 @@ import { getRegistrableDomain } from './public-suffix';
 
 /** Most probe calls one audit makes, repeats included. Candidates past it stay unverified. */
 export const MAX_NAMESERVER_PROBES = 16;
-/** Unavailable answers in a row after which the probe counts as down and the audit stops asking. */
-export const MAX_CONSECUTIVE_UNAVAILABLE = 3;
+/** Failed calls in a row after which the probe counts as down and the audit stops asking. */
+const MAX_CONSECUTIVE_FAILURES = 3;
+const NXDOMAIN = 3;
 /** DNS response codes that settle a question: no error, no such name, refused. A server failure does not. */
-const SETTLED_RCODES: ReadonlySet<number> = new Set([0, 3, 5]);
+const SETTLED_RCODES: ReadonlySet<number> = new Set([0, NXDOMAIN, 5]);
 /** Most wall-clock time one audit spends on probes, inside the audit's own deadline. */
 export const NAMESERVER_PROBE_BUDGET_MS = 45_000;
 
@@ -60,7 +61,13 @@ export function assessBrandDelegation(
 	evidence: DelegationConsistencyEvidence,
 ): NameserverVerification {
 	const delegated = evidence.parentDelegationNs.map(normalizeHost);
-	if (normalizeHost(evidence.hostname ?? '') !== normalizeHost(candidate) || delegated.length === 0) return UNAVAILABLE;
+	if (normalizeHost(evidence.hostname ?? '') !== normalizeHost(candidate)) return UNAVAILABLE;
+	if (delegated.length === 0) {
+		// Every parent server says there is no such name: nothing is delegated to the brand. Any other empty answer is open.
+		const parents = evidence.parentObservations;
+		const nameIsGone = parents.length > 0 && parents.every((answer) => !answer.error && answer.rcode === NXDOMAIN);
+		return nameIsGone ? { status: 'not_confirmed' } : UNAVAILABLE;
+	}
 
 	const brandApex = getRegistrableDomain(brandDomain) ?? brandDomain;
 	if (!delegated.every((host) => isBrandNameserver(host, brandApex))) return { status: 'not_confirmed' };
@@ -107,21 +114,21 @@ export async function verifyBrandNameservers(
 	const maxProbes = Math.min(MAX_NAMESERVER_PROBES, options.maxProbes ?? MAX_NAMESERVER_PROBES);
 	const ordered = [...results.keys()].sort();
 	let probes = 0;
-	let unavailableInARow = 0;
+	// Only a call that fails says something about the probe. An answer about a broken domain does not.
+	let failuresInARow = 0;
 	const runPass = async (pending: readonly string[]): Promise<void> => {
 		for (const candidate of pending) {
-			if (signal?.aborted || probes >= maxProbes || unavailableInARow >= MAX_CONSECUTIVE_UNAVAILABLE) return;
+			if (signal?.aborted || probes >= maxProbes || failuresInARow >= MAX_CONSECUTIVE_FAILURES) return;
 			if (now() + INFRA_PROBE_TIMEOUT_MS > stopAt) return;
 			probes++;
 			try {
-				results.set(
-					candidate,
-					assessBrandDelegation(candidate, brandDomain, await fetchDelegationConsistencyEvidence(candidate, infraProbe)),
-				);
+				const evidence = await fetchDelegationConsistencyEvidence(candidate, infraProbe);
+				failuresInARow = 0;
+				results.set(candidate, assessBrandDelegation(candidate, brandDomain, evidence));
 			} catch {
 				// Stays `unavailable`.
+				failuresInARow++;
 			}
-			unavailableInARow = results.get(candidate)?.status === 'unavailable' ? unavailableInARow + 1 : 0;
 		}
 	};
 	await runPass(ordered);
