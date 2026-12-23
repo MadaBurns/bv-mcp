@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 
 import { type Finding, createFinding } from '../scoring';
+import { describeRcode } from '@blackveil/dns-checks';
 import { SUBJECT_TERMS_METADATA_KEY } from '@blackveil/dns-checks/scoring';
 import type { DelegationConsistencyEvidence } from './delegation-types';
 
@@ -15,6 +16,30 @@ function sameSet(left: string[], right: string[]): boolean {
 function addressesDiffer(parent: string[], current: string[] | undefined): boolean {
 	if (current === undefined || current.length === 0) return false;
 	return !sameSet(parent, current);
+}
+
+/** Which delegated servers were asked, and which of those gave no usable answer. */
+function childCoverage(evidence: DelegationConsistencyEvidence) {
+	const asked = new Set(evidence.childObservations.map((observation) => observation.nameserver));
+	const notAsked = evidence.parentDelegationNs.filter((nameserver) => !asked.has(nameserver));
+	const rejected: string[] = [];
+	const unmeasured: string[] = [];
+	for (const { nameserver, error, rcode, aaFlag } of evidence.childObservations) {
+		if (!error && rcode !== undefined && rcode !== 0) rejected.push(`${nameserver} (${describeRcode(rcode)})`);
+		else if (error || rcode === undefined || aaFlag === undefined) unmeasured.push(nameserver);
+	}
+
+	const total = Math.max(evidence.parentDelegationNs.length, asked.size);
+	const askedText = `asked ${asked.size} of ${total} delegated nameservers for ${evidence.hostname}`;
+	const gaps = [
+		rejected.length > 0 ? `Refused or failed the query: ${rejected.join(', ')}.` : '',
+		unmeasured.length > 0 ? `Not measured, because the query timed out or the connection failed: ${unmeasured.join(', ')}.` : '',
+		notAsked.length > 0 ? `Not asked: ${notAsked.join(', ')}.` : '',
+	]
+		.filter(Boolean)
+		.join(' ');
+
+	return { askedText, gaps, rejected, unmeasured, notAsked };
 }
 
 export interface DelegationAnalysis {
@@ -128,14 +153,34 @@ export function analyzeDelegationConsistency(evidence: DelegationConsistencyEvid
 	}
 
 	const conclusive = evidence.parentDelegationNs.length > 0 && conclusiveChildren.some((observation) => observation.aaFlag === true);
+	const coverage = childCoverage(evidence);
+	const coverageMetadata = {
+		evidenceMode: 'direct_dns_tcp',
+		checkedAt: evidence.checkedAt,
+		[SUBJECT_TERMS_METADATA_KEY]: [evidence.hostname, ...evidence.parentDelegationNs],
+	};
 	if (findings.length === 0 && conclusive) {
+		const answered = conclusiveChildren.length;
+		const detail =
+			`Direct DNS-over-TCP checks ${coverage.askedText}; ${answered} answered authoritatively with an NS set that matches ` +
+			`the parent delegation, and required in-bailiwick glue is present.`;
 		findings.push(
 			createFinding(
 				'ns',
 				'Parent/child delegation and glue are consistent',
 				'info',
-				`Direct DNS-over-TCP checks confirmed that the parent and child NS sets for ${evidence.hostname} align, delegated servers answer authoritatively, and required in-bailiwick glue is present.`,
-				{ evidenceMode: 'direct_dns_tcp', checkedAt: evidence.checkedAt },
+				coverage.gaps ? `${detail} ${coverage.gaps}` : detail,
+				coverageMetadata,
+			),
+		);
+	} else if (coverage.rejected.length > 0 || coverage.unmeasured.length > 0) {
+		findings.push(
+			createFinding(
+				'ns',
+				'Some delegated nameservers gave no usable answer',
+				'info',
+				`Direct DNS-over-TCP checks ${coverage.askedText}. ${coverage.gaps}`,
+				coverageMetadata,
 			),
 		);
 	}

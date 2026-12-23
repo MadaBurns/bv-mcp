@@ -66,6 +66,15 @@ export async function checkNs(
 		}
 
 		const hasRiskFinding = analysis.findings.some((finding) => finding.severity !== 'info');
+		// No server answered authoritatively and nothing was found wrong: report who was
+		// asked without recomputing the core result.
+		if (!hasRiskFinding && !analysis.conclusive) {
+			return {
+				...base,
+				findings: [...base.findings, ...analysis.findings],
+				metadata: { ...base.metadata, delegationEvidenceMode: 'inconclusive' },
+			};
+		}
 		const baseFindings = hasRiskFinding
 			? base.findings.filter((finding) => finding.title !== 'Nameservers properly configured')
 			: base.findings;
