@@ -403,6 +403,98 @@ describe('checkRbl', () => {
 		expect(result.findings.find((f) => f.title === 'No valid public IPv4 addresses found')).toBeDefined();
 		expect(result.findings.find((f) => f.title.includes('clean'))).toBeUndefined();
 	});
+	describe('mail servers that were not checked', () => {
+		/** MX lists `hosts`; names in `servfail` answer SERVFAIL; everything else resolves or is empty. */
+		function mock(hosts: string[], servfail: string[], records: Record<string, string | string[]> = {}) {
+			globalThis.fetch = vi.fn().mockImplementation((input: string | URL | Request) => {
+				const url = new URL(input instanceof Request ? input.url : input.toString());
+				const name = url.searchParams.get('name') ?? '';
+				const type = url.searchParams.get('type');
+				if (servfail.includes(`${name}:${type}`)) {
+					return Promise.resolve(createDohResponse([{ name, type: 1 }], [], { status: 2 }));
+				}
+				if (type === 'MX') return Promise.resolve(mxResponse(name, hosts.map((exchange) => ({ priority: 10, exchange }))));
+				return Promise.resolve(records[name] ? aResponse(name, [records[name]].flat()) : emptyResponse(name));
+			});
+		}
+
+		it('abstains instead of using the apex when the MX lookup fails', async () => {
+			mock([], ['example.com:MX'], { 'example.com': '198.51.100.1' });
+			const result = await run();
+			expect(result).toMatchObject({ score: 0, passed: false, checkStatus: 'error', partial: true });
+			expect(result.findings.find((f) => /no mx|clean/i.test(f.title))).toBeUndefined();
+		});
+
+		it('names the mail server whose lookup failed', async () => {
+			mock(['a.example.com', 'b.example.com'], ['b.example.com:A'], { 'a.example.com': '203.0.113.1' });
+			const result = await run();
+			const note = result.findings.find((f) => f.title === 'Mail servers not checked');
+			expect(note?.detail).toContain('b.example.com (address lookup failed)');
+			expect(result.findings.find((f) => f.title.includes('IP reputation clean'))).toBeUndefined();
+			expect(result.partial).toBe(true);
+		});
+
+		it('names mail servers beyond the limit', async () => {
+			const hosts = [1, 2, 3, 4, 5].map((n) => `mx${n}.example.com`);
+			mock(hosts, [], Object.fromEntries(hosts.map((h, i) => [h, `203.0.113.${i + 1}`])));
+			const result = await run();
+			expect(result.findings.find((f) => f.title === 'Mail servers not checked')?.detail).toContain('mx5.example.com');
+		});
+
+		it('says how many addresses of a mail server were checked when it has more than the limit', async () => {
+			mock(['a.example.com'], [], { 'a.example.com': [1, 2, 3, 4, 5].map((n) => `203.0.113.${n}`) });
+			const result = await run();
+			expect(result.findings.find((f) => f.title === 'Mail servers partly checked')?.detail).toContain('a.example.com (4 of 5)');
+			expect(result.findings.some((f) => f.title.includes('IP reputation clean'))).toBe(false);
+			expect(result.findings.find((f) => f.title === 'Mail servers not checked')).toBeUndefined();
+		});
+
+		it('says so when a domain with no MX has more addresses than the limit', async () => {
+			const addresses = [1, 2, 3, 4, 5, 6].map((n) => `203.0.113.${n}`);
+			globalThis.fetch = vi.fn().mockImplementation((input: string | URL | Request) => {
+				const url = new URL(input instanceof Request ? input.url : input.toString());
+				const name = url.searchParams.get('name') ?? '';
+				const apex = name === 'example.com' && url.searchParams.get('type') === 'A';
+				return Promise.resolve(apex ? aResponse(name, addresses) : emptyResponse(name));
+			});
+			const result = await run();
+			expect(result.findings.find((f) => f.title === 'Addresses partly checked')?.detail).toContain('example.com (4 of 6)');
+			expect(result.findings.some((f) => f.title.includes('IP reputation clean'))).toBe(false);
+		});
+
+		it('is not clean when a mail server also has a private address', async () => {
+			mock(['a.example.com'], [], { 'a.example.com': ['192.168.0.1', '203.0.113.1'] });
+			const result = await run();
+			expect(result.findings.some((f) => f.title.includes('IP reputation clean'))).toBe(false);
+		});
+
+		it('private addresses take none of the limit', async () => {
+			mock(['a.example.com', 'b.example.com'], [], {
+				'a.example.com': ['192.168.0.1', '192.168.0.2', '192.168.0.3', '192.168.0.4'],
+				'b.example.com': '203.0.113.1',
+			});
+			const result = await run();
+			const note = result.findings.find((f) => f.title === 'Mail servers not checked')?.detail;
+			expect(note).toContain('a.example.com (private address only)');
+			expect(note).not.toContain('b.example.com');
+			expect(vi.mocked(globalThis.fetch).mock.calls.some(([input]) => String(input).includes('1.113.0.203.'))).toBe(true);
+		});
+
+		it('is not clean when no mail server could be checked', async () => {
+			mock(['a.example.com'], [], { 'example.com': '198.51.100.1' });
+			const result = await run();
+			expect(result).toMatchObject({ score: 0, passed: false, checkStatus: 'error' });
+			expect(result.findings.find((f) => f.title === 'Mail servers not checked')?.detail).toContain('a.example.com');
+			expect(result.findings.find((f) => /no mx|clean/i.test(f.title))).toBeUndefined();
+		});
+
+		it('is not clean when every blocklist answers SERVFAIL', async () => {
+			mock(['a.example.com'], RBL_ZONES.map((z) => `1.113.0.203.${z}:A`), { 'a.example.com': '203.0.113.1' });
+			const result = await run();
+			expect(result).toMatchObject({ passed: false, checkStatus: 'error' });
+		});
+	});
+
 	describe('blocklist refusal codes', () => {
 		const mx = {
 			mxEntries: [{ priority: 10, exchange: 'mail.example.com' }],

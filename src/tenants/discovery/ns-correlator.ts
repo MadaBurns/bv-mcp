@@ -71,6 +71,8 @@ export interface NsCorrelationResult {
 	 * `failed` — seed query failed or returned no NS records.
 	 */
 	queryStatus: 'ok' | 'partial' | 'failed';
+	/** Candidates this lookup got no answer for. One that is in neither list was looked up and has no match. */
+	unansweredDomains?: string[];
 }
 
 /** Normalise a hostname: lowercase, strip trailing dot, trim. */
@@ -236,5 +238,6 @@ export async function correlateNs(seedDomain: string, options: NsCorrelationOpti
 		seedNs,
 		coOwnedDomains: coOwned,
 		queryStatus: anyFailure ? 'partial' : 'ok',
+		unansweredDomains: candidates.filter((_, index) => probed[index].failed).map(normHost),
 	};
 }

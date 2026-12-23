@@ -189,6 +189,28 @@ export interface SanCorrelationResult {
 	 * answered empty" is a different statement from "no sibling certificates exist".
 	 */
 	coverage: CtCoverage;
+	/** The answering backend listed more certificates than `maxCertsPerDomain`, so some were not read. */
+	certificatesCapped?: boolean;
+}
+
+/**
+ * True when a backend that could have named a sibling certificate answered. crt.sh can only name one through the
+ * certificate's CN (see Path B), so its empty answer counts for nothing unless Certspotter answered as well.
+ */
+export function sanLookupAnswered({ seedDomain, queryStatus, coverage }: SanCorrelationResult): boolean {
+	if (queryStatus !== 'ok' && queryStatus !== 'partial') return false;
+	const sources = new Map(coverage?.perSource.map((source) => [source.source, source]));
+	if (sources.size === 0 || sources.get('certstream')?.indexExhausted || sources.get('crtsh')?.outcome === 'ok') return true;
+	const certspotter = sources.get('certspotter')?.outcome;
+	// Certspotter never answers for a public suffix, so waiting for it would leave such a seed unanswered for good.
+	return certspotter === 'ok' || certspotter === 'empty' || (certspotter === 'provider_restricted' && isPublicSuffixApex(seedDomain));
+}
+
+/** True when the answer lists every sibling name its backend holds, so that a name it leaves out is not there. */
+export function sanListIsComplete(result: SanCorrelationResult): boolean {
+	if (result.queryStatus !== 'ok' || result.certificatesCapped) return false;
+	const sources = result.coverage?.perSource ?? [];
+	return sources.length === 0 || sources.some(({ source, indexExhausted }) => source !== 'crtsh' && indexExhausted === true);
 }
 
 /** What one backend produced, before the coverage record is attached. */
@@ -482,6 +504,8 @@ export interface SanRecursiveOptions extends SanCorrelationOptions {
 	firstOrderCertificateProvenanceTruncated?: boolean;
 	/** Hard cap on the number of first-order candidates to probe in the second pass. Defaults to 20. */
 	maxCandidates?: number;
+	/** Candidates to probe before the others, so that the cap does not skip them. */
+	askFirst?: readonly string[];
 	/** Parallel concurrency limit for second-order crt.sh queries. Defaults to 8. */
 	concurrency?: number;
 	/** Total wall-clock budget for the entire recursive pass (ms). Defaults to 30000. */
@@ -511,6 +535,11 @@ export interface SanRecursiveResult {
 	/** All candidates probed (whether or not they cross-confirmed) — for telemetry/debug. */
 	probed: string[];
 	queryStatus: 'ok' | 'budget_exceeded' | 'error';
+	/**
+	 * Candidates that were not confirmed because the cap or the budget skipped them, or because their own
+	 * certificate list could not be read in full.
+	 */
+	unansweredDomains?: string[];
 }
 
 /**
@@ -559,17 +588,24 @@ export async function correlateSansRecursive(
 	// Sort by shortest registrable apex first (then lexicographic) — shorter
 	// apex domains tend to be canonical brand siblings with the densest SAN
 	// graph (e.g. `github.io` before `githubusercontent-staging-edge.com`).
-	const sorted = Array.from(normalised).sort((a, b) => a.length - b.length || a.localeCompare(b));
+	// `askFirst` keeps its own order, so that its caller can rotate what does not fit in one run.
+	const first = new Map((options.askFirst ?? []).map((domain, index) => [domain, index]));
+	const rank = (domain: string): number => first.get(domain) ?? first.size;
+	const sorted = Array.from(normalised).sort((a, b) => rank(a) - rank(b) || a.length - b.length || a.localeCompare(b));
 	const probedList = sorted.slice(0, maxCandidates);
 
 	if (probedList.length === 0) {
-		return { seedDomain: seedLower, crossConfirmed: [], probed: [], queryStatus: 'ok' };
+		return { seedDomain: seedLower, crossConfirmed: [], probed: [], queryStatus: 'ok', unansweredDomains: sorted };
 	}
 
 	const deadline = Date.now() + totalBudgetMs;
 	const crossConfirmed: SanRecursiveCandidate[] = [];
 	let budgetExceeded = false;
 
+	/** Candidates whose own list settled the question, one way or the other. */
+	const settled = new Set<string>();
+	/** Candidates a worker got to before the budget ran out. */
+	const started: string[] = [];
 	let cursor = 0;
 	let certspotterThrottled = false;
 	async function worker(): Promise<void> {
@@ -586,6 +622,7 @@ export async function correlateSansRecursive(
 				return;
 			}
 			const candidate = probedList[idx];
+			started.push(candidate);
 			// `timeoutMs` is the correlator's WHOLE-CALL budget (crt.sh ladder + Certspotter
 			// failover), so a candidate can never outlive the arm's remaining budget.
 			const perCallTimeout = Math.min(options.timeoutMs ?? DEFAULT_TIMEOUT_MS, remaining);
@@ -597,8 +634,10 @@ export async function correlateSansRecursive(
 			if (subResult.coverage.perSource.some((c) => c.source === 'certspotter' && c.outcome === 'rate_limited')) {
 				certspotterThrottled = true;
 			}
+			if (sanListIsComplete(subResult)) settled.add(candidate);
 			if (subResult.queryStatus !== 'ok') continue;
 			if (subResult.coOwnedDomains.includes(seedLower)) {
+				settled.add(candidate);
 				crossConfirmed.push({
 					provenanceComparison: compareSanCertificateProvenance({
 						seed: seedLower,
@@ -628,7 +667,8 @@ export async function correlateSansRecursive(
 	return {
 		seedDomain: seedLower,
 		crossConfirmed,
-		probed: probedList,
+		probed: started,
+		unansweredDomains: sorted.filter((candidate) => !settled.has(candidate)),
 		queryStatus: budgetExceeded ? 'budget_exceeded' : 'ok',
 	};
 }
@@ -669,6 +709,7 @@ function mergeSanAnswers(owned: SanAnswer, other: SanAnswer): SanAnswer {
 		coOwnedDomains: Array.from(new Set([...owned.coOwnedDomains, ...other.coOwnedDomains])).sort(),
 		certIds: other.certIds,
 		queryStatus: !otherAnswered || owned.queryStatus === 'partial' || other.queryStatus === 'partial' ? 'partial' : 'ok',
+		...(other.certificatesCapped ? { certificatesCapped: true } : {}),
 		...(provenance.length > 0 ? { certificateProvenance: provenance.slice(0, MAX_SAN_PROVENANCE_OBSERVATIONS) } : {}),
 		...(provenanceCapped || owned.certificateProvenanceTruncated || other.certificateProvenanceTruncated
 			? { certificateProvenanceTruncated: true }
@@ -694,6 +735,7 @@ async function attemptCertspotter(
 	outcome: CtSourceOutcome;
 	siblings: string[];
 	truncated: boolean;
+	capped: boolean;
 	certificateProvenance: SanCertificateProvenance[];
 	certificateProvenanceTruncated: boolean;
 }> {
@@ -729,6 +771,7 @@ async function attemptCertspotter(
 			certificateProvenance,
 			certificateProvenanceTruncated: Math.min(result.entries.length, maxCerts) > certificateProvenance.length,
 			truncated: answered && result.enumerationComplete === false,
+			capped: result.entries.length > maxCerts,
 		};
 	} finally {
 		clearTimeout(timeoutId);
@@ -888,6 +931,7 @@ export async function correlateSans(seedDomain: string, options: SanCorrelationO
 					certificateProvenanceTruncated: cs.certificateProvenanceTruncated,
 					certIds: [],
 					queryStatus: cs.truncated ? 'partial' : 'ok',
+					...(cs.capped ? { certificatesCapped: true } : {}),
 				});
 			}
 		}

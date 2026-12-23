@@ -36,10 +36,11 @@ import {
 	type DiscoverBrandDomainsOptions,
 	type DiscoverBrandDomainsDeps,
 	type DiscoverSignal,
+	type KnownCandidate,
 } from '../tools/discover-brand-domains';
 import type { CheckResult, Finding } from '../lib/scoring';
 import { BrandAuditStepStoreError, createD1BrandAuditStepStore } from '../lib/brand-audit-step-store';
-import { decideRetryEnqueue } from '../lib/registrar-retry';
+import { decideRetryEnqueue, isWorseSecondPass } from '../lib/registrar-retry';
 import type { Tier0Result } from '../lib/brand-tier0-enterprise';
 import type { Tier1Result } from '../lib/brand-tier1-graph';
 import type { Tier2Result } from '../lib/brand-tier2-evidence';
@@ -47,6 +48,9 @@ import {
 	classificationRuleVersion,
 	computeClassificationHash,
 	computeDiff,
+	hasCandidates,
+	keepUnansweredCandidates,
+	knownCandidates,
 	reconcileNameserverChecks,
 } from '../lib/brand-audit-classification-diff';
 import { isCompletedCheck } from '../lib/ungraded-display';
@@ -169,8 +173,9 @@ export const BrandAuditQueueMessageSchema = z.object({
 	 * Set when the message is a Phase 2b retry pass — capped at 1 to bound the
 	 * fan-out. retry_attempt=0 (or absent) is the initial enqueue; retry_attempt=1
 	 * is the single retry pass after a transient registrar lookup failure.
-	 * Consumer skips counter-tick + webhook on retry messages and force-refreshes
-	 * the pipeline cache.
+	 * Consumer skips counter-tick on retry messages and force-refreshes the
+	 * registrar step. A retry that fails or comes back worse keeps the first
+	 * result, and the PDF and webhook that waited for it go out with that one.
 	 */
 	retry_attempt: z.number().int().min(0).max(1).optional(),
 });
@@ -351,11 +356,19 @@ export async function processBrandAuditMessage(rawBody: unknown, deps: BrandAudi
 
 	// 1. Idempotency check.
 	let existing: TargetStatusRow | null;
+	let firstPassResult: CheckResult | null = null;
 	try {
 		existing = (await deps.db
 			.prepare('SELECT status, completed_at FROM brand_audit_targets WHERE audit_id = ? AND target = ? LIMIT 1')
 			.bind(message.auditId, message.target)
 			.first()) as TargetStatusRow | null;
+		if (isRetry) {
+			const stored = (await deps.db
+				.prepare('SELECT result_json FROM brand_audit_targets WHERE audit_id = ? AND target = ? LIMIT 1')
+				.bind(message.auditId, message.target)
+				.first()) as { result_json: string | null } | null;
+			firstPassResult = parsePersistedClassificationResult(stored?.result_json);
+		}
 	} catch {
 		return 'retry';
 	}
@@ -418,6 +431,18 @@ export async function processBrandAuditMessage(rawBody: unknown, deps: BrandAudi
 		// Another consumer already owns this target row. Ack without re-running
 		// to avoid the parallel-execution stampede that wedges the audit.
 		return 'ack';
+	}
+
+	// A watch compares this run with its baseline, so the discovery has to say which baseline domains it got no
+	// answer about. Without the baseline a failed lookup could read as a removal, so a D1 failure here is a retry.
+	let known: KnownCandidate[] = [];
+	if (message.watchId) {
+		try {
+			known = await loadWatchedCandidates(deps.db, message.watchId, message.ownerId ?? null);
+		} catch {
+			await releaseClaim();
+			return 'retry';
+		}
 	}
 
 	// 3. Run the orchestrator under an AbortController-driven budget.
@@ -495,6 +520,7 @@ export async function processBrandAuditMessage(rawBody: unknown, deps: BrandAudi
 		planner_mode: message.planner_mode,
 		brand_aliases: message.brand_aliases,
 		candidate_domains: message.candidate_domains,
+		...(known.length > 0 ? { known_candidates: known } : {}),
 		// Explicit per-target discovery mode from the batch_start payload
 		// (the caller's `discovery_mode` arg). Wins over discoveryModeDefault
 		// in the pipeline's effective-mode resolution.
@@ -504,8 +530,8 @@ export async function processBrandAuditMessage(rawBody: unknown, deps: BrandAudi
 		view: message.view,
 		signal: controller.signal,
 		deadlineMs: messageStartedAt + BRAND_AUDIT_MESSAGE_TIMEOUT_MS,
-		// Phase 2b: retry messages re-run the pipeline from scratch instead
-		// of reading back the cached lookup_failed result from pass 1.
+		// Phase 2b: retry messages repeat the registrar step instead of
+		// reading back the cached lookup_failed result from pass 1.
 		force_refresh: isRetry,
 		// T13 — propagate the BlackVeil-production runtime override.
 		// Pipeline only honours it when the caller omits `discovery_mode`;
@@ -553,7 +579,16 @@ export async function processBrandAuditMessage(rawBody: unknown, deps: BrandAudi
 		}
 	}
 
-	//
+	// Phase 2b: a retry pass that throws or comes back worse MUST NOT replace the
+	// first pass's result. That result stays stored, and from here on it is the
+	// result of this audit: the PDF and the watch webhook held back for this pass
+	// go out with it.
+	const keepFirstPass = isRetry && (finalStatus === 'failed' || (firstPassResult !== null && result !== null && isWorseSecondPass(firstPassResult, result)));
+	if (keepFirstPass) {
+		result = firstPassResult;
+		finalStatus = 'completed';
+	}
+
 	// Both writes are guarded on `status = 'running'` (the state our claim put the
 	// row in). If the reaper / read-path closure already failed the row while we
 	// were running, a late result MUST NOT overwrite it, and — because the
@@ -561,14 +596,11 @@ export async function processBrandAuditMessage(rawBody: unknown, deps: BrandAudi
 	// a second time (that finalised audits while siblings were still running).
 	let finalWriteLanded = false;
 	try {
-		if (isRetry && runtimeError) {
-			// Phase 2b: a retry pass that throws MUST NOT destroy the original
-			// pass's result_json. The first pass already produced a usable result;
-			// the retry was only meant to enrich the lookup_failed rows. So we
-			// preserve result_json, record the retry failure in `error`, AND flip
+		if (keepFirstPass) {
+			// We preserve result_json, record a retry failure in `error`, AND flip
 			// status back to 'completed' (the atomic claim earlier flipped it
 			// completed→running; without restoring it the row sits stuck in
-			// 'running' until the cron reaper sweeps at 15min). Surfaced by audit
+			// 'running' until the cron reaper restores it). Surfaced by audit
 			// synthetic-audit-brandepsilon.com on 2026-05-19.
 			const write = await deps.db
 				.prepare(
@@ -634,7 +666,7 @@ export async function processBrandAuditMessage(rawBody: unknown, deps: BrandAudi
 	// Phase 2b: gate on `!retryEnqueued` so the partial first pass doesn't fire
 	// a stale PDF that the terminal retry pass would immediately supersede.
 	// Same policy as the watch-webhook gate in 4c.
-	if (finalStatus === 'completed' && !retryEnqueued && deps.pdfQueue && (message.format === 'markdown' || message.format === 'both')) {
+	if (finalStatus === 'completed' && result !== null && !retryEnqueued && deps.pdfQueue && (message.format === 'markdown' || message.format === 'both')) {
 		try {
 			await deps.pdfQueue.send({ auditId: message.auditId, target: message.target, format: message.format }, { contentType: 'json' });
 		} catch {
@@ -1075,6 +1107,38 @@ function parsePersistedClassificationResult(raw: string | null | undefined): Che
 	}
 }
 
+/** Every domain this run may be compared with: those of the stored baseline and of an undelivered result, which becomes the baseline once sent. */
+async function loadWatchedCandidates(db: D1Database, watchId: string, ownerId: string | null): Promise<KnownCandidate[]> {
+	const watch = await db
+		.prepare('SELECT owner_id, last_classification_result_json, pending_webhook_json FROM brand_audit_watches WHERE id = ? LIMIT 1')
+		.bind(watchId)
+		.first<Pick<WatchSlim, 'owner_id' | 'last_classification_result_json' | 'pending_webhook_json'>>();
+	if (!watch || (ownerId !== null && watch.owner_id !== ownerId)) return [];
+	const signalsByDomain = new Map<string, Set<string>>();
+	const unasked = new Map<string, number>();
+	for (const result of [
+		parsePersistedClassificationResult(watch.last_classification_result_json),
+		parsePendingResult(watch.pending_webhook_json),
+	]) {
+		for (const { domain, signals, unaskedRuns = 0 } of result ? knownCandidates(result) : []) {
+			unasked.set(domain, Math.max(unasked.get(domain) ?? 0, unaskedRuns));
+			signalsByDomain.set(domain, new Set([...(signalsByDomain.get(domain) ?? []), ...signals]));
+		}
+	}
+	return [...signalsByDomain].map(([domain, signals]) => ({ domain, signals: [...signals], unaskedRuns: unasked.get(domain) ?? 0 }));
+}
+
+/** The result an undelivered webhook carries, or null. Whether it may still be sent is decided at delivery. */
+function parsePendingResult(raw: string | null): CheckResult | null {
+	if (!raw) return null;
+	try {
+		const parsed = PendingWatchWebhookSchema.safeParse(JSON.parse(raw));
+		return parsed.success ? (parsed.data.currentResult as unknown as CheckResult) : null;
+	} catch {
+		return null;
+	}
+}
+
 async function parsePendingWatchWebhook(raw: string, watch: WatchSlim): Promise<PendingWatchWebhook | null> {
 	try {
 		const parsed = PendingWatchWebhookSchema.safeParse(JSON.parse(raw));
@@ -1198,10 +1262,17 @@ async function deliverWatchWebhookIfShifted(args: DeliverWatchWebhookArgs): Prom
 		return;
 	}
 
-	// A nameserver check that could not run is not a change. From here on compare, send and store the result with
-	// those checks taken out; the audit's own report keeps the result as measured.
+	// A run whose discovery did not complete is not a first baseline, and one that also found nothing says nothing.
+	// Wait for the next run: the stored baseline stays, and no webhook goes out.
+	const discoveryCompleted = isCompletedCheck(args.current);
+	if (!discoveryCompleted && (effectiveWatch.last_classification_hash === null || !hasCandidates(args.current))) return;
+
+	// A lookup or a nameserver check that could not run is not a change. From here on compare, send and store the
+	// result with those taken out; the audit's own report keeps the result as measured.
 	const baselineProven = storedResult !== null && (await computeClassificationHash(storedResult)) === effectiveWatch.last_classification_hash;
-	const comparison = baselineProven ? reconcileNameserverChecks(storedResult, args.current) : null;
+	const comparison = baselineProven ? reconcileNameserverChecks(storedResult, keepUnansweredCandidates(storedResult, args.current)) : null;
+	// Without the baseline there is nothing to put the missing domains back from.
+	if (!discoveryCompleted && !comparison) return;
 	const current = comparison?.current ?? args.current;
 	const currentHash = await computeClassificationHash(current);
 	const currentResultJson = JSON.stringify(current);

@@ -110,6 +110,8 @@ export {
 	parseDnskeyAlgorithm,
 	parseDsRecord,
 	parseDnssecAlgorithmToken,
+	parseNsec3Param,
+	auditNsec3Params,
 	parseTlsaRecord,
 	verifyTlsaAssociations,
 	DANE_PIN_NOT_ASSESSED_REASONS,

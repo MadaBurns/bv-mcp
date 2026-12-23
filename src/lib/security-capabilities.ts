@@ -20,7 +20,6 @@ export const MCP_SECURITY_CRITICAL_SECRET_KEYS = [
 	// OPTIONAL: unset = brand-audit watch webhook deliveries stay unsigned.
 	'WATCH_WEBHOOK_SIGNING_SECRET',
 	'BV_MCP_TENANT_KEY',
-	'BV_MOBILE_INTERNAL_KEY',
 	'BV_INTERNAL_DEV_KEY',
 	'BV_INTERNAL_DEV_KEY_2',
 	'BV_LOAD_TEST_KEY',

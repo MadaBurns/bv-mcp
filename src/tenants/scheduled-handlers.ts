@@ -26,11 +26,7 @@
 
 import { synchronizeCycleProgress } from './cycle-progress';
 import { computeFingerprint, fingerprintsDiffer, type DnsQueryFn } from './dns-fingerprint';
-import {
-	computeCycleDiff,
-	sendTenantAlert,
-	type FindingRow,
-} from './alerts';
+import { comparableFindings, computeCycleDiff, needsOlderScan, sendTenantAlert, type FindingRow, type StoredScan } from './alerts';
 import { buildAlertPayload, sendAlert } from '../lib/alerting';
 import { createAnalyticsClient } from '../lib/analytics';
 import { logEvent, logError } from '../lib/log';
@@ -203,22 +199,68 @@ const FINDINGS_FOR_CYCLE_SQL = `
 // A cycle measures only selected domains. Find each measured domain's latest
 // complete, successful observation before this cycle, even when an intervening
 // partial cycle skipped that domain. Failed/partial rows never replace knowledge.
-// Joined from the cycle's scans like FINDINGS_FOR_CYCLE_SQL, so no findings
-// access is a whole-table scan when idx_findings_scan_id is missing (SQ-167).
-// Bind order is unchanged: the scan_at bound comes before the cycle id.
-const BASELINE_FINDINGS_SQL = `
-	SELECT f.domain, f.category, f.severity, f.title
-	FROM scans current
-	JOIN findings f ON f.domain = current.domain AND f.scan_id = (
+// Correlated to the `current` scan row; its one bind is the scan_at bound.
+const LATEST_PRIOR_SCAN_ID_SQL = `
 		SELECT prior.id FROM scans prior
 		WHERE prior.domain = current.domain AND prior.scan_at < ?
 		  AND prior.cycle_id IS NOT current.cycle_id AND prior.score IS NOT NULL
 		  AND (SELECT COUNT(*) FROM findings pf WHERE pf.scan_id = prior.id AND pf.domain = prior.domain) >= COALESCE(prior.finding_count, 0)
 		ORDER BY prior.scan_at DESC, prior.id DESC LIMIT 1
-	)
+`;
+// Joined from the cycle's scans like FINDINGS_FOR_CYCLE_SQL, so no findings
+// access is a whole-table scan when idx_findings_scan_id is missing (SQ-167).
+// Bind order: the scan_at bound comes before the cycle id.
+const BASELINE_FINDINGS_SQL = `
+	SELECT f.domain, f.category, f.severity, f.title
+	FROM scans current
+	JOIN findings f ON f.domain = current.domain AND f.scan_id = (${LATEST_PRIOR_SCAN_ID_SQL})
 	WHERE current.cycle_id = ? AND current.score IS NOT NULL
 	  AND (SELECT COUNT(*) FROM findings cf WHERE cf.scan_id = current.id AND cf.domain = current.domain) >= COALESCE(current.finding_count, 0)
 `;
+
+// The checks that did not complete, as JSON text, from the stored scan copy (see
+// TenantScanSnapshot.unmeasured). NULL for a row that predates the field and for an
+// unreadable copy: such a scan is compared as if every check had completed.
+const unmeasuredSql = (scan: string) => `CASE WHEN json_valid(${scan}.result_json) THEN ${scan}.result_json -> '$.unmeasured' END`;
+
+// Both compared scans of each domain. A separate statement so the JSON is parsed once
+// per scan, not once per finding. Same rows and bind order as BASELINE_FINDINGS_SQL.
+const UNMEASURED_CHECKS_SQL = `
+	SELECT current.domain, earlier.id AS baseline_id,
+	       ${unmeasuredSql('current')} AS current_unmeasured,
+	       ${unmeasuredSql('earlier')} AS baseline_unmeasured
+	FROM scans current
+	LEFT JOIN scans earlier ON earlier.id = (${LATEST_PRIOR_SCAN_ID_SQL})
+	WHERE current.cycle_id = ? AND current.score IS NOT NULL
+	  AND (SELECT COUNT(*) FROM findings cf WHERE cf.scan_id = current.id AND cf.domain = current.domain) >= COALESCE(current.finding_count, 0)
+`;
+
+// One step further back for a JSON list of scan ids: the usable scan before each, chosen
+// like LATEST_PRIOR_SCAN_ID_SQL. Binds: the id list, then the cycle being alerted.
+const OLDER_SCANS_SQL = `
+	SELECT older.id, older.domain, ${unmeasuredSql('older')} AS unmeasured
+	FROM json_each(?) wanted
+	CROSS JOIN scans newer ON newer.id = wanted.value
+	JOIN scans older ON older.id = (
+		SELECT prior.id FROM scans prior
+		WHERE prior.domain = newer.domain AND (prior.scan_at, prior.id) < (newer.scan_at, newer.id)
+		  AND prior.cycle_id IS NOT ? AND prior.score IS NOT NULL
+		  AND (SELECT COUNT(*) FROM findings pf WHERE pf.scan_id = prior.id AND pf.domain = prior.domain) >= COALESCE(prior.finding_count, 0)
+		ORDER BY prior.scan_at DESC, prior.id DESC LIMIT 1
+	)
+`;
+const FINDINGS_FOR_SCANS_SQL = `
+	SELECT f.domain, f.category, f.severity, f.title
+	FROM json_each(?) wanted
+	CROSS JOIN scans s ON s.id = wanted.value
+	JOIN findings f ON f.scan_id = s.id AND f.domain = s.domain
+`;
+/**
+ * How many scans before the latest one a comparison reads to find the last week that
+ * measured a check: half a year of weekly cycles. Only domains with an unmeasured check
+ * are read further back, so the usual cycle takes no step at all.
+ */
+const MAX_OLDER_SCANS = 26;
 
 interface ActiveTenantRow {
 	id: string;
@@ -257,6 +299,34 @@ interface FindingRowDb {
 	title: string;
 }
 
+interface UnmeasuredChecksRowDb {
+	domain: string;
+	baseline_id: string | null;
+	current_unmeasured: string | null;
+	baseline_unmeasured: string | null;
+}
+
+interface OlderScanRowDb {
+	id: string;
+	domain: string;
+	unmeasured: string | null;
+}
+
+function toCategorySet(json: string | null | undefined): Set<string> {
+	const parsed: unknown = json ? JSON.parse(json) : [];
+	return new Set(Array.isArray(parsed) ? parsed.map(String) : []);
+}
+
+function groupByDomain(rows: FindingRowDb[] | undefined): Map<string, FindingRow[]> {
+	const byDomain = new Map<string, FindingRow[]>();
+	for (const row of (rows ?? []).map(toFindingRow)) {
+		const group = byDomain.get(row.domain);
+		if (group) group.push(row);
+		else byDomain.set(row.domain, [row]);
+	}
+	return byDomain;
+}
+
 const ALLOWED_SEVERITIES: ReadonlySet<string> = new Set([
 	'critical',
 	'high',
@@ -278,6 +348,54 @@ function toFindingRow(row: FindingRowDb): FindingRow {
 		severity: severity as FindingRow['severity'],
 		title: row.title,
 	};
+}
+
+/**
+ * Read the two sides of a cycle's comparison. Each domain is compared with its latest
+ * earlier scan; where a check did not complete there, older scans are read until one
+ * measured it, so a change made in a failed week is still found (see `./alerts/unmeasured`).
+ */
+async function readComparedFindings(
+	tenantDb: TenantDbHandle,
+	cycle: PendingCycleRow,
+): Promise<{ current: FindingRow[]; baseline: FindingRow[] }> {
+	const [currentRows, baselineRows, unmeasuredRows] = await Promise.all([
+		tenantDb.prepare(FINDINGS_FOR_CYCLE_SQL).bind(cycle.id).all<FindingRowDb>(),
+		tenantDb.prepare(BASELINE_FINDINGS_SQL).bind(cycle.started_at, cycle.id).all<FindingRowDb>(),
+		tenantDb.prepare(UNMEASURED_CHECKS_SQL).bind(cycle.started_at, cycle.id).all<UnmeasuredChecksRowDb>(),
+	]);
+	const currentFindings = groupByDomain(currentRows.results);
+	const baselineFindings = groupByDomain(baselineRows.results);
+	const lists = new Map((unmeasuredRows.results ?? []).map((row) => [row.domain, row]));
+
+	const compared = new Map<string, { current: StoredScan; earlier: StoredScan[] }>();
+	/** Per domain that still needs an older scan, the id of the oldest one read. */
+	let open = new Map<string, string>();
+	for (const domain of new Set([...currentFindings.keys(), ...baselineFindings.keys(), ...lists.keys()])) {
+		const row = lists.get(domain);
+		const current = { findings: currentFindings.get(domain) ?? [], unmeasured: toCategorySet(row?.current_unmeasured) };
+		const baseline = baselineFindings.get(domain);
+		const earlier = row?.baseline_id || baseline ? [{ findings: baseline ?? [], unmeasured: toCategorySet(row?.baseline_unmeasured) }] : [];
+		compared.set(domain, { current, earlier });
+		if (row?.baseline_id && needsOlderScan(current, earlier)) open.set(domain, row.baseline_id);
+	}
+
+	for (let step = 0; step < MAX_OLDER_SCANS && open.size > 0; step++) {
+		const newerIds = JSON.stringify([...open.values()]);
+		const older = (await tenantDb.prepare(OLDER_SCANS_SQL).bind(newerIds, cycle.id).all<OlderScanRowDb>()).results ?? [];
+		if (older.length === 0) break;
+		const ids = JSON.stringify(older.map(({ id }) => id));
+		const findings = groupByDomain((await tenantDb.prepare(FINDINGS_FOR_SCANS_SQL).bind(ids).all<FindingRowDb>()).results);
+		open = new Map();
+		for (const { id, domain, unmeasured } of older) {
+			const scans = compared.get(domain)!;
+			scans.earlier.push({ findings: findings.get(domain) ?? [], unmeasured: toCategorySet(unmeasured) });
+			if (needsOlderScan(scans.current, scans.earlier)) open.set(domain, id);
+		}
+	}
+
+	const sides = [...compared.values()].map(({ current, earlier }) => comparableFindings(current, earlier));
+	return { current: sides.flatMap((side) => side.current), baseline: sides.flatMap((side) => side.baseline) };
 }
 
 /**
@@ -712,6 +830,8 @@ async function abandonCycleIfPastRetryBudget(
  *   1. Pull current findings (`scan_id IN (SELECT id FROM scans WHERE cycle_id = ?)`)
  *   2. Pull each measured domain's latest successful prior findings when a
  *      baseline exists; skipped and failed domains retain their prior knowledge.
+ *      A check that did not complete in that scan is compared with the latest
+ *      older scan that measured it, and left out when this cycle missed it.
  *   3. `computeCycleDiff` produces a `TenantCycleAlert` payload.
  *   4. If totals.deltas === 0 → mark `'no_diff'`, no webhook call.
  *   5. Else claim the cycle: stamp `alert_sent_at` with outcome `'sending'`,
@@ -868,15 +988,9 @@ async function processCycleAlert(
 		return;
 	}
 
-	let currentFindings: FindingRow[] = [];
-	let baselineFindings: FindingRow[] = [];
+	let findings: { current: FindingRow[]; baseline: FindingRow[] };
 	try {
-		const [curr, base] = await Promise.all([
-			tenantDb.prepare(FINDINGS_FOR_CYCLE_SQL).bind(cycle.id).all<FindingRowDb>(),
-			tenantDb.prepare(BASELINE_FINDINGS_SQL).bind(cycle.started_at, cycle.id).all<FindingRowDb>(),
-		]);
-		currentFindings = (curr.results ?? []).map(toFindingRow);
-		baselineFindings = (base.results ?? []).map(toFindingRow);
+		findings = await readComparedFindings(tenantDb, cycle);
 	} catch (err) {
 		logError(err instanceof Error ? err : String(err), {
 			severity: 'warn',
@@ -896,7 +1010,7 @@ async function processCycleAlert(
 	// admin-managed URL wins over the static ALERT_WEBHOOK_URL secret when
 	// resolvable (see resolveAlertWebhookUrl's docblock — do not reorder).
 	const webhookUrl = (await resolveAlertWebhookUrl(env)) ?? '';
-	const payload = computeCycleDiff(currentFindings, baselineFindings, {
+	const payload = computeCycleDiff(findings.current, findings.baseline, {
 		currentCycleId: cycle.id,
 		baselineCycleId: cycle.baseline_cycle_id,
 		superTenantId: cycle.super_tenant_id,

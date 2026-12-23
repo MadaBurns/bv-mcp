@@ -1588,6 +1588,53 @@ describe('checkShadowDomains — D4 ownership-gated severity', () => {
 		expect(gated.detail).toMatch(/no action .*is implied/i);
 	});
 
+	/** One example.net variant with mail and no SPF or DMARC, delegated to `variantNs`. */
+	function mockVariantWithoutEmailAuth(target: string, variantNs: string[]) {
+		globalThis.fetch = vi.fn().mockImplementation((input: string | URL | Request) => {
+			const q = parseDohQuery(input);
+			if (!q) return Promise.resolve(emptyResponse());
+			const { name, type } = q;
+			if (name === target) {
+				if (type === 'NS' || type === '2') return Promise.resolve(nsRecords(name, ['ns1.primary-dns.net.', 'ns2.primary-dns.net.']));
+				if (type === 'MX' || type === '15') return Promise.resolve(mxRecords(name, ['10 mail.example.com.']));
+			}
+			if (name === 'example.net') {
+				if ((type === 'NS' || type === '2') && variantNs.length > 0) return Promise.resolve(nsRecords(name, variantNs));
+				if (type === 'MX' || type === '15') return Promise.resolve(mxRecords(name, ['10 mail.somewhere-else.net.']));
+			}
+			return Promise.resolve(emptyResponse());
+		});
+	}
+
+	it.each([
+		{ verdict: 'third_party', variantNs: ['ns1.unrelated-registrar.net.', 'ns2.unrelated-registrar.net.'] },
+		{ verdict: 'unattributed', variantNs: [] },
+	])('does not fail the scanned domain for SPF and DMARC missing on a $verdict variant', async ({ verdict, variantNs }) => {
+		mockVariantWithoutEmailAuth('example.com', variantNs);
+		const result = await run('example.com');
+
+		const gated = forVariant(result.findings, 'example.net').find((f) => f.metadata?.severityCappedBy === 'ownership_attribution');
+		expect(gated).toBeDefined();
+		expect(gated!.severity).toBe('info');
+		expect(gated!.metadata?.ownershipVerdict).toBe(verdict);
+		// The observed posture stays in the payload; only the verdict on the seed goes.
+		expect(gated!.metadata).toMatchObject({ hasSpf: false, dmarcPolicy: null });
+		expect(result.findings.some((f) => f.metadata?.missingControl !== undefined)).toBe(false);
+		expect(result.passed).toBe(true);
+		expect(result.score).toBe(100);
+	});
+
+	it('still fails the scanned domain for the same gap on a variant it owns', async () => {
+		mockVariantWithoutEmailAuth('example.com', ['ns1.primary-dns.net.', 'ns2.primary-dns.net.']);
+		const result = await run('example.com');
+
+		const [owned] = forVariant(result.findings, 'example.net');
+		expect(owned.severity).toBe('high');
+		expect(owned.metadata).toMatchObject({ ownershipVerdict: 'owned_by_seed', missingControl: true });
+		expect(result.passed).toBe(false);
+		expect(result.score).toBe(0);
+	});
+
 	it('never attributes an Akamai-hosted variant to the seed on a 1/6 partial NS overlap', async () => {
 		// The ANZ/Westpac trap from the design doc §3.3: bnz.co.nz and an unrelated
 		// bank both sit on Akamai's shared NS pool, so one hostname in common is
@@ -1994,90 +2041,6 @@ describe('isSameMxInfra (unit)', () => {
 	});
 });
 
-describe('checkShadowDomains — failed SPF/DMARC probes abstain (T6 item 5)', () => {
-	const sharedNs = ['ns1.shared-registrar.com.', 'ns2.shared-registrar.com.'];
-
-	/** An owned (shared-NS) example.net with MX; `txt`/`dmarc` decide how those two probes behave. */
-	function mockVariant(opts: { txt: 'empty' | 'reject' | 'servfail' | 'spf'; dmarc: 'empty' | 'reject' | 'servfail' }) {
-		const target = 'example.com';
-		globalThis.fetch = vi.fn().mockImplementation((input: string | URL | Request) => {
-			const q = parseDohQuery(input);
-			if (!q) return Promise.resolve(emptyResponse());
-			const { name, type } = q;
-			if (name === target) {
-				if (type === 'NS' || type === '2') return Promise.resolve(nsRecords(name, sharedNs));
-				if (type === 'MX' || type === '15') return Promise.resolve(mxRecords(target, ['10 mail.example.com.']));
-			}
-			if (name === 'example.net') {
-				if (type === 'NS' || type === '2') return Promise.resolve(nsRecords(name, sharedNs));
-				if (type === 'A' || type === '1') return Promise.resolve(aRecords(name, ['192.0.2.1']));
-				if (type === 'MX' || type === '15') return Promise.resolve(mxRecords(name, ['10 mail.shadow.com.']));
-				if (type === 'TXT' || type === '16') {
-					if (opts.txt === 'reject') return Promise.reject(new Error('DNS query failed'));
-					if (opts.txt === 'servfail') return Promise.resolve(servfailResponse(name, 16));
-					if (opts.txt === 'spf') return Promise.resolve(txtRecords(name, ['v=spf1 -all']));
-					return Promise.resolve(emptyResponse());
-				}
-			}
-			if (name === '_dmarc.example.net' && (type === 'TXT' || type === '16')) {
-				if (opts.dmarc === 'reject') return Promise.reject(new Error('DNS query failed'));
-				if (opts.dmarc === 'servfail') return Promise.resolve(servfailResponse(name, 16));
-				return Promise.resolve(emptyResponse());
-			}
-			return Promise.resolve(emptyResponse());
-		});
-		return target;
-	}
-
-	async function run(domain: string) {
-		const { checkShadowDomains } = await import('../src/tools/check-shadow-domains');
-		return checkShadowDomains(domain);
-	}
-
-	function netFindings(result: Awaited<ReturnType<typeof run>>) {
-		return result.findings.filter((f) => (f.metadata as { variant?: string } | undefined)?.variant === 'example.net');
-	}
-
-	it('control: genuinely empty SPF + DMARC answers still produce the high "fully spoofable" finding', async () => {
-		const target = mockVariant({ txt: 'empty', dmarc: 'empty' });
-		const result = await run(target);
-		const spoofable = netFindings(result).find((f) => /fully spoofable/i.test(f.title));
-		expect(spoofable).toBeDefined();
-		expect(spoofable!.severity).toBe('high');
-		expect(spoofable!.metadata?.missingControl).toBe(true);
-	});
-
-	it('does not report "fully spoofable" (or missingControl) when both SPF and DMARC probes were rejected', async () => {
-		const target = mockVariant({ txt: 'reject', dmarc: 'reject' });
-		const result = await run(target);
-		const found = netFindings(result);
-		expect(found.length).toBeGreaterThan(0);
-		expect(found.some((f) => /fully spoofable/i.test(f.title))).toBe(false);
-		expect(found.some((f) => f.metadata?.missingControl === true)).toBe(false);
-		const abstain = found.find((f) => f.metadata?.inconclusive === true);
-		expect(abstain).toBeDefined();
-		expect(abstain!.metadata?.errorKind).toBe('dns_error');
-		expect(abstain!.severity).toBe('info');
-	});
-
-	it('does not report "lacks DMARC" when SPF was found but the DMARC probe was rejected', async () => {
-		const target = mockVariant({ txt: 'spf', dmarc: 'reject' });
-		const result = await run(target);
-		const found = netFindings(result);
-		expect(found.some((f) => /lacks DMARC|fully spoofable/i.test(f.title))).toBe(false);
-		expect(found.some((f) => f.metadata?.inconclusive === true)).toBe(true);
-	});
-
-	it('treats SERVFAIL on the SPF/DMARC probes as unmeasured, not as absent records', async () => {
-		const target = mockVariant({ txt: 'servfail', dmarc: 'servfail' });
-		const result = await run(target);
-		const found = netFindings(result);
-		expect(found.some((f) => /fully spoofable/i.test(f.title))).toBe(false);
-		expect(found.some((f) => f.metadata?.missingControl === true)).toBe(false);
-		expect(found.some((f) => f.metadata?.inconclusive === true)).toBe(true);
-	});
-});
-
 describe('checkShadowDomains — total probe failure abstains (#900)', () => {
 	/**
 	 * Every probe failure in this check is swallowed by `Promise.allSettled` and resurfaces as
@@ -2136,8 +2099,49 @@ describe('checkShadowDomains — total probe failure abstains (#900)', () => {
 		expect(result.checkStatus).toBeUndefined();
 		expect(result.partial).toBeUndefined();
 		expect(result.passed).toBe(true);
+		expect(result.verdict).toBe('clean');
+		expect(result.verdictWithheld).toBeUndefined();
+		expect(result.findings.some((f) => /incomplete/i.test(f.title))).toBe(false);
 		expect(result.findings.some((f) => f.metadata?.registrationState === 'unregistered')).toBe(true);
 		expect(result.findings.some((f) => f.metadata?.registrationState === 'unknown')).toBe(false);
+	});
+
+	it('withholds the clean verdict and says how much it checked when some variants stay unknown', async () => {
+		globalThis.fetch = vi.fn().mockImplementation((input: string | URL | Request) => {
+			const q = parseDohQuery(input);
+			if (!q) return Promise.resolve(emptyResponse());
+			if (/(^|\.)example\.(net|org)$/.test(q.name)) return Promise.reject(new Error('DNS query failed'));
+			return Promise.resolve(nxdomainResponse(q.name));
+		});
+		const result = await runUnderFakeClock('example.com');
+		const { formatCheckResult } = await import('../src/handlers/tool-formatters');
+		const text = formatCheckResult(result);
+
+		const total = result.findings.filter((f) => f.metadata?.registrationState !== undefined).length;
+		expect(result.findings[0].title).toBe('Shadow domain check was incomplete');
+		expect(result.findings[0].detail).toContain(`Checked ${total - 2} of ${total} alternate-TLD variants`);
+		expect(result).toMatchObject({ verdict: 'not_assessed', verdictWithheld: true, partial: true });
+		expect(text).toContain('**Status:** incomplete');
+		expect(text).not.toMatch(/Clean|Passed|\*\*Score:/);
+	});
+
+	it('counts a registered variant whose email lookups failed as not checked', async () => {
+		globalThis.fetch = vi.fn().mockImplementation((input: string | URL | Request) => {
+			const q = parseDohQuery(input);
+			if (!q) return Promise.resolve(emptyResponse());
+			if (q.name === 'example.net' && (q.type === 'NS' || q.type === '2')) {
+				return Promise.resolve(nsRecords(q.name, ['ns1.example.test.', 'ns2.example.test.']));
+			}
+			if (q.name === 'example.net' && (q.type === 'MX' || q.type === '15')) {
+				return Promise.resolve(mxRecords(q.name, ['10 mail.example.test.']));
+			}
+			if (q.name.endsWith('example.net')) return Promise.reject(new Error('DNS query failed'));
+			return Promise.resolve(nxdomainResponse(q.name));
+		});
+		const result = await runUnderFakeClock('example.com');
+
+		expect(result.findings[0].metadata).toMatchObject({ uncheckedCount: 1, complete: false });
+		expect(result).toMatchObject({ verdict: 'not_assessed', verdictWithheld: true, partial: true });
 	});
 
 	it('control: nameservers that answered with nothing are a measurement, not a total failure', async () => {

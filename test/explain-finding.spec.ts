@@ -250,24 +250,24 @@ describe('explainFinding', () => {
 		expect(result.title).toBe('DMARC Subdomain Policy');
 	});
 
-	it('returns DMARC_LOW for relaxed DKIM alignment', async () => {
+	it('explains relaxed DKIM alignment', async () => {
 		const { explainFinding } = await getModule();
 		const result = explainFinding('DMARC', 'low', 'DKIM alignment mode is relaxed (adkim=r or unset)');
-		expect(result.title).toBe('DMARC Alignment / Reporting Refinement');
+		expect(result.title).toBe('DMARC Uses Relaxed DKIM Alignment');
 	});
 
-	it('returns DMARC_LOW for relaxed SPF alignment', async () => {
+	it('explains relaxed SPF alignment', async () => {
 		const { explainFinding } = await getModule();
 		const result = explainFinding('DMARC', 'low', 'SPF alignment mode is relaxed (aspf=r or unset)');
-		expect(result.title).toBe('DMARC Alignment / Reporting Refinement');
+		expect(result.title).toBe('DMARC Uses Relaxed SPF Alignment');
 	});
 
-	it('returns DMARC_LOW for no forensic reporting', async () => {
+	it('explains absent forensic reporting', async () => {
 		const { explainFinding } = await getModule();
 		const result = explainFinding('DMARC', 'low', 'Forensic reporting (ruf=) is not configured');
-		expect(result.title).toBe('DMARC Alignment / Reporting Refinement');
 		// ruf= must not be confused with the rua= aggregate-reporting signature.
-		expect(result.matchedSignature).toBeUndefined();
+		expect(result.matchedSignature).toBe('DMARC_NO_FORENSIC');
+		expect(result.title).toBe('DMARC Failure Reports Not Requested');
 	});
 
 	it('explains that a p=none record cannot establish monitoring', async () => {
@@ -553,29 +553,29 @@ describe('explainFinding', () => {
 		expect(result.title).toBe('CAA Policy Could Be Tightened');
 	});
 
-	// MX — MX_LOW, MX_MEDIUM, MX_INFO keys exist.
-	it('returns MX_LOW entry for MX low severity', async () => {
+	// MX — the severity bucket asserts neither presence nor absence of a record.
+	it('explains a single MX record', async () => {
 		const { explainFinding } = await getModule();
 		const result = explainFinding('MX', 'low', 'Only one MX record found. Consider adding a backup MX');
-		expect(result.title).toBe('MX Configuration Could Be Improved');
+		expect(result.title).toBe('Only One MX Record');
 	});
 
-	it('returns MX_MEDIUM entry for MX medium severity', async () => {
+	it('does not call an MX record missing when it points at an IP address', async () => {
 		const { explainFinding } = await getModule();
 		const result = explainFinding('MX', 'medium', 'MX points to IP address instead of hostname');
-		expect(result.title).toBe('No MX Records Found');
+		expect(result.title).toBe('MX Configuration Issue');
 	});
 
-	it('returns MX_MEDIUM entry for MX medium with dangling record', async () => {
+	it('does not call an MX record missing when it is dangling', async () => {
 		const { explainFinding } = await getModule();
 		const result = explainFinding('MX', 'medium', 'Dangling MX record — target does not resolve');
-		expect(result.title).toBe('No MX Records Found');
+		expect(result.title).toBe('MX Configuration Issue');
 	});
 
-	it('returns MX_INFO entry for MX info severity', async () => {
+	it('does not claim MX records are present for an unrecognised info detail', async () => {
 		const { explainFinding } = await getModule();
 		const result = explainFinding('MX', 'info', 'No MX records found for this domain');
-		expect(result.title).toBe('MX Records Present');
+		expect(result.title).toBe('MX Observation');
 	});
 
 	// DKIM additional severity tests
@@ -748,7 +748,7 @@ describe('explainFinding details handling', () => {
 			'info',
 			'SPF uses "~all" while DMARC is in monitoring mode (p=none). Keep soft fail while discovering legitimate senders and reviewing aggregate reports; plan "-all" as part of the move to enforcement after validating forwarding paths.',
 		);
-		expect(info.matchedSignature).toBeUndefined();
+		expect(info.matchedSignature).toBe('SPF_SOFT_FAIL_MONITORING');
 
 		const pass = explainFinding('SPF', 'pass', 'SPF record uses "~all" (soft fail) with DMARC enforcement');
 		expect(pass.matchedSignature).toBeUndefined();
@@ -826,13 +826,16 @@ describe('DETAIL_SIGNATURES catalog integrity', () => {
 
 	it('every signature template is self-contained (no inherited bucket narrative)', async () => {
 		const { DETAIL_SIGNATURES } = await getData();
+		const { EMAIL_FINDING_SIGNATURES } = await import('../src/tools/explain-finding-email-data');
 		for (const rule of DETAIL_SIGNATURES) {
 			expect(rule.template.title, rule.id).toBeTruthy();
 			expect(rule.template.explanation, rule.id).toBeTruthy();
-			expect(rule.template.impact, rule.id).toBeTruthy();
-			expect(rule.template.adverseConsequences, rule.id).toBeTruthy();
 			expect(rule.template.recommendation, rule.id).toBeTruthy();
 			expect(rule.template.references.length, rule.id).toBeGreaterThan(0);
+			// Email finding rows carry no impact when nothing is wrong, and none borrows a bucket's.
+			if (EMAIL_FINDING_SIGNATURES.includes(rule)) continue;
+			expect(rule.template.impact, rule.id).toBeTruthy();
+			expect(rule.template.adverseConsequences, rule.id).toBeTruthy();
 		}
 	});
 });
@@ -964,7 +967,7 @@ describe('resolveImpactNarrative', () => {
 		expect(narrative.adverseConsequences).toContain('Borderline spoofing');
 	});
 
-	it('resolves DMARC_LOW narrative for DMARC relaxed DKIM alignment', async () => {
+	it('resolves the relaxed-alignment narrative for DMARC relaxed DKIM alignment', async () => {
 		const { resolveImpactNarrative } = await getModule();
 		const narrative = resolveImpactNarrative({
 			category: 'dmarc',
@@ -972,9 +975,8 @@ describe('resolveImpactNarrative', () => {
 			title: 'Relaxed DKIM alignment (adkim=r)',
 			detail: 'DKIM alignment mode is relaxed',
 		});
-		// Resolves the specific DMARC_LOW severity entry (more precise than the category fallback).
-		expect(narrative.impact).toContain('Alignment is looser');
-		expect(narrative.adverseConsequences).toContain('Borderline spoofing');
+		// Resolves the finding's own narrative (more precise than the severity or category entry).
+		expect(narrative.impact).toContain('subdomain');
 	});
 
 	it('resolves DMARC_LOW narrative for DMARC relaxed SPF alignment', async () => {
@@ -985,7 +987,8 @@ describe('resolveImpactNarrative', () => {
 			title: 'Relaxed SPF alignment (aspf=r)',
 			detail: 'SPF alignment mode is relaxed',
 		});
-		// Resolves the specific DMARC_LOW severity entry (more precise than the category fallback).
+		// Resolves the finding's own narrative (more precise than the severity or category entry).
+		// The SPF finding reports no problem, so it has no narrative of its own.
 		expect(narrative.impact).toContain('Alignment is looser');
 		expect(narrative.adverseConsequences).toContain('Borderline spoofing');
 	});

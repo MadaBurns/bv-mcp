@@ -8,6 +8,33 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+### Fixed
+
+- **A brand audit no longer reports a clean result when discovery could not run.** If the certificate search failed and nothing else surfaced a candidate, the audit read the failure as "no candidates" and passed. It now says discovery could not complete and leaves the category unscored.
+- **`validate_fix` no longer says "fixed" and "record match: NO" about the same record.** It compares `expected` only with published records. A DKIM key missing from the common selectors is reported as not assessed. The `resolvedFindings` and `newFindings` fields, which were always empty, are removed.
+- **`check_fast_flux` and `check_rbl` no longer read a failed DNS lookup as data.** Fast-flux ignores failed lookups, says how many failed, and raises a high finding only when more than 10 addresses of one record type come and go with a low TTL, so ordinary load balancing and CDN rotation no longer trigger it. The blocklist check names the mail servers it did not check or checked in part, and reports "not assessed" when it checked none.
+- **`explain_finding` explains the email finding it is given.** It keeps the severity it was given and no longer describes a missing record as present, or the reverse.
+- **`rdap_lookup` says when it could not look.** A lookup no source answered reads as not measured, a subdomain is looked up as its registered domain, a past expiry date raises a warning, and WHOIS answers with dates give age and expiry. An unregistered domain, or a registry answer that carries no data, no longer reads as clean, and an expiry given as a date only counts through the end of that day.
+- **`check_shadow_domains` no longer fails your domain for a domain that is not attributed to you.** An alternate-extension domain with mail but no SPF or DMARC is still reported as information; the same gap on a domain attributed to you still fails.
+- **`check_lookalikes` and `check_shadow_domains` no longer say Clean when only part of the check finished.** A partial run that found nothing reads "Not assessed", says how many names it checked, and is not cached. A complete clean run still reads Clean.
+- **A brand watch no longer reports domains as removed and then added because a lookup failed.** A run that could not measure sends nothing and keeps the last baseline. An audit whose certificate search failed says it is incomplete and gives no score. Each missing domain is judged by its own lookups, so a real removal is still reported when another lookup fails. A lookup that never answers holds a removal back for three runs, not for good.
+- **The automatic second pass of a brand audit can no longer lose a good result.** If it fails, stops or comes back worse, the first result stays, its PDF is made and the audit is not counted twice. Worse for any single domain counts as worse.
+- **Subdomain takeover sweeps limit how many DNS lookups run at once.** A sweep with names it could not look up is marked partial, lists them in one note, and a direct check no longer reads as Clean. A name that answers SERVFAIL or REFUSED counts as not checked, and a sweep inside a scan uses the scan's shared DNS pool instead of six lookups at a time.
+- **Tenant scans: `completed` now equals the domains in the cycle report.** A same-day scan with unchanged DNS is saved for its own cycle, a failed save counts as `errored`, a domain that a parallel call with the same cycle id saved counts as completed, and domains outside the portfolio are listed in the new `not_in_portfolio`. `/report/:cycle_id` answers 404 for an unknown cycle. `/discover` and its audit row give `seeds_failed` and `seeds_incomplete`.
+- **The weekly portfolio alert no longer reports findings as lost, then gained, when a check could not run.** Changes in other checks are still sent. A real change made in that week is sent once the check is measured again.
+- **`check_dnssec_chain` matches the parent DS record to a published key** by key tag, algorithm and digest, so a stale DS is a broken chain. **`check_nsec_walkability` no longer rates the NSEC3 setup RFC 9276 recommends (0 iterations, no salt) as a fault**, and rates iterations and salt as `check_dnssec` does.
+- **Brand audit answers say what was found instead of "Clean, 100/100".** `brand_audit_get_report`, `brand_audit_status` and `discover_brand_domains_findings` take the verdict of the stored result and list the domains by group. A failed audit says failed, a queued one has no score, and stored discovery evidence comes back complete. `list_brand_audit_watches` names each domain, its interval, the outcome of its last run, and a webhook delivery that is still waiting.
+- **Brand audit watches show which plan their runs use.** A watch keeps the plan it was registered under; the watch list, the paused message and the documentation now say so and explain how to move it after a plan change.
+- **The maturity stage matches what the domain has published.** DMARC p=none with aggregate reports is stage 2 again, an SPF record allowing any sender (`+all`) earns no credit and a neutral one (`?all`) earns none by itself on web-only domains, a validated BIMI logo counts, web-only domains get credit for HSTS, and the next step no longer names controls already in place. Scores and grades are unchanged.
+- **`get_access_context` reports the tier of trial and customer API keys** without spending a trial use, and says when a key is rejected instead of answering "unavailable". Its key lookups count against the same limit as those of any other call.
+- **The daily operator report covers a day** and shows each tier's error rate and median time. It asked for one hour and read columns its query does not return; the key count, never real, is gone. An SPF draft withheld after a failed lookup is logged as withheld.
+- **`map_compliance` cites the published clause for each control.** NIST 800-177 sections are corrected and the CAA row removed; PCI DSS 6.4.2 is no longer judged from response headers, and 6.4.1 and 11.3.1 are removed; CIS 9.2, 9.3 and 12.1 are removed and 9.5 added; an MTA-STS policy in testing mode is partial, not a pass.
+
+### Removed
+
+- A finished tenant scan no longer sends a copy (domain, grade, score) to the website, where nothing read it. Scans are still saved in the tenant database.
+- The phone app's keyless entry point, its internal key and its scan-only internal principal. A bearer holding that key is now refused on every internal route; the other keys and entry points are unchanged.
+
 ## [3.134.0] - 2026-12-23
 
 Scans of several domains in one call now use more of a key's daily limits. Scores and findings are unchanged.

@@ -213,11 +213,14 @@ describe('tenant scan persistence (real handleToolsCall)', () => {
 		}
 	});
 
-	it('persists a real score and grade via the queue consumer', async () => {
+	it('persists a real score and grade via the queue consumer and sends no copy to the website', async () => {
 		mockScannableDomain();
 		const { processScanMessage } = await import('../../src/tenants/queue-consumer');
 		const { customEnv, tenantCalls, indexFetch } = buildEnv();
 		const ctx = createExecutionContext();
+		// Both halves of the website binding are present, so a sender would have fired.
+		const webFetch = vi.fn(async () => Response.json({ ok: true }));
+		Object.assign(customEnv, { BV_WEB: { fetch: webFetch }, BV_WEB_INTERNAL_KEY: 'synthetic-web-key' });
 
 		const outcome = await processScanMessage(
 			{ cycle_id: 'cycle_persist_q', sub_tenant_id: TEST_TENANT_ID, domain: TEST_DOMAIN },
@@ -228,6 +231,7 @@ describe('tenant scan persistence (real handleToolsCall)', () => {
 		await waitOnExecutionContext(ctx);
 		expect(outcome).toBe('ack');
 		expectIndexRead(indexFetch);
+		expect(webFetch).not.toHaveBeenCalled();
 
 		const scanInserts = tenantCalls.filter((c) => c.sql === SCANS_INSERT_SQL);
 		expect(scanInserts.length).toBe(1);

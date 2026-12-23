@@ -40,7 +40,7 @@ export type { CheckCspQualityOptions } from './check-csp-quality';
 
 // ── Analysis utilities (re-exported for consumers) ───────────────────────────
 export { isDmarcRecord, parseDmarcTags } from './dmarc-utils';
-export { parseDnskeyAlgorithm, parseDsRecord, parseDnssecAlgorithmToken } from './dnssec-analysis';
+export { parseDnskeyAlgorithm, parseDsRecord, parseDnssecAlgorithmToken, parseNsec3Param, auditNsec3Params } from './dnssec-analysis';
 export {
 	parseTlsaRecord,
 	verifyTlsaAssociations,

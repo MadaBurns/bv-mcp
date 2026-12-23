@@ -27,12 +27,23 @@
  * hasn't landed yet; `format=json` callers never see a pending signal.
  */
 
-import { sanitizeFindingMetadata, sanitizeMetadataValue } from '@blackveil/dns-checks/scoring';
-import { buildCheckResult, createFinding, withVerdict, type CheckResult } from '../lib/scoring';
+import { sanitizeMetadataValue } from '@blackveil/dns-checks/scoring';
+import { buildCheckResult, createFinding, type CheckResult } from '../lib/scoring';
+import {
+	asStoredResult,
+	followStoredResults,
+	parseStoredJson,
+	sanitizeStoredResult,
+	storedSeverity,
+	summarizeCandidates,
+	withoutVerdict,
+	type CandidateGroupSummary,
+} from '../lib/brand-audit-stored-result';
 import type { BrandAuditStatus } from '../lib/db/brand-audit-schema';
 import { BRAND_AUDIT_TARGET_DEADLINE_MS, targetRunningSince } from '../lib/brand-audit-reaper';
 import type { BrandAuditStepStore } from '../lib/brand-audit-step-store';
-import { publicBrandAuditTargetError } from '../lib/brand-audit-target-error';
+import { publicBrandAuditTargetError, TARGET_DEADLINE_ERROR } from '../lib/brand-audit-target-error';
+import { isCompletedCheck } from '../lib/ungraded-display';
 import { createRejectedRequestBuilder } from './async-start-error-result';
 
 import { BRAND_DISCOVERY_CATEGORY as CATEGORY } from '../lib/brand-audit-category';
@@ -77,47 +88,9 @@ interface TargetRowSlim {
 
 const rejected = createRejectedRequestBuilder<'invalidInput' | 'notFound'>(CATEGORY, 'Brand audit get report');
 
-/** A not-yet-ready audit is a poll-again state, not a rejected request, so it stays a plain finding. */
+/** A not-yet-ready audit is a poll-again state, not a rejected request, so it stays a plain finding without a verdict. */
 function notReadyResult(flag: string, message: string, extra: Record<string, unknown> = {}): CheckResult {
-	return buildCheckResult(CATEGORY, [
-		createFinding(CATEGORY, `Brand audit get report: ${flag}`, 'high', message, { [flag]: true, ...extra }),
-	]);
-}
-
-function safeParse(json: string | null): unknown {
-	if (!json) return null;
-	try {
-		return JSON.parse(json);
-	} catch {
-		return null;
-	}
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-/**
- * Sanitize a stored audit result for embedding in the report finding.
- *
- * `createFinding` drops containers nested deeper than `MAX_META_DEPTH`, counted
- * from the metadata it is given. Passing the stored result through it starts the
- * count four levels too early, which emptied the discovery depth summary, the
- * performance steps and the graph evidence. Each stored finding therefore gets
- * its own count, the same bound it had when it was created. Strings are
- * sanitized exactly as before.
- */
-function sanitizeStoredResult(stored: unknown): unknown {
-	if (!isRecord(stored) || !Array.isArray(stored.findings)) return sanitizeMetadataValue(stored);
-	const { findings, ...rest } = stored;
-	return {
-		...(sanitizeMetadataValue(rest) as Record<string, unknown>),
-		findings: findings.map((finding: unknown) => {
-			if (!isRecord(finding) || !isRecord(finding.metadata)) return sanitizeMetadataValue(finding);
-			const { metadata, ...fields } = finding;
-			return { ...(sanitizeMetadataValue(fields) as Record<string, unknown>), metadata: sanitizeFindingMetadata(metadata) };
-		}),
-	};
+	return withoutVerdict(createFinding(CATEGORY, `Brand audit get report: ${flag}`, 'info', message, { [flag]: true, ...extra }));
 }
 
 interface AggregateTargetRow {
@@ -131,7 +104,7 @@ interface AggregateTargetRow {
 const BUCKET_KEYS = ['consolidated', 'shadowIt', 'indeterminate', 'impersonation', 'impersonationSurface'] as const;
 type BucketKey = (typeof BUCKET_KEYS)[number];
 
-interface TargetAggregateEntry {
+interface TargetAggregateEntry extends Partial<CandidateGroupSummary> {
 	target: string;
 	status: BrandAuditStatus;
 	/** True only when the target completed with a stored, measured (`checkStatus` absent/'completed') result. */
@@ -158,8 +131,10 @@ function num(v: unknown): number {
  * A target contributes to the rollup only when it did not fail AND its stored
  * CheckResult parses AND that result reports a measurement (`checkStatus`
  * absent or 'completed' — a discovery-never-ran target stores the not-assessed
- * shape and is listed but not counted). The audit verdict follows the worst
- * measured target (min score / all passed); when no target is measured the
+ * shape and is listed but not counted; one whose discovery was incomplete is
+ * listed with the domains it did find). The audit verdict follows the worst
+ * measured target (min score / all passed), and is never a clean one while a
+ * target is unmeasured; when no target is measured the
  * result abstains in the not-assessed shape (`checkStatus: 'error'`, score 0,
  * passed false, partial) instead of the `buildCheckResult` default of a clean
  * 100 over zero evidence.
@@ -179,8 +154,7 @@ function buildDerivedAggregateResult(
 		impersonation: 0,
 		impersonationSurface: 0,
 	};
-	const measuredScores: number[] = [];
-	let allMeasuredPassed = true;
+	const storedResults: CheckResult[] = [];
 
 	const targets: TargetAggregateEntry[] = rows.map((row) => {
 		if (row.status in targetStatusCounts) targetStatusCounts[row.status]++;
@@ -192,31 +166,34 @@ function buildDerivedAggregateResult(
 			hasPdf: Boolean(row.pdf_r2_key),
 		};
 		if (row.status === 'failed') return entry;
-		const parsed = safeParse(row.result_json) as Partial<CheckResult> | null;
-		if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.findings)) return entry;
-		if (parsed.checkStatus !== undefined && parsed.checkStatus !== 'completed') return entry;
-
+		const parsed = asStoredResult(parseStoredJson(row.result_json));
+		if (!parsed) return entry;
+		const measured = isCompletedCheck(parsed);
 		const summary = parsed.findings.find((f) => f?.metadata?.summary === true)?.metadata ?? {};
-		entry.measured = true;
-		entry.score = num(parsed.score);
-		entry.passed = parsed.passed === true;
+		// An incomplete discovery can still have found domains. List how many, outside the score and the rollup.
+		if (!measured && !(num(summary.total) > 0)) return entry;
+
+		storedResults.push(parsed);
+		Object.assign(entry, summarizeCandidates(parsed));
 		let bucketSum = 0;
 		for (const key of BUCKET_KEYS) {
 			const n = num(summary[key]);
 			if (key !== 'impersonationSurface' || n > 0) entry[key] = n;
-			rollup[key] += n;
+			if (measured) rollup[key] += n;
 			if (key !== 'impersonationSurface') bucketSum += n;
 		}
 		entry.total = typeof summary.total === 'number' ? summary.total : bucketSum;
+		if (!measured) return entry;
+		entry.measured = true;
+		entry.score = num(parsed.score);
+		entry.passed = parsed.passed === true;
 		rollup.totalCandidates += entry.total;
-		measuredScores.push(entry.score);
-		if (!entry.passed) allMeasuredPassed = false;
 		return entry;
 	});
 
-	const measuredTargets = measuredScores.length;
+	const measuredTargets = targets.filter((entry) => entry.measured).length;
 	if (measuredTargets === 0) {
-		const base = buildCheckResult(CATEGORY, [
+		return withoutVerdict(
 			createFinding(
 				CATEGORY,
 				`Brand audit ${auditId} aggregate: not available`,
@@ -233,8 +210,7 @@ function buildDerivedAggregateResult(
 					targets,
 				},
 			),
-		]);
-		return withVerdict({ ...base, score: 0, passed: false, checkStatus: 'error', partial: true });
+		);
 	}
 
 	if (rollup.impersonationSurface === 0) delete (rollup as Partial<typeof rollup>).impersonationSurface;
@@ -246,21 +222,14 @@ function buildDerivedAggregateResult(
 		rollup,
 		targets,
 	};
-	const base = buildCheckResult(CATEGORY, [
-		createFinding(
-			CATEGORY,
-			`Brand audit ${auditId} aggregate: ${status}`,
-			'info',
-			`status=${status} format=${format} measuredTargets=${measuredTargets}/${rows.length} candidates=${rollup.totalCandidates}`,
-			{ summary: true, auditId, status, format, aggregate },
-		),
-	]);
-	return {
-		...base,
-		score: Math.min(...measuredScores),
-		passed: allMeasuredPassed,
-		...(measuredTargets < rows.length ? { partial: true } : {}),
-	};
+	const finding = createFinding(
+		CATEGORY,
+		`Brand audit ${auditId} aggregate: ${status}`,
+		storedSeverity(storedResults),
+		`status=${status} format=${format} measuredTargets=${measuredTargets}/${rows.length} candidates=${rollup.totalCandidates}`,
+		{ summary: true, auditId, status, format, aggregate, missingControl: false },
+	);
+	return followStoredResults(finding, storedResults, rows.length);
 }
 
 export async function brandAuditGetReport(
@@ -303,7 +272,10 @@ export async function brandAuditGetReport(
 		// `brand_audit_status`. Best-effort UPDATE persists the flip; failure is
 		// swallowed because the response is the durability contract.
 		const now = (deps.now ?? Date.now)();
-		const isStuck = targetRow.status === 'running' && now - targetRunningSince(targetRow) > BRAND_AUDIT_TARGET_DEADLINE_MS;
+		const isPastDeadline = targetRow.status === 'running' && now - targetRunningSince(targetRow) > BRAND_AUDIT_TARGET_DEADLINE_MS;
+		// With a result already stored, only the second pass is stuck: the first result stands (see `brand_audit_status`).
+		const parsed = parseStoredJson(targetRow.result_json);
+		const isStuck = isPastDeadline && parsed === null;
 		if (isStuck) {
 			try {
 				await deps.db
@@ -322,11 +294,10 @@ export async function brandAuditGetReport(
 			}
 		}
 
-		const parsed = safeParse(targetRow.result_json);
 		const renderedStatus: BrandAuditStatus =
 			targetRow.status === 'failed' || isStuck
 				? 'failed'
-				: auditRow.status === 'completed' && parsed !== null
+				: (auditRow.status === 'completed' || isPastDeadline) && parsed !== null
 					? 'completed'
 					: targetRow.status;
 
@@ -368,19 +339,28 @@ export async function brandAuditGetReport(
 			}
 		}
 
+		const stored = renderedStatus === 'completed' ? asStoredResult(parsed) : null;
+		const publicError = isStuck
+			? `read-path: target stuck >${Math.floor(BRAND_AUDIT_TARGET_DEADLINE_MS / 60_000)}min; consumer cap did not flip status`
+			: publicBrandAuditTargetError(targetRow.error);
+		const outcome =
+			renderedStatus === 'failed'
+				? ` — the audit of this domain failed, so it has no verdict. ${isStuck ? TARGET_DEADLINE_ERROR : (publicError ?? '')}`
+				: stored
+					? ''
+					: ' — the stored result could not be read.';
 		const finding = createFinding(
 			CATEGORY,
-			`Brand audit ${auditId} target ${target}: ${targetRow.status}`,
-			'info',
-			`status=${renderedStatus} completedAt=${targetRow.completed_at ? new Date(targetRow.completed_at).toISOString() : '—'}`,
+			`Brand audit ${auditId} target ${target}: ${renderedStatus}`,
+			stored ? storedSeverity([stored]) : 'info',
+			`status=${renderedStatus} completedAt=${targetRow.completed_at ? new Date(targetRow.completed_at).toISOString() : '—'}${outcome}`,
 			{
 				summary: true,
+				missingControl: false,
 				auditId,
 				target: targetRow.target,
 				status: renderedStatus,
-				error: isStuck
-					? `read-path: target stuck >${Math.floor(BRAND_AUDIT_TARGET_DEADLINE_MS / 60_000)}min; consumer cap did not flip status`
-					: publicBrandAuditTargetError(targetRow.error),
+				error: publicError,
 				pdfUrl,
 				pdfPending,
 			},
@@ -391,7 +371,7 @@ export async function brandAuditGetReport(
 			result: sanitizeStoredResult(parsed),
 			...(registrarComplement !== undefined ? { registrarComplement: sanitizeMetadataValue(registrarComplement) } : {}),
 		};
-		return buildCheckResult(CATEGORY, [finding]);
+		return stored ? followStoredResults(finding, [stored], 1) : withoutVerdict(finding);
 	}
 
 	// Aggregate-mode dead-zone closure (2026-05-21 production fix). Mirror the
@@ -407,21 +387,23 @@ export async function brandAuditGetReport(
 		const now = (deps.now ?? Date.now)();
 		const targetRows = await deps.db
 			.prepare(
-				'SELECT audit_id, target, status, created_at, completed_at FROM brand_audit_targets WHERE audit_id = ?',
+				'SELECT audit_id, target, status, created_at, completed_at, result_json IS NOT NULL AS has_result FROM brand_audit_targets WHERE audit_id = ?',
 			)
 			.bind(auditId)
-			.all<{ status: BrandAuditStatus; created_at: number; completed_at: number | null; result_json?: string | null }>();
+			.all<{ status: BrandAuditStatus; created_at: number; completed_at: number | null; has_result?: number }>();
 		const rows = targetRows.results ?? [];
 		const counts = {
 			queued: rows.filter((r) => r.status === 'queued').length,
 			running: rows.filter((r) => r.status === 'running' && now - targetRunningSince(r) <= BRAND_AUDIT_TARGET_DEADLINE_MS).length,
 			stuck: rows.filter((r) => r.status === 'running' && now - targetRunningSince(r) > BRAND_AUDIT_TARGET_DEADLINE_MS).length,
+			// Only the second pass is stuck: the first result stands.
+			stuckWithResult: rows.filter((r) => r.status === 'running' && Boolean(r.has_result)).length,
 			completed: rows.filter((r) => r.status === 'completed').length,
 			failed: rows.filter((r) => r.status === 'failed').length,
 		};
 		const allTerminal = rows.length > 0 && counts.queued === 0 && counts.running === 0;
 		if (allTerminal) {
-			const completedCount = counts.completed;
+			const completedCount = counts.completed + counts.stuckWithResult;
 			renderedAuditStatus = completedCount > 0 ? 'completed' : 'failed';
 			try {
 				await deps.db
@@ -444,7 +426,7 @@ export async function brandAuditGetReport(
 		);
 	}
 
-	const stored = safeParse(auditRow.results_json);
+	const stored = parseStoredJson(auditRow.results_json);
 	if (stored === null) {
 		// #1129 — nothing writes `brand_audits.results_json`, so the aggregate is
 		// derived on read from the per-target rows (only targets that actually
@@ -458,7 +440,9 @@ export async function brandAuditGetReport(
 					.bind(auditId)
 					.all<AggregateTargetRow>()
 			).results ?? [];
-		return buildDerivedAggregateResult(auditId, renderedAuditStatus, auditRow.format, rows);
+		// The consumer closes an audit as 'completed' once every target is done, also when none of them succeeded.
+		const allFailed = rows.length > 0 && rows.every((row) => row.status === 'failed');
+		return buildDerivedAggregateResult(auditId, allFailed ? 'failed' : renderedAuditStatus, auditRow.format, rows);
 	}
 
 	const aggregate = stored;

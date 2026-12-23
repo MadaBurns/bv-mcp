@@ -4,6 +4,19 @@ All notable changes to `@blackveil/dns-checks` are documented here. The format i
 
 ## [Unreleased]
 
+## [2.16.0]
+
+### Added
+
+- `checkSubdomainTakeover` takes `lookupsBoundedByCaller`, for callers whose query functions already limit how many lookups run at once.
+- `parseNsec3Param` and `auditNsec3Params` are exported.
+
+### Fixed
+
+- `checkSubdomainTakeover` runs at most six lookups at a time, unless `lookupsBoundedByCaller` is set.
+- A name whose CNAME lookup answers SERVFAIL or REFUSED counts as not checked, as a lookup that throws already did. When no name could be checked, the category is not assessed instead of 100. A partly unanswered sweep keeps its score. This is scoring model 2.11.0. The affected population has not been measured.
+- The finding for an MTA-STS `max_age` over one year says it is above the RFC 8461 maximum.
+
 ## [2.15.0]
 
 Version 2.14.0 was not released.

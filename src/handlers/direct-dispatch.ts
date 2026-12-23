@@ -366,7 +366,14 @@ const DIRECT_HANDLERS = Object.freeze(
 				case 'spf_record': {
 					const includeProviders = extractIncludeProviders(validatedArgs);
 					const record = await generateSpfRecord(validDomain, includeProviders, buildDnsOptions(runtimeOptions));
-					logToolSuccess({ ...ctx(), status: 'pass', logResult: 'generated', logDetails: record, severity: 'info' });
+					const generated = record.value.length > 0;
+					logToolSuccess({
+						...ctx(),
+						status: generated ? 'pass' : 'inconclusive',
+						logResult: generated ? 'generated' : 'withheld',
+						logDetails: record,
+						severity: 'info',
+					});
 					return buildToolResult(formatGeneratedRecord(record, effectiveFormat), record, effectiveFormat);
 				}
 				case 'dmarc_record': {

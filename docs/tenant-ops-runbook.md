@@ -82,6 +82,22 @@ General triage:
 - Only lost findings: usually no action.
 - Repeated webhook hashes with the same cycle ID: inspect webhook delivery.
 
+**Checks that did not complete.** A stored scan lists the checks that timed out
+or errored, as `unmeasured` inside `scans.result_json`. A cycle reports nothing
+for a check its own scan lists, nor for the findings of other checks that the
+failure can move (`src/tenants/alerts/unmeasured.ts`). When the earlier scan is
+the one that missed the check, the comparison goes back to the latest scan that
+measured it. A change made while a check was failing is therefore reported late,
+in the first cycle that measures the check again, and it is reported once. The
+look-back stops 26 scans before the latest earlier one. A check that no scan in
+that range measured adds nothing: its first result is the new starting point.
+A scan stored before the list existed is compared as if every check had completed.
+
+`subdomain_takeover` is also listed when its sweep finished with names it could
+not check, a fingerprint request that was cut short, or no answer from the
+certificate index. A problem such a sweep did find is still reported as gained.
+A finding it no longer shows is reported as lost only after a complete sweep.
+
 **Customer-alert claim.** The cycle-alert sweep claims a settled cycle before it
 delivers the customer alert. It stamps `alert_sent_at` with
 `alert_outcome = 'sending'` through an UPDATE guarded on `alert_sent_at IS NULL`,
@@ -106,6 +122,35 @@ later sweeps keep retrying the reconcile and logging
 next sweep settles the cycle normally and its alert stamp replaces the marker.
 If the tenant is gone for good, close the cycle by hand:
 `UPDATE tenant_cycles SET alert_sent_at = <epoch-ms>, alert_outcome = 'skipped_no_tenant_binding' WHERE id = '<cycle-id>' AND alert_sent_at IS NULL`.
+
+## Scan, Report and Discovery Answers
+
+**Direct scan** (`POST /scan`, up to 50 domains). `completed` counts the domains
+saved for this cycle, so it equals `summary.domains` in `/report/:cycle_id` when
+the cycle id is used for one scan. `total` is `completed` + `errored` + the
+length of `not_in_portfolio`; a domain named twice counts once.
+
+- `errored`: the scan failed, or its result could not be saved
+  (log `tenant_scan_persist_failed`).
+- `not_in_portfolio`: domains that were scanned but not saved, because stored
+  scans belong to portfolio domains. Add them with `/portfolio`, then scan again.
+- A second scan within 24 hours with unchanged DNS reuses the last result and is
+  saved under the time that result was measured. `force_refresh` scans anew.
+- A cycle id that already holds a scan of the domain keeps that scan, also with
+  `force_refresh`. Use a new cycle id for a new measurement.
+
+**Queued scan.** The answer comes before any scan runs, so it has no `completed`.
+`not_in_portfolio` lists the queued domains that will not reach the report.
+
+**Report.** An unknown cycle id answers 404 `Cycle not found`, as does a cycle of
+another tenant. A cycle with no saved scan answers 200 with `domains: 0` when it
+is a weekly cycle, or when the audit log holds its `scan.start` from the last 7
+days.
+
+**Discovery** (`POST /discover`). `seeds_failed` counts seeds for which no lookup
+answered, `seeds_incomplete` those for which at least one lookup failed or was
+cut short. An empty `candidates` list says nothing about a failed seed. The audit
+row carries both numbers, and its outcome is `error` when every seed failed.
 
 ## Audit Log
 

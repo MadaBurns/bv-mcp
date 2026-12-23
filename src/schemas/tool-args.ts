@@ -530,10 +530,10 @@ export const DiscoverBrandDomainsFindingsArgs = z
 	})
 	.strict();
 
-/** Brand-audit output mode — JSON, Markdown, or both. Distinct from FormatSchema's `full|compact`. */
+/** Whether a queued brand audit makes a PDF. It does not change the answer. Distinct from FormatSchema's `full|compact`. */
 export const BrandAuditFormatSchema = z
 	.union([z.literal('json'), z.literal('markdown'), z.literal('both')])
-	.describe('Output mode: json (CheckResult only), markdown (compact summary), both.');
+	.describe('Controls the PDF report: json makes none, markdown and both make one.');
 
 /** view selector for brand-audit output mode. */
 export const BrandAuditViewSchema = z.enum(['standard', 'registrar_complement']);
@@ -543,7 +543,9 @@ export const BrandAuditSingleArgs = z
 	.object({
 		domain: DomainSchema.describe('Target domain to audit (e.g., apple.com).'),
 		force_refresh: SHARED_FORCE_REFRESH,
-		format: BrandAuditFormatSchema.optional().describe('Inline output mode. Defaults to "both".'),
+		format: BrandAuditFormatSchema.optional().describe(
+			'Controls the PDF of queued audits. This tool makes no PDF, so it has no effect here.',
+		),
 		min_confidence: z
 			.number()
 			.min(0)
@@ -574,7 +576,9 @@ export const BrandAuditSingleArgs = z
 export const BrandAuditBatchStartArgs = z
 	.object({
 		domains: z.array(z.string().min(1).max(253)).min(1).max(50).describe('Domains to audit (max 50 per batch). Duplicates are merged.'),
-		format: BrandAuditFormatSchema.optional().describe('Inline output mode. Defaults to "both".'),
+		format: BrandAuditFormatSchema.optional().describe(
+			'Controls the PDF report: json makes none; markdown and both make one per domain. Default "both".',
+		),
 		min_confidence: z
 			.number()
 			.min(0)

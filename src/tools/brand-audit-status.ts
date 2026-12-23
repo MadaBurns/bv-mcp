@@ -11,12 +11,23 @@
  *
  * Returns a `CheckResult` whose summary metadata carries:
  *   { auditId, status, progress: 'N/M', completed, total, targets: [{ target, status, error? }] }
+ *
+ * A finished audit takes the verdict of its stored results, and its targets name the domains found.
+ * One that is still going, or that failed, has no verdict and no score.
  */
 
 import { logError } from '../lib/log';
-import { buildCheckResult, createFinding, type CheckResult } from '../lib/scoring';
+import { createFinding, type CheckResult } from '../lib/scoring';
 import type { BrandAuditStatus } from '../lib/db/brand-audit-schema';
-import { publicBrandAuditTargetError } from '../lib/brand-audit-target-error';
+import { publicBrandAuditTargetError, TARGET_DEADLINE_ERROR } from '../lib/brand-audit-target-error';
+import {
+	asStoredResult,
+	followStoredResults,
+	parseStoredJson,
+	storedSeverity,
+	summarizeCandidates,
+} from '../lib/brand-audit-stored-result';
+import { isCompletedCheck } from '../lib/ungraded-display';
 import { createRejectedRequestBuilder } from './async-start-error-result';
 import { BRAND_AUDIT_TARGET_DEADLINE_MS, targetRunningSince } from '../lib/brand-audit-reaper';
 import type { BrandAuditStepStore } from '../lib/brand-audit-step-store';
@@ -109,17 +120,21 @@ export async function brandAuditStatus(
 	//   2. Fire a best-effort UPDATE so the next reader (and the reaper) see
 	//      consistent state. Failure is swallowed — the next reaper tick or
 	//      polling read will retry the same flip.
+	// A stuck target that already holds a result lost only its second pass. Its
+	// first result stands, so it reads as completed; the cron reaper restores the
+	// row, because it also has to queue the PDF that waited for that pass.
 	const deadZoneTargets: BrandAuditTargetRow[] = [];
 	const renderedTargets = targets.map((t) => {
 		const hasResultJson = typeof t.result_json === 'string' && t.result_json.length > 0;
-		const isStuck = t.status === 'running' && now - targetRunningSince(t) > BRAND_AUDIT_TARGET_DEADLINE_MS;
+		const isPastDeadline = t.status === 'running' && now - targetRunningSince(t) > BRAND_AUDIT_TARGET_DEADLINE_MS;
+		const isStuck = isPastDeadline && !hasResultJson;
 		if (isStuck) {
 			deadZoneTargets.push(t);
 		}
 		let renderedStatus: BrandAuditStatus = t.status;
 		if (isStuck) {
 			renderedStatus = 'failed';
-		} else if (audit.status === 'completed' && t.status !== 'failed' && hasResultJson) {
+		} else if ((audit.status === 'completed' || isPastDeadline) && t.status !== 'failed' && hasResultJson) {
 			renderedStatus = 'completed';
 		}
 		return {
@@ -132,9 +147,7 @@ export async function brandAuditStatus(
 					: renderedStatus === 'running'
 						? null
 						: t.completed_at,
-			synthesisedError: isStuck
-				? `target stuck >${Math.floor(BRAND_AUDIT_TARGET_DEADLINE_MS / 60_000)}min in running; consumer cap did not flip status (read-path closure)`
-				: null,
+			synthesisedError: isStuck ? TARGET_DEADLINE_ERROR : null,
 		};
 	});
 
@@ -185,9 +198,12 @@ export async function brandAuditStatus(
 	const allTerminal =
 		targets.length > 0 && targetStatusCounts.queued === 0 && targetStatusCounts.running === 0;
 	const batchStillProvisional = audit.status === 'queued' || audit.status === 'running';
-	if (allTerminal && batchStillProvisional) {
+	if (allTerminal) {
+		// The consumer counts a failed target as done and closes the audit as 'completed'. Say what the targets say.
 		renderedCompletedTargets = targetStatusCounts.completed;
 		renderedAuditStatus = targetStatusCounts.completed > 0 ? 'completed' : 'failed';
+	}
+	if (allTerminal && batchStillProvisional) {
 		renderedAuditCompletedAt = now;
 		try {
 			await deps.db
@@ -231,13 +247,20 @@ export async function brandAuditStatus(
 		}
 	}
 
+	// Only a finished audit has something to read, so a poll of a running one parses nothing.
+	const storedResults = renderedTargets.map(({ row, status }) =>
+		renderedAuditStatus === 'completed' && status === 'completed' ? asStoredResult(parseStoredJson(row.result_json)) : null,
+	);
+	const readableResults = storedResults.filter((r): r is CheckResult => r !== null);
+
 	const summary = createFinding(
 		CATEGORY,
 		`Brand audit ${auditId}: ${renderedAuditStatus} (${progress})`,
-		'info',
+		storedSeverity(readableResults),
 		`status=${renderedAuditStatus} progress=${progress} format=${audit.format} created=${new Date(audit.created_at).toISOString()} updatedAgeMs=${updatedAgeMs}`,
 		{
 			summary: true,
+			missingControl: false,
 			auditId: audit.id,
 			status: renderedAuditStatus,
 			progress,
@@ -251,17 +274,21 @@ export async function brandAuditStatus(
 			updatedAgeMs,
 			targetStatusCounts,
 			warnings,
-			targets: renderedTargets.map(({ row, status, completedAt, synthesisedError }) => ({
-				target: row.target,
-				status,
-				createdAt: row.created_at,
-				completedAt,
-				error: synthesisedError ?? publicBrandAuditTargetError(row.error),
-				hasPdf: row.pdf_r2_key !== null,
-			})),
+			targets: renderedTargets.map(({ row, status, completedAt, synthesisedError }, i) => {
+				const stored = storedResults[i];
+				return {
+					target: row.target,
+					status,
+					createdAt: row.created_at,
+					completedAt,
+					error: synthesisedError ?? publicBrandAuditTargetError(row.error),
+					hasPdf: row.pdf_r2_key !== null,
+					...(stored ? { measured: isCompletedCheck(stored), ...summarizeCandidates(stored) } : {}),
+				};
+			}),
 			...(registrarStage !== undefined ? { stage: registrarStage } : {}),
 		},
 	);
 
-	return buildCheckResult(CATEGORY, [summary]);
+	return followStoredResults(summary, readableResults, renderedTargets.length);
 }

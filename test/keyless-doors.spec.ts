@@ -19,8 +19,7 @@ import { tierToolDailyLimit } from '../src/lib/config';
 
 const OWNER_KEY = 'owner-key-fixture-for-the-keyless-doors';
 const WEB_KEY = 'web-key-fixture-for-the-keyless-doors-0123456789';
-const MOBILE_KEY = 'mobile-key-fixture-for-the-keyless-doors-0123456789';
-const CALLERS = ['tracker', 'mobile', 'operator'] as const satisfies readonly KeylessCaller[];
+const CALLERS = ['tracker', 'operator'] as const satisfies readonly KeylessCaller[];
 const TOOLS_CALL_PATH = '/internal/tools/call';
 
 type Door = (request: Request, doorEnv: Env, ctx: ExecutionContext) => Response | Promise<Response>;
@@ -39,7 +38,6 @@ function doorEnv(events: LogEvent[] = [], extra: Record<string, unknown> = {}): 
 		...env,
 		BV_API_KEY: OWNER_KEY,
 		BV_WEB_INTERNAL_KEY: WEB_KEY,
-		BV_MOBILE_INTERNAL_KEY: MOBILE_KEY,
 		OWNER_ALLOW_IPS: '198.51.100.1',
 		MCP_ANALYTICS_QUEUE: {
 			send: async (message: unknown) => {
@@ -152,16 +150,6 @@ describe('keyless doors', () => {
 			expect(await response.json()).toMatchObject({ result: { content: expect.any(Array) } });
 		});
 
-		it('mobile runs scan_domain on its path with no key', async () => {
-			const response = await send(
-				keyless('mobile'),
-				doorEnv(),
-				post(`${TOOLS_CALL_PATH}?format=structured`, { name: 'scan_domain', arguments: { domain: 'example.com' } }),
-			);
-			expect(response.status).toBe(200);
-			expect(await response.json()).toMatchObject({ result: { domain: 'example.com' } });
-		});
-
 		const paths = [
 			'/mcp',
 			'/mcp/',
@@ -191,8 +179,6 @@ describe('keyless doors', () => {
 				const response = await send(keyless(caller), doorEnv(), new Request('http://example.com/mcp', { method: 'OPTIONS' }));
 				expect([response.status, response.headers.get('Allow')]).toEqual([405, 'GET, POST, DELETE']);
 			}
-			const response = await send(keyless('mobile'), doorEnv(), new Request(`http://example.com${TOOLS_CALL_PATH}`));
-			expect([response.status, response.headers.get('Allow')]).toEqual([405, 'POST']);
 		});
 
 		it('is reachable by name through the runtime, as a binding would reach it', async () => {
@@ -203,8 +189,6 @@ describe('keyless doors', () => {
 					entrypoints[name].fetch(request);
 			expect(await identity(viaRuntime('TrackerDoor'), doorEnv())).toMatchObject({ effectiveTier: 'developer' });
 			expect(await identity(viaRuntime('OperatorDoor'), doorEnv())).toMatchObject({ effectiveTier: 'owner' });
-			const mobile = await entrypoints.MobileDoor.fetch(post(TOOLS_CALL_PATH, { name: 'check_spf' }));
-			expect(await mobile.json()).toEqual({ error: 'mobile_tool_not_allowed' });
 			// Controls: the default handler and the keyed door give the same keyless request nothing.
 			expect(await identity(viaRuntime('default'), doorEnv())).toMatchObject({ authenticated: false });
 			expect((await entrypoints.BoundPublicDoor.fetch(post('/mcp', rpcCall('get_access_context')))).status).toBe(401);
@@ -233,31 +217,6 @@ describe('keyless doors', () => {
 			const auth = { Authorization: `Bearer ${OWNER_KEY}` };
 			expect(await identity(publicDoor, doorEnv(), '/mcp', auth)).toMatchObject({ effectiveTier: 'partner' });
 			expect(await identity(handleBoundPublicDoorRequest, doorEnv(), '/mcp', auth)).toMatchObject({ effectiveTier: 'partner' });
-		});
-
-		it.each([
-			['check_spf', {}, 'mobile_tool_not_allowed'],
-			['batch_scan', {}, 'mobile_tool_not_allowed'],
-			['map_registrar_products', {}, 'mobile_tool_not_allowed'],
-			['register_brand_audit_watch', {}, 'mobile_tool_not_allowed'],
-			['scan_domain', { 'X-Tenant': 'acme', 'X-Auth-Tier': 'enterprise' }, 'tenant_context_not_allowed'],
-		] as const)('refuses mobile %s with %j exactly as the mobile key does', async (name, headers, error) => {
-			for (const REQUIRE_INTERNAL_AUTH of [undefined, 'false']) {
-				const response = await send(
-					keyless('mobile'),
-					doorEnv([], { REQUIRE_INTERNAL_AUTH }),
-					post(TOOLS_CALL_PATH, { name, arguments: { domain: 'example.com' } }, headers),
-				);
-				expect(response.status).toBe(403);
-				expect(await response.json()).toEqual({ error });
-			}
-			const withKey = await send(
-				publicDoor,
-				doorEnv(),
-				post(TOOLS_CALL_PATH, { name, arguments: { domain: 'example.com' } }, { ...headers, Authorization: `Bearer ${MOBILE_KEY}` }),
-			);
-			expect(withKey.status).toBe(403);
-			expect(await withKey.json()).toEqual({ error });
 		});
 	});
 
@@ -324,12 +283,6 @@ describe('keyless doors', () => {
 		it('one door’s caller cannot claim another door’s rights', async () => {
 			const plain = await identity(keyless('tracker'), doorEnv());
 			expect(await identity(keyless('tracker'), doorEnv(), '/mcp?door=operator', claims('operator'))).toEqual(plain);
-			const viaMobile = await send(
-				keyless('mobile'),
-				doorEnv(),
-				post(TOOLS_CALL_PATH, { name: 'check_spf', arguments: { domain: 'example.com' } }, claims('operator')),
-			);
-			expect(viaMobile.status).toBe(403);
 		});
 	});
 
@@ -343,58 +296,17 @@ describe('keyless doors', () => {
 				expect(init.status).toBe(200);
 				expect(init.headers.get('Deprecation')).toBeNull();
 			}
-			const mobile = await send(
-				keyless('mobile'),
-				doorEnv(),
-				post(`${TOOLS_CALL_PATH}${query}`, { name: 'check_spf', arguments: { domain: 'example.com' } }, headers),
-			);
-			expect(mobile.status).toBe(403);
-			expect(await mobile.json()).toEqual({ error: 'mobile_tool_not_allowed' });
-		});
-
-		it.each([WEB_KEY, MOBILE_KEY, 'not-a-key'])('mobile still scans, and only scans, with a bearer on the request', async (key) => {
-			const headers = { Authorization: `Bearer ${key}`, 'cf-connecting-ip': '203.0.113.7' };
-			const scan = { name: 'scan_domain', arguments: { domain: 'example.com' } };
-			expect((await send(keyless('mobile'), doorEnv(), post(TOOLS_CALL_PATH, scan, headers))).status).toBe(200);
-			const other = { name: 'check_spf', arguments: { domain: 'example.com' } };
-			expect((await send(keyless('mobile'), doorEnv(), post(TOOLS_CALL_PATH, other, headers))).status).toBe(403);
 		});
 	});
 
 	describe('access log', () => {
 		it.each(['tracker', 'operator'] as const)('names %s and the binding source, whatever the request says', async (caller) => {
 			const events: LogEvent[] = [];
-			const headers = { ...claims('mobile'), 'cf-connecting-ip': '203.0.113.7' };
+			const headers = { ...claims(caller === 'tracker' ? 'operator' : 'tracker'), 'cf-connecting-ip': '203.0.113.7' };
 			await callTool(keyless(caller), doorEnv(events), 'check_spf', { domain: 'example.com' }, headers);
 			expect(events.map(({ source, clientType, ipMasked }) => ({ source, clientType, ipMasked }))).toEqual([
 				{ source: 'binding', clientType: caller, ipMasked: 'unknown' },
 			]);
-		});
-
-		it('names mobile and the binding source, and is not folded into the internal roll-up', async () => {
-			const events: LogEvent[] = [];
-			await send(
-				keyless('mobile'),
-				doorEnv(events, { ANALYTICS_ROLLUP_INTERNAL: 'true' }),
-				post(TOOLS_CALL_PATH, { name: 'scan_domain', arguments: { domain: 'example.com' } }, { 'X-BV-Caller': 'someone-else' }),
-			);
-			expect(events).toHaveLength(1);
-			expect(events[0]).toMatchObject({ source: 'binding', clientType: 'mobile', toolName: 'scan_domain' });
-		});
-
-		it('control: the same scan with the mobile key stays an internal row named by its header', async () => {
-			const events: LogEvent[] = [];
-			await send(
-				publicDoor,
-				doorEnv(events),
-				post(
-					TOOLS_CALL_PATH,
-					{ name: 'scan_domain', arguments: { domain: 'example.com' } },
-					{ Authorization: `Bearer ${MOBILE_KEY}`, 'X-BV-Caller': 'someone-else' },
-				),
-			);
-			expect(events).toHaveLength(1);
-			expect(events[0]).toMatchObject({ source: 'internal', clientType: 'someone-else' });
 		});
 	});
 });

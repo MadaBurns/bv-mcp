@@ -62,9 +62,7 @@ export interface ValidateFixResult {
 	verdict: ValidateFixVerdict;
 	liveRecord: string | null;
 	expectedMatch: boolean | null;
-	resolvedFindings: string[];
 	remainingFindings: string[];
-	newFindings: string[];
 	hint: string | null;
 }
 
@@ -74,27 +72,55 @@ const BLOCKING_SEVERITIES = new Set<Severity>(['critical', 'high']);
 /** Severity levels that indicate partial progress (not fully fixed but improved). */
 const PARTIAL_SEVERITIES = new Set<Severity>(['medium', 'low']);
 
+type RecordEvidence = Pick<ValidateFixResult, 'liveRecord' | 'expectedMatch'> & { observation: string; repeatedPolicy?: boolean };
+
 /**
- * Extract the most relevant live record from check result findings.
- * Looks for record content in finding details.
+ * Checks whose fix is one TXT record at a known name. Only these (and DKIM, per selector
+ * found) can be compared with `expected`; finding prose is never treated as a record.
  */
-function extractLiveRecord(findings: Finding[]): string | null {
-	for (const f of findings) {
-		// Look for common DNS record patterns in finding detail text
-		if (f.detail && f.severity !== 'critical') {
-			const recordPatterns = [/v=spf1[^"']*/i, /v=DMARC1[^"']*/i, /v=DKIM1[^"']*/i, /v=STSv1[^"']*/i, /v=TLSRPTv1[^"']*/i];
-			for (const pattern of recordPatterns) {
-				const match = f.detail.match(pattern);
-				if (match) return match[0].trim();
-			}
-		}
-	}
-	// Fallback: use first non-critical finding detail as the live record indicator
-	const nonCritical = findings.find((f) => f.severity !== 'critical' && f.detail.length > 0);
-	return nonCritical ? sanitizeOutputText(nonCritical.detail, 500) : null;
+const TXT_RECORDS: Record<string, { name: (domain: string) => string; is: (text: string) => boolean }> = {
+	spf: { name: (d) => d, is: (t) => /^v=spf1(?:\s|$)/i.test(t.trim()) },
+	dmarc: { name: (d) => `_dmarc.${d}`, is: isDmarcRecord },
+	mta_sts: { name: (d) => `_mta-sts.${d}`, is: (t) => /^v=STSv1/i.test(t) },
+	tlsrpt: { name: (d) => `_smtp._tls.${d}`, is: (t) => /^v=TLSRPTv1/i.test(t) },
+	bimi: { name: (d) => `default._bimi.${d}`, is: (t) => /^v=BIMI1/i.test(t) },
+};
+
+function displayRecord(record: string): string {
+	return sanitizeOutputText(sanitizeMetadataString(record), 512);
 }
 
-type RecordEvidence = Pick<ValidateFixResult, 'liveRecord' | 'expectedMatch'> & { observation: string; repeatedPolicy?: boolean };
+/** True when DKIM probing found no key at any tried selector: not discovered, not absent. */
+function isDkimSelectorMiss(result: CheckResult): boolean {
+	return result.findings.some((f) => f.severity === 'high' && f.metadata?.detectionMethod === 'selector-probing');
+}
+
+/**
+ * Compare against the keys at the selectors the check found. The selector `expected`
+ * belongs to is unknown, so a difference is never reported as a mismatch.
+ */
+async function readDkimEvidence(
+	domain: string,
+	result: CheckResult,
+	expected: string | undefined,
+	options: QueryDnsOptions,
+): Promise<RecordEvidence> {
+	const keys = (result.metadata?.dkimKeys ?? []) as { selector: string }[];
+	const records: string[] = [];
+	for (const selector of new Set(keys.map((k) => k.selector))) {
+		records.push(...(await queryTxtRecordsWithRcode(`${selector}._domainkey.${domain}`, options)).records);
+	}
+	const match = expected?.trim() ? records.find((r) => r === expected) : undefined;
+	const live = match ?? (records.length === 1 ? records[0] : undefined);
+	return {
+		liveRecord: live ? displayRecord(live) : null,
+		expectedMatch: match ? true : null,
+		observation:
+			expected?.trim() && !match
+				? 'Expected value not found at the DKIM selectors tried. Confirm it with check_dkim and your selector.'
+				: '',
+	};
+}
 
 /**
  * Reuse the same per-call TXT answer as the check. Finding details are prose
@@ -102,7 +128,7 @@ type RecordEvidence = Pick<ValidateFixResult, 'liveRecord' | 'expectedMatch'> & 
  */
 async function readTxtEvidence(
 	domain: string,
-	check: 'spf' | 'dmarc',
+	check: string,
 	result: CheckResult,
 	expected: string | undefined,
 	options: QueryDnsOptions,
@@ -112,17 +138,22 @@ async function readTxtEvidence(
 		return { ...unknown, observation: 'Inherited DMARC policy. No local record to compare.' };
 	}
 
-	const name = check === 'dmarc' ? `_dmarc.${domain}` : domain;
-	const answer = await queryTxtRecordsWithRcode(name, options);
-	const records = answer.records.filter(check === 'dmarc' ? isDmarcRecord : (text) => /^v=spf1(?:\s|$)/i.test(text.trim()));
+	const type = TXT_RECORDS[check];
+	const answer = await queryTxtRecordsWithRcode(type.name(domain), options);
+	const records = answer.records.filter(type.is);
 	if (answer.rcode !== 0 || records.length !== 1) {
 		return { ...unknown, observation: 'No unique local TXT record to compare.' };
 	}
 
 	const observed = records[0];
-	const expectedMatch = expected?.trim() ? observed === expected : null;
-	if (check === 'spf') {
-		return { liveRecord: sanitizeOutputText(sanitizeMetadataString(observed), 512), expectedMatch, observation: '' };
+	let expectedMatch = expected?.trim() ? observed === expected : null;
+	// MTA-STS also publishes a policy file. An expected value that is not a TXT record is
+	// not comparable here, so it must not read as a mismatch.
+	if (check === 'mta_sts' && expected && !type.is(expected)) expectedMatch = null;
+	// TLS-RPT records carry reporting addresses, so they are withheld like DMARC's.
+	if (check === 'tlsrpt') return { liveRecord: null, expectedMatch, observation: '' };
+	if (check !== 'dmarc') {
+		return { liveRecord: displayRecord(observed), expectedMatch, observation: '' };
 	}
 
 	// Neither the expected value nor the published DMARC string belongs in
@@ -163,7 +194,8 @@ export async function validateFix(
 	// Share a per-verification cache so the comparison sees the very same TXT
 	// answer as the check. A new request still starts with a fresh measurement.
 	const txtCheck = check === 'dmarc' || check === 'spf';
-	const options = txtCheck ? { ...dnsOptions, queryCache: dnsOptions?.queryCache ?? new Map<string, Promise<DohResponse>>() } : dnsOptions;
+	const comparable = check === 'dkim' || check in TXT_RECORDS;
+	const options = { ...dnsOptions, queryCache: dnsOptions?.queryCache ?? new Map<string, Promise<DohResponse>>() };
 	const result = await checkFn(domain, options);
 
 	// The check did not COMPLETE (transient DNS/fetch failure, robots abstention, WAF stall →
@@ -178,9 +210,7 @@ export async function validateFix(
 			verdict: 'not_assessed',
 			liveRecord: null,
 			expectedMatch: null,
-			resolvedFindings: [],
 			remainingFindings: [],
-			newFindings: [],
 			hint:
 				abstention && check !== 'dmarc'
 					? `NOT ASSESSED: ${sanitizeOutputText(abstention.title, 200)} — ${sanitizeOutputText(abstention.detail, 300)} Retry to re-measure.`
@@ -188,11 +218,22 @@ export async function validateFix(
 		};
 	}
 
+	if (check === 'dkim' && isDkimSelectorMiss(result)) {
+		return {
+			domain,
+			check,
+			verdict: 'not_assessed',
+			liveRecord: null,
+			expectedMatch: null,
+			remainingFindings: [],
+			hint: 'NOT ASSESSED: no DKIM key at the common selectors tried. Yours may use another selector. Run check_dkim with that selector.',
+		};
+	}
+
 	// Classify findings by severity
 	const blockingFindings = result.findings.filter((f: Finding) => BLOCKING_SEVERITIES.has(f.severity));
 	const partialFindings = result.findings.filter((f: Finding) => PARTIAL_SEVERITIES.has(f.severity));
 	const remainingTitles = [...blockingFindings, ...partialFindings].map((f) => f.title);
-	const resolvedTitles: string[] = [];
 
 	// Determine verdict
 	let verdict: ValidateFixVerdict;
@@ -202,11 +243,14 @@ export async function validateFix(
 		verdict = 'not_fixed';
 	}
 
-	let liveRecord: string | null;
+	let liveRecord: string | null = null;
 	let expectedMatch: boolean | null = null;
 	let observation = '';
-	if (txtCheck && options) {
-		const evidence = await readTxtEvidence(domain, check, result, expected, options);
+	if (comparable) {
+		const evidence =
+			check === 'dkim'
+				? await readDkimEvidence(domain, result, expected, options)
+				: await readTxtEvidence(domain, check, result, expected, options);
 		({ liveRecord, expectedMatch, observation } = evidence);
 		if (evidence.repeatedPolicy) verdict = 'not_fixed';
 		if (expectedMatch === false) {
@@ -215,14 +259,9 @@ export async function validateFix(
 		} else if (expected?.trim() && expectedMatch === null && verdict === 'fixed') {
 			verdict = 'not_assessed';
 		}
-		if (result.partial) observation += ' Some checks could not complete. Retry to verify them.';
-	} else {
-		liveRecord = extractLiveRecord(result.findings);
-		if (expected?.trim()) {
-			expectedMatch = liveRecord
-				? liveRecord.includes(expected) || expected.includes(liveRecord)
-				: result.findings.some((f: Finding) => f.detail.includes(expected));
-		}
+		if (txtCheck && result.partial) observation += ' Some checks could not complete. Retry to verify them.';
+	} else if (expected?.trim()) {
+		observation = `The expected value was not compared: ${check} has no single record to match. The verdict covers the control only.`;
 	}
 
 	// Generate a hint for not_fixed results
@@ -241,9 +280,7 @@ export async function validateFix(
 		verdict,
 		liveRecord,
 		expectedMatch,
-		resolvedFindings: resolvedTitles,
 		remainingFindings: remainingTitles,
-		newFindings: [],
 		hint,
 	};
 }

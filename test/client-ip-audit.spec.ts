@@ -111,12 +111,17 @@ function fakeIntelDb(row: unknown) {
 
 let originalFetch: typeof globalThis.fetch;
 let webhookCalls: { url: string; body: string }[] = [];
+let analyticsQueries: string[] = [];
+/** What the stubbed analytics API answers; empty means no tier rows, so the digest takes the empty branch. */
+let analyticsRows: Record<string, unknown>[] = [];
 /** HTTP status the stubbed webhook answers with (tests flip it to simulate an outage). */
 let webhookStatus = 200;
 
 beforeEach(async () => {
 	await env.RATE_LIMIT.delete(CLIENT_IP_ALERT_COOLDOWN_KEY);
 	webhookCalls = [];
+	analyticsQueries = [];
+	analyticsRows = [];
 	webhookStatus = 200;
 	originalFetch = globalThis.fetch;
 	globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -126,8 +131,8 @@ beforeEach(async () => {
 			return new Response(webhookStatus === 200 ? 'ok' : 'nope', { status: webhookStatus });
 		}
 		if (url.includes('/analytics_engine/sql')) {
-			// Daily-digest AE query stub: no tier rows, so the digest takes the empty branch.
-			return new Response(JSON.stringify({ data: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+			analyticsQueries.push(typeof init?.body === 'string' ? init.body : '');
+			return new Response(JSON.stringify({ data: analyticsRows }), { status: 200, headers: { 'content-type': 'application/json' } });
 		}
 		return originalFetch(input as RequestInfo, init);
 	}) as typeof fetch;
@@ -280,6 +285,21 @@ describe('daily digest positive control (#896)', () => {
 		expect(digest, 'digest was sent').toBeDefined();
 		return digest!.text.split('\n').find((line) => line.includes('client_ip_audit:')) ?? '';
 	};
+
+	it('covers 24 hours and prints every figure from the columns its query returns', async () => {
+		await handleDailyDigest(digestEnv());
+		const sql = analyticsQueries.find((q) => q.includes('AS total_calls'));
+		expect(sql).toContain("INTERVAL '24' HOUR");
+
+		// One row in the query's own shape: the columns are read from the SQL, never from the message's type.
+		const columns = [...sql!.matchAll(/ AS (\w+)/g)].map((m) => m[1]);
+		analyticsRows = [Object.fromEntries(columns.map((c, i) => [c, c === 'tier' ? 'free' : c === 'error_pct' ? 2.5 : c === 'p50_ms' ? 412.4 : i]))];
+		webhookCalls = [];
+		await handleDailyDigest(digestEnv());
+		const text = webhookCalls.map((c) => JSON.parse(c.body).text as string).find((t) => t.includes('Daily Tier Digest'))!;
+		expect(text).toMatch(/free: \d+ calls, \d+ domains, err=2\.5%, p50=412ms/);
+		expect(text).not.toContain('n/a');
+	});
 
 	it('buildDigestPayload adds string-typed call counts as numbers', () => {
 		const rows = [

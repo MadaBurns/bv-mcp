@@ -24,6 +24,7 @@ import { buildCheckResult, createFinding, withVerdict } from '../lib/scoring';
 import { HTTPS_TIMEOUT_MS } from '../lib/config';
 import { createFetchBudget, type FetchBudget } from '../lib/fetch-budget';
 import { getRegistrableDomain } from '../lib/public-suffix';
+import { withholdCleanVerdict } from '../lib/unmeasured-result';
 import { fetchTakeoverNamesFromCtIndex } from '../lib/takeover-names';
 
 export interface SubdomainTakeoverWrapperOptions {
@@ -148,6 +149,7 @@ function markProbeInconclusive(result: CheckResult, domain: string): CheckResult
 	if (result.findings.some((f) => f.severity !== 'info')) {
 		return { ...result, findings: [...result.findings, note] };
 	}
+	const unchecked = result.findings.filter((f) => f.metadata?.reason === 'names_not_checked');
 
 	// All-`info` means the sweep found nothing, i.e. the only finding is the package's
 	// clean "No dangling CNAME records found". Dropping it is the point: keeping it would
@@ -156,7 +158,7 @@ function markProbeInconclusive(result: CheckResult, domain: string): CheckResult
 	// `partial: true`: a budget cut is transient by definition (the note above tells the
 	// caller to re-run), so the non-answer must not be served from the 5-minute per-check
 	// cache — both cache predicates are `!partial` (#900 class).
-	return withVerdict({ ...buildCheckResult('subdomain_takeover', [note]), score: 0, passed: false, checkStatus: 'error', partial: true });
+	return withVerdict({ ...buildCheckResult('subdomain_takeover', [...unchecked, note]), score: 0, passed: false, checkStatus: 'error', partial: true });
 }
 
 /**
@@ -280,6 +282,8 @@ export async function checkSubdomainTakeover(
 	const result = (await checkSubdomainTakeoverPkg(domain, makeQueryDNS(dnsOptions), {
 		timeout: dnsOptions?.timeoutMs ?? HTTPS_TIMEOUT_MS,
 		fetchFn,
+		// Inside a scan the shared DNS pool already limits lookups, and the check runs against a time budget.
+		lookupsBoundedByCaller: budgeted || dnsOptions?.dnsSemaphore !== undefined,
 		// All-blank lists go through unchanged: the package reports them as unusable.
 		...(hasExplicit ? { subdomains: names.length > 0 ? names : requested } : {}),
 		...(lookup?.sample ? { discoveredSubdomains: lookup.sample.names, discoveredAvailable: lookup.sample.available } : {}),
@@ -287,5 +291,8 @@ export async function checkSubdomainTakeover(
 		...(budgeted ? { aRecordVectorSampleCap: SCAN_A_RECORD_VECTOR_SAMPLE_CAP } : {}),
 	})) as CheckResult;
 
-	return discloseRefusedNames(wasCut() ? markProbeInconclusive(result, domain) : result, domain, requested.length, refused);
+	const disclosed = discloseRefusedNames(wasCut() ? markProbeInconclusive(result, domain) : result, domain, requested.length, refused);
+	// A direct sweep that missed names is not clean. The scan path keeps its verdict: the scan
+	// reports partial categories itself.
+	return !budgeted && disclosed.partial ? withholdCleanVerdict(disclosed) : disclosed;
 }

@@ -79,14 +79,20 @@ export function capAttributionSeverity(verdict: OwnershipVerdict): Severity | 'u
  * "never evaluated". The arrays are the same ones `classifyOwnership()` already
  * returned — this surfaces them, it does not change a verdict, a signal or a
  * severity (`capAttributionSeverity()` still keys on `verdict` ALONE).
+ *
+ * `missingControl` never travels here. It zeroes and fails the whole check
+ * whatever the severity, so copying it onto a capped finding failed the scanned
+ * organisation for SPF/DMARC missing on a domain it was never shown to own.
+ * An `owned_by_seed` finding never reaches this builder and keeps its mark.
  */
 export function buildOwnershipGateMetadata(
 	finding: Finding,
 	ownership: OwnershipAssessment,
 	confidence: AttributionConfidence,
 ): Record<string, unknown> {
+	const { missingControl: _missingControl, ...rest } = finding.metadata ?? {};
 	return {
-		...finding.metadata,
+		...rest,
 		ownershipVerdict: ownership.verdict,
 		ownershipRationale: ownership.rationale,
 		ownershipStrength: ownership.strength,

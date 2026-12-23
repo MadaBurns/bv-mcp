@@ -246,8 +246,8 @@ describe('ungraded representation', () => {
 		};
 		const report = evaluateCompliance([transientDmarc], 'slow-resolver.example', null, null);
 
-		// NIST §4.3.3 is the only control mapping solely to `dmarc`.
-		const dmarcControl = report.frameworks.nist_800_177.mappings.find((m) => m.controlId === '§4.3.3');
+		// NIST §4.6 is the only control mapping solely to `dmarc`.
+		const dmarcControl = report.frameworks.nist_800_177.mappings.find((m) => m.controlId === '§4.6');
 		// Non-vacuity guard: prove the control actually exists in the output before
 		// asserting its status — an empty/missing mapping would make the assertion below
 		// pass for a producer that emitted nothing at all.
@@ -264,10 +264,10 @@ describe('ungraded representation', () => {
 			['STRUCTURED_RESULT', comment!],
 		] as const) {
 			expect(payload, `${channel}: must not fabricate a fail verdict`).not.toContain(
-				'"controlId":"§4.3.3","controlName":"DMARC Policy","status":"fail"',
+				'"controlId":"§4.6","controlName":"DMARC Policy","status":"fail"',
 			);
 			expect(payload, `${channel}: must carry not_assessed`).toContain(
-				'"controlId":"§4.3.3","controlName":"DMARC Policy","status":"not_assessed"',
+				'"controlId":"§4.6","controlName":"DMARC Policy","status":"not_assessed"',
 			);
 		}
 	});

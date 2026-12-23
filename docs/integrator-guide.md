@@ -39,15 +39,17 @@ Treat output from `generate` as a proposal for an administrator to review. Prese
 - For `artifact=dmarc_record`, an empty `value` means the draft was withheld. Show `warnings` and stop. Never publish an empty value or remove a record in response.
 - For `artifact=rollout_plan`, `currentPolicy` distinguishes a confirmed absence (`absent`) from a published `none` policy. If the policy is `unknown` or `inherited`, the plan has no phases and `atTarget` is false. Review `prerequisites` before trying again. When `atTarget` is true, only the local published policy was compared with the target.
 
-### Verify a published SPF or DMARC change
+### Verify a published change
 
-After an administrator changes a record, allow for DNS caching and call `validate_fix` for the affected domain. For `check=spf` or `check=dmarc`, the optional `expected` argument is the **complete decoded TXT value**. Leave out presentation quotes and include every tag. Case, whitespace and tag order matter. Omit the argument if you only need a policy assessment.
+After an administrator changes a record, allow for DNS caching and call `validate_fix` for the affected domain. For `check=spf`, `dmarc`, `mta_sts`, `tlsrpt`, `bimi` or `dkim`, the optional `expected` argument is the **complete decoded TXT value**. Leave out presentation quotes and include every tag. Case, whitespace and tag order matter. Omit the argument if you only need a policy assessment.
 
 - `expectedMatch: true` means the unique local record matches the supplied text. The separate `verdict` can still be `partial` or `not_fixed`. Review the remaining findings. A repeated DMARC policy tag can match the requested text and still produce a `not_fixed` verdict.
 - `expectedMatch: false` means the published text differs. The difference can be as small as whitespace. Inspect the evidence before editing DNS again.
+- For DKIM, only the common selectors are probed, so a key that is not found gives `null`, never `false`. No key at any of them gives `not_assessed`. Run `check_dkim` with your selector.
+- Other checks have no single record to compare and always give `null`. Their verdict covers the control only.
 - `expectedMatch: null` means there was no comparison. Examples include missing or blank input, multiple records, an inherited DMARC policy and a failed lookup. If the verdict is `not_assessed`, retry when the evidence is available.
 
-For example, a record of `v=DMARC1; p=quarantine` can match the intended text while the policy still warrants review. The DMARC result omits the raw record to avoid repeating reporting addresses. A publication check cannot prove how an individual message was handled.
+For example, a record of `v=DMARC1; p=quarantine` can match the intended text while the policy still warrants review. DMARC and TLS-RPT results omit the raw record to avoid repeating reporting addresses. A publication check cannot prove how an individual message was handled.
 
 ## 3. Batch and asynchronous scanning
 

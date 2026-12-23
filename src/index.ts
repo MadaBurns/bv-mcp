@@ -218,8 +218,6 @@ type BvMcpEnv = Env & {
 	WATCH_WEBHOOK_SIGNING_SECRET?: string;
 	/** Dedicated inbound capability for /internal/tenants/* orchestration. */
 	BV_MCP_TENANT_KEY?: string;
-	/** Least-privilege mobile capability accepted only for scan_domain on /internal/tools/call. */
-	BV_MOBILE_INTERNAL_KEY?: string;
 	/**
 	 * Enables M365 client-tenant reads (`identity_secops` tools). Fail-closed:
 	 * only the exact string `'true'` wires the `BV_WEB` M365 proxy + its bearer.
@@ -440,6 +438,15 @@ import {
 
 export { makeCorrelationId, resolveM365PrincipalIdentity } from './mcp/http-request';
 
+/** The 429 of the access-context diagnostic, which answers before the ordinary limiters. */
+function accessContextThrottled(id: Parameters<typeof jsonRpcError>[0], retryAfterMs = 0): Response {
+	const retryAfterSeconds = Math.max(1, Math.ceil(retryAfterMs / 1000));
+	return Response.json(jsonRpcError(id, JSON_RPC_ERRORS.RATE_LIMITED, `Rate limit exceeded. Retry after ${retryAfterSeconds}s`), {
+		status: 429,
+		headers: { 'retry-after': String(retryAfterSeconds), 'Cache-Control': 'no-store' },
+	});
+}
+
 function oauthDisabledResponse(): Response {
 	return new Response('Not found', { status: 404 });
 }
@@ -614,28 +621,21 @@ for (const path of authedPaths) {
 		}
 		if (accessContextBody) {
 			// This path returns before every other limiter, so meter it here. No bindings
-			// are passed: the per-isolate in-memory window keeps the path free of storage writes.
+			// are passed: this per-isolate window costs no storage write. Lookups at the key service are limited in resolveTier.
 			const rate = await checkControlPlaneRateLimit(ratePrincipal ?? resolvedClientIp);
-			if (!rate.allowed) {
-				const retryAfterSeconds = Math.max(1, Math.ceil((rate.retryAfterMs ?? 0) / 1000));
-				return Response.json(
-					jsonRpcError(accessContextBody.id, JSON_RPC_ERRORS.RATE_LIMITED, `Rate limit exceeded. Retry after ${retryAfterSeconds}s`),
-					{ status: 429, headers: { 'retry-after': String(retryAfterSeconds), 'Cache-Control': 'no-store' } },
-				);
-			}
+			if (!rate.allowed) return accessContextThrottled(accessContextBody.id, rate.retryAfterMs);
 		}
 		let tierResult = keylessCaller
 			? await keylessDoorAuth(keylessCaller)
 			: await resolveTier(token, c.env, clientIp, c.req.url, { readOnly: accessContextBody !== undefined, ratePrincipal });
-		// A bound-door caller has no client IP to rate-limit by, so it must sign in. On an ordinary
-		// call a throttled or unreadable credential keeps its own 429/503 below; it is not a missing
-		// key. The access-context diagnostic resolves read-only and reports every key it cannot place
-		// as "unreadable", so there an unauthenticated bound caller is refused outright.
-		const credentialPending = accessContextBody === undefined && (tierResult.rateLimited || tierResult.storageUnavailable);
+		// A bound-door caller has no client IP to rate-limit by, so it must sign in. A throttled or
+		// unreadable credential keeps its own 429/503 below; it is not a missing key.
+		const credentialPending = tierResult.rateLimited || tierResult.storageUnavailable;
 		if (boundDoor && !tierResult.authenticated && !credentialPending) {
 			return unauthorizedResponse(unauthChallengeParams(c), Boolean(token));
 		}
 		if (accessContextBody) {
+			if (tierResult.rateLimited) return accessContextThrottled(accessContextBody.id, tierResult.retryAfterMs);
 			const contentTypeError = validateContentType(c.req.header('content-type'));
 			if (contentTypeError)
 				return Response.json(contentTypeError.payload, { status: contentTypeError.status, headers: { 'Cache-Control': 'no-store' } });
@@ -648,6 +648,7 @@ for (const path of authedPaths) {
 			const result = await handleAccessContextRequest(accessContextBody, tierResult, {
 				serverVersion: SERVER_VERSION,
 				pseudonymSecret: c.env.OAUTH_SIGNING_SECRET ?? c.env.BV_API_KEY,
+				credentialPresented: Boolean(token),
 			});
 			return Response.json(result.payload, { status: result.httpStatus, headers: result.headers });
 		}
@@ -1643,13 +1644,6 @@ export function handleKeylessDoorRequest(
 export class TrackerDoor extends WorkerEntrypoint<BvMcpEnv> {
 	async fetch(req: Request): Promise<Response> {
 		return handleKeylessDoorRequest('tracker', req, this.env, this.ctx);
-	}
-}
-
-/** Keyless door for the mobile backend: `POST /internal/tools/call` as the scan-only `mobile` principal. */
-export class MobileDoor extends WorkerEntrypoint<BvMcpEnv> {
-	async fetch(req: Request): Promise<Response> {
-		return handleKeylessDoorRequest('mobile', req, this.env, this.ctx);
 	}
 }
 

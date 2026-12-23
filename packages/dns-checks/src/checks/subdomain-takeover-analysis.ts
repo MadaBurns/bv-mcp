@@ -19,6 +19,7 @@
 import type { DNSQueryFunction, FetchFunction, Finding, RawDNSQueryFunction } from '../types';
 import { readResponseTextCapped } from '../response-body';
 import { createFinding } from '../check-utils';
+import { isInconclusiveRcode, rejectInconclusive } from '../dns-rcode';
 
 /** DoH JSON `Answer[].type` values for the record types this check inspects. */
 const DOH_TYPE_A = 1;
@@ -57,6 +58,10 @@ async function lookupRecordWithTtl(
 		return { records: await queryDNS(fqdn, recordType, { timeout }), ttlByRecord: new Map() };
 	}
 	const resp = await rawQueryDNS(fqdn, recordType, false, { timeout });
+	// SERVFAIL, REFUSED and the like answer nothing about the alias, so the name was not checked.
+	if (recordType === 'CNAME' && isInconclusiveRcode(resp.Status)) {
+		throw new Error(`DNS query for CNAME records of ${fqdn} was not answered`);
+	}
 	const answers = (resp.Answer ?? []).filter((answer) => answer.type === dohType);
 	const ttlByRecord = new Map<string, number>();
 	for (const answer of answers) {
@@ -645,7 +650,7 @@ export function isTlsCertAltnameMismatch(message: string): boolean {
 export interface SubdomainScanOutcome {
 	findings: Finding[];
 	/**
-	 * True when the outer `queryDNS(fqdn, 'CNAME')` threw, i.e. this subdomain was never
+	 * True when the outer CNAME lookup threw or was not answered (SERVFAIL, REFUSED), i.e. this subdomain was never
 	 * measured. An empty `findings` array on its own cannot distinguish "measured, nothing
 	 * dangling" from "the query failed", and conflating the two let a total resolver
 	 * outage produce the clean "No dangling CNAME records found" verdict at score 100.
@@ -691,7 +696,7 @@ export async function scanSubdomainForTakeoverInternal(
 	let targetResolutionFailed = false;
 
 	try {
-		const cnameLookup = await lookupRecordWithTtl(fqdn, 'CNAME', DOH_TYPE_CNAME, queryDNS, rawQueryDNS, timeout);
+		const cnameLookup = await lookupRecordWithTtl(fqdn, 'CNAME', DOH_TYPE_CNAME, rejectInconclusive(queryDNS), rawQueryDNS, timeout);
 		const cnameRecords = cnameLookup.records;
 		for (const rawCname of cnameRecords) {
 			const cnameTtl = cnameLookup.ttlByRecord.get(rawCname);

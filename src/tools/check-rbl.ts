@@ -19,7 +19,7 @@
  * confirm the zone actually answers.
  */
 
-import { queryDnsRecords, queryMxRecords } from '../lib/dns';
+import { queryDnsRecordsWithRcode, queryMxRecordsWithRcode } from '../lib/dns';
 import type { QueryDnsOptions } from '../lib/dns-types';
 import { reverseIPv4, isPrivateIP, isValidIPv4 } from '../lib/ip-utils';
 import { buildCheckResult, createFinding, withVerdict } from '../lib/scoring';
@@ -65,65 +65,59 @@ function isRefusalCode(ip: string): boolean {
 
 /**
  * Check MX server IPs against 6 DNS-based Real-time Blocklists.
- * Falls back to domain A records if no MX records exist.
+ * Falls back to domain A records only if the MX lookup answered with no mail server.
  *
  * Spamhaus ZEN and SORBS are excluded from the provider set — see the module header.
  */
 export async function checkRbl(domain: string, dnsOptions?: QueryDnsOptions): Promise<CheckResult> {
 	const findings: ReturnType<typeof createFinding>[] = [];
 
-	// Step 1: Resolve MX → hosts → IPs. Fall back to domain A records.
-	let ips: string[] = [];
-	let usedFallback = false;
-	// True once any lookup in that chain failed. "No addresses" is only an observation when the
-	// whole chain answered; a resolver outage used to land on the info finding below and score 100.
-	let addressLookupIncomplete = false;
-
+	// Step 1: Resolve MX → hosts → IPs. Fall back to domain A records only when the MX lookup
+	// answered and named no mail server. A failed lookup is never read as "no records".
+	let mxHosts: string[];
 	try {
-		const mxRecords = await queryMxRecords(domain, dnsOptions);
-		if (mxRecords.length > 0) {
-			const mxHosts = mxRecords.map((r) => r.exchange).filter(Boolean);
-			const ipResults = await Promise.allSettled(
-				mxHosts.slice(0, MAX_MX_IPS).map((host) => queryDnsRecords(host, 'A', dnsOptions)),
-			);
-			for (const r of ipResults) {
-				if (r.status === 'fulfilled') ips.push(...r.value);
-				else addressLookupIncomplete = true;
-			}
-		}
+		const mx = await queryMxRecordsWithRcode(domain, dnsOptions);
+		if (mx.inconclusive) throw new Error('resolver could not answer');
+		mxHosts = mx.records.map((r) => r.exchange).filter(Boolean);
 	} catch {
-		// MX resolution failed
-		addressLookupIncomplete = true;
+		return buildDnsErrorResult(CATEGORY, 'RBL', new Error(`DNS query failed: MX lookup for ${domain}, so no mail server was checked`));
 	}
 
-	if (ips.length === 0) {
+	const resolveA = async (host: string): Promise<string[] | null> => {
 		try {
-			ips = await queryDnsRecords(domain, 'A', dnsOptions);
-			if (ips.length > 0) usedFallback = true;
+			const answer = await queryDnsRecordsWithRcode(host, 'A', dnsOptions);
+			return answer.inconclusive ? null : answer.records;
 		} catch {
-			// A resolution also failed
-			addressLookupIncomplete = true;
+			return null;
 		}
-	}
+	};
 
-	if (ips.length === 0) {
-		if (addressLookupIncomplete) {
-			return buildDnsErrorResult(CATEGORY, 'RBL', new Error(`DNS query failed: no MX or A lookup for ${domain} completed`)) as CheckResult;
+	const hostIps = await Promise.all(mxHosts.slice(0, MAX_MX_IPS).map(async (host) => ({ host, ips: await resolveA(host) })));
+	let ips = hostIps.flatMap((h) => h.ips ?? []);
+	const addressLookupFailed = hostIps.some((h) => h.ips === null);
+	let usedFallback = false;
+
+	if (mxHosts.length === 0) {
+		const apexIps = await resolveA(domain);
+		if (apexIps === null) {
+			return buildDnsErrorResult(CATEGORY, 'RBL', new Error(`DNS query failed: A lookup for ${domain}`));
 		}
-		findings.push(
-			createFinding(CATEGORY, 'No IP addresses found', 'info', `Could not resolve any IP addresses for ${domain} (no MX or A records).`, {
-				domain,
-			}),
-		);
-		return buildCheckResult(CATEGORY, findings) as CheckResult;
+		ips = apexIps;
+		usedFallback = ips.length > 0;
 	}
 
 	if (usedFallback) {
 		findings.push(
-			createFinding(CATEGORY, 'No MX records — using A record fallback', 'info', `${domain} has no MX records. Using A record IP(s) for RBL checks.`, {
-				domain,
-				fallback: true,
-			}),
+			createFinding(
+				CATEGORY,
+				'No MX records — using A record fallback',
+				'info',
+				`${domain} has no MX records. Using A record IP(s) for RBL checks.`,
+				{
+					domain,
+					fallback: true,
+				},
+			),
 		);
 	}
 
@@ -131,27 +125,104 @@ export async function checkRbl(domain: string, dnsOptions?: QueryDnsOptions): Pr
 	// used to construct DNSBL query names or reported as clean.
 	const allIps = [...new Set(ips)];
 	const invalidIps = allIps.filter((ip) => !isValidIPv4(ip));
-	ips = allIps.filter(isValidIPv4).slice(0, MAX_MX_IPS);
+	// Private addresses are reported, never looked up, so they take none of the limit.
+	const validIps = allIps.filter(isValidIPv4);
+	const publicIps = validIps.filter((ip) => !isPrivateIP(ip));
+	ips = [...validIps.filter(isPrivateIP).slice(0, MAX_MX_IPS), ...publicIps.slice(0, MAX_MX_IPS)];
 
-	if (ips.length === 0) {
+	// Name every mail server that was not (fully) checked, and why.
+	const unchecked = hostIps.flatMap(({ host, ips: resolved }) => {
+		if (resolved === null) return [{ host, reason: 'address lookup failed' }];
+		const valid = resolved.filter(isValidIPv4);
+		if (valid.length === 0) return [{ host, reason: 'no usable IPv4 address' }];
+		if (valid.every(isPrivateIP)) return [{ host, reason: 'private address only' }];
+		if (!valid.some((ip) => !isPrivateIP(ip) && ips.includes(ip))) return [{ host, reason: `beyond the ${MAX_MX_IPS}-address limit` }];
+		return [];
+	});
+	unchecked.push(...mxHosts.slice(MAX_MX_IPS).map((host) => ({ host, reason: `beyond the ${MAX_MX_IPS}-server limit` })));
+	const partlyChecked = (usedFallback ? [{ host: domain, ips: publicIps }] : hostIps).flatMap(({ host, ips: resolved }) => {
+		const addresses = [...new Set((resolved ?? []).filter((ip) => isValidIPv4(ip) && !isPrivateIP(ip)))];
+		const checked = addresses.filter((ip) => ips.includes(ip)).length;
+		return checked > 0 && checked < addresses.length ? [{ host, checked, addresses: addresses.length }] : [];
+	});
+	if (partlyChecked.length > 0) {
 		findings.push(
 			createFinding(
 				CATEGORY,
-				'No valid public IPv4 addresses found',
+				usedFallback ? 'Addresses partly checked' : 'Mail servers partly checked',
 				'info',
-				`Resolved records for ${domain} did not contain any valid IPv4 addresses that can be checked against RBLs.`,
-				{ domain, invalidIps },
+				`Only some addresses were checked, because one run checks at most ${MAX_MX_IPS}: ${partlyChecked
+					.map((p) => `${p.host} (${p.checked} of ${p.addresses})`)
+					.join(', ')}.`,
+				{ domain, partlyChecked },
 			),
 		);
-		return buildCheckResult(CATEGORY, findings) as CheckResult;
+	}
+	if (unchecked.length > 0) {
+		findings.push(
+			createFinding(
+				CATEGORY,
+				'Mail servers not checked',
+				'info',
+				`Not checked against any blocklist: ${unchecked.map((u) => `${u.host} (${u.reason})`).join(', ')}.`,
+				{ domain, unchecked },
+			),
+		);
+	}
+
+	/** Nothing was checked, so there is no verdict to pass or fail. */
+	const notAssessed = (): CheckResult => {
+		findings.push(
+			createFinding(
+				CATEGORY,
+				'RBL not assessed — no address was checked',
+				'info',
+				`No mail server address for ${domain} was checked against a blocklist. This is not evidence that the domain is clean or listed.`,
+				{ domain, inconclusive: true, zonesChecked: 0, ...(addressLookupFailed ? { errorKind: 'dns_error' } : {}) },
+			),
+		);
+		return withVerdict({
+			...buildCheckResult(CATEGORY, findings),
+			score: 0,
+			passed: false,
+			checkStatus: 'error',
+			partial: true,
+		} as CheckResult);
+	};
+
+	if (ips.length === 0) {
+		if (allIps.length === 0) {
+			findings.push(
+				createFinding(CATEGORY, 'No IP addresses found', 'info', `Could not resolve any IP addresses for ${domain} (no MX or A records).`, {
+					domain,
+				}),
+			);
+		} else {
+			findings.push(
+				createFinding(
+					CATEGORY,
+					'No valid public IPv4 addresses found',
+					'info',
+					`Resolved records for ${domain} did not contain any valid IPv4 addresses that can be checked against RBLs.`,
+					{ domain, invalidIps },
+				),
+			);
+		}
+		return notAssessed();
 	}
 
 	if (invalidIps.length > 0) {
 		findings.push(
-			createFinding(CATEGORY, 'Malformed IP addresses ignored', 'info', `Ignored malformed IP address value(s): ${invalidIps.join(', ')}.`, {
-				domain,
-				invalidIps,
-			}),
+			createFinding(
+				CATEGORY,
+				'Malformed IP addresses ignored',
+				'info',
+				`Ignored malformed IP address value(s): ${invalidIps.join(', ')}.`,
+				{
+					domain,
+					invalidIps,
+				},
+			),
 		);
 	}
 
@@ -169,10 +240,16 @@ export async function checkRbl(domain: string, dnsOptions?: QueryDnsOptions): Pr
 	for (const ip of ips) {
 		if (isPrivateIP(ip)) {
 			findings.push(
-				createFinding(CATEGORY, `Private IP detected: ${ip}`, 'info', `MX resolves to private IP ${ip} — RBL checks skipped for this address.`, {
-					ip,
-					private: true,
-				}),
+				createFinding(
+					CATEGORY,
+					`Private IP detected: ${ip}`,
+					'info',
+					`MX resolves to private IP ${ip} — RBL checks skipped for this address.`,
+					{
+						ip,
+						private: true,
+					},
+				),
 			);
 			continue;
 		}
@@ -186,7 +263,8 @@ export async function checkRbl(domain: string, dnsOptions?: QueryDnsOptions): Pr
 			RBL_ZONES.map(async (rbl) => {
 				const queryName = `${reversed}.${rbl.zone}`;
 				try {
-					const answers = await queryDnsRecords(queryName, 'A', dnsOptions);
+					const { records: answers, inconclusive } = await queryDnsRecordsWithRcode(queryName, 'A', dnsOptions);
+					if (inconclusive) return { rbl, listed: false, error: true };
 					if (answers.length === 0) return { rbl, listed: false };
 
 					const returnIp = answers[0];
@@ -277,16 +355,27 @@ export async function checkRbl(domain: string, dnsOptions?: QueryDnsOptions): Pr
 
 	if (checkedPublicIps === 0) {
 		findings.push(
-			createFinding(CATEGORY, 'No public IPv4 addresses checked', 'info', `No public IPv4 addresses were available for ${domain}; RBL checks were skipped.`, {
-				domain,
-				ips,
-			}),
+			createFinding(
+				CATEGORY,
+				'No public IPv4 addresses checked',
+				'info',
+				`No public IPv4 addresses were available for ${domain}; RBL checks were skipped.`,
+				{
+					domain,
+					ips,
+				},
+			),
 		);
+		return notAssessed();
 	} else if (zoneQueries > 0 && zoneQueryErrors === zoneQueries) {
 		// Every zone lookup for every checked IP failed: nothing was measured, so nothing passed.
-		return buildDnsErrorResult(CATEGORY, 'RBL', new Error(`DNS query failed: all ${zoneQueries} blocklist lookups for ${domain} errored`)) as CheckResult;
+		return buildDnsErrorResult(
+			CATEGORY,
+			'RBL',
+			new Error(`DNS query failed: all ${zoneQueries} blocklist lookups for ${domain} errored`),
+		) as CheckResult;
 	} else if (zoneQueries > 0 && zoneQueryErrors + zoneRefusals === zoneQueries && totalListings === 0) {
-		// Every zone either errored or refused: nothing was measured. Nothing was measured, so abstain: the
+		// Every zone either errored or refused: nothing was measured, so abstain: the
 		// per-zone findings stay to say why, and `partial` keeps the non-answer out of the cache.
 		findings.push(
 			createFinding(
@@ -297,7 +386,13 @@ export async function checkRbl(domain: string, dnsOptions?: QueryDnsOptions): Pr
 				{ inconclusive: true, errorKind: 'dns_error', zonesChecked: 0, unansweredZones: zoneQueryErrors, quotaLimited: zoneRefusals },
 			),
 		);
-		return withVerdict({ ...buildCheckResult(CATEGORY, findings), score: 0, passed: false, checkStatus: 'error', partial: true } as CheckResult);
+		return withVerdict({
+			...buildCheckResult(CATEGORY, findings),
+			score: 0,
+			passed: false,
+			checkStatus: 'error',
+			partial: true,
+		} as CheckResult);
 	} else if (totalListings === 0 && !findings.some((f) => f.title.includes('Listed'))) {
 		const unanswered = zoneQueryErrors + zoneRefusals;
 		if (unanswered > 0) {
@@ -313,13 +408,23 @@ export async function checkRbl(domain: string, dnsOptions?: QueryDnsOptions): Pr
 			);
 		} else {
 			findings.push(
-				createFinding(CATEGORY, 'IP reputation clean — not listed on any RBL', 'info', `All checked IPs for ${domain} are clean on ${RBL_ZONES.length} RBLs.`, {
-					ips,
-					zones: RBL_ZONES.map((z) => z.zone),
-				}),
+				createFinding(
+					CATEGORY,
+					unchecked.length + partlyChecked.length > 0 || validIps.some(isPrivateIP)
+						? 'No RBL listings on the addresses checked'
+						: 'IP reputation clean — not listed on any RBL',
+					'info',
+					`All checked IPs for ${domain} are clean on ${RBL_ZONES.length} RBLs.`,
+					{
+						ips,
+						zones: RBL_ZONES.map((z) => z.zone),
+					},
+				),
 			);
 		}
 	}
 
-	return buildCheckResult(CATEGORY, findings) as CheckResult;
+	const result = buildCheckResult(CATEGORY, findings) as CheckResult;
+	// An incomplete run is not cached.
+	return addressLookupFailed ? { ...result, partial: true } : result;
 }

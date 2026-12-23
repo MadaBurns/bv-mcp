@@ -71,6 +71,8 @@ export interface DmarcRuaResult {
 	 * `failed` — DNS query threw.
 	 */
 	queryStatus: 'ok' | 'no_dmarc' | 'failed';
+	/** Report domains whose authorization lookup gave no answer. They count as `missing`, which lowers their confidence. */
+	unansweredDomains?: string[];
 }
 
 /** Strip surrounding double-quotes and concatenate multi-string TXT chunks. */
@@ -128,12 +130,14 @@ async function checkExternalAuthorization(
 	seedLower: string,
 	domain: string,
 	dnsQuery: DnsQueryFn,
+	onUnanswered: () => void,
 ): Promise<DmarcExternalAuthorization> {
 	const authName = `${seedLower}._report._dmarc.${domain}`;
 	try {
 		const resp = await dnsQuery(authName, 'TXT');
 		return hasDmarcTxt(resp) ? 'confirmed' : 'missing';
 	} catch {
+		onUnanswered();
 		return 'missing';
 	}
 }
@@ -174,6 +178,7 @@ export async function mineDmarcRua(seedDomain: string, options: DmarcRuaOptions 
 	const ruaUris: string[] = [];
 	const seenDomains = new Set<string>();
 	const ruaDomains: DmarcRuaDomain[] = [];
+	const unansweredDomains: string[] = [];
 
 	for (const uri of rawUris) {
 		const domain = parseMailtoDomain(uri);
@@ -194,7 +199,7 @@ export async function mineDmarcRua(seedDomain: string, options: DmarcRuaOptions 
 			confidence = 0;
 		} else {
 			classification = 'related';
-			externalAuthorization = await checkExternalAuthorization(seedLower, domain, dnsQuery);
+			externalAuthorization = await checkExternalAuthorization(seedLower, domain, dnsQuery, () => unansweredDomains.push(domain));
 			confidence = externalAuthorization === 'confirmed' ? 0.75 : 0.45;
 		}
 		ruaDomains.push({ domain, classification, externalAuthorization, confidence });
@@ -206,5 +211,6 @@ export async function mineDmarcRua(seedDomain: string, options: DmarcRuaOptions 
 		ruaUris,
 		ruaDomains,
 		queryStatus: 'ok',
+		unansweredDomains,
 	};
 }

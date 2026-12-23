@@ -153,17 +153,21 @@ describe('bound public door', () => {
 		expect(events.map((event) => event.ipMasked)).toEqual(events.map(() => '203.0.113.xxx'));
 	});
 
-	it('refuses an unrecognised key on the access-context diagnostic with 401, where the default door answers "unavailable"', async () => {
+	it('refuses an unrecognised key on the access-context diagnostic with 401, where the default door says it was rejected', async () => {
 		const diagnostic = () =>
 			mcpRequest(
 				{ jsonrpc: '2.0', id: 0, method: 'tools/call', params: { name: 'get_access_context', arguments: {} } },
 				{ Authorization: 'Bearer wrong-key' },
 			);
-		const viaBound = await send(boundDoor, keyedEnv([]), diagnostic());
+		const noService = { ...keyedEnv([]), BV_WEB: undefined } as unknown as Env;
+		const viaBound = await send(boundDoor, noService, diagnostic());
 		expect(viaBound.status).toBe(401);
-		// Control: the default door serves its read-only "unavailable" receipt for the same request.
-		const viaDefault = await send(defaultDoor, keyedEnv([]), diagnostic());
-		expect(viaDefault.status).toBe(503);
+		// Control: the default door serves its read-only receipt for the same request.
+		const viaDefault = await send(defaultDoor, noService, diagnostic());
+		expect(viaDefault.status).toBe(200);
+		expect(((await viaDefault.json()) as { result: { structuredContent: unknown } }).result.structuredContent).toMatchObject({
+			reason: 'credential_rejected',
+		});
 	});
 
 	it('refuses methods the bound door has no use for, before the app answers a preflight', async () => {
@@ -197,7 +201,10 @@ describe('bound public door', () => {
 
 		// Drain the shared no-IP bucket through the default door.
 		let drained: Response | undefined;
-		for (let i = 0; i <= AUTH_RESOLUTION_MINUTE_LIMIT; i++) drained = await junk(defaultDoor, `junk-default-${i}`);
+		// Up to twice the limit: the bucket refills at each clock minute.
+		for (let i = 0; i <= 2 * AUTH_RESOLUTION_MINUTE_LIMIT && drained?.status !== 429; i++) {
+			drained = await junk(defaultDoor, `junk-default-${i}`);
+		}
 		expect(drained!.status).toBe(429);
 
 		// The bound door is not throttled by that: its junk key gets the un-throttled answer.
@@ -314,9 +321,12 @@ describe('bound public door', () => {
 		// Control: an un-throttled key the lookup does not know is refused 401 at the bound door.
 		expect((await initializeWith(boundDoor, revokedEnv, 'junk-bound-baseline')).status).toBe(401);
 
-		// Each unique junk key spends one unit of the door's own lookup bucket; drain it.
+		// Each unique junk key spends one unit of the door's own lookup bucket; drain it. The bucket refills at
+		// each clock minute, so a run that crosses one needs up to twice the limit.
 		let drained: Response | undefined;
-		for (let i = 0; i <= AUTH_RESOLUTION_MINUTE_LIMIT; i++) drained = await initializeWith(boundDoor, revokedEnv, `junk-bound-${i}`);
+		for (let i = 0; i <= 2 * AUTH_RESOLUTION_MINUTE_LIMIT && drained?.status !== 429; i++) {
+			drained = await initializeWith(boundDoor, revokedEnv, `junk-bound-${i}`);
+		}
 		expect(drained!.status).toBe(429);
 		expect(Number(drained!.headers.get('retry-after'))).toBeGreaterThan(0);
 

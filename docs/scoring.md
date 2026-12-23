@@ -196,7 +196,7 @@ Two mechanisms detect missing controls in `buildCheckResult`:
    | DNSSEC                    | **Broken chain or failing validation only** — never "not enabled" (see below).                                                                                                   |
    | `authoritative_dns_infra` | Capability failures: missing AA flag, exposed recursion, root-hint or root-server-set mismatch, route leak/hijack signal.                                                        |
    | MTA-STS                   | A **deployed** policy failing RFC 8461 conformance (missing/invalid `version:`, `mode:`, `mx:`, or `max_age:`). Not absence — bare absence stays graded, not zeroed (see below). |
-   | Shadow Domains            | "Shadow domain fully spoofable": a variant with MX but no SPF and no DMARC (SQ-74). Other rungs stay graded.                                                                     |
+   | Shadow Domains            | "Shadow domain fully spoofable": a variant attributed to the scanned organisation, with MX but no SPF and no DMARC (SQ-74). Other rungs stay graded.                             |
 
    **HTTP Security is not on this list.** It set the flag until #646 and #662 removed its last path, and now sets it on none: a probe that never reached the origin (WAF block, 401, connection failure, budget timeout) emits `inconclusive: true` with an `errorKind` instead, because asserting absence from a measurement that never completed is a claim of fact the scan did not establish. **CAA, SVCB-HTTPS, and TLS-RPT deliberately do NOT** set `missingControl` — absence is a graded finding, not a category-zeroing missing control. Nor does bare MTA-STS **absence** (see the paragraph below) — only its deployed-but-broken conformance findings do, as of SQ-74.
 
@@ -363,6 +363,8 @@ Source: `src/tools/check-authoritative-dns-infra.ts`, `src/tools/check-root-serv
 | 2     | Monitoring  | SPF + DMARC `p=none` with `rua=` reporting                                                                                             |
 | 3     | Enforcing   | SPF + DMARC `p=quarantine` or `p=reject`. DNSSEC and DKIM not required.                                                                |
 | 4     | Hardened    | Stage 3 + at least 2 of {MTA-STS, DNSSEC, BIMI, verified DANE, CAA, DKIM-discovered}, at least one of which is DNSSEC, MTA-STS or DANE |
+
+An SPF record that lets any server send (`+all`, directly or through `redirect=`) earns no credit on either ladder: a mail domain stays at stage 0, and a `web_only` or `non_mail` domain gets no anti-spoofing credit, even with DMARC `p=reject`. A neutral record (`?all`) refuses nobody, so on its own it earns a `web_only` or `non_mail` domain no anti-spoofing credit; with DMARC `p=reject` the policy does. BIMI counts once its logo has been validated (or, where no logo fetch is available, when the record is configured), with no medium or higher BIMI finding. The next step names only controls that are not in effect: it says "fix" for a published record that is deficient, and omits one the scan could not measure.
 
 These are the mail-ladder labels. `web_only` and `non_mail` domains use a second ladder (Unprotected, Basic, Transport-Hardened, Defensive, Comprehensive).
 

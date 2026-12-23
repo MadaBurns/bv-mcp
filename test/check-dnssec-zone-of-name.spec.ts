@@ -7,14 +7,14 @@
 
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { setupFetchMock, createDohResponse } from './helpers/dns-mock';
+import { dnskeyRecord, dsRecord } from './helpers/dnssec-fixtures';
 import { RecordType } from '../src/lib/dns-types';
 
 const { restore } = setupFetchMock();
 afterEach(() => restore());
 
-const DNSKEY = '257 3 13 mdsswUyr3DPW132mOi8V9xESWE8jTo0d';
-const WEAK_DNSKEY = '257 3 5 mdsswUyr3DPW132mOi8V9xESWE8jTo0d';
-const DS = '2371 13 2 1F987CC6583E92DF0890718C42';
+const DNSKEY = dnskeyRecord('13');
+const WEAK_DNSKEY = dnskeyRecord('5');
 
 interface Zones {
 	/** Every zone, the root aside. */
@@ -30,7 +30,7 @@ interface Zones {
 /** Records exist at zone apexes only; an alias answers with its target's records under the target's name. */
 function mockDns({ zones, signed, aliases = {}, dnskey = DNSKEY, broken }: Zones) {
 	const queries: string[] = [];
-	globalThis.fetch = vi.fn().mockImplementation((input: string | URL | Request) => {
+	globalThis.fetch = vi.fn().mockImplementation(async (input: string | URL | Request) => {
 		const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
 		const name = url.searchParams.get('name') ?? '';
 		const type = url.searchParams.get('type') as keyof typeof RecordType;
@@ -44,7 +44,7 @@ function mockDns({ zones, signed, aliases = {}, dnskey = DNSKEY, broken }: Zones
 		let data: string[] = [];
 		if (type === 'NS' && zones.includes(owner)) data = ['ns1.example.net.'];
 		if (type === 'DNSKEY' && isSigned && owner !== broken) data = [dnskey];
-		if (type === 'DS' && isSigned && owner !== '.') data = [DS];
+		if (type === 'DS' && isSigned && owner !== '.') data = [await dsRecord(owner, dnskey)];
 		if (type === 'A') data = ['192.0.2.1'];
 		if (type === 'NSEC3PARAM' && isSigned) data = ['1 0 5 abcd'];
 		const code = RecordType[type];

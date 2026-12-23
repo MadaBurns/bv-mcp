@@ -147,4 +147,63 @@ describe('Tenant Discovery Route Integration', () => {
 		expect(upsertCall.binds[0]).toBe('candidate.com');
 		expect(upsertCall.binds[1]).toBe('discovery');
 	});
+
+	it.each([
+		{
+			name: 'one failed, one incomplete, one complete',
+			seeds: ['failed.example.com', 'incomplete.example.com', 'complete.example.com'],
+			counts: { seeds: 3, seeds_failed: 1, seeds_incomplete: 1 },
+			outcome: 'success',
+		},
+		{
+			name: 'every seed failed, by an unmeasured result and by an exception',
+			seeds: ['failed.example.com', 'throws.example.com'],
+			counts: { seeds: 2, seeds_failed: 2, seeds_incomplete: 0 },
+			outcome: 'error',
+		},
+	])('says in the answer and the audit log how many seeds could not be looked up: $name', async ({ seeds, counts, outcome }) => {
+		const registry = makeMockD1({
+			[REGISTRY_LOOKUP_SQL]: [{ id: TEST_TENANT_ID, super_tenant_id: 'super-tenant-1', d1_db_id: 'fake-d1-uuid', active: 1 }],
+		});
+		const e = {
+			...env,
+			BV_MCP_TENANT_KEY: TEST_INTERNAL_KEY,
+			REQUIRE_INTERNAL_AUTH: 'true',
+			TENANT_REGISTRY_DB: registry.db,
+			[TEST_TENANT_BINDING]: makeMockD1().db,
+		} as TestEnv;
+		const summaries: Record<string, Record<string, unknown>> = {
+			'failed.example.com': { summary: true, inconclusive: true, signalStatus: { san: { status: 'timeout' }, ns: { status: 'failed' } } },
+			'incomplete.example.com': { summary: true, signalStatus: { san: { status: 'ok' }, ns: { status: 'failed' } } },
+			'complete.example.com': { summary: true, signalStatus: { san: { status: 'ok' }, ns: { status: 'ok' }, dmarc_rua: { status: 'no_dmarc' } } },
+		};
+		vi.spyOn(discovery, 'discoverBrandDomains').mockImplementation(async (seed) => {
+			if (!summaries[seed]) throw new Error('synthetic failure');
+			return { findings: [{ metadata: summaries[seed] }] } as unknown as Awaited<ReturnType<typeof discovery.discoverBrandDomains>>;
+		});
+
+		const ctx = createExecutionContext();
+		const res = await worker.fetch(
+			new Request('https://api.blackveil.local/internal/tenants/discover', {
+				method: 'POST',
+				headers: {
+					Authorization: `Bearer ${TEST_INTERNAL_KEY}`,
+					'X-Tenant': TEST_TENANT_ID,
+					'X-Tenant-Scope': TEST_TENANT_ID,
+					'Content-Type': 'application/json',
+				},
+				body: JSON.stringify({ seed_domains: seeds }),
+			}),
+			e,
+			ctx,
+		);
+		await waitOnExecutionContext(ctx);
+
+		expect(res.status).toBe(200);
+		expect(await res.json()).toEqual({ ...counts, candidates: [], imported: 0 });
+		const audit = registry.calls.filter((c) => /insert\s+into\s+["`]?audit_events["`]?/i.test(c.sql));
+		expect(audit).toHaveLength(1);
+		expect(audit[0].binds).toContain(outcome);
+		expect(audit[0].binds).toContain(JSON.stringify({ ...counts, candidates: 0, imported: 0 }));
+	});
 });

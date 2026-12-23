@@ -16,6 +16,8 @@
 
 import type { CheckResult, Finding } from './scoring';
 import type { BrandAuditBucket, BrandAuditWatchDiffEntry } from '../schemas/brand-audit-watch-webhook';
+import { ANSWERED_SIGNAL_STATUSES, type KnownCandidate, type KnownCandidateLookup } from '../tools/discover-brand-domains';
+import { isCompletedCheck } from './ungraded-display';
 
 interface CandidateTuple {
 	domain: string;
@@ -30,6 +32,11 @@ function extractCandidates(result: CheckResult): CandidateTuple[] {
 		out.push({ domain: m.candidate as string, bucket: m.bucket as BrandAuditBucket });
 	}
 	return out;
+}
+
+/** True when the result lists at least one classified domain. */
+export function hasCandidates(result: CheckResult): boolean {
+	return extractCandidates(result).length > 0;
 }
 
 function sortedKey(c: CandidateTuple[]): string {
@@ -60,6 +67,21 @@ export function classificationRuleVersion(result: CheckResult | null): number | 
 	return typeof version === 'number' ? version : null;
 }
 
+/**
+ * A missing domain is kept through this many completed runs in which it was asked about and a lookup gave no answer.
+ * After that it counts as removed: a dead mail include or web server would otherwise hide it for good.
+ */
+const MAX_UNANSWERED_RUNS = 3;
+
+type RunCount = 'unansweredRuns' | 'unaskedRuns';
+const runs = (f: Finding, key: RunCount): number => (typeof f.metadata?.[key] === 'number' ? (f.metadata[key] as number) : 0);
+
+/** The finding with these counts. A count of zero is left out, so a domain that was just seen carries none. */
+function withRuns(f: Finding, unansweredRuns: number, unaskedRuns: number): Finding {
+	const { unansweredRuns: _unanswered, unaskedRuns: _unasked, ...metadata } = f.metadata ?? {};
+	return { ...f, metadata: { ...metadata, ...(unansweredRuns > 0 ? { unansweredRuns } : {}), ...(unaskedRuns > 0 ? { unaskedRuns } : {}) } };
+}
+
 const OWNED_BUCKETS: ReadonlySet<unknown> = new Set<BrandAuditBucket>(['consolidated', 'shadowIt']);
 
 function candidateFindings(result: CheckResult): Map<string, Finding> {
@@ -80,7 +102,7 @@ function candidateFindings(result: CheckResult): Map<string, Finding> {
  *   check that has verified it since. Any other difference stays visible.
  * - `settled`: a domain now rests on something else than in the baseline: its check has an answer it did not have,
  *   or its bucket no longer depends on the check. The baseline needs storing even when no bucket moved, because the
- *   next outage is read against it.
+ *   next outage is read against it. The same holds when the count of unanswered runs moved.
  */
 export function reconcileNameserverChecks(
 	baseline: CheckResult,
@@ -97,7 +119,9 @@ export function reconcileNameserverChecks(
 				if (!previous || isOpen(previous)) return f;
 				const { bucket, nameserverCheck } = previous.metadata ?? {};
 				const ownedByCheck = OWNED_BUCKETS.has(bucket) && nameserverCheck === 'verified';
-				return ownedByCheck || bucket === f.metadata!.bucket ? previous : f;
+				if (!ownedByCheck && bucket !== f.metadata!.bucket) return f;
+				// The domain was seen in this run, so its unanswered runs start over.
+				return withRuns(previous, 0, 0);
 			}),
 		},
 		baseline: {
@@ -109,9 +133,91 @@ export function reconcileNameserverChecks(
 		},
 		settled: [...before].some(([domain, f]) => {
 			const next = after.get(domain);
+			if (next && (['unansweredRuns', 'unaskedRuns'] as const).some((key) => runs(next, key) !== runs(f, key))) return true;
 			return next !== undefined && !isOpen(next) && next.metadata?.nameserverCheck !== f.metadata?.nameserverCheck;
 		}),
 	};
+}
+
+/** What a result lists, in the form the next discovery needs to ask about the same domains again. */
+export function knownCandidates(result: CheckResult): KnownCandidate[] {
+	return [...candidateFindings(result)].map(([domain, finding]) => {
+		const { metadata } = finding;
+		const unaskedRuns = runs(finding, 'unaskedRuns');
+		// The infrastructure graph reports a domain under the name of a live lookup. That lookup did not find it.
+		const graphSignal = (metadata?.graphEvidence as { signalType?: unknown } | undefined)?.signalType;
+		const signals = Array.isArray(metadata?.signals) ? (metadata.signals as string[]) : [];
+		return {
+			domain,
+			signals: signals.filter((signal) => signal !== (graphSignal === 'cert_san' ? 'san' : graphSignal)),
+			...(unaskedRuns > 0 ? { unaskedRuns } : {}),
+		};
+	});
+}
+
+type StatusMap = Record<string, { status?: unknown } | undefined>;
+
+/** `'domain'` or `'tier'` when a lookup or a stored tier that found this domain gave no full answer in the run described by `summary`. */
+function lookupUnanswered(finding: Finding, summary: Record<string, unknown>): 'domain' | 'tier' | 'not_asked' | null {
+	const { tier, graphEvidence, signals } = finding.metadata ?? {};
+	const tierStatusKeys = [
+		...(tier === 0 ? ['tier0Status'] : []),
+		...(graphEvidence ? ['tier1Status'] : []),
+		// Tier 2 and tier 4 observations come from the same lookup.
+		...(tier === 2 || tier === 4 ? ['tier2Status'] : []),
+	];
+	const tiers = summary.tiers as Record<string, unknown> | undefined;
+	if (tiers && tierStatusKeys.some((key) => tiers[key] !== 'ok')) return 'tier';
+
+	// The discovery was told about this domain and says which of its lookups gave no answer about it.
+	const lookups = summary.knownCandidateLookups as KnownCandidateLookup[] | undefined;
+	if (Array.isArray(lookups)) {
+		const lookup = lookups.find(({ domain }) => domain === finding.metadata?.candidate);
+		if (lookup?.notAsked) return 'not_asked';
+		return lookup === undefined || lookup.unanswered.length > 0 ? 'domain' : null;
+	}
+
+	// A discovery that was not told: only the status of each lookup as a whole is left.
+	const statuses = (summary.discoverySignalStatus ?? {}) as StatusMap;
+	const unanswered = (Array.isArray(signals) ? signals : []).some((signal: string) => {
+		const status = statuses[signal]?.status;
+		// A tier reports its domains under signal names it did not look up itself, so there the tier status decides.
+		if (status === undefined || (status === 'skipped_tiered' && tierStatusKeys.length > 0)) return false;
+		return !ANSWERED_SIGNAL_STATUSES.has(status);
+	});
+	return unanswered ? 'domain' : null;
+}
+
+/**
+ * Put back the baseline domains that a watch run cannot speak about, so that a failed lookup never looks like a
+ * removal. The next run in which those lookups answer is then compared with the last answer they gave.
+ *
+ * - The discovery did not complete (a primary lookup failed): every baseline domain stays as it was. Only domains
+ *   that are new in this run count.
+ * - Otherwise: a missing domain stays when a lookup that found it gave no full answer this time. Judged per
+ *   domain, because some side lookups fail on every run of a brand and must not silence its removals for good.
+ *   For the same reason it stays for {@link MAX_UNANSWERED_RUNS} such runs at most. A run that had no room to ask,
+ *   or whose stored tier was down, is not one of them.
+ */
+export function keepUnansweredCandidates(baseline: CheckResult, current: CheckResult): CheckResult {
+	const after = candidateFindings(current);
+	const summary = current.findings.find((f) => f?.metadata?.summary === true)?.metadata ?? {};
+	const discoveryCompleted = isCompletedCheck(current);
+	const kept = new Map<string, Finding>();
+	for (const [domain, f] of candidateFindings(baseline)) {
+		if (!discoveryCompleted) {
+			// Seen again, if only in an incomplete run: its unanswered runs start over.
+			kept.set(domain, after.has(domain) ? withRuns(f, 0, 0) : f);
+			continue;
+		}
+		const reason = after.has(domain) ? null : lookupUnanswered(f, summary);
+		if (reason === null) continue;
+		const unansweredRuns = runs(f, 'unansweredRuns') + (reason === 'domain' ? 1 : 0);
+		if (unansweredRuns > MAX_UNANSWERED_RUNS) continue;
+		kept.set(domain, withRuns(f, unansweredRuns, reason === 'not_asked' ? runs(f, 'unaskedRuns') + 1 : 0));
+	}
+	if (kept.size === 0) return current;
+	return { ...current, findings: [...current.findings.filter((f) => !kept.has(f?.metadata?.candidate as string)), ...kept.values()] };
 }
 
 export interface ClassificationDiff {

@@ -141,7 +141,7 @@ Use OAuth where supported or send `Authorization: Bearer <KEY>`. Clients that ca
 
 Streamable HTTP uses JSON-RPC 2.0 at `/mcp`. The server negotiates MCP `2025-11-25`, `2025-06-18` or `2025-03-26`. Send the returned `Mcp-Session-Id` and negotiated `MCP-Protocol-Version` on subsequent requests. On HTTP `404` with a session ID, discard it and send `initialize` without the stale header. See [transport options](docs/client-setup.md#transport-options). Legacy HTTP+SSE clients open `GET /mcp/sse` and post to the returned message endpoint.
 
-Check service availability with `curl https://dns-mcp.blackveilsecurity.com/health`. A health response does not verify account access. Use `get_access_context` to inspect the effective tier. If `available` is false, the tier could not be verified.
+Check service availability with `curl https://dns-mcp.blackveilsecurity.com/health`. A health response does not verify account access. Use `get_access_context` to inspect the effective tier. A key that is not accepted returns `authenticated: false` with `reason: credential_rejected`. If `available` is false, the tier could not be verified.
 
 </details>
 
@@ -149,7 +149,7 @@ Check service availability with `curl https://dns-mcp.blackveilsecurity.com/heal
 
 [Current hosted plans](https://www.blackveilsecurity.com/pricing) · Prices in USD. The free allowance covers single-domain work. For protected tools, sign in with a workspace that has MCP access. Creating an account alone does not enable these tools. [Request Developer access](https://www.blackveilsecurity.com/contact?service=mcp-developer) ($39/month, provisioned by BlackVeil) or [discuss Enterprise pricing](https://www.blackveilsecurity.com/contact?service=mcp-enterprise).
 
-Brand audits have a [separate monthly budget](src/lib/brand-audit-quota.ts) of **50 targets on Developer** and **500 on Enterprise**.
+Brand audits have a [separate monthly budget](src/lib/brand-audit-quota.ts) of **50 targets on Developer** and **500 on Enterprise**. A scheduled watch keeps the plan it was registered under; see [changing plan](docs/enterprise-managed-auth.md#changing-plan-with-brand-audit-watches).
 
 <details>
 <summary>Daily limits by plan</summary>

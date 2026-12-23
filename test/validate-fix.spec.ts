@@ -115,7 +115,6 @@ describe('validateFix — a check that did not complete is NOT ASSESSED, not not
 		// Pre-fix: `passed: false` → 'not_fixed' for a control nobody measured.
 		expect(result.verdict).toBe('not_assessed');
 		expect(result.remainingFindings).toHaveLength(0);
-		expect(result.resolvedFindings).toHaveLength(0);
 		expect(result.liveRecord).toBeNull();
 		expect(result.expectedMatch).toBeNull();
 		expect(result.hint).toMatch(/NOT ASSESSED/);
@@ -130,9 +129,7 @@ describe('validateFix — a check that did not complete is NOT ASSESSED, not not
 			verdict: 'not_assessed' as const,
 			liveRecord: null,
 			expectedMatch: null,
-			resolvedFindings: [],
 			remainingFindings: [],
-			newFindings: [],
 			hint: 'NOT ASSESSED: the live re-check did not complete. Retry to re-measure.',
 		};
 		expect(formatValidateFix(base, 'compact')).toContain('NOT ASSESSED');
@@ -285,5 +282,68 @@ describe('validateFix — compare the published TXT record independently of cont
 		expect(result.hint).toMatch(/differs/);
 		expect(result.hint).toContain('p=reject');
 		expect(JSON.stringify(result)).not.toContain('one@');
+	});
+});
+
+describe('validateFix — only a published record is shown or compared', () => {
+	const domain = 'example.test';
+
+	async function run(check: string, expected?: string) {
+		const { validateFix } = await import('../src/tools/validate-fix');
+		return validateFix(domain, check, expected, { skipSecondaryConfirmation: true });
+	}
+
+	/** TXT answers by exact name; everything else is empty. */
+	function publish(records: Record<string, string>) {
+		globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+			const url = new URL(input instanceof Request ? input.url : String(input));
+			const name = url.searchParams.get('name') ?? '';
+			const data = url.searchParams.get('type') === 'TXT' ? records[name] : undefined;
+			return createDohResponse([{ name, type: 16 }], data ? [{ name, type: 16, TTL: 300, data: '"' + data + '"' }] : []);
+		});
+	}
+
+	it.each([
+		['bimi', 'default._bimi.example.test', 'v=BIMI1; l=;', true],
+		['tlsrpt', '_smtp._tls.example.test', 'v=TLSRPTv1; rua=mailto:tls@example.test', false],
+	])('matches the exact published %s record', async (check, name, record, shown) => {
+		publish({ [name]: record });
+		const result = await run(check, record);
+		expect(result.expectedMatch).toBe(true);
+		expect(result.liveRecord).toBe(shown ? record : null);
+	});
+
+	it('does not read an MTA-STS policy file value as a TXT mismatch', async () => {
+		publish({ '_mta-sts.example.test': 'v=STSv1; id=20240101' });
+		const result = await run('mta_sts', 'version: STSv1');
+		expect(result.expectedMatch).not.toBe(false);
+	});
+
+	it('matches a DKIM key at a probed selector', async () => {
+		const key = 'v=DKIM1; k=ed25519; p=11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=';
+		publish({ 'google._domainkey.example.test': key });
+		const result = await run('dkim', key);
+		expect(result).toMatchObject({ expectedMatch: true, liveRecord: key });
+		const other = await run('dkim', 'v=DKIM1; p=other');
+		expect(other.expectedMatch).toBeNull();
+		expect(other.verdict).not.toBe('fixed');
+		expect(other.verdict).not.toBe('not_fixed');
+	});
+
+	it('does not assess a DKIM miss on an unknown selector', async () => {
+		publish({});
+		expect(await run('dkim', 'v=DKIM1; p=abc')).toMatchObject({
+			verdict: 'not_assessed',
+			expectedMatch: null,
+			liveRecord: null,
+			remainingFindings: [],
+		});
+	});
+
+	it('never shows finding prose as a record or compares against it', async () => {
+		publish({});
+		const result = await run('caa', '0 issue "ca.example"');
+		expect(result).toMatchObject({ liveRecord: null, expectedMatch: null });
+		expect(result.hint).toMatch(/not compared/);
 	});
 });

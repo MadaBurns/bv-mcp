@@ -69,7 +69,7 @@ describe('SQ-287 maturity ladder — DMARC policy comes from structured metadata
 
 	describe('web_only ladder', () => {
 		const webOnlyRest = (): CheckResult[] => [
-			buildCheckResult('ssl', [createFinding('ssl', 'HTTPS reachable', 'info', 'ok')], true, true),
+			buildCheckResult('ssl', [createFinding('ssl', 'No HSTS header', 'medium', 'no header')], true, true),
 			buildCheckResult('dnssec', [createFinding('dnssec', 'DNSSEC enabled', 'info', 'ok')], true, true),
 			buildCheckResult('mx', [createFinding('mx', 'No MX', 'info', 'no mail')], false, false),
 			// SPF absent: the anti-spoof signal must come from DMARC alone in these cases.

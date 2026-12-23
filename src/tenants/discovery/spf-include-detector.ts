@@ -14,6 +14,7 @@
  * google.com, an include of `_spf.google.com` is real evidence).
  */
 
+import { isInconclusiveRcode } from '@blackveil/dns-checks';
 import { validateDomain } from '../../lib/sanitize';
 import { mapConcurrent } from '../../lib/map-concurrent';
 import { safeFetch } from '../../lib/safe-fetch';
@@ -60,6 +61,8 @@ export interface SpfIncludeResult {
 		evidence: { include: string };
 	}>;
 	queryStatus: 'ok' | 'error';
+	/** Candidates this lookup got no answer for. One that is in neither list was looked up and has no match. */
+	unansweredDomains?: string[];
 }
 
 type SpfIncludeCandidate = SpfIncludeResult['coOwnedDomains'][number];
@@ -69,9 +72,10 @@ interface DohResponse {
 	Answer?: Array<{ name: string; type: number; TTL: number; data: string }>;
 }
 
-type QueryTxtFn = (name: string) => Promise<string[]>;
+/** TXT records of a name, or null when the lookup gave no answer. */
+type QueryTxtFn = (name: string) => Promise<string[] | null>;
 
-async function queryTxt(name: string, dohFn: typeof fetch, dohUrl: string, timeoutMs: number): Promise<string[]> {
+async function queryTxt(name: string, dohFn: typeof fetch, dohUrl: string, timeoutMs: number): Promise<string[] | null> {
 	const url = `${dohUrl}?name=${encodeURIComponent(name)}&type=TXT`;
 	const controller = new AbortController();
 	const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
@@ -83,10 +87,10 @@ async function queryTxt(name: string, dohFn: typeof fetch, dohUrl: string, timeo
 		});
 		if (!resp.ok) {
 			await disposeUnreadResponseBody(resp);
-			return [];
+			return null;
 		}
 		const json = await readJsonResponseCapped<DohResponse>(resp, MAX_DOH_BODY_BYTES);
-		if (!json) return [];
+		if (!json || (isInconclusiveRcode(json.Status) && !json.Answer?.length)) return null;
 		if (json.Status !== 0 || !json.Answer) return [];
 		// TXT data comes as quoted, possibly multi-string ("a" "b") → concatenate.
 		return json.Answer.map((a) =>
@@ -95,13 +99,13 @@ async function queryTxt(name: string, dohFn: typeof fetch, dohUrl: string, timeo
 				.trim(),
 		);
 	} catch {
-		return [];
+		return null;
 	} finally {
 		clearTimeout(timeoutId);
 	}
 }
 
-async function queryTxtWithContext(name: string, dnsContext: DiscoveryDnsContext): Promise<string[]> {
+async function queryTxtWithContext(name: string, dnsContext: DiscoveryDnsContext): Promise<string[] | null> {
 	try {
 		const json = await dnsContext.query(name, 'TXT');
 		if (json.Status !== 0 || !json.Answer) return [];
@@ -111,7 +115,7 @@ async function queryTxtWithContext(name: string, dnsContext: DiscoveryDnsContext
 				.trim(),
 		);
 	} catch {
-		return [];
+		return null;
 	}
 }
 
@@ -173,6 +177,7 @@ function isSeedRooted(host: string, seed: string): boolean {
 /**
  * Walk a candidate's SPF include graph, bounded by MAX_LOOKUPS. Returns the
  * first seed-rooted include found (excluding shared providers), or null.
+ * Throws when none was found and a lookup on the way gave no answer.
  */
 async function findSeedRootedInclude(
 	candidate: string,
@@ -182,6 +187,7 @@ async function findSeedRootedInclude(
 	const visited = new Set<string>();
 	const queue: string[] = [candidate];
 	let lookups = 0;
+	let unanswered = false;
 
 	while (queue.length > 0 && lookups < MAX_LOOKUPS) {
 		const target = queue.shift()!;
@@ -190,6 +196,10 @@ async function findSeedRootedInclude(
 		lookups++;
 
 		const txts = await queryTxtRecords(target);
+		if (txts === null) {
+			unanswered = true;
+			continue;
+		}
 		const spf = pickSpfRecord(txts);
 		if (!spf) continue;
 
@@ -206,6 +216,7 @@ async function findSeedRootedInclude(
 		}
 	}
 
+	if (unanswered) throw new Error('SPF lookup gave no answer');
 	return null;
 }
 
@@ -245,8 +256,11 @@ export async function detectSpfInclude(seedDomain: string, options: SpfIncludeOp
 	const coOwnedDomains = settled
 		.filter((r): r is PromiseFulfilledResult<SpfIncludeCandidate> => r.status === 'fulfilled' && r.value !== null)
 		.map((r) => r.value);
+	const unansweredDomains = options.candidateDomains
+		.filter((_, index) => settled[index].status === 'rejected')
+		.map((cand) => cand.trim().toLowerCase().replace(/\.$/, ''));
 
-	return { coOwnedDomains, queryStatus: 'ok' };
+	return { coOwnedDomains, queryStatus: 'ok', unansweredDomains };
 }
 
 // ---------------------------------------------------------------------------
@@ -277,7 +291,11 @@ export interface SeedSpfIncludeCandidate {
 
 export interface SeedSpfWalkResult {
 	candidates: SeedSpfIncludeCandidate[];
-	queryStatus: 'ok' | 'no_spf' | 'budget_exceeded' | 'error';
+	/**
+	 * `error`: the seed's own record could not be read. `partial`: a record further down the chain could not be
+	 * read, so domains it names are missing.
+	 */
+	queryStatus: 'ok' | 'partial' | 'no_spf' | 'budget_exceeded' | 'error';
 	lookups: number;
 }
 
@@ -384,6 +402,7 @@ export async function extractSeedSpfIncludes(
 	let lookups = 0;
 	let exceeded = false;
 	let seedHadSpf = false;
+	const unansweredHosts = new Set<string>();
 
 	const start = Date.now();
 
@@ -402,7 +421,12 @@ export async function extractSeedSpfIncludes(
 		visited.add(target);
 		lookups++;
 
-		const spf = pickSpfRecord(await queryTxtRecords(target));
+		const txts = await queryTxtRecords(target);
+		if (txts === null) {
+			unansweredHosts.add(target);
+			return;
+		}
+		const spf = pickSpfRecord(txts);
 		if (!spf) return;
 		if (target === seedLower) seedHadSpf = true;
 		expandSpfChain(state, spf, item.depth + 1);
@@ -431,6 +455,7 @@ export async function extractSeedSpfIncludes(
 	}
 
 	if (status === 'ok' && exceeded) status = 'budget_exceeded';
+	if (status === 'ok' && unansweredHosts.size > 0) status = unansweredHosts.has(seedLower) ? 'error' : 'partial';
 	// Distinguish "seed had no SPF at all" from "seed has SPF but yielded
 	// zero same-org apexes" — only the former is a missing-control signal.
 	if (status === 'ok' && !seedHadSpf) status = 'no_spf';
