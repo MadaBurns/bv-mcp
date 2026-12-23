@@ -22,6 +22,7 @@
  */
 
 import type { Finding } from '@blackveil/dns-checks/scoring';
+import { unreadParts } from '../lib/partly-measured';
 import { isCompletedCheck } from '../lib/ungraded-display';
 import type { ScanDomainResult } from '../tools/scan-domain';
 
@@ -45,9 +46,10 @@ export interface TenantScanSnapshot {
 	/**
 	 * Categories whose check did not complete (timed out or errored). Their findings are left
 	 * out of `findings`, so without this list "could not look" reads as "problem gone" in the
-	 * cycle comparison. `subdomain_takeover` is also listed when its sweep completed only in
-	 * part; what that sweep did find stays in `findings`. Absent on rows written before the
-	 * field existed: such a scan is compared as if every check had completed.
+	 * cycle comparison. A takeover sweep that completed only in part is also listed; what it did
+	 * find stays in `findings`. DKIM and DANE list the part not read: a selector (`dkim:selector1`)
+	 * or a finding that could not be judged (`dane:DANE without DNSSEC`). Absent on rows written
+	 * before the field existed: such a scan is compared as if every check had completed.
 	 */
 	unmeasured?: string[];
 }
@@ -65,6 +67,12 @@ function isPartialTakeoverSweep(check: ScanDomainResult['checks'][number]): bool
 				metadata?.reason === 'names_not_checked' || metadata?.errorKind === 'timeout' || metadata?.ctIndexFallback === 'failed',
 		)
 	);
+}
+
+/** What `unmeasured` says about one check: nothing, the check, or the parts of it that were not read. */
+function unmeasuredEntries(check: ScanDomainResult['checks'][number]): string[] {
+	if (!isCompletedCheck(check) || isPartialTakeoverSweep(check)) return [check.category];
+	return (unreadParts(check.findings).get(check.category) ?? []).map((part) => `${check.category}:${part}`);
 }
 
 /**
@@ -92,10 +100,9 @@ export function toTenantScanSnapshot(result: ScanDomainResult): TenantScanSnapsh
 		// dashboard defect this column was fixed for above. A domain with no score has no
 		// measured posture, so the stage must be `null` regardless of what the raw stage
 		// value is.
-		maturityStage:
-			result.score.overall === null || result.maturity?.indeterminate === true ? null : (result.maturity?.stage ?? null),
+		maturityStage: result.score.overall === null || result.maturity?.indeterminate === true ? null : (result.maturity?.stage ?? null),
 		findings: result.score.findings ?? [],
-		unmeasured: result.checks.filter((check) => !isCompletedCheck(check) || isPartialTakeoverSweep(check)).map((check) => check.category),
+		unmeasured: result.checks.flatMap(unmeasuredEntries),
 	};
 }
 

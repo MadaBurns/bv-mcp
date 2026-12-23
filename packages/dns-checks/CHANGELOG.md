@@ -4,6 +4,22 @@ All notable changes to `@blackveil/dns-checks` are documented here. The format i
 
 ## [Unreleased]
 
+## [2.17.0]
+
+### Added
+
+- `KNOWN_SUBDOMAINS`, the names every default takeover sweep covers, is exported.
+
+### Fixed
+
+- `checkDKIM` is not assessed (`checkStatus: 'error'`, `partial: true`) when any selector lookup failed and no working key was seen, revoked keys included. With a working key, the score is unchanged, an info finding names the unanswered selectors and the result is `partial`.
+- `checkDANE` and `checkDANEHTTPS` treat a DNSSEC (AD) lookup answered with SERVFAIL or REFUSED as not determined, as a lookup that throws already was.
+- `checkDANE` says when the TLSA lookup of some mail servers failed, and the result is `partial`.
+- `checkSubdomainTakeover` treats an alias target whose A lookup is answered with SERVFAIL or REFUSED as not checked rather than dangling.
+- Each of these lookups is asked once more after an unanswered response code that came within half a second. The second try passes the new query option `fresh: true`, so an adapter can skip an HTTP cache. Retrying a thrown lookup stays the job of the injected query function.
+
+This is scoring model 2.12.0. The affected population has not been measured.
+
 ## [2.16.0]
 
 ### Added

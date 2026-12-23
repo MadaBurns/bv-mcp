@@ -18,6 +18,7 @@
  * can move. A real change elsewhere in the dependent check is reported as usual.
  */
 
+import { splitTitle } from '../../lib/partly-measured';
 import type { FindingRow } from './diff';
 
 interface Dependency {
@@ -58,34 +59,61 @@ const DEPENDENCIES: readonly Dependency[] = [
 	...['dkim', 'mta_sts'].map((check) => ({ on: ['spf'], check, titles: [] })),
 ];
 
-/** One stored scan of a domain: its findings, and the categories whose check did not complete. */
+/** Rows that only describe the probe. They come and go with a failed lookup. */
+const PROBE_NOTES: ReadonlySet<string> = new Set([
+	'Some DKIM selectors could not be looked up',
+	'Similar DKIM key-strength findings consolidated',
+	'DNSSEC status not determined',
+	'Some mail servers could not be checked for DANE',
+]);
+
+/**
+ * One stored scan of a domain: its findings, and what it did not measure. An entry is a category,
+ * or `<category>:<part>` for one part of a check that read the others: a DKIM selector or a DANE finding.
+ */
 export interface StoredScan {
 	findings: readonly FindingRow[];
 	unmeasured: ReadonlySet<string>;
 }
 
-const dependenciesOf = (category: string) => DEPENDENCIES.filter(({ check }) => check === category);
+/** One part of a check (`dane:<title>`) rests on what the check rests on. */
+const dependenciesOf = (category: string) => DEPENDENCIES.filter(({ check }) => check === category.split(':')[0]);
+
+/** What else a finding rests on: the part of its check that it is about, and for one part the check itself. */
+function partNeeds(category: string, title: string): string[] {
+	if (category.includes(':')) return [category.split(':')[0]];
+	const subject = category === 'dkim' ? splitTitle(title).subject : title;
+	return subject === null ? [] : [`${category}:${subject}`];
+}
+
+/** The check that files a finding, and the part of it that the finding is about. */
+const ownNeeds = ({ category, title }: FindingRow): string[] => [category, ...partNeeds(category, title)];
 
 /** The checks that must have completed for a scan to say whether this finding is there. */
 function presenceNeeds(category: string, title: string): string[] {
 	const moving = dependenciesOf(category).filter(({ titles }) => titles === undefined || titles.some((prefix) => title.startsWith(prefix)));
-	return [category, ...moving.flatMap(({ on }) => on)];
+	return [category, ...partNeeds(category, title), ...moving.flatMap(({ on }) => on)];
 }
 
 /** The checks that must have completed for a scan to say how severe a finding of `category` is. */
-const severityNeeds = (category: string): string[] => [category, ...dependenciesOf(category).flatMap(({ on }) => on)];
+const severityNeeds = (category: string, title = ''): string[] => [
+	category,
+	...partNeeds(category, title),
+	...dependenciesOf(category).flatMap(({ on }) => on),
+];
 
 const completed = (needs: readonly string[], scan: StoredScan): boolean => !needs.some((category) => scan.unmeasured.has(category));
 
 const sameFinding = (a: FindingRow, b: FindingRow): boolean => a.category === b.category && a.title === b.title;
 
 /**
- * Problems stored for a check that is also listed as unmeasured. Only a check that completed
- * in part stores any (a takeover sweep that missed names). What it did see is there, whatever
- * it missed; its `info` rows only describe the sweep.
+ * Problems stored for a check, or for a part of one, that is also listed as unmeasured. Only a
+ * check that completed in part stores any (a takeover sweep that missed names, a DANE fault on
+ * one of two hosts). What it did see is there, whatever it missed; its `info` rows only describe
+ * the probe.
  */
 const sightings = (scan: StoredScan): FindingRow[] =>
-	scan.findings.filter((row) => scan.unmeasured.has(row.category) && row.severity !== 'info');
+	scan.findings.filter((row) => row.severity !== 'info' && !completed(ownNeeds(row), scan));
 
 /** What is known about one finding: its occurrences, and whether their severities can be trusted. */
 interface Known {
@@ -102,7 +130,7 @@ const regrade = (graded: FindingRow[], others: FindingRow[], count: number): Fin
 /** Update what is known about `finding` with one later scan. A scan that could not judge it changes nothing. */
 function learn(known: Known | undefined, scan: StoredScan, finding: FindingRow): Known | undefined {
 	const rows = scan.findings.filter((row) => sameFinding(row, finding));
-	if (completed(severityNeeds(finding.category), scan)) return { rows, graded: true };
+	if (completed(severityNeeds(finding.category, finding.title), scan)) return { rows, graded: true };
 	if (completed(presenceNeeds(finding.category, finding.title), scan)) {
 		const before = known?.rows ?? [];
 		return { rows: regrade(before, rows, rows.length), graded: known?.graded === true && rows.length <= before.length };
@@ -125,7 +153,10 @@ export function needsOlderScan(current: StoredScan, earlier: readonly StoredScan
 	const seenNow = sightings(current);
 	const countIn = (rows: FindingRow[], finding: FindingRow) => rows.filter((row) => sameFinding(row, finding)).length;
 	return seenNow.some(
-		(row) => !earlier.some((scan) => completed([row.category], scan) || countIn(sightings(scan), row) >= countIn(seenNow, row)),
+		(row) =>
+			!earlier.some(
+				(scan) => completed(presenceNeeds(row.category, row.title), scan) || countIn(sightings(scan), row) >= countIn(seenNow, row),
+			),
 	);
 }
 
@@ -139,11 +170,24 @@ export function comparableFindings(current: StoredScan, earlier: readonly Stored
 	const out = { current: [] as FindingRow[], baseline: [] as FindingRow[] };
 	const findings = new Map<string, FindingRow>();
 	for (const scan of [current, ...earlier]) {
-		for (const row of scan.findings) findings.set(JSON.stringify([row.category, row.title]), row);
+		for (const row of scan.findings) {
+			if (row.severity === 'info' && PROBE_NOTES.has(row.title)) continue;
+			findings.set(JSON.stringify([row.category, row.title]), row);
+		}
 	}
 	for (const finding of findings.values()) {
 		let before: Known | undefined = earlier.length === 0 ? { rows: [], graded: true } : undefined;
 		for (const scan of [...earlier].reverse()) before = learn(before, scan, finding);
+		// A selector no earlier scan could read, beside others that were read: a fault first seen there is news.
+		const selector = partNeeds(finding.category, finding.title);
+		if (
+			!before &&
+			finding.category === 'dkim' &&
+			finding.severity !== 'info' &&
+			earlier.some((scan) => !completed(selector, scan) && completed([finding.category], scan))
+		) {
+			before = { rows: [], graded: true };
+		}
 		const after = learn(before, current, finding);
 		if (!after || (!before && !sightings(current).some((row) => sameFinding(row, finding)))) continue;
 		out.current.push(...after.rows);

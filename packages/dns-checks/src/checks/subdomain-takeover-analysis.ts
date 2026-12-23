@@ -19,7 +19,7 @@
 import type { DNSQueryFunction, FetchFunction, Finding, RawDNSQueryFunction } from '../types';
 import { readResponseTextCapped } from '../response-body';
 import { createFinding } from '../check-utils';
-import { isInconclusiveRcode, rejectInconclusive } from '../dns-rcode';
+import { describeRcode, isInconclusiveRcode, queryWithRetry, rejectInconclusive } from '../dns-rcode';
 
 /** DoH JSON `Answer[].type` values for the record types this check inspects. */
 const DOH_TYPE_A = 1;
@@ -657,7 +657,7 @@ export interface SubdomainScanOutcome {
 	 */
 	cnameQueryFailed: boolean;
 	/**
-	 * True when a third-party CNAME target's A query threw, i.e. the takeover question for
+	 * True when a third-party CNAME target's A query threw or was not answered, i.e. the takeover question for
 	 * this subdomain was never answered (#983). The CNAME leg answered, so
 	 * `cnameQueryFailed` is false and the older #948 counter would have called the subdomain
 	 * measured — but knowing a subdomain points at a takeover-prone service says nothing
@@ -707,7 +707,10 @@ export async function scanSubdomainForTakeoverInternal(
 			if (!isThirdPartyTakeoverService(cname)) continue;
 
 			try {
-				const targetAddresses = await queryDNS(cname, 'A', { timeout });
+				const target = await queryWithRetry(queryDNS, cname, 'A', timeout ?? 5000);
+				// SERVFAIL and the like are an empty answer that shows nothing; NXDOMAIN and NOERROR are answers.
+				if (isInconclusiveRcode(target.rcode)) throw new Error(`DNS query for A records of ${cname} returned ${describeRcode(target.rcode)}`);
+				const targetAddresses = target.records;
 				if (targetAddresses.length === 0) {
 					if (isWildcardAnswerTarget(cname)) {
 						// The suffix answers made-up names or returns empty answers for live ones, so an
@@ -791,7 +794,7 @@ export async function scanSubdomainForTakeoverInternal(
 					);
 				}
 			} catch {
-				// #983 — the TARGET query threw, so this subdomain was not assessed.
+				// #983 — the TARGET query threw or was not answered, so this subdomain was not assessed.
 				//
 				// This used to emit a scored `high` reading "a potential takeover signal".
 				// It is not: a thrown query is the transport-failure class #948 already

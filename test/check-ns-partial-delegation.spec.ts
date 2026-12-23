@@ -81,6 +81,7 @@ describe('checkNs with partial delegation evidence', () => {
 		expect(result.findings.filter((finding) => finding.severity !== 'info')).toEqual([]);
 		expect(result.findings.some((finding) => finding.title === CONSISTENT)).toBe(false);
 		expect(result.findings.find((finding) => finding.title === HEALTHY)?.detail).toContain('cut short');
+		expect(result.partial).toBe(true);
 	});
 
 	// One server answered with a name server set that differs from the parent's; the other was cut.
@@ -106,6 +107,16 @@ describe('checkNs with partial delegation evidence', () => {
 		expect(result.findings.find((finding) => finding.title === 'Parent and child NS sets do not match')).toMatchObject({
 			severity: 'high',
 		});
+		// Said once, and the unfinished answer is not one to cache.
+		expect(result.findings.filter((finding) => finding.detail.includes('cut short'))).toHaveLength(1);
+		expect(result.partial).toBe(true);
+	});
+
+	it('leaves a check that finished cacheable and without the note', async () => {
+		const result = await checkWith(delegationProbeWorker({ [NS1]: 'healthy', [NS2]: 'healthy' }));
+		expect(result.metadata?.delegationEvidenceMode).toBe('direct_dns_tcp');
+		expect(result.partial).toBeUndefined();
+		expect(result.findings.some((finding) => finding.detail.includes('cut short'))).toBe(false);
 	});
 
 	it('rejects a partial marker that is not a boolean', async () => {

@@ -28,8 +28,8 @@ export async function checkDane(domain: string, dnsOptions?: QueryDnsOptions): P
 	try {
 		return (await checkDANE(domain, makeQueryDNS(dnsOptions), {
 			timeout: dnsOptions?.timeoutMs ?? 5000,
-			rawQueryDNS: async (d, type, dnssecFlag) => {
-				const resp = await queryDns(d, type as Parameters<typeof queryDns>[1], dnssecFlag ?? false, dnsOptions);
+			rawQueryDNS: async (d, type, dnssecFlag, queryOptions) => {
+				const resp = await queryDns(d, type as Parameters<typeof queryDns>[1], dnssecFlag ?? false, queryOptions?.fresh ? { ...dnsOptions, skipEdgeCache: true } : dnsOptions);
 				// `Status` is the DoH rcode. It is what lets checkDANE tell a genuine
 				// "no MX" (NOERROR/NODATA) from a SERVFAIL/REFUSED it must abstain on.
 				return { AD: resp.AD, Answer: resp.Answer, Status: resp.Status };

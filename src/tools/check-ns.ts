@@ -44,6 +44,12 @@ function withDirectCheckNote(findings: Finding[], note = NO_RESULT_NOTE): Findin
 	);
 }
 
+/** Say it on the healthy summary, or on the first finding when there is no such summary, so the text always says it. */
+function withCutShortNote(findings: Finding[]): Finding[] {
+	if (findings.some((finding) => finding.title === HEALTHY_TITLE)) return withDirectCheckNote(findings, CUT_SHORT_NOTE);
+	return findings.map((finding, index) => (index === 0 ? { ...finding, detail: `${finding.detail} ${CUT_SHORT_NOTE}` } : finding));
+}
+
 /**
  * Check nameserver configuration for a domain.
  * Validates NS records, diversity, SOA posture, and — when BV_INFRA_PROBE is
@@ -87,11 +93,13 @@ export async function checkNs(
 			const answered = evidence.childObservations.filter((observation) => !observation.error).map((observation) => observation.nameserver);
 			const outcome =
 				riskFindings.length > 0
-					? buildCheckResult('ns', [...base.findings.filter((finding) => finding.title !== HEALTHY_TITLE), ...riskFindings])
-					: { findings: withDirectCheckNote(base.findings, CUT_SHORT_NOTE) };
+					? buildCheckResult('ns', withCutShortNote([...base.findings.filter((finding) => finding.title !== HEALTHY_TITLE), ...riskFindings]))
+					: { findings: withCutShortNote(base.findings) };
 			return {
 				...base,
 				...outcome,
+				// Keeps the unfinished answer out of the cache, so the next direct check asks again. Scoring does not read it.
+				partial: true,
 				metadata: {
 					...base.metadata,
 					delegationEvidenceMode: 'partial',

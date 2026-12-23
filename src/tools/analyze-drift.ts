@@ -16,6 +16,7 @@
 import type { OutputFormat } from '../handlers/tool-args';
 import { declaredMissingControl, type Finding, type ScanScore } from '@blackveil/dns-checks/scoring';
 import { sanitizeOutputText } from '../lib/output-sanitize';
+import { isUnread, unreadParts } from '../lib/partly-measured';
 import { isGraded } from '../lib/scoring';
 // The leaf module, not the `scan/format-report` re-export: that re-export drags the
 // scan orchestrator's import graph in for one string constant.
@@ -172,7 +173,8 @@ export function classifyDrift(scoreDelta: number | null, newCriticalHighCount: n
  * are regressions; vanished issues (in baseline but not current) are improvements.
  * `info` findings are observations ("SPF record configured"), not issues, so neither
  * list carries them. A category whose control the current scan measured as absent
- * resolves nothing: the old record's weaknesses vanished with the record.
+ * resolves nothing: the old record's weaknesses vanished with the record. Neither does an
+ * issue the current scan could not look up.
  * Same finding with different severity is reported as changed.
  *
  * @param baselineTakenAt - When the baseline was scanned; untrusted, may be anything.
@@ -207,6 +209,8 @@ export function computeDrift(domain: string, baseline: ScanScore, current: ScanS
 	const improvements: DriftFinding[] = [];
 	const regressions: DriftFinding[] = [];
 	const changed: DriftReport['changed'] = [];
+	/** Some of the score change comes from a check that one of the scans could not read in full. */
+	let pointsUncertain = false;
 
 	if (bothGraded) {
 		// --- Category deltas (only changed categories) ---
@@ -247,11 +251,24 @@ export function computeDrift(domain: string, baseline: ScanScore, current: ScanS
 				.map((f) => f.category),
 		);
 
+		// An issue that the current scan could not look up is not resolved.
+		const unreadNow = unreadParts(current.findings ?? []);
+		const unreadBefore = unreadParts(baseline.findings ?? []);
+		// Without category scores on both sides the total is all there is to go by.
+		const hasCategories = Object.keys(baseScores).length > 0 && Object.keys(curScores).length > 0;
+		pointsUncertain = hasCategories && (notComparable.size > 0 || unreadNow.size > 0 || unreadBefore.size > 0);
+
+		const heldBack = new Set<string>();
+
 		// Issues in baseline but not in current → improvements (resolved)
 		for (const [key, f] of baselineMap) {
 			const cur = currentMap.get(key);
 			if (!cur) {
 				if (f.severity === 'info' || controlAbsent.has(f.category)) continue;
+				if (isUnread(f, unreadNow, domain)) {
+					heldBack.add(f.category);
+					continue;
+				}
 				improvements.push({ category: f.category, title: f.title, severity: f.severity, detail: f.detail });
 			} else if (cur.severity !== f.severity) {
 				changed.push({
@@ -262,6 +279,11 @@ export function computeDrift(domain: string, baseline: ScanScore, current: ScanS
 					previousSeverity: f.severity,
 				});
 			}
+		}
+
+		// The points an unread issue cost came back only because it was not read.
+		for (const cat of heldBack) {
+			if ((categoryDeltas[cat]?.delta ?? 0) > 0 && !improvements.some((f) => f.category === cat)) delete categoryDeltas[cat];
 		}
 
 		// Issues in current but not in baseline → regressions (new issues)
@@ -283,7 +305,12 @@ export function computeDrift(domain: string, baseline: ScanScore, current: ScanS
 				(f.severity === 'critical' || f.severity === 'high') && (SEVERITY_RANK[f.severity] ?? 0) > (SEVERITY_RANK[f.previousSeverity] ?? 0),
 		).length;
 
-	const classification = bothGraded ? classifyDrift(scoreDelta ?? 0, newCriticalHighCount, improvements.length) : 'inconclusive';
+	// Points that moved because a check was not read say nothing about the domain. When there may be
+	// such points, the score counts only in a direction that a category measured both times moved in.
+	const points = scoreDelta ?? 0;
+	const measuredMove = Object.values(categoryDeltas).some(({ delta }) => delta * points > 0);
+	const comparableDelta = pointsUncertain && !measuredMove ? 0 : points;
+	const classification = bothGraded ? classifyDrift(comparableDelta, newCriticalHighCount, improvements.length) : 'inconclusive';
 
 	return {
 		domain,
