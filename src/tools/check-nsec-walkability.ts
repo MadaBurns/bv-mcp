@@ -7,7 +7,7 @@
  * Workers-compatible: uses fetch API only (DNS-over-HTTPS).
  */
 
-import { buildRcodeAbstentionResult } from '@blackveil/dns-checks';
+import { auditNsec3Params, buildRcodeAbstentionResult, parseNsec3Param } from '@blackveil/dns-checks';
 import { queryDnsRecordsWithRcode } from '../lib/dns';
 import { inheritedZoneFinding, resolveZoneApex } from '../lib/zone-apex';
 import type { QueryDnsOptions, DnsAuthority, DohResponse } from '../lib/dns-types';
@@ -132,39 +132,10 @@ const NSEC3_HASH_ALGORITHMS: Record<number, string> = {
 	1: 'SHA-1',
 };
 
-/** Parsed NSEC3PARAM fields. */
-interface Nsec3Params {
-	algorithm: number;
-	algorithmName: string;
-	flags: number;
-	iterations: number;
-	salt: string; // "-" means empty
-}
+type Nsec3Params = NonNullable<ReturnType<typeof parseNsec3Param>>;
 
-/**
- * Parse an NSEC3PARAM data string: "algorithm flags iterations salt"
- * Salt of "-" indicates an empty salt (RFC 5155 §4.2).
- */
-function parseNsec3Param(data: string): Nsec3Params | null {
-	const parts = data.trim().split(/\s+/);
-	if (parts.length < 4) return null;
-
-	const algorithm = parseInt(parts[0], 10);
-	const flags = parseInt(parts[1], 10);
-	const iterations = parseInt(parts[2], 10);
-	const salt = parts[3];
-
-	if (!Number.isFinite(algorithm) || !Number.isFinite(flags) || !Number.isFinite(iterations)) {
-		return null;
-	}
-
-	return {
-		algorithm,
-		algorithmName: NSEC3_HASH_ALGORITHMS[algorithm] ?? `Unknown (${algorithm})`,
-		flags,
-		iterations,
-		salt,
-	};
+function algorithmName(params: Nsec3Params): string {
+	return NSEC3_HASH_ALGORITHMS[params.algorithm] ?? `Unknown (${params.algorithm})`;
 }
 
 /**
@@ -234,7 +205,7 @@ async function assessZone(domain: string, dnsOptions?: QueryDnsOptions): Promise
 	}
 
 	if (nsec3Records.length === 0) return assessZoneWithoutNsec3Param(domain, dnsOptions);
-	return assessNsec3Param(domain, nsec3Records[0]);
+	return assessNsec3Param(domain, nsec3Records);
 }
 
 /** Finding for a zone with no NSEC3PARAM that is not DNSSEC-signed at all. */
@@ -357,59 +328,32 @@ function optOutFinding(domain: string, params: Nsec3Params): Finding {
 	);
 }
 
-function minimalParamsFinding(domain: string, params: Nsec3Params): Finding {
-	// RFC 9276 default: 0 iterations, no salt — low enumeration cost
-	return createFinding(
-		CATEGORY,
-		'NSEC3 with minimal parameters',
-		'medium',
-		`NSEC3PARAM for ${domain} uses 0 iterations and no salt (RFC 9276 recommended defaults). While NSEC3 prevents trivial zone walking, the low enumeration cost means offline dictionary attacks against the hashed names are feasible. Algorithm: ${params.algorithmName}. Note: this tool analyzes NSEC3PARAM configuration only and cannot probe for actual NSEC3 denial records via DoH.`,
-		{
-			domain,
-			algorithm: params.algorithmName,
-			algorithmId: params.algorithm,
-			iterations: params.iterations,
-			salt: params.salt,
-			hasSalt: false,
-		},
-	);
+/**
+ * Rate the parameters with the RFC 9276 audit `check_dnssec` runs, so both tools give
+ * one record the same severity: 0 iterations with no salt is compliant (info).
+ */
+function nsec3ParamFindings(domain: string, records: string[], params: Nsec3Params): Finding[] {
+	const metadata = {
+		domain,
+		algorithm: algorithmName(params),
+		algorithmId: params.algorithm,
+		iterations: params.iterations,
+		salt: params.salt,
+		hasSalt: params.salt !== '-',
+		missingControl: false,
+	};
+	return auditNsec3Params(domain, records).map((f) => createFinding(CATEGORY, f.title, f.severity, f.detail, metadata));
 }
 
-function configuredParamsFinding(domain: string, params: Nsec3Params): Finding {
-	const hasSalt = params.salt !== '-';
-	// Has salt and/or iterations > 0 — standard NSEC3 configuration
-	return createFinding(
-		CATEGORY,
-		'NSEC3 parameters configured',
-		'info',
-		`NSEC3PARAM for ${domain}: algorithm ${params.algorithmName}, ${params.iterations} iteration${params.iterations !== 1 ? 's' : ''}, salt ${hasSalt ? params.salt : 'none'}. Zone uses NSEC3 hashed denial-of-existence, which mitigates trivial zone walking. Note: this tool analyzes configuration parameters only.`,
-		{
-			domain,
-			algorithm: params.algorithmName,
-			algorithmId: params.algorithm,
-			iterations: params.iterations,
-			salt: params.salt,
-			hasSalt,
-		},
-	);
-}
-
-function nsec3ParamsFinding(domain: string, params: Nsec3Params): Finding {
-	// Assess walkability risk based on parameters
-	const hasIterations = params.iterations > 0;
-	const hasSalt = params.salt !== '-';
-	return !hasIterations && !hasSalt ? minimalParamsFinding(domain, params) : configuredParamsFinding(domain, params);
-}
-
-/** Analyse the first NSEC3PARAM record (zones should have exactly one). */
-function assessNsec3Param(domain: string, record: string): CheckResult {
-	const params = parseNsec3Param(record);
+/** Analyse NSEC3PARAM (zones should have exactly one; opt-out is read from the first). */
+function assessNsec3Param(domain: string, records: string[]): CheckResult {
+	const params = parseNsec3Param(records[0]);
 
 	if (!params) {
 		return buildCheckResult(CATEGORY, [
-			createFinding(CATEGORY, 'Unparseable NSEC3PARAM', 'info', `NSEC3PARAM record for ${domain} could not be parsed: ${record}`, {
+			createFinding(CATEGORY, 'Unparseable NSEC3PARAM', 'info', `NSEC3PARAM record for ${domain} could not be parsed: ${records[0]}`, {
 				domain,
-				raw: record,
+				raw: records[0],
 			}),
 		]) as CheckResult;
 	}
@@ -417,6 +361,6 @@ function assessNsec3Param(domain: string, record: string): CheckResult {
 	const findings: Finding[] = [];
 	// Check opt-out flag (bit 0 of flags)
 	if (params.flags & 1) findings.push(optOutFinding(domain, params));
-	findings.push(nsec3ParamsFinding(domain, params));
+	findings.push(...nsec3ParamFindings(domain, records, params));
 	return buildCheckResult(CATEGORY, findings) as CheckResult;
 }

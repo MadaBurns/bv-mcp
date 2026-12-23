@@ -7,6 +7,7 @@
 
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { setupFetchMock, createDohResponse } from './helpers/dns-mock';
+import { dnskeyRecord, dsRecord } from './helpers/dnssec-fixtures';
 import { RecordType } from '../src/lib/dns-types';
 
 const { restore } = setupFetchMock();
@@ -34,8 +35,8 @@ function mockDns(route: (name: string, type: keyof typeof RecordType, cd: boolea
 }
 
 const ABSTAINED = { score: 0, passed: false, checkStatus: 'error', partial: true };
-const DNSKEY = '257 3 13 mdsswUyr3DPW132mOi8V9xESWE8jTo0d';
-const DS = '2371 13 2 1F987CC6583E92DF0890718C42';
+const DNSKEY = dnskeyRecord();
+const DS: Record<string, string> = { com: await dsRecord('com', DNSKEY), 'example.com': await dsRecord('example.com', DNSKEY) };
 
 describe('check_nsec_walkability', () => {
 	async function run() {
@@ -69,7 +70,7 @@ describe('check_dnssec_chain', () => {
 		mockDns((name, type, cd) => {
 			if (type !== 'DS' && type !== 'DNSKEY') return undefined;
 			if (name === 'example.com') return target(type, cd);
-			return type === 'DS' ? [DS] : [DNSKEY];
+			return type === 'DS' ? [DS[name]] : [DNSKEY];
 		});
 	}
 
@@ -88,7 +89,7 @@ describe('check_dnssec_chain', () => {
 	});
 
 	it('still reports a broken chain when DNSKEY fails validation but answers with validation off', async () => {
-		mockChain((type, cd) => (type === 'DS' ? [DS] : cd ? [DNSKEY] : 'servfail'));
+		mockChain((type, cd) => (type === 'DS' ? [DS['example.com']] : cd ? [DNSKEY] : 'servfail'));
 		const result = await run();
 		expect(result.score).toBe(45);
 		expect(result.findings.some((f) => f.title === 'Broken DNSSEC chain at example.com')).toBe(true);
