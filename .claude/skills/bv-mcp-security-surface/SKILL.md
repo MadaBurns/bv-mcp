@@ -189,6 +189,40 @@ class and `handleBoundPublicDoorRequest` in `src/index.ts`; tests
 - ⚠️ A plain binding (no `entrypoint`) still reaches the default handler and is
   logged as `public` with no client IP. Use the named entry point.
 
+## Keyless doors (`TrackerDoor`, `MobileDoor`, `OperatorDoor`)
+
+Named entry points for this account's own callers, usable with **no API key**.
+Being able to bind to the name is the grant, so the rights are fixed per door in
+one table, `KEYLESS_DOORS` (`src/lib/keyless-door.ts`). All three share
+`handleKeylessDoorRequest` in `src/index.ts`; tests `test/keyless-doors.spec.ts`.
+
+| Entry point | Path and methods | Rights | `client_type` in the log |
+|---|---|---|---|
+| `TrackerDoor` | `/mcp`; GET, POST, DELETE | `developer` tier on its own principal | `tracker` |
+| `MobileDoor` | `/internal/tools/call`; POST | the internal `mobile` principal: `scan_domain` only, no batch, no tenant headers | `mobile` |
+| `OperatorDoor` | `/mcp`; GET, POST, DELETE | `owner` tier; `OWNER_ALLOW_IPS` does not apply, because there is no client IP | `operator` |
+
+- Any other path is **404** and any other method **405**, before the app runs.
+- Recognised by **object identity**, like the bound public door: a module-private
+  `WeakMap<Request, KeylessCaller>` filled only by `admitKeylessRequest`. ⚠️ Never
+  replace it with a header, query or body check. A public caller could then claim
+  owner rights; the spec fails if you do.
+- **What the caller sends cannot change its rights.** The door drops
+  `cf-connecting-ip`, `Authorization`, `X-API-Key`, `X-BV-Legacy-Owner-Token` and
+  `?api_key=`, and never calls `resolveTier`. A new way to present a credential
+  or an address must be added to `DROPPED_HEADERS`.
+- Each `/mcp` door has its own `keyHash`, so its quotas, concurrency, sessions
+  and brand-audit ownership are its own. Items created earlier under an API key
+  belong to that key's principal and are not visible through the door.
+- `MobileDoor` picks the `mobile` principal before the bearer gate, so
+  `REQUIRE_INTERNAL_AUTH=false` does not widen it.
+- Access-log rows carry `source = 'binding'` and the caller name in `client_type`.
+  As on every door, only calls that name a domain write a row.
+- ⚠️ Any Worker on the same Cloudflare account can bind to these names, and so can
+  a local process logged in to it. Do not share the account with untrusted code.
+- A new caller gets its own row in `KEYLESS_DOORS` and its own class. Do not add
+  a caller name parameter to an existing door.
+
 ## Enterprise Managed Auth (jwt-bearer / ID-JAG)
 
 `POST /oauth/token` `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer` (`handleJwtBearerGrant` → `acceptIdJag`, `src/oauth/token.ts`; the 600/min per-IP ceiling runs before the body read for every grant, then jwt-bearer uses only its (IP, issuer) 120/min bucket and never the 30/min shared bucket). Customer guide `docs/enterprise-managed-auth.md`; seeding `docs/operator-runbook.md` §8a.

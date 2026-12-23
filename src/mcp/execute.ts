@@ -169,6 +169,8 @@ export interface ExecuteMcpRequestOptions {
 	 * in the `mcp_access_log.source` column.
 	 */
 	source?: string;
+	/** Fixed name of the keyless door that admitted the request. Replaces the detected client in the access log's `client_type`. */
+	callerName?: string;
 	/**
 	 * Phase 1, decision #2 — when on AND the event is internal-source, route the
 	 * access-log write to the low-cardinality `mcp_access_rollup` counter instead

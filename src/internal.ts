@@ -38,6 +38,7 @@ import { parseWebPostureEnabled } from './tools/scan/web-posture';
 import { handleToolsCall, INTERNAL_BATCH_SAFE_TOOLS } from './handlers/tools';
 import { isAuthorizedRequest } from './lib/auth';
 import { BOUND_DOOR_SOURCE } from './lib/bound-door';
+import { keylessDoorCaller } from './lib/keyless-door';
 import { createAnalyticsClient } from './lib/analytics';
 import { parseScoringConfigCached } from './lib/scoring-config';
 import { buildBrandTierLookups } from './lib/brand-tier-lookups';
@@ -757,9 +758,16 @@ const MOBILE_ACCESSIBLE_PATHS: ReadonlySet<string> = new Set(['/internal/tools/c
 // narrow `.use('/tools/call', …)` plus a broad `.use('/tools/*', …)` would run both on
 // /tools/call and the broader web-only gate would then reject a valid mobile bearer. Selecting
 // the gate per-request inside a single registration is what keeps that correct.
-internalRoutes.use('/tools/*', (c, next) =>
-	(MOBILE_ACCESSIBLE_PATHS.has(new URL(c.req.url).pathname) ? webMobileAndTenantToolGate : webAndTenantToolGate)(c, next),
-);
+internalRoutes.use('/tools/*', (c, next) => {
+	if (!MOBILE_ACCESSIBLE_PATHS.has(new URL(c.req.url).pathname)) return webAndTenantToolGate(c, next);
+	// The keyless mobile door stands in for the mobile bearer, with the same principal and rights. It is
+	// decided before the gate, so REQUIRE_INTERNAL_AUTH=false cannot widen it to the `network` principal.
+	if (keylessDoorCaller(c.req.raw) === 'mobile') {
+		c.set('internalPrincipal', 'mobile');
+		return next();
+	}
+	return webMobileAndTenantToolGate(c, next);
+});
 internalRoutes.use('/analytics/*', webOnlyGate);
 internalRoutes.use('/tenants/*', tenantOnlyGate);
 
@@ -938,12 +946,14 @@ internalRoutes.post('/tools/call', async (c) => {
 	// key_hash null, x-bv-caller → client_type. Best-effort via waitUntil.
 	const accessLogDomains = extractAccessLogDomains(body.arguments);
 	if (accessLogDomains.length > 0) {
+		const doorCaller = keylessDoorCaller(c.req.raw);
 		recordInternalAccessLog({
 			toolName: normalizeToolName(body.name),
 			domain: accessLogDomains[0],
 			domains: accessLogDomains,
 			status: result.isError ? 'error' : 'pass',
-			clientType: c.req.header(AGENT_CALLER_HEADER) ?? null,
+			clientType: doorCaller ?? c.req.header(AGENT_CALLER_HEADER) ?? null,
+			source: doorCaller ? BOUND_DOOR_SOURCE : undefined,
 			intelligenceDb: c.env.INTELLIGENCE_DB,
 			analyticsQueue: c.env.MCP_ANALYTICS_QUEUE,
 			analyticsPiiLevel: parseAnalyticsPiiLevel(c.env.ANALYTICS_PII_LEVEL),

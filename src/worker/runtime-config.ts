@@ -13,7 +13,6 @@ type OAuthEnv = {
 export type CertificateIndexEnv = {
 	BV_CERTSTREAM?: Fetcher;
 	BV_CERTSTREAM_ADMIN_KEY?: string;
-	BV_INTERNAL_DEV_KEY?: string;
 };
 
 export type CtSourceEnv = CertificateIndexEnv & {
@@ -33,9 +32,9 @@ export function resolveOAuthAvailability(env: OAuthEnv): OAuthAvailability {
 	return 'ready';
 }
 
-/** Prefer the dedicated token while preserving the legacy internal-key fallback. */
+/** The dedicated certificate-index read key. No other credential is ever sent to the index. */
 export function resolveCertstreamAuthToken(env: RuntimeConfigEnv): string | undefined {
-	return env.BV_CERTSTREAM_ADMIN_KEY || env.BV_INTERNAL_DEV_KEY;
+	return env.BV_CERTSTREAM_ADMIN_KEY || undefined;
 }
 
 /**

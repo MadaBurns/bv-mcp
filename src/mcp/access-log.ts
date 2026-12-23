@@ -102,6 +102,7 @@ function accessLogCallerFields(options: ExecuteMcpRequestOptions) {
 		...nullableFields(options, ['country', 'region', 'city', 'latitude', 'longitude', 'asn', 'asOrg']),
 		keyHash: options.analyticsKeyHash ?? null,
 		...nullableFields(options, ['clientType', 'colo', 'sessionHash', 'userAgent']),
+		...(options.callerName ? { clientType: options.callerName } : {}),
 	};
 }
 
@@ -230,6 +231,8 @@ export interface RecordInternalAccessLogInput {
 	status: string;
 	/** x-bv-caller header value, stored in the `client_type` column. */
 	clientType?: string | null;
+	/** Door label for the `source` column. Defaults to `'internal'`. */
+	source?: string;
 	intelligenceDb?: D1Database;
 	analyticsQueue?: { send(message: unknown, options?: { contentType?: 'json' }): Promise<void> };
 	analyticsPiiLevel?: import('../lib/analytics-pii').AnalyticsPiiLevel;
@@ -272,7 +275,7 @@ export function recordInternalAccessLog(input: RecordInternalAccessLogInput): vo
 		keyHash: undefined,
 		clientType: input.clientType ?? undefined,
 		country: undefined,
-		source: 'internal',
+		source: input.source ?? 'internal',
 		intelligenceDb: input.intelligenceDb,
 		analyticsQueue: input.analyticsQueue,
 		analyticsPiiLevel: input.analyticsPiiLevel,
