@@ -8,6 +8,10 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+### Removed
+
+- A finished tenant scan no longer sends a copy (domain, grade, score) to the website, where nothing read it. Scans are still saved in the tenant database.
+
 ## [3.134.0] - 2026-12-23
 
 Scans of several domains in one call now use more of a key's daily limits. Scores and findings are unchanged.
