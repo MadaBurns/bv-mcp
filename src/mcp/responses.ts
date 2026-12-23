@@ -180,7 +180,7 @@ function paidToolError(id: JsonRpcRequest['id'], toolName: string, challenge?: s
 		message =
 			upgradeData.upgrade.channel === 'self_serve'
 				? `Upgrade required: ${toolName} requires a paid plan.`
-				: `Upgrade required: ${toolName} is available on a vetted plan — contact us to enable it.`;
+				: `Upgrade required: ${toolName} is available on a vetted ${upgradeData.upgrade.tier_required === 'enterprise' ? 'enterprise ' : ''}plan — contact us to enable it.`;
 	}
 	return jsonRpcError(id, JSON_RPC_ERRORS.UPGRADE_REQUIRED, message, upgradeData);
 }
