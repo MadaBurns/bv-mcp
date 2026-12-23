@@ -398,7 +398,7 @@ in "Binding notes" below.
 | `CF_ACCOUNT_ID` / `CF_ANALYTICS_TOKEN`                                             | var / Secret     | Alerting query auth                                                                                                                         |
 | `TENANT_REGISTRY_DB` / `TENANT_DB_<ID>` | D1 | Tenant registry + per-tenant databases, resolved by the `TENANT_DB_` prefix convention (`src/tenants/tenant-resolver.ts`). Overlay-only |
 | `BV_SCANNER_QUEUE` / `ASYNC_BATCH_QUEUE` | Queue | Scheduled/tenant rescans (consumer `max_batch_size: 25`, DLQ `bv-scanner-dlq`) / async batch scans (DLQ `async-batch-scan-dlq`). Overlay-only |
-| `BV_SCANNER_SLOW_QUEUE` / `SCAN_SCHEDULE_DB` / `MCP_ACCESS_LOG_ARCHIVE` / `TENANT_DISPATCH_NAMESPACE` | Queue / D1 / R2 / Dispatch ns | **Dark, unbound in prod.** Each read is guarded; absent → feature skipped. ⚠️ Binding a dispatch namespace needs a new `OVERLAY_MERGED_KEYS` entry — the injector fails closed on the unknown key |
+| `MCP_ACCESS_LOG_ARCHIVE` / `TENANT_DISPATCH_NAMESPACE` | R2 / Dispatch ns | **Dark, unbound in prod.** Each read is guarded; absent → feature skipped. ⚠️ Binding a dispatch namespace needs a new `OVERLAY_MERGED_KEYS` entry — the injector fails closed on the unknown key |
 | `MCP_ACCESS_LOG_IP_ENCRYPTION_KEY` / `MCP_ACCESS_LOG_IP_KEY_VERSION` | Secret / var | Access-log IP encryption key (deploy-required) and its key version |
 | `REQUIRE_INTERNAL_AUTH` | var | Bearer gate on `/internal/tools/*` + `/analytics/*`; active unless `'false'` |
 | `REJECT_QUERY_API_KEY` | var | FIND-01: `'true'` ignores `?api_key=` (request proceeds as free). Deploy-required `'true'` |

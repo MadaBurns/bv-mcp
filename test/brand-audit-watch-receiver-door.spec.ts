@@ -157,6 +157,22 @@ describe('Brand Drift receiver as a watch webhook — per door', () => {
 		expect(inserts[0]).toContain(RECEIVER_URL);
 	});
 
+	it.each([
+		['is not charged for the reserved receiver', RECEIVER_URL, null],
+		['is charged for another webhook', EXTERNAL_URL, 'developer'],
+	])('a watch of a delegated tenant %s', async (_label, webhookUrl, tier) => {
+		const { db, inserts } = recordingDb();
+		const tenantKey = 'synthetic-tenant-delegation-credential';
+		await registerViaInternalDoor(
+			webhookUrl,
+			{ ...doorEnv(db), BV_MCP_TOOL_DELEGATION_KEY: tenantKey, OAUTH_ISSUER: 'https://example.com' },
+			{ Authorization: `Bearer ${tenantKey}`, 'X-Tenant': 'tenant_123', 'X-Auth-Tier': 'developer' },
+		);
+		const [, ownerId, , , , , , quotaPrincipalId, quotaTier] = inserts[0];
+		expect(quotaPrincipalId).toBe(ownerId);
+		expect(quotaTier).toBe(tier);
+	});
+
 	it('internal tool door: the first-party service can still register a watch on its own receiver', async () => {
 		const { db, inserts } = recordingDb();
 		const response = await registerViaInternalDoor(RECEIVER_URL, doorEnv(db));

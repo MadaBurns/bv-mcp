@@ -115,10 +115,62 @@ blocked until `PRAGMA table_info(brand_audit_watches)` shows both
 `last_classification_result_json` and `pending_webhook_json`. The former is the
 full result matching `last_classification_hash`; the latter is the exact
 pending `{ payload, currentResult }` envelope replayed after delivery failure.
+
+The active-watch limit and the monthly budget need the columns in
+[`scripts/brand-audit/sql/0002_watch_quota_identity.sql`](../../scripts/brand-audit/sql/0002_watch_quota_identity.sql).
+Apply it exactly once, also **before** the deploy:
+
+```bash
+npx wrangler d1 execute <brand-audit-db-name> --remote \
+  --file scripts/brand-audit/sql/0002_watch_quota_identity.sql
+```
+
+It adds three nullable columns: `quota_principal_id`, `quota_tier` and
+`quota_resume_at`. The previous Worker version ignores them, so applying the
+file early is safe. See [Watch limit and monthly budget](#watch-limit-and-monthly-budget).
+
 Both `npm run deploy:prod` and `scripts/deploy-private.mjs` run
 `scripts/brand-audit-schema-preflight.mjs` before the `cf deploy` step. That gate is
-read-only and fails closed when the binding, query, or either column is absent;
+read-only and fails closed when the binding, the query, or any required column is absent;
 it never applies the migration for the operator.
+
+### Watch limit and monthly budget
+
+- **Limit.** A quota identity can have 20 active watches. The identity is the
+  organisation for people who sign in through one, and the caller otherwise.
+  Listing, deleting and webhooks stay per person (`owner_id`).
+- **Budget.** Each scheduled run uses one unit of the identity's monthly brand
+  audit budget, at the tier stored when the watch was registered. Owner tier is
+  unlimited. After a change of plan, delete the watch and register it again to
+  store the new tier.
+- **One charge per run.** The budget counter stores the audit ID of a run in the
+  same transaction as the count. A retry asks again and is not charged again,
+  also when the first answer was lost or the retry falls in the next month. The
+  stored ID expires 48 hours after the month ends. A run that is still not
+  enqueued 24 hours after the end of the month it started in goes out without a
+  new charge, because an earlier charge can no longer be ruled out.
+- **Budget spent.** The run is not enqueued. `quota_resume_at` keeps the watch
+  out of the tick until the next UTC month, then it runs again by itself. The
+  log records `brand_watch_budget_spent`. `list_brand_audit_watches` shows such a
+  watch with `pausedReason: "monthly_budget_spent"` and `pausedUntil` (epoch ms).
+- **No budget.** A caller whose tier has a monthly budget of 0 cannot register a
+  watch.
+- **Watches registered by the first-party website** use no budget. This needs
+  both the authenticated internal tool door and the first-party receiver as
+  `webhook_url`. Such a watch is stored without a tier and still counts towards
+  the limit of 20. A watch from the same tenant with another webhook, or with
+  none, is charged. Public callers cannot use that receiver.
+- **Counter unavailable.** The run is not enqueued and stays due, so the next
+  tick tries again. The log records `brand_watch_budget_unavailable`. Charged
+  runs need the `RATE_LIMIT` and `QUOTA_COORDINATOR` bindings. During a gradual
+  rollout a counter still on the previous version refuses these requests, and
+  the runs wait in the same way.
+- **Watches registered before these columns existed** have no stored tier. They
+  keep running and are not charged. They count towards the limit of the person
+  in `owner_id`, not towards an organisation's shared limit.
+- **Columns missing.** The Worker still registers, lists, deletes and runs
+  watches. The limit is then per person and no run is charged. Watches
+  registered in that state stay uncharged after the columns are added.
 
 ### Cross-repository rollout order
 
@@ -126,7 +178,7 @@ The Brand Drift authentication transition is producer-first:
 
 1. Provision the same strong, distinct `BV_MCP_BRAND_WEBHOOK_KEY` on
    `bv-dns-security-mcp` and `bv-web-prod`.
-2. Apply the outbox migration above and pass the read-only schema preflight.
+2. Apply both migrations above and pass the read-only schema preflight.
 3. Deploy and verify this new MCP producer.
 4. Only then deploy the bearer-requiring `bv-web-prod` receiver.
 
@@ -145,7 +197,7 @@ npx wrangler d1 execute <brand-audit-db-name> --remote --command \
   "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
 
 npx wrangler d1 execute <brand-audit-db-name> --remote --command \
-  "SELECT name FROM pragma_table_info('brand_audit_watches') WHERE name IN ('last_classification_result_json', 'pending_webhook_json') ORDER BY name"
+  "SELECT name FROM pragma_table_info('brand_audit_watches') WHERE name IN ('last_classification_result_json', 'pending_webhook_json', 'quota_principal_id', 'quota_tier', 'quota_resume_at') ORDER BY name"
 
 npx wrangler queues list
 ```

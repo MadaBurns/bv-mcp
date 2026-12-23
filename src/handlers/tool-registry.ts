@@ -705,7 +705,13 @@ export const TOOL_REGISTRY: Record<string, ToolRegistryEntry> = {
 					webhook_url: args.webhook_url as string | undefined,
 				},
 				principalId,
-				{ db, signingSecret: ro?.watchWebhookSigningSecret, allowBrandDriftReceiver: ro?.allowBrandDriftReceiver === true },
+				{
+					db,
+					signingSecret: ro?.watchWebhookSigningSecret,
+					allowBrandDriftReceiver: ro?.allowBrandDriftReceiver === true,
+					quotaPrincipalId: ro?.quotaPrincipalId,
+					quotaTier: ro?.authTier,
+				},
 			);
 		},
 		cacheTtlSeconds: 0,

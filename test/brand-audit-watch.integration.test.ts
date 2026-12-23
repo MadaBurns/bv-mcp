@@ -51,7 +51,10 @@ CREATE TABLE IF NOT EXISTS brand_audit_watches (
   last_classification_result_json TEXT,
   pending_webhook_json TEXT,
   active INTEGER NOT NULL DEFAULT 1,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  quota_principal_id TEXT,
+  quota_tier TEXT,
+  quota_resume_at INTEGER
 );`;
 
 beforeAll(async () => {
@@ -212,8 +215,7 @@ describe('register_brand_audit_watch', () => {
 
 		const insert = calls.find((c) => c.sql.includes('INSERT INTO brand_audit_watches'));
 		expect(insert?.sql).toContain('SELECT COUNT(*)');
-		expect(insert?.sql).toContain('WHERE owner_id = ? AND active = 1');
-		expect(insert?.binds.slice(-2)).toEqual(['owner-1', 20]);
+		expect(insert?.binds.slice(-3)).toEqual(['owner-1', 'owner-1', 20]);
 
 		// Real proof: nothing past the cap was actually written.
 		const count = await brandAuditDb()

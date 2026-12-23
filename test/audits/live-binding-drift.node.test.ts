@@ -116,7 +116,7 @@ describe('scanCodeEnvNames', () => {
 	it('finds names the real src reads (positive control)', () => {
 		const names = scanCodeEnvNames(join(root, 'src'));
 		expect(names.has('SCAN_CACHE')).toBe(true);
-		expect(names.has('BV_SCANNER_SLOW_QUEUE')).toBe(true);
+		expect(names.has('MCP_ANALYTICS_QUEUE')).toBe(true);
 	});
 });
 

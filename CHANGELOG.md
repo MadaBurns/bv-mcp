@@ -15,6 +15,13 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 - A brand audit watch takes its first result under new classification rules as the baseline without an alert. Later changes alert as before.
 - A brand audit watch does not alert because a nameserver check could not run. Findings that depend on the check carry `nameserverCheck`.
 - Tenant discovery adds a DMARC report address to a portfolio only when that domain confirms it accepts the reports.
+- Brand audit watches of people who sign in through one organization share the limit of 20 active watches. Other callers keep a limit of their own.
+- Each scheduled brand audit watch run uses one unit of the monthly brand audit budget. When the budget is spent, the watch pauses and starts again next month, and `list_brand_audit_watches` shows the pause. Watches registered before this release keep running and are not charged. Watches set up on the BlackVeil website use no budget.
+- `register_brand_audit_watch` refuses a watch when the plan has no monthly brand audit budget. Self-hosted deployments apply `scripts/brand-audit/sql/0002_watch_quota_identity.sql` once before the deploy.
+
+### Removed
+
+- The unused scan scheduler and its two cron triggers (every minute and every 30 minutes), with the `SCAN_DISPATCH_ENABLED` and `SCAN_DISPATCH_BATCH_SIZE` settings and the `SCAN_SCHEDULE_DB` and `BV_SCANNER_SLOW_QUEUE` bindings. Scans and weekly portfolio scans are unchanged.
 
 ## [3.132.0] - 2026-12-23
 

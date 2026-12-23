@@ -56,6 +56,7 @@ type Call = (namespace: DurableObjectNamespace<QuotaCoordinator>, routing: Shard
 /** Security-state kinds route by coordinationKey on the frozen security sharding scheme. */
 const SECURITY_CALLS: Array<[string, Call]> = [
 	['reserve-budget', (ns) => reserveBudgetWithCoordinator('sec-key', 1, 10, 9_999_999_999_999, ns)],
+	['reserve-budget-once', (ns) => reserveBudgetWithCoordinator('sec-key', 1, 10, 9_999_999_999_999, ns, 0, 'idem-key')],
 	['claim-once', (ns) => claimOnceWithCoordinator('sec-key', 9_999_999_999_999, ns)],
 	['marker-set', (ns) => setMarkerWithCoordinator('sec-key', 9_999_999_999_999, ns)],
 	['marker-has', (ns) => hasMarkerWithCoordinator('sec-key', ns)],

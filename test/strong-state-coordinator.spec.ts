@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: BUSL-1.1
 
-import { afterEach, describe, expect, it } from 'vitest';
-import { env } from 'cloudflare:test';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { env, runInDurableObject } from 'cloudflare:test';
 import {
+	BUDGET_MARKER_GRACE_MS,
 	beginIdempotentRequestWithCoordinator,
 	bumpVersionIdempotentlyWithCoordinator,
 	bumpVersionWithCoordinator,
@@ -69,6 +70,46 @@ describe('QuotaCoordinator strong-state operations', () => {
 		expect(results.filter((result) => result?.allowed)).toHaveLength(5);
 		expect(results.filter((result) => result && !result.allowed)).toHaveLength(5);
 		expect(Math.max(...results.map((result) => result?.used ?? 0))).toBe(50);
+	});
+
+	it('reserves once per idempotency key, also when the budget is spent', async () => {
+		const expiresAt = Date.now() + 60_000;
+		const reserve = (key?: string) => reserveBudgetWithCoordinator('brand:once:month', 1, 2, expiresAt, env.QUOTA_COORDINATOR, 0, key);
+		const same = await Promise.all(Array.from({ length: 10 }, () => reserve('run-1')));
+		expect(same).toEqual(Array.from({ length: 10 }, () => ({ allowed: true, remaining: 1, limit: 2, used: 1 })));
+		// Without a key every call counts, on the same counter.
+		expect(await reserve()).toMatchObject({ allowed: true, used: 2 });
+		expect(await reserve()).toMatchObject({ allowed: false, used: 2 });
+		expect(await reserve('run-1')).toMatchObject({ allowed: true, used: 2 });
+		expect(await reserve('run-2')).toMatchObject({ allowed: false, used: 2 });
+	});
+
+	it('keeps a paid marker past its window and then removes it, and stores none for a refusal', async () => {
+		vi.useFakeTimers({ toFake: ['Date'], now: Date.UTC(2030, 4, 31, 23) });
+		try {
+			const key = 'brand:expiry:month';
+			const expiresAt = Date.UTC(2030, 5, 1);
+			const reserve = (run: string) => reserveBudgetWithCoordinator(key, 1, 1, expiresAt, env.QUOTA_COORDINATOR, 0, run);
+			const stored = () =>
+				runInDurableObject(env.QUOTA_COORDINATOR.getByName(securityStateShardNameForKey(key)), async (instance, state) => {
+					await instance.alarm();
+					return [...(await state.storage.list({ prefix: 'quota:' })).keys()].filter((name) => name.includes(key));
+				});
+			expect((await reserve('run-1'))?.allowed).toBe(true);
+			expect((await reserve('run-2'))?.allowed).toBe(false);
+			expect(await stored()).toEqual([`quota:strong:budget-paid:${key}:run-1`, `quota:strong:budget:${key}`].sort());
+
+			// The window has closed: a paid run is still known, a new one cannot use it.
+			vi.setSystemTime(expiresAt + 1);
+			expect((await reserve('run-1'))?.allowed).toBe(true);
+			expect((await reserve('run-2'))?.allowed).toBe(false);
+			expect(await stored()).toEqual([`quota:strong:budget-paid:${key}:run-1`]);
+
+			vi.setSystemTime(expiresAt + BUDGET_MARKER_GRACE_MS);
+			expect(await stored()).toEqual([]);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('allows exactly one concurrent claimant', async () => {

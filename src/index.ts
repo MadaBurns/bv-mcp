@@ -351,43 +351,14 @@ type BvMcpEnv = Env & {
 	// ─────────────────────────────────────────────────────────────────────────
 	// Scaling roadmap seams — TYPED, DEFAULT-OFF, ZERO behavior change.
 	// All fields below are optional and UNUSED by runtime code today (no branch
-	// reads them). They exist so Phase 2 (scheduled/queue-driven scanning) and
-	// Phase 4 (Workers-for-Platforms multi-tenancy) can land without re-typing the
-	// env. Typed readers live in `src/lib/scaling-flags.ts`; spec + decisions in
+	// reads them). They exist so Phase 4 (Workers-for-Platforms multi-tenancy) can
+	// land without re-typing the env. Typed readers live in
+	// `src/lib/scaling-flags.ts`; spec + decisions in
 	// `docs/superpowers/scaling-millions-domains-multitenancy.md` (companion
 	// `scaling-gates-resolved.md`). Unset on every deploy today → behavior is
 	// byte-for-byte identical. (R8 quota-sharding + R10 profile-sharding flags
 	// already exist above — NOT duplicated here.)
 	// ─────────────────────────────────────────────────────────────────────────
-
-	/**
-	 * Phase 2 (scheduler) — D1 holding the `scan_schedule` table the cron
-	 * dispatcher claim-and-advances (Form B subquery, see
-	 * `scaling-millions-domains-multitenancy.md` Gate 4). TODO(phase-2): wire the
-	 * scheduled handler once provisioned. Absent today → no scheduled scanning.
-	 */
-	SCAN_SCHEDULE_DB?: D1Database;
-	/**
-	 * Phase 2 (scheduler) — low-priority "slow lane" Queue the dispatcher fans
-	 * claimed schedule rows onto so background re-scans never contend with the
-	 * interactive `/mcp` path. TODO(phase-2): bind + add a consumer. Absent today
-	 * → nothing is enqueued. See `scaling-millions-domains-multitenancy.md`.
-	 */
-	BV_SCANNER_SLOW_QUEUE?: Queue;
-	/**
-	 * Phase 2 (scheduler) — master default-OFF flag. Only the exact string
-	 * `'true'` arms the cron dispatcher (`src/scheduler/dispatch.ts`); unset/any
-	 * other value keeps the scheduler dormant. Read via
-	 * `resolveScanDispatchConfig` in `lib/scaling-flags.ts`.
-	 */
-	SCAN_DISPATCH_ENABLED?: string;
-	/**
-	 * Phase 2 (scheduler) — max schedule rows to claim per cron tick (the
-	 * `LIMIT ?` in the Form-B claim query). String (env-var); parsed + clamped by
-	 * `resolveScanDispatchConfig`. Unset → a conservative built-in default that is
-	 * inert while `SCAN_DISPATCH_ENABLED` is off.
-	 */
-	SCAN_DISPATCH_BATCH_SIZE?: string;
 
 	/**
 	 * Phase 4 (multi-tenancy) — Workers-for-Platforms dispatch namespace binding.
@@ -1500,10 +1471,6 @@ import { securityConfigurationCollision } from './lib/security-capabilities';
 import { resolveWatchWebhookSigningSecret } from './lib/watch-webhook-signing';
 import { handleBrandAuditPdfQueue, type BrandAuditPdfConsumerDeps } from './queue/brand-audit-pdf-consumer';
 import { handleTenantCycleAlerts, handleTenantWeeklyRescan } from './tenants/scheduled-handlers';
-// Phase 2 scheduler core. The crons (`* * * * *`, `*/30 * * * *`) are in
-// `wrangler.jsonc` triggers, but the handlers no-op unless
-// `SCAN_DISPATCH_ENABLED === 'true'` AND `SCAN_SCHEDULE_DB` is bound.
-import { handleScanDispatch, handleScanRateRecompute, type ScanDispatchEnv } from './lib/scan-scheduler';
 
 /**
  * Day-of-week names → numeric form, per the cron spec. Cloudflare accepts both
@@ -1553,7 +1520,7 @@ export function normalizeCron(expr: string): string {
  * misconfigured trigger never silently runs the tenant sweep on the wrong
  * cadence.
  */
-export type CronRoute = 'daily-digest' | 'weekly-tenant-rescan' | 'scan-dispatch' | 'scan-rate-recompute' | 'periodic' | 'unknown';
+export type CronRoute = 'daily-digest' | 'weekly-tenant-rescan' | 'periodic' | 'unknown';
 
 /**
  * Map a cron expression to its dispatch route, comparing the normalized form so
@@ -1568,10 +1535,6 @@ export function routeCron(cron: string): CronRoute {
 	const normalized = normalizeCron(cron);
 	if (normalized === normalizeCron('0 8 * * *')) return 'daily-digest';
 	if (normalized === normalizeCron('0 2 * * 0')) return 'weekly-tenant-rescan';
-	// Phase 2 scheduler core. These crons are in wrangler.jsonc triggers; the
-	// handlers no-op while SCAN_DISPATCH_ENABLED is off.
-	if (normalized === normalizeCron('* * * * *')) return 'scan-dispatch';
-	if (normalized === normalizeCron('*/30 * * * *')) return 'scan-rate-recompute';
 	if (normalized === normalizeCron('*/15 * * * *')) return 'periodic';
 	return 'unknown';
 }
@@ -1671,13 +1634,6 @@ export default {
 		} else if (route === 'weekly-tenant-rescan') {
 			// Weekly Tenant rescan dispatch — Sunday 02:00 UTC.
 			ctx.waitUntil(handleTenantWeeklyRescan(env, ctx));
-		} else if (route === 'scan-dispatch') {
-			// Phase 2 scheduler (DARK) — claim-and-advance dispatch. No-ops unless
-			// SCAN_DISPATCH_ENABLED === 'true' AND SCAN_SCHEDULE_DB is bound.
-			ctx.waitUntil(handleScanDispatch(env as ScanDispatchEnv, ctx));
-		} else if (route === 'scan-rate-recompute') {
-			// Phase 2 scheduler (DARK) — persist per-lane adaptive rate to KV.
-			ctx.waitUntil(handleScanRateRecompute(env as ScanDispatchEnv, ctx));
 		} else if (route === 'periodic') {
 			ctx.waitUntil(handleScheduled(env as ScheduledEnv, event.scheduledTime));
 			ctx.waitUntil(handleFuzzingScan(env as ScheduledEnv));

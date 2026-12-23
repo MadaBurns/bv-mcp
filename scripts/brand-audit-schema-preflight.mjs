@@ -6,10 +6,18 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 
-export const REQUIRED_BRAND_AUDIT_WATCH_COLUMNS = ['last_classification_result_json', 'pending_webhook_json'];
+/** Required brand_audit_watches columns, by the migration that adds them. */
+const COLUMN_MIGRATIONS = {
+	last_classification_result_json: 'scripts/brand-audit/sql/0001_watch_webhook_outbox.sql',
+	pending_webhook_json: 'scripts/brand-audit/sql/0001_watch_webhook_outbox.sql',
+	quota_principal_id: 'scripts/brand-audit/sql/0002_watch_quota_identity.sql',
+	quota_tier: 'scripts/brand-audit/sql/0002_watch_quota_identity.sql',
+	quota_resume_at: 'scripts/brand-audit/sql/0002_watch_quota_identity.sql',
+};
 
-const PREFLIGHT_SQL =
-	"SELECT name FROM pragma_table_info('brand_audit_watches') WHERE name IN ('last_classification_result_json', 'pending_webhook_json') ORDER BY name";
+export const REQUIRED_BRAND_AUDIT_WATCH_COLUMNS = Object.keys(COLUMN_MIGRATIONS);
+
+const PREFLIGHT_SQL = `SELECT name FROM pragma_table_info('brand_audit_watches') WHERE name IN (${REQUIRED_BRAND_AUDIT_WATCH_COLUMNS.map((column) => `'${column}'`).join(', ')}) ORDER BY name`;
 
 /** Strip JSONC comments outside strings. Wrangler config does not use trailing commas. */
 export function parseJsonc(source) {
@@ -80,8 +88,9 @@ export function assertRequiredBrandAuditColumns(rawOutput) {
 	);
 	const missing = REQUIRED_BRAND_AUDIT_WATCH_COLUMNS.filter((column) => !present.has(column));
 	if (missing.length > 0) {
+		const migrations = [...new Set(missing.map((column) => COLUMN_MIGRATIONS[column]))];
 		throw new Error(
-			`BRAND_AUDIT_DB is missing required brand_audit_watches column(s): ${missing.join(', ')}. Apply scripts/brand-audit/sql/0001_watch_webhook_outbox.sql before deploying.`,
+			`BRAND_AUDIT_DB is missing required brand_audit_watches column(s): ${missing.join(', ')}. Apply ${migrations.join(' and ')} before deploying.`,
 		);
 	}
 }
