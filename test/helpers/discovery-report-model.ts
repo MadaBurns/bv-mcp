@@ -2,6 +2,8 @@
 
 import type { BrandAuditDepthSummary } from '../../src/lib/brand-audit-depth';
 import type { BrandAuditMetricsSummary } from '../../src/lib/brand-audit-metrics';
+import { normalizeRegistrar } from '../../src/lib/brand-classification';
+import { sameRegistrarFamily } from '../../src/lib/registrar-identity';
 
 type ReportBucket = 'consolidated' | 'shadowIt' | 'indeterminate' | 'impersonation' | 'impersonationSurface';
 type SourceMode = 'mcp' | 'local';
@@ -42,7 +44,7 @@ const SIGNAL_LABELS: Record<string, string> = {
 	mx_overlap: 'MX Overlap',
 	http_redirect: 'HTTP Redirect',
 	cname_alignment: 'CNAME Alignment',
-	markov_gen: 'Markov Variant',
+	markov_gen: 'Similar Name',
 };
 
 export interface BrandAuditFindingLike {
@@ -104,10 +106,20 @@ export interface DiscoveryReportModel {
 	 * the v1 sidecar ignores it (preserves byte-identical legacy output).
 	 */
 	impersonationSurfaceCandidates: DiscoveryReportCandidate[];
-	/** Real owned/controlled domains registered outside the target's primary registrar family. */
+	/** False when the audit has only a placeholder for the target's registrar, such as a failed lookup. */
+	primaryRegistrarKnown: boolean;
+	/** How many domains discovery found, when the audit classified only the first part of them. Null when it classified all. */
+	truncatedFrom: number | null;
+	/** Real owned/controlled domains registered outside the target's primary registrar family. Mirrors `buckets.shadowIt`. */
 	registrarSprawl: DiscoveryReportCandidate[];
+	/**
+	 * Every owned domain outside the target's registrar family, for the PDFs. The classifier puts an owned domain
+	 * in `shadowIt` only when it carries the brand's own label; this list adds the owned domains with another name.
+	 */
+	ownedElsewhere: DiscoveryReportCandidate[];
 	/** Authorized external vendor/service domains found through SPF, DMARC, MX, or similar delegation signals. */
 	vendorDependencies: DiscoveryReportCandidate[];
+	/** Revenue estimate. Rendered in the internal sales PDF only; the JSON file and the customer PDF leave it out. */
 	arrOpportunity: {
 		domainCount: number;
 		domainRenewals: number;
@@ -174,7 +186,6 @@ interface DiscoveryReportSidecarBase {
 	serverVersion: string;
 	primaryRegistrar: string;
 	counts: Record<ClassicReportBucket, number>;
-	arrOpportunity: DiscoveryReportModel['arrOpportunity'];
 	dataQuality: {
 		unknownRegistrarCount: number;
 		unknownRegistrarCandidates: string[];
@@ -329,6 +340,10 @@ export function buildDiscoveryReportModel(input: {
 	};
 	const impersonationSurfaceCandidates: DiscoveryReportCandidate[] = [];
 	const missingBucketCandidates: string[] = [];
+	const summary = input.result.findings.find((finding) => finding.metadata?.summary === true)?.metadata;
+	const primaryIanaId = typeof summary?.targetRegistrarIanaId === 'string' ? summary.targetRegistrarIanaId : null;
+	const primaryRegistrarKnown = normalizeRegistrar(input.primaryRegistrar) !== 'Unknown';
+	const consolidatedElsewhere = new Set<string>();
 
 	for (const finding of input.result.findings) {
 		const metadata = finding.metadata;
@@ -373,6 +388,16 @@ export function buildDiscoveryReportModel(input: {
 		if (!isBucket(rawBucket)) missingBucketCandidates.push(metadata.candidate);
 		const relationshipType = relationshipTypeFor(bucket, metadata.relationshipType);
 
+		const registrarIanaId = typeof metadata.registrarIanaId === 'string' ? metadata.registrarIanaId : null;
+		if (
+			bucket === 'consolidated' &&
+			primaryRegistrarKnown &&
+			normalizeRegistrar(registrar) !== 'Unknown' &&
+			!sameRegistrarFamily({ name: registrar, ianaId: registrarIanaId }, { name: input.primaryRegistrar, ianaId: primaryIanaId })
+		) {
+			consolidatedElsewhere.add(metadata.candidate);
+		}
+
 		buckets[bucket].push({
 			domain: metadata.candidate,
 			bucket,
@@ -397,10 +422,11 @@ export function buildDiscoveryReportModel(input: {
 	};
 	const allCandidates = [...CLASSIC_BUCKETS.flatMap((bucket) => buckets[bucket]), ...impersonationSurfaceCandidates];
 	const registrarSprawl = allCandidates.filter((candidate) => candidate.relationshipType === 'owned_off_primary_registrar');
+	const ownedElsewhere = [...registrarSprawl, ...buckets.consolidated.filter((candidate) => consolidatedElsewhere.has(candidate.domain))];
 	const vendorDependencies = allCandidates.filter((candidate) => candidate.relationshipType === 'authorized_vendor_dependency');
-	const domainRenewals = registrarSprawl.length * 150;
-	const managedDns = registrarSprawl.length * 2000;
-	const securityMonitoring = registrarSprawl.length * 1200;
+	const domainRenewals = ownedElsewhere.length * 150;
+	const managedDns = ownedElsewhere.length * 2000;
+	const securityMonitoring = ownedElsewhere.length * 1200;
 	const unknownRegistrarCandidates = allCandidates
 		.filter((candidate) => candidate.registrar === 'Unknown' || candidate.registrarSource === 'unknown')
 		.map((candidate) => candidate.domain);
@@ -410,7 +436,7 @@ export function buildDiscoveryReportModel(input: {
 	const notFoundRegistrarCandidates = allCandidates
 		.filter((candidate) => candidate.registrarSource === 'notfound')
 		.map((candidate) => candidate.domain);
-	const summary = input.result.findings.find((finding) => finding.metadata?.summary === true);
+	const discoveredTotal = numberOrNull(summary?.discoveredTotal);
 
 	return {
 		target: input.target,
@@ -418,10 +444,13 @@ export function buildDiscoveryReportModel(input: {
 		buckets,
 		counts,
 		impersonationSurfaceCandidates,
+		primaryRegistrarKnown,
+		truncatedFrom: summary?.truncated === true ? discoveredTotal : null,
 		registrarSprawl,
+		ownedElsewhere,
 		vendorDependencies,
 		arrOpportunity: {
-			domainCount: registrarSprawl.length,
+			domainCount: ownedElsewhere.length,
 			domainRenewals,
 			managedDns,
 			securityMonitoring,
@@ -433,7 +462,7 @@ export function buildDiscoveryReportModel(input: {
 			notFoundRegistrarCandidates,
 			missingBucketCandidates,
 		},
-		depth: depthSummary(summary?.metadata?.depth),
+		depth: depthSummary(summary?.depth),
 	};
 }
 
@@ -494,7 +523,6 @@ export function buildDiscoveryReportSidecar(
 		serverVersion: options.serverVersion,
 		primaryRegistrar: model.primaryRegistrar,
 		counts: model.counts,
-		arrOpportunity: model.arrOpportunity,
 		dataQuality: {
 			unknownRegistrarCount: model.dataQuality.unknownRegistrarCandidates.length,
 			unknownRegistrarCandidates: model.dataQuality.unknownRegistrarCandidates,

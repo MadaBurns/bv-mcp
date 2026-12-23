@@ -8,6 +8,16 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+### Changed
+
+- `npm run generate-report` writes two PDFs from one run: the customer report and an internal sales version. Only the sales version has the revenue estimate. The JSON file no longer has `arrOpportunity`.
+- The generated report states how complete the run was, prints evidence in plain words and recommends an action only for sections with results. It lists owned domains at another registrar when both registrars are known, and says that large shared platforms and domains that only have a similar name are left out.
+- `BV_MCP_ENDPOINT=local npm run generate-report` runs the same brand audit as the service, instead of a separate copy of the rules.
+
+### Fixed
+
+- `brand_audit_get_report` returns the discovery coverage, performance steps and graph evidence of a target. They came back empty because the nesting limit counted from the outer reply.
+
 ## [3.133.0] - 2026-12-23
 
 A monitored domain can send a change alert after this release, because some findings have a new name. Scores move only where noted under Fixed.
