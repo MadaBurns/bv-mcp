@@ -30,6 +30,14 @@ import { logError } from '../lib/log';
 import { buildCheckResult, createFinding, type CheckResult } from '../lib/scoring';
 import { sanitizeDomain, validateDomain } from '../lib/sanitize';
 import { publicBrandAuditTargetError } from '../lib/brand-audit-target-error';
+import {
+	asStoredResult,
+	followStoredResults,
+	parseStoredJson,
+	sanitizeStoredResult,
+	storedSeverity,
+	withoutVerdict,
+} from '../lib/brand-audit-stored-result';
 import { createRejectedRequestBuilder } from './async-start-error-result';
 
 import { BRAND_DISCOVERY_CATEGORY as CATEGORY } from '../lib/brand-audit-category';
@@ -186,20 +194,9 @@ interface DiscoverTargetRow {
 
 const findingsRejected = createRejectedRequestBuilder<'invalidInput' | 'notFound'>(CATEGORY, 'Discover brand domains findings');
 
-/** A still-running discovery is a poll-again state, not a rejected request, so it stays a plain finding. */
+/** A still-running discovery is a poll-again state, not a rejected request, so it stays a plain finding without a verdict. */
 function findingsError(flag: string, message: string, extra: Record<string, unknown> = {}): CheckResult {
-	return buildCheckResult(CATEGORY, [
-		createFinding(CATEGORY, `Discover brand domains findings: ${flag}`, 'high', message, { [flag]: true, ...extra }),
-	]);
-}
-
-function safeParse(json: string | null): unknown {
-	if (!json) return null;
-	try {
-		return JSON.parse(json);
-	} catch {
-		return null;
-	}
+	return withoutVerdict(createFinding(CATEGORY, `Discover brand domains findings: ${flag}`, 'info', message, { [flag]: true, ...extra }));
 }
 
 function validateOperationId(operationId: string): CheckResult | undefined {
@@ -241,18 +238,33 @@ async function discoveryTargetResult(db: D1Database, operationId: string): Promi
 		);
 	}
 
-	const parsed = safeParse(targetRow.result_json);
-	return buildCheckResult(CATEGORY, [
-		createFinding(CATEGORY, `Brand-domain discovery ${operationId}: ${targetRow.status}`, 'info', `status=${targetRow.status} target=${targetRow.target}`, {
+	const parsed = parseStoredJson(targetRow.result_json);
+	const stored = targetRow.status === 'completed' ? asStoredResult(parsed) : null;
+	const error = publicBrandAuditTargetError(targetRow.error);
+	const outcome =
+		targetRow.status === 'failed'
+			? ` — the discovery failed, so it has no verdict. ${error ?? ''}`
+			: stored
+				? ''
+				: ' — the stored result could not be read.';
+	const finding = createFinding(
+		CATEGORY,
+		`Brand-domain discovery ${operationId}: ${targetRow.status}`,
+		stored ? storedSeverity([stored]) : 'info',
+		`status=${targetRow.status} target=${targetRow.target}${outcome}`,
+		{
 			summary: true,
+			missingControl: false,
 			auditId: operationId,
 			operationId,
 			target: targetRow.target,
 			status: targetRow.status,
-			result: parsed,
-			error: publicBrandAuditTargetError(targetRow.error),
-		}),
-	]);
+			error,
+		},
+	);
+	// Attached after createFinding, already sanitized: its depth cap would empty the evidence (see sanitizeStoredResult).
+	finding.metadata = { ...finding.metadata, result: sanitizeStoredResult(parsed) };
+	return stored ? followStoredResults(finding, [stored], 1) : withoutVerdict(finding);
 }
 
 /**

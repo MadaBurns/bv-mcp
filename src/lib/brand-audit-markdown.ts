@@ -4,11 +4,9 @@
  * Markdown formatter for brand_audit_single CheckResult.
  *
  * The orchestrator output is a CheckResult — JSON-shaped. This module emits
- * the same data as a compact Markdown summary suitable for chat/CLI display
- * and as the body of an inline `format: 'markdown' | 'both'` response.
- *
- * The PDF renderer in Phase 3 will produce its own HTML template; this is the
- * lightweight inline path that doesn't need Browser Rendering.
+ * the same data as a compact Markdown summary. `brand_audit_get_report` shows it
+ * as text for a finished target (see `brand-audit-text.ts`). The PDF has its own
+ * renderer.
  */
 
 import type { CheckResult, Finding } from './scoring';
@@ -40,6 +38,9 @@ interface SummaryMeta {
 	indeterminate: number;
 	impersonation: number;
 	missingControl?: boolean;
+	/** Discovery did not complete: the list may lack domains. */
+	inconclusive?: boolean;
+	degradedPrimarySignals?: unknown;
 	targetRegistrar?: string;
 	targetRegistrarSource?: string;
 	targetRegistrant?: string | null;
@@ -81,11 +82,11 @@ function defensiveSuffix(f: Finding): string {
 	return ` _(defensive registration${reasonText})_`;
 }
 
-/** Render `result` from `brandAuditSingle()` as a compact Markdown document. */
-export function formatBrandAuditMarkdown(result: CheckResult): string {
+/** Render `result` from `brandAuditSingle()` as a compact Markdown document. `auditedDomain` names it when the result does not. */
+export function formatBrandAuditMarkdown(result: CheckResult, auditedDomain = 'unknown'): string {
 	const summary = result.findings.find((f) => f.metadata?.summary === true);
 	const summaryMeta = (summary?.metadata ?? {}) as Partial<SummaryMeta>;
-	const target = summaryMeta.target ?? 'unknown';
+	const target = summaryMeta.target ?? auditedDomain;
 	const lines: string[] = [];
 
 	lines.push(`# Brand Audit — ${sanitizeOutputText(target, 253)}`);
@@ -106,6 +107,15 @@ export function formatBrandAuditMarkdown(result: CheckResult): string {
 		for (const warning of warnings) {
 			lines.push(`> - ${sanitizeOutputText(warning, 500)}`);
 		}
+		lines.push('');
+	}
+
+	const nothingFound = !result.findings.some((f) => f.metadata?.candidate);
+	if (summaryMeta.inconclusive) {
+		const failed = Array.isArray(summaryMeta.degradedPrimarySignals) ? summaryMeta.degradedPrimarySignals.join(', ') : '';
+		const cause = failed ? `the primary discovery lookup failed (${sanitizeOutputText(failed, 100)})` : 'discovery could not complete';
+		const effect = nothingFound ? 'this audit cannot say whether related domains exist' : 'related domains may be missing from this list';
+		lines.push(`> **Incomplete:** ${cause}, so ${effect}.`);
 		lines.push('');
 	}
 
@@ -133,6 +143,11 @@ export function formatBrandAuditMarkdown(result: CheckResult): string {
 		`**Counts:** consolidated=${summaryMeta.consolidated ?? 0}  shadowIt=${summaryMeta.shadowIt ?? 0}  indeterminate=${summaryMeta.indeterminate ?? 0}  impersonation=${summaryMeta.impersonation ?? 0}`,
 	);
 	lines.push('');
+
+	if (nothingFound && !summaryMeta.inconclusive) {
+		lines.push('No related domains were found above the confidence threshold.');
+		lines.push('');
+	}
 
 	const byBucket: Record<Bucket, Finding[]> = {
 		consolidated: [],

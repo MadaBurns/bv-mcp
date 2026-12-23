@@ -27,13 +27,15 @@
  */
 
 import { logError } from '../lib/log';
-import { buildCheckResult, createFinding, type CheckResult } from '../lib/scoring';
+import { buildCheckResult, createFinding, type CheckResult, type CheckStatus } from '../lib/scoring';
 import { validateOutboundUrl, validateDomain, sanitizeDomain } from '../lib/sanitize';
 import { createRejectedRequestBuilder } from './async-start-error-result';
 import { deriveWatchWebhookSecret } from '../lib/watch-webhook-signing';
 import { isBrandDriftReceiverTarget } from '../lib/brand-drift-receiver';
 import { isMissingWatchQuotaColumn } from '../lib/brand-audit-watch-columns';
-import type { BrandAuditWatchInterval, BrandAuditWatchRow } from '../lib/db/brand-audit-schema';
+import { BRAND_AUDIT_TARGET_DEADLINE_MS, targetRunningSince } from '../lib/brand-audit-reaper';
+import { isCompletedCheck } from '../lib/ungraded-display';
+import type { BrandAuditStatus, BrandAuditWatchInterval, BrandAuditWatchRow } from '../lib/db/brand-audit-schema';
 
 import { BRAND_DISCOVERY_CATEGORY as CATEGORY } from '../lib/brand-audit-category';
 
@@ -301,14 +303,14 @@ async function webhookTokenFingerprint(webhookUrl: string | null): Promise<strin
 	}
 }
 
-type ListedWatchRow = Omit<BrandAuditWatchRow, 'quota_resume_at'> & { quota_resume_at?: number | null };
+type ListedWatchRow = Omit<BrandAuditWatchRow, 'quota_resume_at'> & { quota_resume_at?: number | null; delivery_pending: number };
 
 /** The owner's rows, without `quota_resume_at` on a database that lacks the quota columns. */
 async function selectWatches(db: D1Database, ownerId: string): Promise<ListedWatchRow[]> {
 	const select = async (extraColumn: string) => {
 		const rows = await db
 			.prepare(
-				`SELECT id, owner_id, domain, interval, webhook_url, last_run_at, last_classification_hash, active, created_at${extraColumn} FROM brand_audit_watches WHERE owner_id = ? ORDER BY created_at DESC`,
+				`SELECT id, owner_id, domain, interval, webhook_url, last_run_at, last_classification_hash, active, created_at, pending_webhook_json IS NOT NULL AS delivery_pending${extraColumn} FROM brand_audit_watches WHERE owner_id = ? ORDER BY created_at DESC`,
 			)
 			.bind(ownerId)
 			.all<ListedWatchRow>();
@@ -319,6 +321,58 @@ async function selectWatches(db: D1Database, ownerId: string): Promise<ListedWat
 	} catch (err) {
 		if (!isMissingWatchQuotaColumn(err)) throw err;
 		return select('');
+	}
+}
+
+interface LastRunRow {
+	watch_id: string;
+	audit_id: string;
+	status: BrandAuditStatus;
+	created_at: number;
+	completed_at: number | null;
+	has_result: number;
+	check_status: CheckStatus | null;
+}
+
+interface LastRun {
+	auditId: string;
+	/** `incomplete` = the run ended, but a lookup it depends on failed, so it has no verdict. */
+	status: BrandAuditStatus | 'incomplete';
+}
+
+/**
+ * The audit of each watch's last run. A watch row does not store it, so take the owner's newest scheduled
+ * audit of that domain that existed when the run was sent (`last_run_at`). Two watches on one domain that
+ * ran in the same tick can show each other's audit; both audited the same domain at the same moment.
+ */
+const LAST_RUNS_SQL = `SELECT w.id AS watch_id, t.audit_id, t.status, t.created_at, t.completed_at, t.result_json IS NOT NULL AS has_result,
+	  CASE WHEN json_valid(t.result_json) THEN json_extract(t.result_json, '$.checkStatus') END AS check_status
+	FROM brand_audit_watches w
+	JOIN brand_audit_targets t ON t.target = w.domain AND t.audit_id = (
+	  SELECT a.id
+	  FROM brand_audits a
+	  JOIN brand_audit_targets run ON run.audit_id = a.id AND run.target = w.domain
+	  WHERE a.owner_id = w.owner_id AND substr(a.id, 1, 6) = 'watch_' AND a.created_at <= w.last_run_at
+	  ORDER BY a.created_at DESC
+	  LIMIT 1
+	)
+	WHERE w.owner_id = ?`;
+
+function lastRunStatus(row: LastRunRow, now: number): LastRun['status'] {
+	const stuck = row.status === 'running' && now - targetRunningSince(row) > BRAND_AUDIT_TARGET_DEADLINE_MS;
+	// A stuck second pass leaves the first result standing, as in `brand_audit_status`.
+	const status = stuck ? (row.has_result ? 'completed' : 'failed') : row.status;
+	return status === 'completed' && !isCompletedCheck({ checkStatus: row.check_status ?? undefined }) ? 'incomplete' : status;
+}
+
+/** Last run per watch id. Empty when it cannot be read: the list itself still answers, and says that no outcome is known. */
+async function selectLastRuns(db: D1Database, ownerId: string, now: number): Promise<Map<string, LastRun>> {
+	try {
+		const rows = await db.prepare(LAST_RUNS_SQL).bind(ownerId).all<LastRunRow>();
+		return new Map((rows.results ?? []).map((row) => [row.watch_id, { auditId: row.audit_id, status: lastRunStatus(row, now) }]));
+	} catch (err) {
+		logError(err instanceof Error ? err : String(err), { category: 'brand_audit_watch', details: { stage: 'list_last_runs' } });
+		return new Map();
 	}
 }
 
@@ -340,6 +394,7 @@ function pausedText(watches: Array<{ domain: string; pausedUntil: number | null 
 export async function listBrandAuditWatches(ownerId: string, deps: BrandAuditWatchDeps): Promise<CheckResult> {
 	const rows = await selectWatches(deps.db, ownerId);
 	const now = (deps.now ?? Date.now)();
+	const lastRuns = rows.some((r) => r.last_run_at !== null) ? await selectLastRuns(deps.db, ownerId, now) : new Map<string, LastRun>();
 	const watches = await Promise.all(
 		rows.map(async (r) => ({
 			watchId: r.id,
@@ -348,6 +403,8 @@ export async function listBrandAuditWatches(ownerId: string, deps: BrandAuditWat
 			hasWebhook: r.webhook_url !== null,
 			webhookTokenFingerprint: await webhookTokenFingerprint(r.webhook_url),
 			lastRunAt: r.last_run_at,
+			lastRun: lastRuns.get(r.id) ?? null,
+			deliveryPending: r.webhook_url !== null && Boolean(r.delivery_pending),
 			lastClassificationHash: r.last_classification_hash,
 			active: Boolean(r.active),
 			createdAt: r.created_at,

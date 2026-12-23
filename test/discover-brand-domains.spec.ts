@@ -1103,7 +1103,7 @@ describe('discoverBrandDomains', () => {
 	});
 
 	it('format=compact omits emoji icons in formatter', async () => {
-		const { formatDiscoverBrandDomains } = await import('../src/tools/discover-brand-domains');
+		const { formatDiscoverBrandDomains } = await import('../src/lib/brand-audit-text');
 		const result = {
 			category: 'brand_discovery' as const,
 			passed: true,

@@ -578,6 +578,8 @@ describe('list_brand_audit_watches', () => {
 			hasWebhook: false,
 			webhookTokenFingerprint: null,
 			lastRunAt: null,
+			lastRun: null,
+			deliveryPending: false,
 			lastClassificationHash: null,
 			active: true,
 			createdAt: 1,
