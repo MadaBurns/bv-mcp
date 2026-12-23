@@ -326,30 +326,24 @@ For each response, inspect the findings' sweep metadata: `sweepSource` should be
 
 Static API keys via `Authorization: Bearer` authenticate as a specific tier:
 
-| Tier | Quota | Use Case | Source |
+| Tier | Quota | Use Case | How to get it |
 |---|---|---|---|
-| free | Anonymous (no key): 25 `scan_domain` scans/day per IP (per /64 network for IPv6), at most 12 distinct domains/day, 3 concurrent. With a free key: 50/day per tool, with no separate total across tools. High-cost tools have tighter per-tool limits; `batch_scan` and other multi-domain/offensive tools require a paid tier (developer+). | Unauthenticated, public testing (e.g. Claude.ai web) | Per-IP rate limit (no key) |
-| **agent** | **200 scans/day per tool, 2,000 tool calls/day in total, 5 concurrent** | **Team automation, CI/CD scripts** | **`BV_API_KEY` environment variable** |
-| developer | 500 scans/day per tool, 5,000 tool calls/day in total, 10 concurrent | OAuth + Developer plan | Subscription (bv-web) |
-| enterprise | 10,000 scans/day per tool, 50,000 tool calls/day in total, 25 concurrent | OAuth + Enterprise plan | Sales-led subscription (bv-web) |
+| free | Anonymous (no key): 25 `scan_domain` scans/day per IP (per /64 network for IPv6), at most 12 distinct domains/day, 3 concurrent. With a free key: 50/day per tool, with no separate total across tools. High-cost tools have tighter per-tool limits; `batch_scan` and other multi-domain/offensive tools require a paid tier (developer+). | Public testing (e.g. Claude.ai web) | Connect without a key. Free keys are not issued on request. |
+| **agent** | **200 scans/day per tool, 2,000 tool calls/day in total, 5 concurrent** | Limits for agent keys already in use | Not issued on request |
+| developer | 500 scans/day per tool, 5,000 tool calls/day in total, 10 concurrent | OAuth + Developer plan | [Request Developer access](https://www.blackveilsecurity.com/contact?service=mcp-developer) |
+| enterprise | 10,000 scans/day per tool, 50,000 tool calls/day in total, 25 concurrent | OAuth + Enterprise plan | [Discuss Enterprise](https://www.blackveilsecurity.com/contact?service=mcp-enterprise) |
 
-Free hosted usage keeps core DNS and email checks open for trial traffic, while private-probe tools have per-tool unauthenticated limits: `check_authoritative_dns_infra`, `check_subdomain_takeover`, and `check_root_server_set` at 25/day. `check_fast_flux`, `check_lookalikes` and `check_shadow_domains` are paid-only (developer tier or higher): an unauthenticated call gets HTTP 401 with a `WWW-Authenticate` challenge pointing at the OAuth protected-resource metadata (Claude shows its Connect card), while a signed-in free or agent-tier caller gets an HTTP 403 upgrade-required response (`-32003`). Self-hosts without OAuth enabled keep the 403 for unauthenticated callers. The full brand-discovery surface — `discover_brand_domains` and the async `brand_audit_*` tools — requires an authenticated paid tier; their status and report pollers (`brand_audit_status`, `brand_audit_get_report`, `discover_brand_domains_status`, `discover_brand_domains_findings`) have no unauthenticated allowance and return HTTP 429 without a key.
+Free hosted usage keeps core DNS and email checks open for trial traffic, while private-probe tools have per-tool unauthenticated limits: `check_authoritative_dns_infra`, `check_subdomain_takeover`, and `check_root_server_set` at 25/day. `check_fast_flux`, `check_lookalikes` and `check_shadow_domains` are paid-only (developer tier or higher): an unauthenticated call gets HTTP 401 with a `WWW-Authenticate` challenge pointing at the OAuth protected-resource metadata (Claude shows its Connect card), while a caller with a free or agent key gets an HTTP 403 upgrade-required response (`-32003`). Self-hosts without OAuth enabled keep the 403 for unauthenticated callers. The full brand-discovery surface — `discover_brand_domains` and the async `brand_audit_*` tools — requires an authenticated paid tier; their status and report pollers (`brand_audit_status`, `brand_audit_get_report`, `discover_brand_domains_status`, `discover_brand_domains_findings`) have no unauthenticated allowance: without a key the hosted server answers HTTP 401 with the same `WWW-Authenticate` challenge (`-32001`), and self-hosts without OAuth answer HTTP 403.
 
-**Agent tier** is intended for:
-- **CI/CD pipelines**: Commit-on-push DNS scans as part of security checks
-- **Team automation**: Shared team key for dashboards or reporting tools
-- **Internal tools**: Monitoring scripts, periodic compliance audits
-- **Development**: Testing MCP integration before purchasing a paid plan
+BlackVeil does not currently issue free or agent keys on request. Without a paid plan, connect without a key.
 
-Load `BV_API_KEY` from your automation platform’s secret store. Send the value in `Authorization: Bearer <token>` using the configuration format for your client.
+In the client examples on this page, `BV_API_KEY` is only the name of a variable on your machine that holds your own key. The Worker secret with the same name is the operator's owner credential: it grants owner access, so never hand it out as a key for other people or jobs.
 
-- Agent keys are static and long-lived. Treat them like passwords.
+- Treat any API key like a password.
 - Do not commit keys to version control. Use environment variables or secret managers.
-- Rotate regularly (no built-in rotation; delete old key and generate new one).
 
 | Tier | Authentication | Plan/Payment | TTL | Use |
 |---|---|---|---|---|
-| **agent** | Static `BV_API_KEY` | Internal/team | Indefinite | Automation, CI/CD |
 | **developer** (OAuth) | Stripe subscription | [Request Developer access](https://www.blackveilsecurity.com/contact?service=mcp-developer) ($39/mo, provisioned by BlackVeil) | 1 hour (JWT) | Individual developers |
 | **enterprise** (OAuth) | Sales-led subscription | [Discuss Enterprise](https://www.blackveilsecurity.com/contact?service=mcp-enterprise) | 1 hour (JWT) | Organizations |
 
