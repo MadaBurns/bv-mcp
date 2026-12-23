@@ -11,7 +11,8 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 ### Changed
 
 - `npm run generate-report` writes two PDFs from one run: the customer report and an internal sales version. Only the sales version has the revenue estimate. The JSON file no longer has `arrOpportunity`.
-- The generated report claims and recommends only what the run found, states how complete the run was, and says that large shared platforms are left out of the vendor list.
+- The generated report states how complete the run was, prints evidence in plain words and recommends an action only for sections with results. It lists every owned domain at another registrar, and says that large shared platforms and domains that only have a similar name are left out.
+- `BV_MCP_ENDPOINT=local npm run generate-report` runs the same brand audit as the service, instead of a separate copy of the rules.
 
 ### Fixed
 

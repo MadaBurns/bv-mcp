@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 
 import { marked } from 'marked';
+import { normalizeRegistrar } from '../../src/lib/brand-classification';
 import type { DiscoveryReportCandidate, DiscoveryReportModel } from './discovery-report-model';
 
 /**
@@ -16,9 +17,50 @@ export interface DiscoveryReportTemplateInput {
 	logoBase64?: string;
 }
 
-/** Depth warnings the report states itself from the counters; any other warning is printed as it came. */
-const WARNINGS_STATED_FROM_COUNTERS = /^(SAN signal|Recursive SAN signal|Discovery signals|Registrar coverage|Candidate universe)/;
+/**
+ * Classifier reasons in plain words. The report never prints a raw reason: one with no entry here
+ * is counted as other evidence, and the JSON file has the original text.
+ */
+const PLAIN_REASONS: ReadonlyArray<readonly [RegExp, string]> = [
+	[/^subdomain of target/, 'a subdomain of the audited domain'],
+	[/^tier 0 /, 'declared in the account portfolio'],
+	[/^tier 2 /, 'declared or observed ownership evidence'],
+	[/^tier 4 /, 'an active domain with a similar name'],
+	[/^brand app-link declaration/, 'named in an app association file of the audited domain'],
+	[/^brand-declared bug bounty scope/, 'named in the published bug bounty scope of the audited domain'],
+	[/^delegated to the brand's nameservers/, 'uses nameservers of the audited domain, which answer for it'],
+	[/^DMARC RUA reports to target/, 'named as a DMARC report address'],
+	[/^shared registrar family/, 'same registrar and other shared records'],
+	[/^seed SPF delegates to candidate/, 'named in the SPF records of the audited domain'],
+	[/^shared TXT verification token/, 'same verification record'],
+	[/^shared MX platform/, 'same mail platform'],
+	[/^SAN co-cert/, 'listed on the same certificate'],
+	[/^recursive SAN confirmation/, 'confirmed by a second certificate lookup'],
+	[/^NS overlap/, 'shared nameservers'],
+	[/^shared DKIM key/, 'same DKIM key'],
+	[/^HTTP redirect to target/, 'redirects to the audited domain'],
+	[/^SPF includes target policy/, 'its SPF record includes the audited domain'],
+	[/^CNAME alignment/, 'a DNS alias connected to the audited domain'],
+	[/^MX overlap/, 'shared mail servers'],
+	[/^registrant name match/, 'same registrant name'],
+	[/^infrastructure graph match/, 'shared infrastructure'],
+	[/^lookalike score .*≥/, 'a very similar name'],
+	[/^combosquat:/, 'the brand name with other words added'],
+	[/^contains credential-phishing lure keyword/, 'a word often used in phishing names'],
+	[/^registrar mismatch/, 'a different registrar'],
+	[/^no shared infrastructure signal/, 'no shared infrastructure'],
+	[/^the brand side does not confirm ownership/, 'the audited domain publishes nothing that confirms ownership'],
+	[/^the nameserver delegation could not be checked/, 'its nameservers could not be checked'],
+	[/^the nameserver delegation is not confirmed/, 'its nameservers do not confirm the link'],
+	[/^registrar lookup failed/, 'the registrar lookup failed'],
+	[/^registrar source: redacted/, 'the registry hides the registrar'],
+	[/^registrar source: notfound/, 'no registration record was found'],
+	[/^weak evidence did not clear/, 'only weak evidence'],
+	[/^sprawl invariants failed/, 'the ownership evidence did not pass every check'],
+];
 
+/** Reasons that only repeat the section a domain is listed in. */
+const SECTION_REASONS = /^(brand-owned domain on off-primary registrar|authorized vendor dependency)/;
 function plural(count: number, one: string, many = `${one}s`): string {
 	return `${count.toLocaleString('en-US')} ${count === 1 ? one : many}`;
 }
@@ -28,27 +70,18 @@ function sentenceCase(text: string): string {
 }
 
 function registrarCell(candidate: DiscoveryReportCandidate): string {
-	if (candidate.registrar !== 'Unknown') return candidate.registrar;
 	if (candidate.registrarSource === 'redacted') return 'Hidden by the registry';
 	if (candidate.registrarSource === 'notfound') return 'No registration record found';
-	return 'Not determined';
+	return normalizeRegistrar(candidate.registrar) === 'Unknown' ? 'Not determined' : candidate.registrar;
 }
 
-function vendorReason(candidate: DiscoveryReportCandidate): string {
-	if (candidate.signals.includes('spf_include_seed')) return 'The SPF record lets it send mail for the domain';
-	if (candidate.signals.includes('dmarc_rua')) return 'It receives DMARC reports for the domain';
-	return sentenceCase(candidate.reasons[0] ?? candidate.evidence);
-}
-
-function reviewReason(candidate: DiscoveryReportCandidate): string {
-	const reasons = candidate.reasons.length > 0 ? candidate.reasons : [candidate.evidence];
-	return sentenceCase(
-		reasons
-			.join('; ')
-			.replace('SAN co-cert', 'listed on the same certificate')
-			.replace('recursive SAN confirmation', 'confirmed by a second certificate lookup')
-			.replace('the brand side does not confirm ownership', 'nothing the target publishes confirms that it owns this domain'),
-	);
+function plainReasons(candidate: DiscoveryReportCandidate): string {
+	const parts = candidate.reasons
+		.filter((reason) => !SECTION_REASONS.test(reason))
+		// A review reason lists its ties as "seen: a, b; the brand side ...". Token values after a colon are dropped.
+		.flatMap((reason) => (reason.startsWith('seen: ') ? reason.slice('seen: '.length).split(/, |; /) : [reason]))
+		.map((reason) => PLAIN_REASONS.find(([pattern]) => pattern.test(reason))?.[1] ?? 'other evidence');
+	return sentenceCase([...new Set(parts)].join('; ') || 'Other evidence');
 }
 
 function table(header: string[], rows: string[][]): string {
@@ -69,27 +102,52 @@ function domainRows(
 	]);
 }
 
+/** False when no discovery method reported back, so the run cannot support any "listed none" statement. */
+function discoveryRan(model: DiscoveryReportModel): boolean {
+	return model.depth === null || model.depth.signalCoverage.requested > 0;
+}
+
+function emptySection(model: DiscoveryReportModel): string {
+	return discoveryRan(model) ? 'This run listed none.' : 'Discovery did not complete, so this run cannot say whether there are any.';
+}
+
 /** What the run covered, in numbers. Says so when the run returned no coverage details. */
 function coverageSection(model: DiscoveryReportModel): string {
 	const caveat =
 		'Results can differ between runs, because the public sources can change, limit requests or time out. A domain missing from this report can still exist.';
 	const { depth } = model;
 	if (!depth) return `This run returned no coverage details, so this report cannot say how complete the list is.\n\n${caveat}`;
+	if (!discoveryRan(model)) return `**Discovery did not complete.** Run the audit again before you rely on this report.\n\n${caveat}`;
 
 	const { candidateUniverse, signalCoverage, registrarCoverage } = depth;
+	const { dropped } = candidateUniverse;
 	const incomplete = signalCoverage.partial + signalCoverage.failed + signalCoverage.timeout;
 	const lines = [
-		`The run started from ${plural(candidateUniverse.seeded, 'possible domain')}, checked ${candidateUniverse.probed.toLocaleString('en-US')} and found ${candidateUniverse.surfaced.toLocaleString('en-US')} to classify.`,
-		`${signalCoverage.ok} of ${plural(signalCoverage.requested, 'discovery method')} finished.` +
-			(incomplete > 0 ? ` ${incomplete} gave partial results, failed or timed out, so some domains may be missing.` : '') +
-			(signalCoverage.skipped > 0 ? ` ${signalCoverage.skipped} did not run.` : ''),
+		`The run considered ${plural(candidateUniverse.seeded, 'possible domain')} at the start and kept ${candidateUniverse.surfaced.toLocaleString('en-US')} after all its searches.`,
+		[
+			`${signalCoverage.ok} of ${plural(signalCoverage.requested, 'discovery method')} finished.`,
+			incomplete > 0 ? `${incomplete} gave partial results, failed or timed out.` : '',
+			signalCoverage.skipped > 0 ? `${signalCoverage.skipped} did not run.` : '',
+			incomplete + signalCoverage.skipped > 0 ? 'Some domains may be missing.' : '',
+		]
+			.filter(Boolean)
+			.join(' '),
 	];
-	const capped = candidateUniverse.dropped.cap ?? 0;
-	if (capped > 0) lines.push(`${plural(capped, 'possible domain')} went over the size limit of the run and were not checked.`);
+	const withoutEvidence = (dropped.corroborationGate ?? 0) + (dropped.belowConfidence ?? 0);
+	if (withoutEvidence > 0) {
+		lines.push(`${plural(withoutEvidence, 'name was', 'names were')} left out, because the evidence of a link to ${model.target} was missing or too weak.`);
+	}
+	if ((dropped.cap ?? 0) > 0) {
+		lines.push(`${plural(dropped.cap, 'possible domain')} went over the size limit of the run and were not checked.`);
+	}
+	if (model.truncatedFrom !== null) {
+		const listed =
+			Object.values(model.counts).reduce((sum, count) => sum + count, 0) + model.impersonationSurfaceCandidates.length;
+		lines.push(`This report lists the first ${listed.toLocaleString('en-US')} of the ${model.truncatedFrom.toLocaleString('en-US')} domains that were kept.`);
+	}
 	if (registrarCoverage.total > 0) {
 		lines.push(`The registrar is known for ${Math.round(registrarCoverage.knownRatio * 100)}% of the domains looked up.`);
 	}
-	lines.push(...depth.warnings.filter((warning) => !WARNINGS_STATED_FROM_COUNTERS.test(warning)));
 	return `${lines.map((line) => `- ${line}`).join('\n')}\n\n${caveat}`;
 }
 
@@ -97,7 +155,7 @@ function revenueSection(model: DiscoveryReportModel): string {
 	const { arrOpportunity } = model;
 	const heading = '## Revenue estimate (internal)';
 	if (arrOpportunity.domainCount === 0) {
-		return `${heading}\nThis run found no domains owned by ${model.target} at another registrar, so there is no revenue to estimate.`;
+		return `${heading}\nThis run listed no owned domains at another registrar, so there is no revenue to estimate.`;
 	}
 	const domains = plural(arrOpportunity.domainCount, 'domain');
 	return `${heading}
@@ -114,18 +172,23 @@ ${table(
 )}`;
 }
 
+const NAME_ONLY_NOTE = 'A domain that only has a similar name, with no technical link, is not listed in this report.';
+
 /** The report body as markdown, without styling. Pure, so the wording is testable without a browser. */
 export function renderDiscoveryReportBody(model: DiscoveryReportModel, variant: DiscoveryReportVariant): string {
 	const { target, registrarSprawl, vendorDependencies } = model;
-	const { consolidated, impersonation } = model.buckets;
+	const elsewhere = new Set(registrarSprawl.map((candidate) => candidate.domain));
+	const consolidated = model.buckets.consolidated.filter((candidate) => !elsewhere.has(candidate.domain));
+	const impersonation = [...model.buckets.impersonation, ...model.impersonationSurfaceCandidates];
 	const review = model.buckets.indeterminate.filter((candidate) => candidate.relationshipType !== 'authorized_vendor_dependency');
-	const registrarKnown = model.primaryRegistrar !== 'Unknown';
-	const primaryRegistrar = registrarKnown ? model.primaryRegistrar : 'Not determined';
-	const byEvidence = (candidate: DiscoveryReportCandidate) => candidate.evidence;
+	const primaryRegistrar = model.primaryRegistrarKnown ? model.primaryRegistrar : 'Not determined';
+	const none = emptySection(model);
+
+	const count = (rows: unknown[]) => (discoveryRan(model) ? String(rows.length) : 'Not known');
 
 	const owned = [
 		[`**${target}**`, '<span class="evidence">The domain this report is about</span>', primaryRegistrar, '<span class="status-pass">Audited domain</span>'],
-		...domainRows(consolidated, byEvidence, 'Owned', 'status-pass'),
+		...domainRows(consolidated, plainReasons, 'Owned', 'status-pass'),
 	];
 
 	const recommendations: string[] = [];
@@ -156,52 +219,46 @@ This report lists the domains and vendors that public records connect to **${tar
 ${table(
 	['What was found', 'Count'],
 	[
-		['Other owned domains', String(consolidated.length)],
-		['Owned domains at another registrar', String(registrarSprawl.length)],
-		['Authorized vendors', String(vendorDependencies.length)],
-		['Domains that need review', String(review.length)],
-		['Possible impersonation', String(impersonation.length)],
+		['Other owned domains at the same or an unknown registrar', count(consolidated)],
+		['Owned domains at another registrar', count(registrarSprawl)],
+		['Authorized vendors', count(vendorDependencies)],
+		['Domains that need review', count(review)],
+		['Possible impersonation', count(impersonation)],
 	],
 )}`,
 		`## What this run covered\n${coverageSection(model)}`,
 		`## 1. Owned domains
-${registrarKnown ? `Registrar of ${target}: **${model.primaryRegistrar}**` : `The registrar of ${target} could not be determined.`}
-
-${
-			consolidated.length > 0
-				? 'The number after the evidence is its strength, from 0 to 1.'
-				: 'This run confirmed no other owned domains.'
-		}
-
+${model.primaryRegistrarKnown ? `Registrar of ${target}: **${model.primaryRegistrar}**` : `The registrar of ${target} could not be determined, so this report cannot say which owned domains are at another registrar.`}
+${consolidated.length > 0 ? '' : `\n${discoveryRan(model) ? 'This run listed no others here.' : none}\n`}
 ${table(['Domain', 'Evidence', 'Registrar', 'Status'], owned)}`,
 		registrarSprawl.length > 0
 			? `## 2. Owned domains at another registrar
-The evidence connects these domains to ${target}, but they are registered elsewhere.
+These owned domains are not at the registrar of ${target}.
 
-${table(['Domain', 'Evidence', 'Registrar', 'Status'], domainRows(registrarSprawl, byEvidence, 'Other registrar', 'status-warn'))}`
-			: '## 2. Owned domains at another registrar\nThis run found none.',
+${table(['Domain', 'Evidence', 'Registrar', 'Status'], domainRows(registrarSprawl, plainReasons, 'Other registrar', 'status-warn'))}`
+			: `## 2. Owned domains at another registrar\n${none}`,
 		`## 3. Authorized vendors
 ${
 	vendorDependencies.length > 0
-		? `${target} gives these outside services access through its own DNS records. They are not owned by ${target}.
+		? `DNS records link ${target} to these services, directly or through a record they include. This run found no proof that ${target} owns them.
 
-${table(['Vendor domain', 'How it is authorized', 'Registrar', 'Status'], domainRows(vendorDependencies, vendorReason, 'Vendor', 'status-warn'))}`
-		: 'This run found none to list.'
+${table(['Vendor domain', 'Evidence', 'Registrar', 'Status'], domainRows(vendorDependencies, plainReasons, 'Vendor', 'status-warn'))}`
+		: none
 }
 
 This list leaves out large shared platforms, such as Google, Microsoft, Mailchimp and Salesforce, even when the DNS records name them.`,
 		review.length > 0
 			? `## 4. Domains that need review
-These domains share something with ${target}, but this run found no proof of who owns them.
+These domains have a link to ${target}, but this run did not find enough proof that ${target} owns them.
 
-${table(['Domain', 'What was seen', 'Registrar', 'Status'], domainRows(review, reviewReason, 'Needs review', 'status-warn'))}`
-			: '## 4. Domains that need review\nThis run found none.',
+${table(['Domain', 'What was seen', 'Registrar', 'Status'], domainRows(review, plainReasons, 'Needs review', 'status-warn'))}`
+			: `## 4. Domains that need review\n${none}`,
 		impersonation.length > 0
 			? `## 5. Possible impersonation
 This run flagged these domains as possible impersonation and found no evidence that ${target} owns them. That does not prove harmful use.
 
-${table(['Domain', 'Evidence', 'Registrar', 'Status'], domainRows(impersonation, (candidate) => sentenceCase(candidate.reasons.join('; ') || candidate.evidence), 'Possible impersonation', 'status-fail'))}`
-			: '## 5. Possible impersonation\nThis run found none.',
+${table(['Domain', 'Evidence', 'Registrar', 'Status'], domainRows(impersonation, plainReasons, 'Possible impersonation', 'status-fail'))}${model.impersonationSurfaceCandidates.length > 0 ? '' : `\n\n${NAME_ONLY_NOTE}`}`
+			: `## 5. Possible impersonation\n${none}\n\n${NAME_ONLY_NOTE}`,
 		...(variant === 'sales' ? [revenueSection(model)] : []),
 		`## Recommendations\n${recommendations.map((text, index) => `${index + 1}. ${text}`).join('\n')}`,
 	];

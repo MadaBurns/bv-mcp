@@ -9,15 +9,11 @@
 import { describe, expect, it } from 'vitest';
 import { writeFileSync, mkdirSync, readFileSync } from 'fs';
 import { dirname, join } from 'path';
-import { discoverBrandDomains } from '../src/tools/discover-brand-domains';
-import { checkRdapLookup } from '../src/tools/check-rdap-lookup';
-import { buildBrandAuditDepthSummary, type CandidateUniverseDepth } from '../src/lib/brand-audit-depth';
+import { runBrandAuditPipeline } from '../src/lib/brand-audit-pipeline';
 import { generatePdf } from '../src/lib/pdf-engine';
 import { SERVER_VERSION } from '../src/lib/server-version';
 import {
     McpHttpClient,
-    type BrandDiscoveryResult,
-    type RdapResult,
     type BrandAuditReportEnvelope,
     type BrandAuditStatusResult,
 } from './helpers/mcp-http-client';
@@ -26,7 +22,6 @@ import {
     buildDiscoveryReportSidecar,
     type BrandAuditFindingLike,
     type BrandAuditResultLike,
-    type DiscoveryReportCandidate,
 } from './helpers/discovery-report-model';
 import {
     buildBrandAuditBatchStartArgs,
@@ -35,12 +30,6 @@ import {
 } from './helpers/report-generation-options';
 import { renderDiscoveryReportHtml, type DiscoveryReportVariant } from './helpers/discovery-report-template';
 import { fetchBrandAuditReportWithRetry } from './helpers/brand-audit-report-fetch';
-
-const CONSUMER_REGISTRARS = [
-    'godaddy', 'namecheap', 'hostinger', 'tucows', 'enom', 'squarespace', 
-    'wix', 'publicdomainregistry', 'dynadot', 'gandi', 'media elite', 
-    'name.com', 'network solutions', 'hostgator', 'bluehost', 'ionos'
-];
 
 const target = process.env.TARGET_DOMAIN || 'TARGET_DOMAIN_PLACEHOLDER';
 const isPlaceholder = !target || target === 'TARGET_DOMAIN_PLACEHOLDER';
@@ -146,49 +135,9 @@ describe.skipIf(isPlaceholder)('Automated Report Generation', () => {
         }
 
         let primaryRegistrar = 'Unknown';
-        let primaryRegistrarSource = 'unknown';
         let auditId: string | null = null;
         let sourceResult: BrandAuditResultLike | null = null;
         const sourceMode = mcp ? 'mcp' : 'local';
-
-        const lookupRegistrar = (rdap: RdapResult): { registrar: string; registrarSource: string } => {
-            const rFind = rdap.findings.find(f => typeof f.metadata?.registrar === 'string' && (f.metadata.registrar as string).length > 0);
-            return {
-                registrar: rFind ? String(rFind.metadata!.registrar).trim() : 'Unknown',
-                registrarSource: typeof rFind?.metadata?.registrarSource === 'string' ? String(rFind.metadata.registrarSource) : 'unknown',
-            };
-        };
-
-        const severityForBucket = (bucket: DiscoveryReportCandidate['bucket']): string => {
-            if (bucket === 'consolidated') return 'info';
-            if (bucket === 'shadowIt') return 'medium';
-            if (bucket === 'indeterminate') return 'low';
-            return 'high';
-        };
-
-        const candidateFinding = (input: {
-            domain: string;
-            bucket: DiscoveryReportCandidate['bucket'];
-            signals: string[];
-            confidence: number;
-            registrar: string;
-            registrarSource: string;
-            reasons: string[];
-        }): BrandAuditFindingLike => ({
-            category: 'brand_discovery',
-            title: `Brand candidate: ${input.domain}`,
-            severity: severityForBucket(input.bucket),
-            detail: input.reasons.join(' — '),
-            metadata: {
-                candidate: input.domain,
-                bucket: input.bucket,
-                signals: input.signals,
-                combinedConfidence: input.confidence,
-                registrar: input.registrar,
-                registrarSource: input.registrarSource,
-                reasons: input.reasons,
-            },
-        });
 
         if (mcp) {
             if (existingAuditId) {
@@ -260,140 +209,11 @@ describe.skipIf(isPlaceholder)('Automated Report Generation', () => {
             const preview = buildDiscoveryReportModel({ target, primaryRegistrar, result: inner });
             console.log(`Classified ${preview.counts.consolidated + preview.counts.shadowIt + preview.counts.indeterminate + preview.counts.impersonation} candidates: ${preview.counts.consolidated} consolidated, ${preview.counts.shadowIt} shadowIt, ${preview.counts.indeterminate} indeterminate, ${preview.counts.impersonation} impersonation`);
         } else {
-            console.log(`[1/4] Looking up primary registrar for ${target} (local)...`);
-            try {
-                const rdap = (await checkRdapLookup(target)) as RdapResult;
-                const lookup = lookupRegistrar(rdap);
-                primaryRegistrar = lookup.registrar;
-                primaryRegistrarSource = lookup.registrarSource;
-            } catch (e) {
-                console.warn(`Failed to lookup primary registrar: ${(e as Error).message}`);
-            }
+            console.log(`[1/4] Running the brand audit for ${target} (local, without service bindings)...`);
+            sourceResult = await runBrandAuditPipeline(target, buildLocalDiscoveryOptions(reportOptions));
+            const summary = sourceResult.findings.find((f) => f.metadata?.summary === true);
+            if (typeof summary?.metadata?.targetRegistrar === 'string') primaryRegistrar = summary.metadata.targetRegistrar;
             console.log(`Primary Registrar: ${primaryRegistrar}`);
-
-            console.log(`[2/4] Running brand discovery (local)...`);
-            const result = (await discoverBrandDomains(target, buildLocalDiscoveryOptions(reportOptions))) as BrandDiscoveryResult;
-            const discoverySummary = result.findings.find(f => f.metadata?.summary === true);
-            const discoveryCandidateUniverse = (discoverySummary?.metadata?.candidateUniverse as CandidateUniverseDepth | undefined) ?? {
-                seeded: 0,
-                probed: 0,
-                surfaced: 0,
-                dropped: {},
-                sources: {},
-            };
-            const discoverySignalStatus = (discoverySummary?.metadata?.signalStatus as Record<string, { status: string; error?: string }> | undefined) ?? {};
-            const candidates = new Map<string, { domain: string; confidence: number; signals: string[] }>();
-            for (const finding of result.findings) {
-                if (finding.metadata?.candidate) {
-                    const cand = finding.metadata.candidate as string;
-                    const conf = finding.metadata.combinedConfidence as number;
-                    const sigs = finding.metadata.signals as string[];
-                    if (!candidates.has(cand) || conf > (candidates.get(cand)!.confidence)) {
-                        candidates.set(cand, { domain: cand, confidence: conf, signals: sigs });
-                    }
-                }
-            }
-            const uniqueCandidates = Array.from(candidates.values()).sort((a, b) => b.confidence - a.confidence);
-            console.log(`Discovered ${uniqueCandidates.length} unique candidates.`);
-
-            console.log(`[3/4] Analyzing candidates (local)...`);
-            const primaryRegLower = primaryRegistrar.toLowerCase();
-            const isPrimaryCore = primaryRegLower !== 'unknown' && primaryRegLower.length > 3;
-            const RDAP_CONCURRENCY = 16;
-            const rdapTargets = uniqueCandidates.filter(c => !(c.signals.length === 1 && c.signals[0] === 'markov_gen'));
-            const candidateRegistrars = new Map<string, { registrar: string; registrarSource: string }>();
-            for (let i = 0; i < rdapTargets.length; i += RDAP_CONCURRENCY) {
-                const chunk = rdapTargets.slice(i, i + RDAP_CONCURRENCY);
-                const results = await Promise.allSettled(chunk.map(c => checkRdapLookup(c.domain) as Promise<RdapResult>));
-                results.forEach((r, idx) => {
-                    let lookup = { registrar: 'Unknown', registrarSource: 'unknown' };
-                    if (r.status === 'fulfilled') {
-                        lookup = lookupRegistrar(r.value);
-                    }
-                    candidateRegistrars.set(chunk[idx].domain, lookup);
-                });
-            }
-            const localFindings: BrandAuditFindingLike[] = [];
-            for (const cand of uniqueCandidates) {
-                const lookup = candidateRegistrars.get(cand.domain) ?? { registrar: 'Unknown', registrarSource: 'unknown' };
-                const candRegistrar = lookup.registrar;
-                const candRegLower = candRegistrar.toLowerCase();
-                let isMatch = false;
-                if (isPrimaryCore && candRegLower !== 'unknown') {
-                    const words1 = primaryRegLower.split(/[\s,.]+/).filter(w => w.length > 3);
-                    const words2 = candRegLower.split(/[\s,.]+/).filter(w => w.length > 3);
-                    isMatch = words1.some(w => words2.includes(w));
-                }
-                const deterministicSignals = cand.signals.filter(s => s === 'ns' || s === 'dkim_key_reuse' || s === 'dmarc_rua');
-                const hasDeterministic = deterministicSignals.length > 0;
-                const onlyMarkov = cand.signals.length === 1 && cand.signals[0] === 'markov_gen';
-                const registrarsKnown = primaryRegLower !== 'unknown' && candRegLower !== 'unknown';
-                let bucket: DiscoveryReportCandidate['bucket'];
-                const reasons: string[] = [];
-                if (isMatch || (registrarsKnown && candRegLower === primaryRegLower)) {
-                    bucket = 'consolidated';
-                    reasons.push('shared registrar family');
-                } else if (onlyMarkov) {
-                    bucket = 'impersonation';
-                    reasons.push('markov-only lookalike');
-                } else if (!registrarsKnown && hasDeterministic) {
-                    bucket = 'consolidated';
-                    reasons.push(`deterministic signal(s) with unavailable registrar: ${deterministicSignals.join(', ')}`);
-                } else if (!registrarsKnown) {
-                    bucket = 'indeterminate';
-                    reasons.push('registrar unavailable and no deterministic ownership signal');
-                } else {
-                    const isConsumer = CONSUMER_REGISTRARS.some(r => candRegLower.includes(r));
-                    if (isConsumer && cand.confidence < 0.8) {
-                        bucket = 'impersonation';
-                        reasons.push('consumer registrar with sub-threshold confidence');
-                    } else if (!hasDeterministic && cand.confidence < 0.7) {
-                        bucket = 'indeterminate';
-                        reasons.push('non-deterministic evidence below Shadow IT threshold');
-                    } else {
-                        bucket = 'shadowIt';
-                        reasons.push('non-aligned registrar with correlated infrastructure');
-                    }
-                }
-                localFindings.push(candidateFinding({
-                    domain: cand.domain,
-                    bucket,
-                    signals: cand.signals,
-                    confidence: cand.confidence,
-                    registrar: candRegistrar,
-                    registrarSource: lookup.registrarSource,
-                    reasons,
-                }));
-            }
-            sourceResult = {
-                category: 'brand_discovery',
-                passed: true,
-                score: 100,
-                findings: [
-                    {
-                        category: 'brand_discovery',
-                        title: `Brand audit: ${localFindings.length} candidate(s) classified for ${target}`,
-                        severity: 'info',
-                        detail: `local report fallback classified ${localFindings.length} candidate(s)`,
-                        metadata: {
-                            summary: true,
-                            target,
-                            targetRegistrar: primaryRegistrar,
-                            depth: buildBrandAuditDepthSummary({
-                                candidateUniverse: discoveryCandidateUniverse,
-                                signalStatus: discoverySignalStatus,
-                                registrarSources: [
-                                    primaryRegistrarSource as 'rdap' | 'whois' | 'redacted' | 'notfound' | 'unknown',
-                                    ...uniqueCandidates.map((candidate) =>
-                                        (candidateRegistrars.get(candidate.domain)?.registrarSource ?? 'unknown') as 'rdap' | 'whois' | 'redacted' | 'notfound' | 'unknown',
-                                    ),
-                                ],
-                            }),
-                        },
-                    },
-                    ...localFindings,
-                ],
-            };
         }
 
         if (!sourceResult) throw new Error('No discovery result available for report generation.');
@@ -426,9 +246,11 @@ describe.skipIf(isPlaceholder)('Automated Report Generation', () => {
         };
 
         const reportsDir = join(__dirname, '../reports');
-        const filePath = process.env.BV_REPORT_PDF_PATH || join(reportsDir, `${target}-discovery-report.pdf`);
-        const salesPath = process.env.BV_REPORT_SALES_PDF_PATH || join(reportsDir, `${target}-sales-discovery-report.pdf`);
-        await Promise.all([renderPdf('customer', filePath), renderPdf('sales', salesPath)]);
+        const pdfPaths: Record<DiscoveryReportVariant, string> = {
+            customer: process.env.BV_REPORT_PDF_PATH || join(reportsDir, `${target}-discovery-report.pdf`),
+            sales: process.env.BV_REPORT_SALES_PDF_PATH || join(reportsDir, `${target}-sales-discovery-report.pdf`),
+        };
+        await Promise.all([renderPdf('customer', pdfPaths.customer), renderPdf('sales', pdfPaths.sales)]);
         const sidecarPath = process.env.BV_REPORT_JSON_PATH || join(reportsDir, `${target}-discovery-report.json`);
         mkdirSync(dirname(sidecarPath), { recursive: true });
         // Forward pipeline-stamped tiered-mode metadata from the brand_audit
@@ -452,8 +274,8 @@ describe.skipIf(isPlaceholder)('Automated Report Generation', () => {
         });
         writeFileSync(sidecarPath, JSON.stringify(sidecar, null, 2));
         
-        console.log(`[4/4] PDF report generated: ${filePath}`);
-        console.log(`[4/4] Internal sales PDF generated: ${salesPath}`);
+        console.log(`[4/4] PDF report generated: ${pdfPaths.customer}`);
+        console.log(`[4/4] Internal sales PDF generated: ${pdfPaths.sales}`);
         console.log(`[4/4] JSON sidecar generated: ${sidecarPath}`);
     }, REPORT_GENERATION_TIMEOUT_MS); // Large discoveries can use the full queued target budget plus rendering time.
 });

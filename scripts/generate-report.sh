@@ -77,16 +77,19 @@ if [ $EXIT_CODE -ne 0 ]; then
 fi
 
 node scripts/audits/brand-report-qa.mjs "$TARGET_DOMAIN" --json "$BV_REPORT_JSON_PATH" --pdf "$BV_REPORT_PDF_PATH" &&
-  node scripts/audits/brand-report-qa.mjs "$TARGET_DOMAIN" --json "$BV_REPORT_JSON_PATH" --pdf "$BV_REPORT_SALES_PDF_PATH"
+  node scripts/audits/brand-report-qa.mjs "$TARGET_DOMAIN" --json "$BV_REPORT_JSON_PATH" --pdf "$BV_REPORT_SALES_PDF_PATH" --sales
 QA_EXIT_CODE=$?
 if [ $QA_EXIT_CODE -ne 0 ]; then
   echo "❌ Report QA failed; previous reports were left untouched."
   exit $QA_EXIT_CODE
 fi
 
-mv "$BV_REPORT_PDF_PATH" "$FINAL_PDF"
-mv "$BV_REPORT_SALES_PDF_PATH" "$FINAL_SALES_PDF"
-mv "$BV_REPORT_JSON_PATH" "$FINAL_JSON"
+if ! { mv "$BV_REPORT_PDF_PATH" "$FINAL_PDF" &&
+  mv "$BV_REPORT_SALES_PDF_PATH" "$FINAL_SALES_PDF" &&
+  mv "$BV_REPORT_JSON_PATH" "$FINAL_JSON"; }; then
+  echo "❌ Could not move every report file into place. Files in reports/ can come from different runs." >&2
+  exit 1
+fi
 
 echo "✅ Success! Customer PDF generated at $FINAL_PDF"
 echo "✅ Internal sales PDF generated at $FINAL_SALES_PDF"

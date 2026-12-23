@@ -2,6 +2,8 @@
 
 import type { BrandAuditDepthSummary } from '../../src/lib/brand-audit-depth';
 import type { BrandAuditMetricsSummary } from '../../src/lib/brand-audit-metrics';
+import { normalizeRegistrar } from '../../src/lib/brand-classification';
+import { sameRegistrarFamily } from '../../src/lib/registrar-identity';
 
 type ReportBucket = 'consolidated' | 'shadowIt' | 'indeterminate' | 'impersonation' | 'impersonationSurface';
 type SourceMode = 'mcp' | 'local';
@@ -104,7 +106,14 @@ export interface DiscoveryReportModel {
 	 * the v1 sidecar ignores it (preserves byte-identical legacy output).
 	 */
 	impersonationSurfaceCandidates: DiscoveryReportCandidate[];
-	/** Real owned/controlled domains registered outside the target's primary registrar family. */
+	/** False when the audit has only a placeholder for the target's registrar, such as a failed lookup. */
+	primaryRegistrarKnown: boolean;
+	/** How many domains discovery found, when the audit classified only the first part of them. Null when it classified all. */
+	truncatedFrom: number | null;
+	/**
+	 * Owned domains registered outside the target's registrar family. The classifier puts an owned domain in
+	 * `shadowIt` only when it carries the brand's own label, so owned domains with another name are added here.
+	 */
 	registrarSprawl: DiscoveryReportCandidate[];
 	/** Authorized external vendor/service domains found through SPF, DMARC, MX, or similar delegation signals. */
 	vendorDependencies: DiscoveryReportCandidate[];
@@ -329,6 +338,10 @@ export function buildDiscoveryReportModel(input: {
 	};
 	const impersonationSurfaceCandidates: DiscoveryReportCandidate[] = [];
 	const missingBucketCandidates: string[] = [];
+	const summary = input.result.findings.find((finding) => finding.metadata?.summary === true)?.metadata;
+	const primaryIanaId = typeof summary?.targetRegistrarIanaId === 'string' ? summary.targetRegistrarIanaId : null;
+	const primaryRegistrarKnown = normalizeRegistrar(input.primaryRegistrar) !== 'Unknown';
+	const ownedElsewhere = new Set<string>();
 
 	for (const finding of input.result.findings) {
 		const metadata = finding.metadata;
@@ -373,6 +386,16 @@ export function buildDiscoveryReportModel(input: {
 		if (!isBucket(rawBucket)) missingBucketCandidates.push(metadata.candidate);
 		const relationshipType = relationshipTypeFor(bucket, metadata.relationshipType);
 
+		const registrarIanaId = typeof metadata.registrarIanaId === 'string' ? metadata.registrarIanaId : null;
+		if (
+			bucket === 'consolidated' &&
+			primaryRegistrarKnown &&
+			normalizeRegistrar(registrar) !== 'Unknown' &&
+			!sameRegistrarFamily({ name: registrar, ianaId: registrarIanaId }, { name: input.primaryRegistrar, ianaId: primaryIanaId })
+		) {
+			ownedElsewhere.add(metadata.candidate);
+		}
+
 		buckets[bucket].push({
 			domain: metadata.candidate,
 			bucket,
@@ -396,7 +419,9 @@ export function buildDiscoveryReportModel(input: {
 		impersonation: buckets.impersonation.length,
 	};
 	const allCandidates = [...CLASSIC_BUCKETS.flatMap((bucket) => buckets[bucket]), ...impersonationSurfaceCandidates];
-	const registrarSprawl = allCandidates.filter((candidate) => candidate.relationshipType === 'owned_off_primary_registrar');
+	const registrarSprawl = allCandidates.filter(
+		(candidate) => candidate.relationshipType === 'owned_off_primary_registrar' || ownedElsewhere.has(candidate.domain),
+	);
 	const vendorDependencies = allCandidates.filter((candidate) => candidate.relationshipType === 'authorized_vendor_dependency');
 	const domainRenewals = registrarSprawl.length * 150;
 	const managedDns = registrarSprawl.length * 2000;
@@ -410,7 +435,7 @@ export function buildDiscoveryReportModel(input: {
 	const notFoundRegistrarCandidates = allCandidates
 		.filter((candidate) => candidate.registrarSource === 'notfound')
 		.map((candidate) => candidate.domain);
-	const summary = input.result.findings.find((finding) => finding.metadata?.summary === true);
+	const discoveredTotal = numberOrNull(summary?.discoveredTotal);
 
 	return {
 		target: input.target,
@@ -418,6 +443,8 @@ export function buildDiscoveryReportModel(input: {
 		buckets,
 		counts,
 		impersonationSurfaceCandidates,
+		primaryRegistrarKnown,
+		truncatedFrom: summary?.truncated === true ? discoveredTotal : null,
 		registrarSprawl,
 		vendorDependencies,
 		arrOpportunity: {
@@ -433,7 +460,7 @@ export function buildDiscoveryReportModel(input: {
 			notFoundRegistrarCandidates,
 			missingBucketCandidates,
 		},
-		depth: depthSummary(summary?.metadata?.depth),
+		depth: depthSummary(summary?.depth),
 	};
 }
 
