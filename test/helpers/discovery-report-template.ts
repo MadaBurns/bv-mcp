@@ -176,8 +176,8 @@ const NAME_ONLY_NOTE = 'A domain that only has a similar name, with no technical
 
 /** The report body as markdown, without styling. Pure, so the wording is testable without a browser. */
 export function renderDiscoveryReportBody(model: DiscoveryReportModel, variant: DiscoveryReportVariant): string {
-	const { target, registrarSprawl, vendorDependencies } = model;
-	const elsewhere = new Set(registrarSprawl.map((candidate) => candidate.domain));
+	const { target, ownedElsewhere, vendorDependencies } = model;
+	const elsewhere = new Set(ownedElsewhere.map((candidate) => candidate.domain));
 	const consolidated = model.buckets.consolidated.filter((candidate) => !elsewhere.has(candidate.domain));
 	const impersonation = [...model.buckets.impersonation, ...model.impersonationSurfaceCandidates];
 	const review = model.buckets.indeterminate.filter((candidate) => candidate.relationshipType !== 'authorized_vendor_dependency');
@@ -192,7 +192,7 @@ export function renderDiscoveryReportBody(model: DiscoveryReportModel, variant: 
 	];
 
 	const recommendations: string[] = [];
-	if (registrarSprawl.length > 0) {
+	if (ownedElsewhere.length > 0) {
 		recommendations.push(
 			`**Bring domains together:** Confirm the domains in section 2 with the team that manages ${target}, then decide whether to transfer them.`,
 		);
@@ -220,7 +220,7 @@ ${table(
 	['What was found', 'Count'],
 	[
 		['Other owned domains at the same or an unknown registrar', count(consolidated)],
-		['Owned domains at another registrar', count(registrarSprawl)],
+		['Owned domains at another registrar', count(ownedElsewhere)],
 		['Authorized vendors', count(vendorDependencies)],
 		['Domains that need review', count(review)],
 		['Possible impersonation', count(impersonation)],
@@ -231,11 +231,11 @@ ${table(
 ${model.primaryRegistrarKnown ? `Registrar of ${target}: **${model.primaryRegistrar}**` : `The registrar of ${target} could not be determined, so this report cannot say which owned domains are at another registrar.`}
 ${consolidated.length > 0 ? '' : `\n${discoveryRan(model) ? 'This run listed no others here.' : none}\n`}
 ${table(['Domain', 'Evidence', 'Registrar', 'Status'], owned)}`,
-		registrarSprawl.length > 0
+		ownedElsewhere.length > 0
 			? `## 2. Owned domains at another registrar
 These owned domains are not at the registrar of ${target}.
 
-${table(['Domain', 'Evidence', 'Registrar', 'Status'], domainRows(registrarSprawl, plainReasons, 'Other registrar', 'status-warn'))}`
+${table(['Domain', 'Evidence', 'Registrar', 'Status'], domainRows(ownedElsewhere, plainReasons, 'Other registrar', 'status-warn'))}`
 			: `## 2. Owned domains at another registrar\n${none}`,
 		`## 3. Authorized vendors
 ${

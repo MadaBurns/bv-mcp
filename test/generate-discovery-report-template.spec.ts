@@ -101,12 +101,14 @@ describe('discovery report template', () => {
 		expect(first).not.toContain('app.example');
 		expect(second).toContain('| **app.example** | <span class="evidence">Named in an app association file of the audited domain</span> |');
 		expect(report.arrOpportunity.domainCount).toBe(1);
+		// The JSON list stays equal to `buckets.shadowIt`, which its readers rely on.
+		expect(report.registrarSprawl).toEqual([]);
 	});
 
 	it('keeps an owned domain in the first section when either registrar is unknown', () => {
 		const hidden = candidate('hidden.example', 'consolidated', { registrar: 'Registrar redacted by registry', registrarSource: 'redacted' });
-		expect(model([hidden]).registrarSprawl).toEqual([]);
-		expect(model([candidate('a.example', 'consolidated')], DEPTH, 'Registrar unavailable').registrarSprawl).toEqual([]);
+		expect(model([hidden]).ownedElsewhere).toEqual([]);
+		expect(model([candidate('a.example', 'consolidated')], DEPTH, 'Registrar unavailable').ownedElsewhere).toEqual([]);
 		expect(renderDiscoveryReportBody(model([hidden]), 'customer')).toContain('Hidden by the registry');
 	});
 
