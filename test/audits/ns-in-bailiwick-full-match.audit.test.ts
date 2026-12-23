@@ -46,7 +46,8 @@ import { describe, it, expect, vi } from 'vitest';
 import { correlateNs } from '../../src/tenants/discovery/ns-correlator';
 import { evidenceTier, clearsOwnershipGate, type BrandEvidenceObservation } from '../../src/lib/brand-evidence';
 import type { DohResponse } from '../../src/lib/dns-types';
-import type { DiscoverBrandDomainsDeps } from '../../src/tools/discover-brand-domains';
+// Loaded with the file: nothing here is module-mocked, and loading it inside a test spends that test's time limit.
+import { discoverBrandDomains, type DiscoverBrandDomainsDeps } from '../../src/tools/discover-brand-domains';
 import type { NsCorrelationResult } from '../../src/tenants/discovery/ns-correlator';
 
 interface NsAnswerFixture {
@@ -170,8 +171,6 @@ describe('ns-in-bailiwick full-match audit (ownership-attribution followups, ite
 	});
 
 	it('END-TO-END: discoverBrandDomains() auto-includes a FULL in-bailiwick candidate but does NOT auto-include a PARTIAL in-bailiwick candidate on the same ns signal alone', async () => {
-		const { discoverBrandDomains } = await import('../../src/tools/discover-brand-domains');
-
 		// Full match: real correlateNs result computed via injected dnsQuery,
 		// fed into discoverBrandDomains through the deps seam exactly as
 		// production wires it (src/tools/discover-brand-domains.ts ~:1141).
