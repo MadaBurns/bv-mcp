@@ -1,10 +1,34 @@
 // SPDX-License-Identifier: BUSL-1.1
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { RecordType } from '../src/lib/dns';
+import { setupFetchMock, createDohResponse } from './helpers/dns-mock';
 import type { CheckResult } from '../src/lib/scoring';
 import type { LockPosture } from '../src/tools/check-rdap-lookup';
 import { evaluateRegistrarProducts, extractLockPosture, formatRegistrarProducts } from '../src/tools/map-registrar-products';
 import type { RegistrarProductReport, RegistrarProductRecommendation } from '../src/tools/map-registrar-products';
+
+const { restore } = setupFetchMock();
+afterEach(() => restore());
+
+/** Runs the real DNSSEC check against a mocked zone. */
+async function dnssecRecFor(zone: 'unsigned' | 'island' | 'signed'): Promise<RegistrarProductRecommendation> {
+	globalThis.fetch = vi.fn().mockImplementation((url: string) => {
+		const type = url.match(/type=([^&]+)/)?.[1];
+		if (type === 'DNSKEY' && zone !== 'unsigned') {
+			const answer = { name: 'example.com', type: RecordType.DNSKEY, TTL: 300, data: '257 3 13 mdsswUyr3DPW...' };
+			return Promise.resolve(createDohResponse([{ name: 'example.com', type: 48 }], [answer]));
+		}
+		if (type === 'DS' && zone === 'signed') {
+			const answer = { name: 'example.com', type: RecordType.DS, TTL: 300, data: '12345 13 2 abc123...' };
+			return Promise.resolve(createDohResponse([{ name: 'example.com', type: 43 }], [answer]));
+		}
+		return Promise.resolve(createDohResponse([], [], { ad: zone === 'signed' }));
+	});
+	const { checkDnssec } = await import('../src/tools/check-dnssec');
+	const report = evaluateRegistrarProducts([await checkDnssec('example.com')], null, 'example.com', 80, 'B');
+	return recFor(report, 'dnssec_management');
+}
 
 /** Minimal CheckResult fixture. */
 function makeCheck(category: string, passed: boolean, findings: Array<{ title: string; severity: string }> = []): CheckResult {
@@ -710,5 +734,28 @@ describe('unassessedScanProduct — classifies by caveatKind, never by comparing
 		const rec = unassessedScanProduct('managed_dmarc', 'DMARC', 'never_ran');
 		expect(rec.justifyingGap).toContain('no checks ran');
 		expect(rec.justifyingGap.toLowerCase()).not.toContain('attempted, none completed');
+	});
+});
+
+describe('evaluateRegistrarProducts — DNSSEC reads control presence, not `passed`', () => {
+	it('unsigned zone → DNSSEC recommended, never "DNSSEC enabled"', async () => {
+		const rec = await dnssecRecFor('unsigned');
+		expect(rec.recommended).toBe(true);
+		expect(rec.priority).toBe('high');
+		expect(rec.justifyingGap).toBe('DNSSEC not enabled');
+		expect(rec.relatedFindings).toContain('DNSSEC not enabled');
+	});
+
+	it('DNSKEY without a parent DS → DNSSEC recommended, never "DNSSEC enabled"', async () => {
+		const rec = await dnssecRecFor('island');
+		expect(rec.recommended).toBe(true);
+		expect(rec.justifyingGap).toBe('DNSSEC not enabled');
+		expect(rec.relatedFindings).toContain('DNSSEC island of trust');
+	});
+
+	it('signed and validating zone → not recommended, "DNSSEC enabled"', async () => {
+		const rec = await dnssecRecFor('signed');
+		expect(rec.recommended).toBe(false);
+		expect(rec.justifyingGap).toBe('DNSSEC enabled');
 	});
 });
