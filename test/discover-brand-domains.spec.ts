@@ -21,6 +21,9 @@ import type {
 } from '../src/tenants/discovery';
 import { createDiscoveryDnsContext, type DiscoveryDnsContext } from '../src/tenants/discovery/dns-context';
 import type { DiscoverBrandDomainsDeps, DiscoverSignal } from '../src/tools/discover-brand-domains';
+import { forbidNetwork, noAppLinks } from './helpers/no-network';
+
+forbidNetwork();
 
 function jsonResponse(status: number, body: unknown): Response {
 	return {
@@ -64,6 +67,7 @@ function okDkim(domains: string[]): DkimKeyReuseResult {
 function makeDeps(overrides: Partial<DiscoverBrandDomainsDeps> = {}): DiscoverBrandDomainsDeps {
 	const okEmpty = { coOwnedDomains: [], queryStatus: 'ok' as const };
 	return {
+		detectAppLinks: noAppLinks,
 		correlateSans: vi.fn().mockResolvedValue(okSan([])),
 		correlateSansRecursive: vi.fn().mockResolvedValue({
 			seedDomain: 'example.com',
@@ -193,6 +197,7 @@ describe('discoverBrandDomains', () => {
 			{ signals: ['ns'], candidate_domains: ['shop.example.net'], min_confidence: 0.1 },
 			{
 				correlateNs: vi.fn().mockResolvedValue(okNs([])),
+				detectAppLinks: noAppLinks,
 			} as unknown as DiscoverBrandDomainsDeps,
 		);
 		const summary = result.findings.find((f) => f.metadata?.summary === true);

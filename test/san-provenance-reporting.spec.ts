@@ -4,6 +4,9 @@ import { makeTieredDeps, okSan } from './helpers/brand-discovery-tiered';
 import { buildSanCertificateProvenance } from '../src/tenants/discovery/san-provenance';
 import { correlateSansRecursive, type SanRecursiveOptions } from '../src/tenants/discovery/san-correlator';
 import { discoverBrandDomains } from '../src/tools/discover-brand-domains';
+import { forbidNetwork } from './helpers/no-network';
+
+forbidNetwork();
 
 const firstOrder = [
 	buildSanCertificateProvenance({

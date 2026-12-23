@@ -22,6 +22,9 @@ import type {
 	DkimKeyReuseResult,
 } from '../src/tenants/discovery';
 import type { DiscoverBrandDomainsDeps } from '../src/tools/discover-brand-domains';
+import { forbidNetwork, noAppLinks } from './helpers/no-network';
+
+forbidNetwork();
 
 function okSan(coOwned: string[]): SanCorrelationResult {
 	return { seedDomain: 'example.com', coOwnedDomains: coOwned, certIds: [], queryStatus: 'ok', coverage: buildCtCoverage([]) };
@@ -58,6 +61,7 @@ function okDkim(domains: string[]): DkimKeyReuseResult {
 function makeDeps(overrides: Partial<DiscoverBrandDomainsDeps> = {}): DiscoverBrandDomainsDeps {
 	const okEmpty = { coOwnedDomains: [], queryStatus: 'ok' as const };
 	return {
+		detectAppLinks: noAppLinks,
 		correlateSans: vi.fn().mockResolvedValue(okSan([])),
 		correlateSansRecursive: vi.fn().mockResolvedValue({
 			seedDomain: 'example.com',

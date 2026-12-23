@@ -251,6 +251,7 @@ export interface DiscoverBrandDomainsDeps {
 	checkLookalikes: typeof defaultCheckLookalikes;
 	domainLabelSimilarity: typeof defaultDomainLabelSimilarity;
 	generateVariants: typeof generateVariants;
+	detectAppLinks: typeof detectAppLinks;
 	createDnsContext?: typeof createDiscoveryDnsContext;
 	/** Tier 0 lookup (tenant-declared portfolio via bv-enterprise). Tiered mode only. */
 	tier0Lookup?: (domain: string) => Promise<Tier0Result>;
@@ -398,6 +399,7 @@ function defaultDeps(): DiscoverBrandDomainsDeps {
 		generateMarkovLookalikes: generateMarkovLookalikes,
 		checkLookalikes: defaultCheckLookalikes,
 		domainLabelSimilarity: defaultDomainLabelSimilarity,
+		detectAppLinks,
 		generateVariants: generateVariants,
 	};
 }
@@ -1192,7 +1194,7 @@ export async function discoverBrandDomains(
 	const groundTruthBypass = new Set<string>();
 
 	const appLinksStartedAtMs = await startPhase('app_links');
-	const appLinksOut = await runSignal(() => detectAppLinks(seedDomain));
+	const appLinksOut = await runSignal(() => d.detectAppLinks(seedDomain));
 	if (appLinksOut.ok) {
 		signalStatus.app_links = { status: appLinksOut.value.queryStatus };
 		for (const c of appLinksOut.value.coOwnedDomains) {

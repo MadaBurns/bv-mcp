@@ -19,11 +19,15 @@
 
 import { describe, it, expect, vi } from 'vitest';
 import type { DiscoverBrandDomainsDeps } from '../../src/tools/discover-brand-domains';
+import { forbidNetwork, noAppLinks } from '../helpers/no-network';
+
+forbidNetwork();
 
 /** Full no-op dep surface so candidate-universe generation + every signal is stubbed (no real network). */
 function makeDeps(overrides: Partial<DiscoverBrandDomainsDeps> = {}): DiscoverBrandDomainsDeps {
 	const okEmpty = { coOwnedDomains: [], queryStatus: 'ok' as const };
 	return {
+		detectAppLinks: noAppLinks,
 		correlateSans: vi.fn().mockResolvedValue({ seedDomain: 's', coOwnedDomains: [], certIds: [], queryStatus: 'ok' }),
 		correlateSansRecursive: vi.fn().mockResolvedValue({ seedDomain: 's', crossConfirmed: [], probed: [], queryStatus: 'ok' }),
 		correlateNs: vi.fn().mockResolvedValue({ seedDomain: 's', seedNs: [], coOwnedDomains: [], queryStatus: 'ok' }),

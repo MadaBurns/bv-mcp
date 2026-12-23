@@ -28,6 +28,9 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { NsCorrelationResult, DkimKeyReuseResult } from '../../src/tenants/discovery';
 import type { DiscoverBrandDomainsDeps } from '../../src/tools/discover-brand-domains';
+import { forbidNetwork, noAppLinks } from '../helpers/no-network';
+
+forbidNetwork();
 
 function okNs(domains: Array<{ domain: string; confidence: number }>): NsCorrelationResult {
 	return {
@@ -53,7 +56,7 @@ function okDkim(domains: string[]): DkimKeyReuseResult {
 // `signals` option, so a partial cast keeps the mock surface tight and the
 // chaos contract obvious. Each test injects only the signals it exercises.
 function minimalDeps(overrides: Partial<DiscoverBrandDomainsDeps>): DiscoverBrandDomainsDeps {
-	return overrides as DiscoverBrandDomainsDeps;
+	return { detectAppLinks: noAppLinks, ...overrides } as DiscoverBrandDomainsDeps;
 }
 
 function surfacedDomains(result: { findings: Array<{ metadata?: Record<string, unknown> }> }): Set<string> {
