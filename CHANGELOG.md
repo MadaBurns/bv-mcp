@@ -13,6 +13,7 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 - **A brand audit no longer reports a clean result when discovery could not run.** If the certificate search failed and nothing else surfaced a candidate, the audit read the failure as "no candidates" and passed. It now says discovery could not complete and leaves the category unscored.
 - **`validate_fix` no longer says "fixed" and "record match: NO" about the same record.** It compares `expected` only with published records. A DKIM key missing from the common selectors is reported as not assessed. The `resolvedFindings` and `newFindings` fields, which were always empty, are removed.
 - **`check_fast_flux` and `check_rbl` no longer read a failed DNS lookup as data.** Fast-flux ignores failed lookups, says how many failed, and no longer raises a high finding for two alternating addresses. The blocklist check names the mail servers it did not check and reports "not assessed" when it checked none.
+- **`explain_finding` explains the email finding it is given.** It keeps the severity it was given and no longer describes a missing record as present, or the reverse.
 
 ### Removed
 
