@@ -17,7 +17,8 @@
  */
 import { spawn } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { rmSync } from 'node:fs';
+import { mkdtemp, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { constants, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -107,33 +108,34 @@ export function doorEnvironment(base, url, token, target) {
 async function connectDoor({ local }) {
 	const { getPlatformProxy } = await import('wrangler');
 	const dir = await mkdtemp(join(tmpdir(), 'bv-operator-door-'));
+	// The config is needed only until the proxy is open. An interrupt before that exits the process.
+	const removeDir = () => rmSync(dir, { recursive: true, force: true });
+	process.once('exit', removeDir);
 	const configPath = join(dir, 'wrangler.json');
-	await writeFile(
-		configPath,
-		JSON.stringify({
-			name: 'bv-operator-door-helper',
-			compatibility_date: '2026-07-29',
-			services: [{ binding: 'DOOR', service: SERVICE, entrypoint: ENTRYPOINT, remote: !local }],
-		}),
-	);
 	try {
+		await writeFile(
+			configPath,
+			JSON.stringify({
+				name: 'bv-operator-door-helper',
+				compatibility_date: '2026-07-29',
+				services: [{ binding: 'DOOR', service: SERVICE, entrypoint: ENTRYPOINT, remote: !local }],
+			}),
+		);
 		const proxy = await getPlatformProxy({ configPath, envFiles: [], persist: false });
 		return {
 			fetch: (url, init) => proxy.env.DOOR.fetch(url, init),
-			dispose: async () => {
-				await proxy.dispose();
-				await rm(dir, { recursive: true, force: true });
-			},
+			dispose: () => proxy.dispose(),
 		};
-	} catch (error) {
-		await rm(dir, { recursive: true, force: true });
-		throw error;
+	} finally {
+		process.removeListener('exit', removeDir);
+		removeDir();
 	}
 }
 
 /**
  * Run `command` in its own process group and resolve to its exit code. An interrupt is passed to
- * the whole group, and nothing in the group outlives this process.
+ * the whole group, which has five seconds to finish; nothing in the group outlives this process. A
+ * Ctrl-C typed in a terminal also ends wrangler's proxy, so requests sent after it may fail.
  */
 function runCommand([file, ...args], env) {
 	return new Promise((resolve) => {

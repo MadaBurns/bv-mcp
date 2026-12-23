@@ -68,6 +68,8 @@ AUTH_HDR="$TMP/auth.hdr"
 NOAUTH_HDR="$TMP/noauth.hdr"
 : >"$NOAUTH_HDR"
 key="${BV_VERIFY_KEY:-}"
+# A door to a local Worker says nothing about the hosts checked here.
+[ -z "${BV_DOOR_URL:-}" ] || [ "${BV_DOOR_TARGET:-}" = production ] || key=""
 if [ -n "$key" ]; then (umask 077; printf 'authorization: Bearer %s\n' "$key" >"$AUTH_HDR"); fi
 unset key
 HDR="$NOAUTH_HDR"
@@ -126,6 +128,7 @@ for H in $HOSTS; do
 	esac
 	case "$r" in
 	*"unknown argument(s): verify_release_bogus"*) pass "$H unknown argument rejected" ;;
+	*"the door could not be reached"*) skip "$H unknown-argument probe: quota spent (-32029) and the operator door did not answer" ;;
 	*'"code":-32029'*) skip "$H unknown-argument probe: quota spent (-32029) and no key to retry with; run through scripts/operator-door.mjs or set BV_VERIFY_KEY" ;;
 	*) fail "$H unknown argument NOT rejected: $(printf %s "$r" | cut -c1-160)" ;;
 	esac

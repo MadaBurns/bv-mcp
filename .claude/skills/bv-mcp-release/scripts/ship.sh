@@ -59,9 +59,14 @@ WT="$MAIN/.worktrees/ship-$TAG"
 # Through the pinned release's operator door, so the quota retry needs no key. Only that retry uses
 # the door, so a door that cannot open must not stop a release: the check then runs without it.
 DOOR="$WT/scripts/operator-door.mjs"
+# An interrupt (exit above 128) is not a closed door: it stops the release.
 verify() {
-	if node "$DOOR" -- true; then
+	local rc=0
+	node "$DOOR" -- true || rc=$?
+	if [ "$rc" -eq 0 ]; then
 		node "$DOOR" -- bash "$VERIFY" "$@"
+	elif [ "$rc" -gt 128 ]; then
+		return "$rc"
 	else
 		echo "NOTE  the operator door could not open; verifying without it (a spent quota then reports SKIP)"
 		bash "$VERIFY" "$@"

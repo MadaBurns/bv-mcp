@@ -160,17 +160,33 @@ describe('running a command through the door', () => {
 		},
 		30_000,
 	);
+
+	it('puts the signal handlers it set aside back when the command ends', async () => {
+		const handler = () => {};
+		const connect = async () => {
+			process.on('SIGHUP', handler);
+			return { fetch: echo, dispose: async () => {} };
+		};
+		try {
+			expect(await runThroughDoor([process.execPath, '-e', ''], { connect })).toBe(0);
+			expect(process.listeners('SIGHUP')).toEqual([handler]);
+		} finally {
+			process.removeListener('SIGHUP', handler);
+		}
+	});
 });
 
 describe('operator scripts', () => {
 	it.each([
 		[
 			'opens',
+			0,
 			'if (process.argv[3] !== "true") console.log("through the door", ...process.argv.slice(3)); process.exit(0)',
 			/^through the door bash/m,
 		],
-		['cannot open', 'process.exit(1)', /without it[^]*plain check 1\.2\.3 --before-publish/],
-	])('the release check still runs when the door %s', (_name, door, expected) => {
+		['is interrupted', 130, 'process.exit(130)', /^$/],
+		['cannot open', 0, 'process.exit(1)', /without it[^]*plain check 1\.2\.3 --before-publish/],
+	])('the release check, when the door %s, ends with %i', (_name, code, door, expected) => {
 		const dir = scratch();
 		const verify = /^verify\(\) \{\n[^]*?^\}$/m.exec(readFileSync('.claude/skills/bv-mcp-release/scripts/ship.sh', 'utf8'))?.[0];
 		expect(verify).toBeDefined();
@@ -180,7 +196,7 @@ describe('operator scripts', () => {
 			env: { ...process.env, DOOR: join(dir, 'door.mjs'), VERIFY: join(dir, 'verify.sh') },
 			encoding: 'utf8',
 		});
-		expect(run.status).toBe(0);
+		expect(run.status).toBe(code);
 		expect(run.stdout).toMatch(expected);
 	});
 
