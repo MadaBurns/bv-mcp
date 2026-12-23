@@ -274,7 +274,7 @@ function hardeningAdvice(controls: ReadonlyArray<{ name: string; check: CheckRes
 	const fix: string[] = [];
 	for (const { name, check, inEffect } of controls) {
 		if (inEffect || attemptedButInconclusive(check)) continue;
-		if (check?.findings.some((f: Finding) => f.metadata?.inconclusive === true || /fetch (failed|timed out)/i.test(f.title))) continue;
+		if (check?.findings.some((f: Finding) => f.metadata?.inconclusive === true || /fetch\s(?:failed|timed out)/i.test(f.title))) continue;
 		(check?.recordPresent === true ? fix : add).push(name);
 	}
 	const list = (names: string[]) => (names.length > 2 ? `${names.slice(0, -1).join(', ')}, and ${names.at(-1)}` : names.join(' and '));
