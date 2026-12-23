@@ -21,7 +21,7 @@ const MARKER = 'SAVED-SCAN-ONLY marker finding';
 
 function savedScan(overall: number | null, grade: string | null): ScanDomainResult {
 	const findings = [
-		{ category: 'dnssec', title: MARKER, severity: 'high', detail: 'some detail' },
+		{ category: 'ns', title: MARKER, severity: 'high', detail: 'some detail' },
 		{ category: 'spf', title: 'SPF ok', severity: 'info', detail: 'more detail' },
 	] as Finding[];
 	return {
@@ -29,7 +29,7 @@ function savedScan(overall: number | null, grade: string | null): ScanDomainResu
 		score: {
 			overall,
 			grade,
-			categoryScores: { spf: 100, dmarc: 40, dnssec: 40 } as Record<CheckCategory, number>,
+			categoryScores: { spf: 100, dmarc: 40, ns: 40 } as Record<CheckCategory, number>,
 			findings,
 			summary: 'ok',
 			evidence: { attempted: 19, completed: 19, ratio: 1 },

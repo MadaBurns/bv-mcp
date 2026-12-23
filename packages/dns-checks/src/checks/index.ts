@@ -68,7 +68,7 @@ export type { CheckDaneHttpsOptions } from './check-dane-https';
 export { analyzeSecurityHeaders } from './http-security-analysis';
 export { assessPreloadEligibility } from './hsts-preload-analysis';
 export type { PreloadEligibility, PreloadMembership, PreloadStatus } from './hsts-preload-analysis';
-export { estimateTxtRrsetBytes } from './spf-analysis';
+export { checkBroadIpRanges, estimateTxtRrsetBytes, findSpfSyntaxErrors } from './spf-analysis';
 
 // ── Shared helpers for the non-scoring web checks ────────────────────────────
 export { fetchPageCapped } from './page-fetch';

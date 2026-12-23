@@ -116,6 +116,8 @@ export {
 	DANE_PIN_TRANSIENT_REASONS,
 	isTransientDanePinReason,
 	parseCaaRecord,
+	checkBroadIpRanges,
+	findSpfSyntaxErrors,
 	analyzeSecurityHeaders,
 	assessPreloadEligibility,
 	// Shared helpers for the non-scoring web checks (one capped GET per host, HTML refs)

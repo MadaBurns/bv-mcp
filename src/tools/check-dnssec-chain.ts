@@ -283,6 +283,8 @@ export async function checkDnssecChain(domain: string, dnsOptions?: QueryDnsOpti
 			const kind = await classifyLabel(zone, domain, dnsOptions);
 			if (kind === 'absent') break;
 			if (kind === 'inside' && ++nonZoneLabels <= NON_ZONE_LABEL_BUDGET) continue;
+			// Below a broken zone every validating lookup fails. The break is the answer.
+			if (kind !== 'zone' && chainBroken) break;
 			if (kind !== 'zone') {
 				return buildDnsErrorResult(
 					CATEGORY,

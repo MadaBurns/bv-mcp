@@ -12,7 +12,7 @@
 
 import type { OutputFormat } from '../handlers/tool-args';
 import { deriveCheckVerdict, dmarcPolicyTag, dmarcRecordInheritedFromParent, type CheckResult } from '@blackveil/dns-checks/scoring';
-import { isDmarcRecord } from '@blackveil/dns-checks';
+import { checkBroadIpRanges, findSpfSyntaxErrors, isDmarcRecord } from '@blackveil/dns-checks';
 import { queryMxRecords, queryTxtRecordsWithRcode, type DohResponse, type QueryDnsOptions } from '../lib/dns';
 import { checkDmarc, hasRepeatedDmarcPolicy } from './check-dmarc';
 import { checkMtaSts } from './check-mta-sts';
@@ -164,6 +164,16 @@ export async function generateSpfRecord(
 				'so carrying it over without that term would activate it.',
 		);
 	}
+	if (existing.ignoredAfterAll) {
+		warnings.push(
+			`Left out ${existing.ignoredAfterAll.join(', ')}: receivers stop reading at the "all" term, so these terms after it never ` +
+				'applied. If one of them is a real sender, add it before "all".',
+		);
+	}
+	const broad = mechanisms.filter((mechanism) => checkBroadIpRanges(mechanism, {}).length > 0);
+	if (broad.length > 0) {
+		warnings.push(`Kept ${broad.join(', ')}, which lets a very large range of addresses send as ${domain}. Replace it with the addresses you use.`);
+	}
 	if (existing.present && !hasRedirect && existing.all !== '-all') {
 		const current = existing.all ? `ends in "${existing.all}"` : 'has no "all" term';
 		warnings.push(
@@ -206,7 +216,9 @@ interface ExistingSpfMechanisms {
 	all?: string;
 	/** A redirect= that receivers ignore because the record also has an "all" term. */
 	ignoredRedirect?: string;
-	/** Why no draft can be made: the record was not read, or there is more than one. */
+	/** Mechanisms that receivers never reach because they come after the "all" term. */
+	ignoredAfterAll?: string[];
+	/** Why no draft can be made: the record was not read, is not valid SPF, or there is more than one. */
 	hold?: string;
 }
 
@@ -244,13 +256,30 @@ async function detectExistingSpfMechanisms(
 	}
 
 	const tokens = spfRecords[0].split(/\s+/).slice(1);
-	const allTerm = tokens.find((token) => /^[+?~-]?all$/i.test(token))?.toLowerCase();
+	// SPF is visible ASCII only (RFC 7208 §12). Anything else, and markup no sender name uses, must not reach the draft.
+	const isPlain = (token: string): boolean => /^[\x21-\x7e]+$/.test(token) && !/["#*<>[\]`|]/.test(token);
+
+	// A term that is not valid SPF may be a mistyped sender. Dropping it or copying it would both break mail.
+	const errors = findSpfSyntaxErrors(spfRecords[0]);
+	if (errors.length > 0) {
+		const named = errors.filter(isPlain).slice(0, 5).map((term) => `"${term.slice(0, 60)}"`);
+		return {
+			...none,
+			present: true,
+			hold:
+				`The current SPF record has a syntax error${named.length > 0 ? ` in ${named.join(', ')}` : ''}. ` +
+				'Correct each term, because it may be a legitimate sender, then regenerate.',
+		};
+	}
+
+	const allIndex = tokens.findIndex((token) => /^[+?~-]?all$/i.test(token));
+	const allTerm = tokens[allIndex]?.toLowerCase();
 	const all = allTerm === 'all' ? '+all' : allTerm;
 	const mechanisms: string[] = [];
+	const ignoredAfterAll: string[] = [];
 	let ignoredRedirect: string | undefined;
-	for (const token of tokens) {
-		// SPF is visible ASCII only (RFC 7208 §12). Anything else, and markup no sender name uses, must not reach the draft.
-		if (!/^[\x21-\x7e]+$/.test(token) || /["#*<>[\]`|]/.test(token)) continue;
+	for (const [index, token] of tokens.entries()) {
+		if (!isPlain(token)) continue;
 		// redirect= has no effect beside an "all" term (RFC 7208 §6.1).
 		if (all && /^redirect=/i.test(token)) {
 			ignoredRedirect = token;
@@ -258,12 +287,14 @@ async function detectExistingSpfMechanisms(
 		}
 		// Keep authorizing/policy mechanisms only; the terminating 'all' is re-added by the caller.
 		if (/^([+?~-]?)(ip4:|ip6:|a([:/]|$)|mx([:/]|$)|include:|exists:|ptr|redirect=)/i.test(token)) {
-			mechanisms.push(token);
+			// Copying a term from behind "all" to in front of it would switch it on (RFC 7208 §5.1).
+			(allIndex >= 0 && index > allIndex ? ignoredAfterAll : mechanisms).push(token);
 		}
 	}
 
-	const noSend = all === '-all' && tokens.every((token) => /^(-all|redirect=.*|exp=.*)$/i.test(token));
-	return { mechanisms, present: true, noSend, all, ignoredRedirect };
+	const effective = allIndex >= 0 ? tokens.slice(0, allIndex) : tokens;
+	const noSend = all === '-all' && effective.every((token) => /^(redirect=.*|exp=.*)$/i.test(token));
+	return { mechanisms, present: true, noSend, all, ignoredRedirect, ...(ignoredAfterAll.length > 0 ? { ignoredAfterAll } : {}) };
 }
 
 // ─── DMARC Record Generator ──────────────────────────────────────────

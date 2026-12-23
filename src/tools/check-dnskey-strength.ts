@@ -61,9 +61,16 @@ export async function checkDnskeyStrength(
 	if (scan) {
 		const result = await gradeDnskeys(domain, dnsOptions);
 		const zone = scan.zone;
-		// Only the answer that would otherwise advise signing is replaced; both score 100.
-		if (zone?.delegationStatus !== 'inherited' || result.findings[0]?.title !== NO_DNSKEY_TITLE) return result;
-		return buildCheckResult('dnskey_strength', [inheritedZoneFinding('dnskey_strength', domain, zone.zoneApex)]);
+		const [first] = result.findings;
+		if (zone?.delegationStatus !== 'inherited' || first?.title !== NO_DNSKEY_TITLE) return result;
+		// Only the advice to sign is replaced, in the detail. The title stays: the zone is not
+		// known on a retry, and a title that depends on it would read as a change between scans.
+		return buildCheckResult('dnskey_strength', [
+			{
+				...first,
+				detail: `${domain} is not a zone of its own, so it publishes no DNSKEY records. Its keys are those of the zone ${zone.zoneApex}. Run check_dnskey_strength to grade them.`,
+			},
+		]);
 	}
 
 	// Keys belong to a zone. A name that is not one is answered for by its zone.

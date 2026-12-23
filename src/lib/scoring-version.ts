@@ -947,7 +947,9 @@
  *   (critical, 0) and reads as one that resolves over IPv4. With no NS records and a failed address
  *   lookup, `ns` is not assessed and is excluded from scoring. `caa` is not assessed when a parent
  *   lookup failed and no other parent publishes CAA. SERVFAIL and REFUSED answers no longer create
- *   SubdoMailing or DMARC report-authorisation findings. The new SPF and web header findings carry
+ *   SubdoMailing or DMARC report-authorisation findings. `subdomailing` is not assessed when the
+ *   domain's own TXT lookup is unanswered, or when no include could be probed; a failed CNAME or NS
+ *   lookup now leaves an include unprobed. An excluded category can move a score either way. The new SPF and web header findings carry
  *   no penalty. Population impact is UNMEASURED against the corpus. No scoring weights, severity
  *   penalties, thresholds or profile rules changed.
  */

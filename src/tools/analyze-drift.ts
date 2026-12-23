@@ -21,6 +21,9 @@ import { isGraded } from '../lib/scoring';
 // scan orchestrator's import graph in for one string constant.
 import { displayGradeFor, UNGRADED_DISPLAY } from '../lib/ungraded-display';
 
+/** Absences that are graded instead of zeroing the category, so they do not declare `missingControl`. */
+const ABSENT_CONTROL_TITLES: ReadonlySet<string> = new Set(['DNSSEC not enabled', 'No CAA records']);
+
 /** Overall drift direction classification. */
 export type DriftClassification = 'improving' | 'stable' | 'regressing' | 'mixed' | 'inconclusive';
 
@@ -237,7 +240,7 @@ export function computeDrift(domain: string, baseline: ScanScore, current: ScanS
 		}
 
 		const controlAbsent = new Set<string>(
-			(current.findings ?? []).filter((f) => declaredMissingControl(f) === true).map((f) => f.category),
+			(current.findings ?? []).filter((f) => declaredMissingControl(f) === true || ABSENT_CONTROL_TITLES.has(f.title)).map((f) => f.category),
 		);
 
 		// Issues in baseline but not in current → improvements (resolved)

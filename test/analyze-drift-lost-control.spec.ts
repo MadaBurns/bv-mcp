@@ -81,6 +81,27 @@ describe.each(['v=spf1 mx -all', 'v=spf1 mx ~all'])('analyze_drift on losing and
 	});
 });
 
+// These two absences are graded, not zeroed, so they do not declare `missingControl`.
+describe.each([
+	['dnssec', 'DNSSEC not enabled', 'high'],
+	['caa', 'No CAA records', 'medium'],
+])('losing %s', (category, title, severity) => {
+	it('does not list the weakness that went with it as resolved', async () => {
+		const { computeDrift } = await import('../src/tools/analyze-drift');
+		const side = (overall: number, score: number, found: [string, string]) =>
+			({
+				overall,
+				grade: 'B',
+				categoryScores: { [category]: score },
+				findings: [{ category, title: found[0], severity: found[1], detail: 'x' }],
+				summary: '',
+			}) as never;
+		const report = computeDrift(DOMAIN, side(80, 85, ['An old weakness', 'medium']), side(70, 60, [title, severity]));
+		expect(report.classification).toBe('regressing');
+		expect(report.improvements).toEqual([]);
+	});
+});
+
 describe('analyze_drift states the age of the baseline', () => {
 	const spf = 'v=spf1 mx -all';
 

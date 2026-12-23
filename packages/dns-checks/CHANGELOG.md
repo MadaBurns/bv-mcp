@@ -8,16 +8,20 @@ All notable changes to `@blackveil/dns-checks` are documented here. The format i
 
 Version 2.14.0 was not released.
 
+### Added
+
+- The SDK exports `findSpfSyntaxErrors` and `checkBroadIpRanges`, so a caller can check an SPF record without a lookup.
+
 ### Fixed
 
 - `checkNS` looks for an IPv6 address before it says a name without NS records does not resolve. If an address lookup fails, the result is not assessed.
 - `checkCAA` is not assessed when a parent lookup failed and no other parent publishes CAA.
 - `checkSubdomailing` and the DMARC report authorisation treat SERVFAIL and REFUSED as "not checked", not as an empty answer.
-- `checkSPF` names syntax errors, include and redirect targets without SPF, and a redirect to a record that refuses nobody. These are `low` findings with no penalty. A target that could not be read is named in the detail of the existing finding.
+- `checkSPF` names syntax errors, include and redirect targets without SPF, and a redirect to a record that refuses nobody. These are `low` findings with no penalty. When the record has no other finding, the detail names a target that could not be read.
 - `checkHTTPSecurity` says "HTTP security headers well configured" only when scripts are restricted, framing is blocked and `X-Content-Type-Options` is `nosniff`. Otherwise an `info` finding, "HTTP security headers present but protection is incomplete", names what is missing.
 - The finding for a short HSTS lifetime says that HSTS is switched off when `max-age` is 0.
 
-This is scoring model 2.10.0. Names whose lookups fail, and names without NS records that resolve over IPv6 only, can score higher. The affected population has not been measured.
+This is scoring model 2.10.0. Names whose lookups fail, and names without NS records that resolve over IPv6 only, can score higher or lower. The affected population has not been measured.
 
 ## [2.13.1]
 

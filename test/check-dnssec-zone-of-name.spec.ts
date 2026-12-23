@@ -23,21 +23,27 @@ interface Zones {
 	/** Names that are aliases, mapped to their target. */
 	aliases?: Record<string, string>;
 	dnskey?: string;
+	/** A zone with a DS record and no DNSKEY: every validating lookup in it is SERVFAIL. */
+	broken?: string;
 }
 
 /** Records exist at zone apexes only; an alias answers with its target's records under the target's name. */
-function mockDns({ zones, signed, aliases = {}, dnskey = DNSKEY }: Zones) {
+function mockDns({ zones, signed, aliases = {}, dnskey = DNSKEY, broken }: Zones) {
 	const queries: string[] = [];
 	globalThis.fetch = vi.fn().mockImplementation((input: string | URL | Request) => {
 		const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
 		const name = url.searchParams.get('name') ?? '';
 		const type = url.searchParams.get('type') as keyof typeof RecordType;
+		const inBroken = broken !== undefined && (name === broken || name.endsWith(`.${broken}`));
 		queries.push(`${name} ${type}`);
+		if (inBroken && !(name === broken && type === 'DS') && !['1', 'true'].includes(url.searchParams.get('cd') ?? '')) {
+			return Promise.resolve(createDohResponse([], [], { status: 2 }));
+		}
 		const owner = aliases[name] ?? name;
 		const isSigned = owner === '.' || signed.includes(owner);
 		let data: string[] = [];
 		if (type === 'NS' && zones.includes(owner)) data = ['ns1.example.net.'];
-		if (type === 'DNSKEY' && isSigned) data = [dnskey];
+		if (type === 'DNSKEY' && isSigned && owner !== broken) data = [dnskey];
 		if (type === 'DS' && isSigned && owner !== '.') data = [DS];
 		if (type === 'A') data = ['192.0.2.1'];
 		if (type === 'NSEC3PARAM' && isSigned) data = ['1 0 5 abcd'];
@@ -112,6 +118,16 @@ describe('check_dnssec_chain labels that are not zones', () => {
 		expect(result.findings.find((f) => f.severity === 'high')?.detail).toContain('DNSSEC is not configured for example.com');
 	});
 
+	it('reports the broken zone for a name inside it', async () => {
+		mockDns({ ...SIGNED, broken: 'example.com' });
+		const apex = await chain('example.com');
+		const result = await chain('www.example.com');
+		const brokenTitle = apex.findings.find((f) => f.severity === 'high')?.title;
+		expect(brokenTitle).toContain('example.com');
+		expect(result.checkStatus).not.toBe('error');
+		expect(result.findings.map((f) => f.title)).toContain(brokenTitle);
+	});
+
 	it('costs one NS query per label without records, and none on a signed apex', async () => {
 		let queries = mockDns(SIGNED);
 		await chain('example.com');
@@ -137,7 +153,10 @@ describe('check_dnskey_strength inside scan_domain', () => {
 		const zone = await resolveZoneApex('www.example.com');
 		const result = await checkDnskeyStrength('www.example.com', undefined, { zone });
 		expect(result.score).toBe(100);
-		expect(result.findings.map((f) => f.title)).toEqual([ZONE_NOTE]);
+		// Same title as when the zone lookup fails, so a retry is not a change between scans.
+		const unknownZone = await checkDnskeyStrength('www.example.com', undefined, {});
+		expect(result.findings.map((f) => f.title)).toEqual(unknownZone.findings.map((f) => f.title));
+		expect(result.findings[0].detail).toContain('the zone example.com');
 		expect((await strength('www.example.com')).score).toBeLessThan(100);
 	});
 });

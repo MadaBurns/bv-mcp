@@ -141,6 +141,36 @@ describe('generateSpfRecord', () => {
 		expect(record.warnings.join(' ')).toContain('redirect=_old.example.net');
 	});
 
+	it.each([
+		['v=spf1 ipv4:192.0.2.1 include:_spf.google.com -all', 'ipv4:192.0.2.1'],
+		['v=spf1 ip4:203.0.113.300 mx -all', 'ip4:203.0.113.300'],
+		['v=spf1 redirect=_a.example.net redirect=_b.example.net', 'redirect=_b.example.net'],
+	])('gives no record when the current one has a syntax error (%s)', async (spf, term) => {
+		mockTxtRecords([spf]);
+		const record = await run('example.com', ['google']);
+		expect(record.value).toBe('');
+		expect(record.warnings.join(' ')).toContain(term);
+	});
+
+	it('does not switch on a term that receivers never reached', async () => {
+		mockTxtRecords(['v=spf1 mx -all ip4:0.0.0.0/0']);
+		const record = await run();
+		expect(record.value).toBe('v=spf1 mx -all');
+		expect(record.warnings.join(' ')).toContain('Left out ip4:0.0.0.0/0');
+	});
+
+	it('keeps a no-send policy when the only sender comes after "-all"', async () => {
+		mockTxtRecords(['v=spf1 -all ip4:0.0.0.0/0']);
+		expect((await run()).value).toBe('v=spf1 -all');
+	});
+
+	it('warns about a very broad range that it keeps', async () => {
+		mockTxtRecords(['v=spf1 ip4:0.0.0.0/0 -all']);
+		const record = await run();
+		expect(record.value).toBe('v=spf1 ip4:0.0.0.0/0 -all');
+		expect(record.warnings.join(' ')).toMatch(/very large range/);
+	});
+
 	it.each(['~all', '?all', '+all'])('warns that %s becomes -all', async (all) => {
 		mockTxtRecords([`v=spf1 ip4:192.0.2.1 ${all}`]);
 		const record = await run();
