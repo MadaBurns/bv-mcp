@@ -142,14 +142,23 @@ it never applies the migration for the operator.
   audit budget, at the tier stored when the watch was registered. Owner tier is
   unlimited. After a change of plan, delete the watch and register it again to
   store the new tier.
-- **One charge per run.** The `brand_audits` row of the run marks the charge. A
-  retry of the same run finds that row and is not charged again.
+- **One charge per run.** The budget counter stores the audit ID of a run in the
+  same transaction as the count. A retry asks again and is not charged again,
+  also when the first answer was lost or the retry falls in the next month. The
+  stored ID expires 48 hours after the month ends. A run that is still not
+  enqueued 24 hours after the end of the month it started in goes out without a
+  new charge, because an earlier charge can no longer be ruled out.
 - **Budget spent.** The run is not enqueued. `quota_resume_at` keeps the watch
   out of the tick until the next UTC month, then it runs again by itself. The
-  log records `brand_watch_budget_spent`.
+  log records `brand_watch_budget_spent`. `list_brand_audit_watches` shows such a
+  watch with `pausedReason: "monthly_budget_spent"` and `pausedUntil` (epoch ms).
+- **No budget.** A caller whose tier has a monthly budget of 0 cannot register a
+  watch.
 - **Counter unavailable.** The run is not enqueued and stays due, so the next
   tick tries again. The log records `brand_watch_budget_unavailable`. Charged
-  runs need the `RATE_LIMIT` and `QUOTA_COORDINATOR` bindings.
+  runs need the `RATE_LIMIT` and `QUOTA_COORDINATOR` bindings. During a gradual
+  rollout a counter still on the previous version refuses these requests, and
+  the runs wait in the same way.
 - **Watches registered before these columns existed** have no stored tier. They
   keep running and are not charged. They count towards the limit of the person
   in `owner_id`, not towards an organisation's shared limit.

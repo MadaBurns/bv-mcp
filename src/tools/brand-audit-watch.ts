@@ -88,10 +88,9 @@ async function signingSecretFields(
 	return { signingSecret: await deriveWatchWebhookSecret(serverSecret, watchId), signingSecretNote: SIGNING_SECRET_NOTE };
 }
 
-const errorResult = createRejectedRequestBuilder<'invalidInput' | 'notFound' | 'watchLimitExceeded' | 'persistenceFailure'>(
-	CATEGORY,
-	'Brand audit watch',
-);
+const errorResult = createRejectedRequestBuilder<
+	'invalidInput' | 'notFound' | 'quotaExceeded' | 'watchLimitExceeded' | 'persistenceFailure'
+>(CATEGORY, 'Brand audit watch');
 
 function checkDomainPresent(args: RegisterBrandAuditWatchArgs): CheckResult | undefined {
 	if (!args.domain || typeof args.domain !== 'string') return errorResult('invalidInput', 'domain is required.');
@@ -238,6 +237,12 @@ async function registeredResult(
 	]);
 }
 
+/** True when scheduled runs at this tier can ever be paid for. Imported on use: the quota module needs the Workers runtime. */
+async function tierHasBudget(tier: string): Promise<boolean> {
+	const { BRAND_AUDIT_QUOTAS } = await import('../lib/brand-audit-quota');
+	return (BRAND_AUDIT_QUOTAS[tier as keyof typeof BRAND_AUDIT_QUOTAS] ?? 0) > 0;
+}
+
 /** Create a new recurring brand-audit watch. */
 export async function registerBrandAuditWatch(
 	args: RegisterBrandAuditWatchArgs,
@@ -246,6 +251,16 @@ export async function registerBrandAuditWatch(
 ): Promise<CheckResult> {
 	const invalid = validateRegisterInput(args, deps.allowBrandDriftReceiver === true);
 	if (invalid) return invalid;
+
+	if (deps.quotaTier !== undefined && !(await tierHasBudget(deps.quotaTier))) {
+		return errorResult(
+			'quotaExceeded',
+			'Your plan includes no monthly brand audit budget, so this watch would never run. Nothing was registered.',
+			{
+				limit: 0,
+			},
+		);
+	}
 
 	const watchId = (deps.generateId ?? defaultGenerateId)();
 	const now = (deps.now ?? Date.now)();
@@ -275,16 +290,39 @@ async function webhookTokenFingerprint(webhookUrl: string | null): Promise<strin
 	}
 }
 
+type ListedWatchRow = Omit<BrandAuditWatchRow, 'quota_resume_at'> & { quota_resume_at?: number | null };
+
+/** The owner's rows, without `quota_resume_at` on a database that lacks the quota columns. */
+async function selectWatches(db: D1Database, ownerId: string): Promise<ListedWatchRow[]> {
+	const select = async (extraColumn: string) => {
+		const rows = await db
+			.prepare(
+				`SELECT id, owner_id, domain, interval, webhook_url, last_run_at, last_classification_hash, active, created_at${extraColumn} FROM brand_audit_watches WHERE owner_id = ? ORDER BY created_at DESC`,
+			)
+			.bind(ownerId)
+			.all<ListedWatchRow>();
+		return rows.results ?? [];
+	};
+	try {
+		return await select(', quota_resume_at');
+	} catch (err) {
+		if (!isMissingWatchQuotaColumn(err)) throw err;
+		return select('');
+	}
+}
+
+/** Whether scheduled runs wait for the next month's budget, and until when (epoch ms). Both null when they do not. */
+function pauseFields(row: ListedWatchRow, now: number): { pausedReason: 'monthly_budget_spent' | null; pausedUntil: number | null } {
+	const paused = Boolean(row.active) && typeof row.quota_resume_at === 'number' && row.quota_resume_at > now;
+	return { pausedReason: paused ? 'monthly_budget_spent' : null, pausedUntil: paused ? (row.quota_resume_at as number) : null };
+}
+
 /** List the caller's recurring brand-audit watches. */
 export async function listBrandAuditWatches(ownerId: string, deps: BrandAuditWatchDeps): Promise<CheckResult> {
-	const rows = await deps.db
-		.prepare(
-			'SELECT id, owner_id, domain, interval, webhook_url, last_run_at, last_classification_hash, active, created_at FROM brand_audit_watches WHERE owner_id = ? ORDER BY created_at DESC',
-		)
-		.bind(ownerId)
-		.all<BrandAuditWatchRow>();
+	const rows = await selectWatches(deps.db, ownerId);
+	const now = (deps.now ?? Date.now)();
 	const watches = await Promise.all(
-		(rows.results ?? []).map(async (r) => ({
+		rows.map(async (r) => ({
 			watchId: r.id,
 			domain: r.domain,
 			interval: r.interval,
@@ -294,6 +332,7 @@ export async function listBrandAuditWatches(ownerId: string, deps: BrandAuditWat
 			lastClassificationHash: r.last_classification_hash,
 			active: Boolean(r.active),
 			createdAt: r.created_at,
+			...pauseFields(r, now),
 		})),
 	);
 

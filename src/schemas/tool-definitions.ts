@@ -640,7 +640,7 @@ const TOOL_DEFS = {
 	},
 	list_brand_audit_watches: {
 		description:
-			"Returns the caller's recurring brand-audit watches: watchId, domain, interval, webhook presence, last-run time, and active state. Owner-scoped. Read-only.",
+			"Returns the caller's recurring brand-audit watches: watchId, domain, interval, webhook presence, last run, active state and pause. Owner-scoped. Read-only.",
 		group: 'discovery',
 		scanIncluded: false,
 		openWorld: false,

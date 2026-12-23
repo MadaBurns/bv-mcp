@@ -1894,13 +1894,6 @@ interface BrandAuditWatchEnv {
 	QUOTA_COORDINATOR?: EnforceBrandAuditQuotaArgs['quotaCoordinator'];
 }
 
-/**
- * A charged run staged by another invocation less than this long ago may still
- * be waiting for its budget answer, so an overlapping tick leaves it alone.
- * Shorter than the 15 min between ticks, so the next tick can retry the run.
- */
-const CHARGE_IN_FLIGHT_MS = 10 * 60 * 1000;
-
 interface PersistedWatchAuditRow {
 	owner_id: string;
 	total_targets: number;
@@ -1988,11 +1981,18 @@ function watchPersistenceMatches(persisted: PersistedWatchAuditRow | null, row: 
 /**
  * Charge one run to the watch's monthly budget. True when it may be enqueued.
  *
- * A refused run is unstaged, so its next attempt is charged like a new one. A
- * spent budget also parks the watch until the next month; an unavailable
- * counter leaves it due, so the next tick tries again.
+ * The budget counter remembers the audit ID, so every attempt asks and only one
+ * is charged. A spent budget unstages the run and parks the watch until the
+ * next month. An unavailable counter may have charged the run and lost the
+ * answer: the staged rows keep the start time, and the next tick asks again.
  */
-async function chargeWatchRun(env: BrandAuditWatchEnv, db: D1Database, row: DueWatchRow, auditId: string, now: number): Promise<boolean> {
+async function chargeWatchRun(
+	env: BrandAuditWatchEnv,
+	db: D1Database,
+	row: DueWatchRow,
+	run: { id: string; startedAt: number },
+	now: number,
+): Promise<boolean> {
 	const { enforceBrandAuditQuota } = await import('./lib/brand-audit-quota');
 	const verdict = await enforceBrandAuditQuota({
 		kv: env.RATE_LIMIT,
@@ -2001,22 +2001,27 @@ async function chargeWatchRun(env: BrandAuditWatchEnv, db: D1Database, row: DueW
 		tier: row.quota_tier as EnforceBrandAuditQuotaArgs['tier'],
 		count: 1,
 		now,
+		run,
 	});
 	if (verdict.allowed) return true;
 
-	const resumeAt = verdict.unavailable ? null : now + (verdict.retryAfterMs ?? 0);
-	await db.batch([
-		db.prepare('DELETE FROM brand_audit_targets WHERE audit_id = ?').bind(auditId),
-		db.prepare('DELETE FROM brand_audits WHERE id = ?').bind(auditId),
-		...(resumeAt === null ? [] : [db.prepare('UPDATE brand_audit_watches SET quota_resume_at = ? WHERE id = ?').bind(resumeAt, row.id)]),
-	]);
+	const resumeAt = now + (verdict.retryAfterMs ?? 0);
+	// A refusal from a month that ended during this tick says nothing about the new one.
+	const parked = !verdict.unavailable && resumeAt > Date.now();
 	logEvent({
 		timestamp: new Date().toISOString(),
 		category: 'scheduled',
-		result: resumeAt === null ? 'brand_watch_budget_unavailable' : 'brand_watch_budget_spent',
+		result: parked ? 'brand_watch_budget_spent' : 'brand_watch_budget_unavailable',
 		severity: 'warn',
-		details: { watchId: row.id, tier: row.quota_tier, limit: verdict.limit, resumeAt },
+		details: { watchId: row.id, tier: row.quota_tier, limit: verdict.limit, resumeAt: parked ? resumeAt : null },
 	});
+	if (parked) {
+		await db.batch([
+			db.prepare('DELETE FROM brand_audit_targets WHERE audit_id = ?').bind(run.id),
+			db.prepare('DELETE FROM brand_audits WHERE id = ?').bind(run.id),
+			db.prepare('UPDATE brand_audit_watches SET quota_resume_at = ? WHERE id = ?').bind(resumeAt, row.id),
+		]);
+	}
 	return false;
 }
 
@@ -2026,7 +2031,7 @@ async function enqueueDueWatch(env: BrandAuditWatchEnv, db: D1Database, queue: W
 	// D1 batch is transactional: the queue producer must never observe an
 	// audit message before both the parent and its exact target precondition
 	// exist. INSERT OR IGNORE makes an enqueue/update retry use the same rows.
-	const [stagedAudit] = await db.batch([
+	await db.batch([
 		db
 			.prepare(
 				'INSERT OR IGNORE INTO brand_audits (id, owner_id, status, total_targets, completed_targets, format, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
@@ -2047,20 +2052,12 @@ async function enqueueDueWatch(env: BrandAuditWatchEnv, db: D1Database, queue: W
 		)
 		.bind(auditId, row.domain)
 		.first()) as PersistedWatchAuditRow | null;
-	if (!watchPersistenceMatches(persisted, row)) {
+	if (!persisted || !watchPersistenceMatches(persisted, row)) {
 		throw new Error('brand-audit watch persistence precondition mismatch');
 	}
 
-	// The audit row is the charge marker: whoever inserts it charges the run, and
-	// a retry that finds it already there does not charge again. A watch stored
-	// without a tier predates charging and runs free.
-	if (row.quota_tier) {
-		if (stagedAudit.meta.changes === 0) {
-			if (now - (persisted?.created_at ?? 0) < CHARGE_IN_FLIGHT_MS) return;
-		} else if (!(await chargeWatchRun(env, db, row, auditId, now))) {
-			return;
-		}
-	}
+	// A watch stored without a tier predates charging and runs free.
+	if (row.quota_tier && !(await chargeWatchRun(env, db, row, { id: auditId, startedAt: persisted.created_at }, now))) return;
 
 	// One-target batch — every watch is single-domain. A successful enqueue
 	// followed by a failed CAS is safe: the next tick reuses this audit ID and
