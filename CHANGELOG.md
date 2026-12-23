@@ -14,7 +14,7 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ### Fixed
 
-- `check_ns` no longer loses the whole direct check of the delegated nameservers when one of them is slow. The check stops at 4.5 seconds and keeps the answers it has. A defect they prove is reported and scored, so a domain whose direct check used to time out can now score lower. A nameserver that was not heard from is never reported as a defect, and the result says that the check was cut short. Self-hosted deployments that use `BV_INFRA_PROBE` deploy that Worker first.
+- `check_ns` no longer loses the whole direct check of the delegated nameservers when one of them is slow. The check stops at 4.5 seconds and keeps the answers it has. A defect they prove is reported and scored, so a domain whose direct check used to time out can now score lower. A nameserver that was not heard from is never reported as a defect, and the result says that the check was cut short. Self-hosted deployments that use `BV_INFRA_PROBE` deploy that Worker first. A result cut short always says so, and a direct `check_ns` call does not keep it in the cache.
 
 ## [3.135.0] - 2026-12-23
 
