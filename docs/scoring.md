@@ -364,6 +364,8 @@ Source: `src/tools/check-authoritative-dns-infra.ts`, `src/tools/check-root-serv
 | 3     | Enforcing   | SPF + DMARC `p=quarantine` or `p=reject`. DNSSEC and DKIM not required.                                                                |
 | 4     | Hardened    | Stage 3 + at least 2 of {MTA-STS, DNSSEC, BIMI, verified DANE, CAA, DKIM-discovered}, at least one of which is DNSSEC, MTA-STS or DANE |
 
+An SPF record that lets any server send (`+all` or `?all`, directly or through `redirect=`) earns no credit on either ladder: a mail domain stays at stage 0, and a `web_only` or `non_mail` domain gets no anti-spoofing credit, even with DMARC `p=reject`. BIMI counts once its logo has been validated (or, where no logo fetch is available, when the record is configured), with no medium or higher BIMI finding. The next step names only controls that are not in effect: it says "fix" for a published record that is deficient, and omits one the scan could not measure.
+
 These are the mail-ladder labels. `web_only` and `non_mail` domains use a second ladder (Unprotected, Basic, Transport-Hardened, Defensive, Comprehensive).
 
 The stage is then capped by the **displayed** (NIST 6-band) grade, so the letter and the maturity label on a report can never contradict each other: displayed grade `F` (score < 60) caps the stage at 2, displayed grade `D` (score 60-69) caps it at 3, and a displayed `C` or better is uncapped. A capped stage is labelled `... (score-capped)`, using the wording of the ladder that produced it — a mail domain reads `Enforcing (score-capped)` / `Monitoring (score-capped)`, a `web_only` or `non_mail` domain reads `Defensive (score-capped)` / `Transport-Hardened (score-capped)`.

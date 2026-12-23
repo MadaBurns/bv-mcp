@@ -29,7 +29,7 @@ import { declaredMissingControl, dmarcPolicyTag } from '@blackveil/dns-checks/sc
 // present. `isSatisfiedControl` is the shared structural predicate
 // (`recordPresent`/`controlPresent` + a disqualifying-finding floor) that
 // answers "does the control actually exist" instead.
-import { isSatisfiedControl } from '../../lib/control-presence';
+import { hasDisqualifyingFinding, isSatisfiedControl } from '../../lib/control-presence';
 // Single SSOT for "this domain accepts no inbound mail" — shared with scan
 // post-processing so staging and severity-downgrading can never diverge (#643).
 import { mxDeclaresNoInboundMail } from './post-processing';
@@ -133,6 +133,8 @@ function measured(check?: CheckResult): boolean {
  * none/quarantine/reject (`not-specified` and `invalid` match nothing) AND no
  * finding declares the record unusable (`missingControl: true` — how the multiple-
  * record case is flagged; its `p=` tag still reads as the first record's value).
+ * The `p=none` finding carries the same flag to say that nothing is ENFORCED; the
+ * record itself is valid, so it must not discard the policy.
  *
  * LEGACY FALLBACK: results with no `dmarcPolicy` metadata at all (hand-built or
  * pre-#991 cached results; a real no-record result is gated out by `hasDmarc`) keep
@@ -148,7 +150,9 @@ function dmarcPublishedPolicy(dmarcCheck: CheckResult | undefined): { none: bool
 		const present = !titles.some((f: Finding) => /No DMARC record/i.test(f.title));
 		return { none, quarantine, reject: present && !none && !quarantine };
 	}
-	const usable = !dmarcCheck.findings.some((f: Finding) => declaredMissingControl(f) === true);
+	const usable = !dmarcCheck.findings.some(
+		(f: Finding) => declaredMissingControl(f) === true && !/policy set to none/i.test(f.title),
+	);
 	return { none: usable && tag === 'none', quarantine: usable && tag === 'quarantine', reject: usable && tag === 'reject' };
 }
 
@@ -166,10 +170,6 @@ function attemptedButInconclusive(check?: CheckResult): boolean {
 	return check != null && !isCompletedCheck(check);
 }
 
-/**
- * Compute the email security maturity stage from scan check results.
- * Stages range from 0 (Unprotected) to 4 (Hardened).
- */
 /**
  * Cap the maturity stage based on the overall scan score.
  * Prevents a domain from being labeled "Hardened" or "Enforcing"
@@ -237,6 +237,57 @@ export function capMaturityStage(maturity: MaturityStage, score: number, profile
 	return maturity;
 }
 
+/** Does the measured SPF record let any server send (`+all` / `?all`, directly or through `redirect=`)? */
+function spfAllowsAnySender(check: CheckResult | undefined): boolean {
+	return measured(check) && check!.findings.some((f: Finding) => /^(Permissive SPF|SPF redirect target allows any sender)/i.test(f.title));
+}
+
+/**
+ * Did the HTTPS probe read an HSTS header the browser will honour? Only a real
+ * probe (`controlPresent: true`) can answer: the header's absence is reported as
+ * a finding, and a sound header as no finding at all.
+ */
+function sslObservedHsts(check: CheckResult | undefined): boolean {
+	return (
+		measured(check) &&
+		check!.controlPresent === true &&
+		!check!.findings.some((f: Finding) => /^(No HSTS header|Invalid HSTS header)/i.test(f.title) || /max-age=0\b/i.test(f.detail))
+	);
+}
+
+/** A validated BIMI logo, or a record taken as configured when no logo fetch was available. */
+function hasUsableBimi(check: CheckResult | undefined): boolean {
+	return (
+		measured(check) &&
+		check!.findings.some((f: Finding) => /^BIMI (record configured|logo SVG validated)$/i.test(f.title)) &&
+		!hasDisqualifyingFinding(check!)
+	);
+}
+
+/**
+ * Advice for the controls a domain does not yet have in effect. A published but
+ * deficient record is to be fixed, never "added"; a control the scan could not
+ * measure is not named at all. Empty when there is nothing to name.
+ */
+function hardeningAdvice(controls: ReadonlyArray<{ name: string; check: CheckResult | undefined; inEffect: boolean }>): string {
+	const add: string[] = [];
+	const fix: string[] = [];
+	for (const { name, check, inEffect } of controls) {
+		if (inEffect || attemptedButInconclusive(check)) continue;
+		if (check?.findings.some((f: Finding) => f.metadata?.inconclusive === true || /fetch (failed|timed out)/i.test(f.title))) continue;
+		(check?.recordPresent === true ? fix : add).push(name);
+	}
+	const list = (names: string[]) => (names.length > 2 ? `${names.slice(0, -1).join(', ')}, and ${names.at(-1)}` : names.join(' and '));
+	const parts = [add.length > 0 ? `add ${list(add)}` : '', fix.length > 0 ? `fix the published ${list(fix)}` : ''].filter(Boolean);
+	const advice = parts.join(' and ');
+	return advice.charAt(0).toUpperCase() + advice.slice(1);
+}
+
+/** `advice` followed by its purpose, or nothing when there is no advice. */
+function toReach(advice: string, goal: string): string {
+	return advice ? `${advice} to ${goal}.` : '';
+}
+
 /**
  * Web-only maturity ladder (no-MX domains with real web posture).
  *
@@ -261,6 +312,8 @@ function computeWebOnlyMaturity(checks: CheckResult[]): MaturityStage {
 	// never included `http_security` has nothing to disclose, and every pre-existing
 	// caller passing a partial check set keeps its exact wording.
 	if (staged.indeterminate || staged.stage >= 4 || !attemptedButInconclusive(httpSecurityCheck)) return staged;
+	// The HTTPS probe answers HSTS on its own; nothing went unmeasured when it did.
+	if (byCategory.get('ssl')?.controlPresent === true && measured(byCategory.get('ssl'))) return staged;
 	return {
 		...staged,
 		description: `${staged.description} NOTE: the HTTP security probe did not complete, so HSTS could not be measured and the top maturity stage was not assessable — this stage is a lower bound.`,
@@ -286,14 +339,24 @@ function computeWebOnlyLadder(byCategory: Map<string, CheckResult>): MaturitySta
 	const hasSsl = sslMeasured && (sslCheck?.passed ?? false);
 	const hasDnssec = measured(dnssecCheck) && isSatisfiedControl(dnssecCheck!);
 	const hasHsts =
-		(measured(httpSecurityCheck) &&
+		sslObservedHsts(sslCheck) ||
+		((measured(httpSecurityCheck) &&
 			httpSecurityCheck?.findings.some((f: Finding) => /HSTS/i.test(f.title) && !/missing|no HSTS|no\s+HSTS/i.test(f.title))) ??
-		false;
+			false);
 	// Anti-spoof posture: a published SPF -all (or restrictive include) + DMARC reject is
 	// strong evidence even on a non-sending domain (defence against impersonation).
 	const hasSpfRecord = measured(spfCheck) && !spfCheck!.findings.some((f: Finding) => /No SPF record/i.test(f.title));
 	const hasDmarcReject = dmarcPublishedPolicy(dmarcCheck).reject;
-	const hasAntiSpoof = hasSpfRecord || hasDmarcReject;
+	// An open SPF record passes SPF (and so aligned DMARC) for any sender: no anti-spoof credit at all.
+	const openSpf = spfAllowsAnySender(spfCheck);
+	const hasAntiSpoof = !openSpf && (hasSpfRecord || hasDmarcReject);
+	const hasDmarcRecord = measured(dmarcCheck) && !dmarcCheck!.findings.some((f: Finding) => /No DMARC record/i.test(f.title));
+	const dnssecControl = { name: 'DNSSEC', check: dnssecCheck, inEffect: hasDnssec };
+	// A header the browser ignores or that switches HSTS off is published: fix it, do not "add" it.
+	const hstsBroken = sslCheck?.findings.some((f: Finding) => /^Invalid HSTS header/i.test(f.title) || /max-age=0\b/i.test(f.detail));
+	const hstsControl = { name: 'HSTS', check: hstsBroken ? { ...sslCheck!, recordPresent: true } : sslCheck, inEffect: hasHsts };
+	const caaCheck = byCategory.get('caa');
+	const caaControl = { name: 'CAA records', check: caaCheck, inEffect: measured(caaCheck) && isSatisfiedControl(caaCheck!) };
 
 	// Stage 4 — Comprehensive: SSL + DNSSEC + HSTS + anti-spoof email policy.
 	// Anti-spoof (SPF -all / DMARC reject) is REQUIRED for the top tier. A no-MX domain
@@ -310,7 +373,7 @@ function computeWebOnlyLadder(byCategory: Map<string, CheckResult>): MaturitySta
 				// TLS version/cipher suite is not assessed (kill-switched, see
 				// TLS_VERSION_ENRICHMENT_ENABLED). No chain, hostname, expiry or protocol enters
 				// this label — say what was measured, not "full". (HSTS itself stays in its own
-				// clause below — that signal is read off the separate `http_security` result.)
+				// clause below — that signal is the HSTS header the same HTTPS probe read.)
 				'This web-only domain has HTTPS reachability (SSL), DNS integrity (DNSSEC), browser hardening (HSTS), and an anti-spoof email policy (SPF -all / DMARC reject).',
 			nextStep: '',
 		};
@@ -325,7 +388,7 @@ function computeWebOnlyLadder(byCategory: Map<string, CheckResult>): MaturitySta
 			label: WEB_ONLY_LADDER_LABELS[3],
 			description:
 				'This web-only domain has SSL, DNSSEC, and an anti-spoof email policy (SPF -all / DMARC reject). Strong defensive posture.',
-			nextStep: 'Add HSTS preload and CAA pinning to reach full hardening.',
+			nextStep: toReach(hardeningAdvice([hstsControl, caaControl]), 'reach full hardening'),
 		};
 	}
 
@@ -335,6 +398,11 @@ function computeWebOnlyLadder(byCategory: Map<string, CheckResult>): MaturitySta
 	// fully spoofable) and COLLIDED with the mail ladder's Stage 4 "Hardened", so a
 	// spoofable web-only domain displayed the same word as a protected mail domain.
 	if (hasSsl && (hasDnssec || hasHsts || hasAntiSpoof)) {
+		const spfStep = openSpf ? 'replace the permissive SPF "all" term with -all' : hasSpfRecord ? '' : 'publish SPF (-all)';
+		const dmarcStep = hasDmarcReject ? '' : hasDmarcRecord ? 'move DMARC to p=reject' : 'publish DMARC (p=reject)';
+		const spoofSteps = [spfStep, dmarcStep].filter(Boolean).join(' and ');
+		const hardening = hardeningAdvice([dnssecControl, hstsControl]);
+		const thenHardening = hardening ? `, then ${hardening.charAt(0).toLowerCase()}${hardening.slice(1)}` : '';
 		return {
 			stage: 2,
 			label: WEB_ONLY_LADDER_LABELS[2],
@@ -342,8 +410,8 @@ function computeWebOnlyLadder(byCategory: Map<string, CheckResult>): MaturitySta
 				? 'Transport (TLS) plus an anti-spoof email policy (SPF -all / DMARC reject). Add DNSSEC and HSTS for full hardening.'
 				: 'Transport (TLS) plus a DNS- or browser-hardening control. NOTE: without an anti-spoof email policy (SPF -all + DMARC reject) the domain name can still be impersonated in email, even though it sends no mail.',
 			nextStep: hasAntiSpoof
-				? 'Add DNSSEC and HSTS to reach a full defensive posture.'
-				: 'Publish SPF (-all) and DMARC (p=reject) to block impersonation, then add DNSSEC and HSTS.',
+				? toReach(hardening, 'reach a full defensive posture')
+				: `${spoofSteps.charAt(0).toUpperCase()}${spoofSteps.slice(1)} to block impersonation${thenHardening}.`,
 		};
 	}
 
@@ -353,7 +421,7 @@ function computeWebOnlyLadder(byCategory: Map<string, CheckResult>): MaturitySta
 			stage: 1,
 			label: WEB_ONLY_LADDER_LABELS[1],
 			description: 'TLS is configured. No additional DNS or browser hardening detected.',
-			nextStep: 'Enable DNSSEC and HSTS to layer protection above plain TLS.',
+			nextStep: toReach(hardeningAdvice([dnssecControl, hstsControl]), 'layer protection above plain TLS'),
 		};
 	}
 
@@ -399,6 +467,10 @@ function computeWebOnlyLadder(byCategory: Map<string, CheckResult>): MaturitySta
 	};
 }
 
+/**
+ * Compute the email security maturity stage from scan check results.
+ * Stages range from 0 (Unprotected) to 4 (Hardened).
+ */
 export function computeMaturityStage(checks: CheckResult[], profile?: DomainProfile): MaturityStage {
 	const byCategory = new Map(checks.map((c) => [c.category, c]));
 
@@ -454,7 +526,9 @@ export function computeMaturityStage(checks: CheckResult[], profile?: DomainProf
 	// finding these probes look for, so they read TRUE and a measurement failure
 	// inflated maturity UPWARD — false reassurance published as a posture verdict.
 	// Determine SPF presence
-	const hasSpf = measured(spfCheck) && !spfCheck!.findings.some((f: Finding) => /No SPF record/i.test(f.title));
+	// An open record (`+all` / `?all`) authorizes everyone, so it earns no SPF credit.
+	const openSpf = spfAllowsAnySender(spfCheck);
+	const hasSpf = measured(spfCheck) && !openSpf && !spfCheck!.findings.some((f: Finding) => /No SPF record/i.test(f.title));
 
 	// Determine DMARC presence and policy
 	const hasDmarc = measured(dmarcCheck) && !dmarcCheck!.findings.some((f: Finding) => /No DMARC record/i.test(f.title));
@@ -464,7 +538,7 @@ export function computeMaturityStage(checks: CheckResult[], profile?: DomainProf
 	// Determine MTA-STS, DNSSEC, BIMI
 	const hasMtaSts = measured(mtaStsCheck) && isSatisfiedControl(mtaStsCheck!);
 	const hasDnssec = measured(dnssecCheck) && isSatisfiedControl(dnssecCheck!);
-	const hasBimi = (measured(bimiCheck) && bimiCheck?.findings.some((f: Finding) => /BIMI record configured/i.test(f.title))) ?? false;
+	const hasBimi = hasUsableBimi(bimiCheck);
 
 	// DANE presence — a pin counts ONLY when it was VERIFIED against the served certificate
 	// (#841, scoring model 1.22.0). Before, a title regex (`DANE TLSA configured`) matched the
@@ -516,7 +590,14 @@ export function computeMaturityStage(checks: CheckResult[], profile?: DomainProf
 			stage: 3,
 			label: MAIL_LADDER_LABELS[3],
 			description: 'Email authentication is actively enforcing — spoofed emails are blocked or quarantined.',
-			nextStep: 'Add MTA-STS, DNSSEC, and BIMI to reach full hardening.',
+			nextStep: toReach(
+				hardeningAdvice([
+					{ name: 'MTA-STS', check: mtaStsCheck, inEffect: hasMtaSts },
+					{ name: 'DNSSEC', check: dnssecCheck, inEffect: hasDnssec },
+					{ name: 'BIMI', check: bimiCheck, inEffect: hasBimi },
+				]),
+				'reach full hardening',
+			),
 		};
 	}
 
@@ -526,7 +607,7 @@ export function computeMaturityStage(checks: CheckResult[], profile?: DomainProf
 			stage: 2,
 			label: MAIL_LADDER_LABELS[2],
 			description: 'Email authentication is published and being monitored but not enforcing.',
-			nextStep: 'After reviewing DMARC reports, move to p=quarantine and ensure DKIM is active.',
+			nextStep: `After reviewing DMARC reports, move to p=quarantine${hasDkimDiscovered ? '' : ' and ensure DKIM is active'}.`,
 		};
 	}
 
@@ -536,7 +617,10 @@ export function computeMaturityStage(checks: CheckResult[], profile?: DomainProf
 			stage: 1,
 			label: MAIL_LADDER_LABELS[1],
 			description: 'Basic email records exist but are not enforcing or monitoring.',
-			nextStep: 'Add DMARC aggregate reporting (rua=) and monitor for 2-4 weeks before enforcing.',
+			// With reports already configured, only a record without one valid policy lands here.
+			nextStep: hasRua
+				? 'Fix the DMARC record so that there is exactly one with a valid p= policy.'
+				: 'Add DMARC aggregate reporting (rua=) and monitor for 2-4 weeks before enforcing.',
 		};
 	}
 
@@ -566,6 +650,23 @@ export function computeMaturityStage(checks: CheckResult[], profile?: DomainProf
 	}
 
 	// Stage 0 — Unprotected. Reachable only when SPF/DMARC were measured.
+	if (openSpf) {
+		return {
+			stage: 0,
+			label: MAIL_LADDER_LABELS[0],
+			description: 'The SPF record allows any server to send email as this domain, so it earns no credit.',
+			nextStep: `Replace the permissive SPF "all" term with -all${hasDmarc ? '' : ' and publish a DMARC record'}.`,
+		};
+	}
+	if (hasSpf || hasDmarc) {
+		const [present, absent] = hasSpf ? ['SPF', 'DMARC'] : ['DMARC', 'SPF'];
+		return {
+			stage: 0,
+			label: MAIL_LADDER_LABELS[0],
+			description: `${present} is published but ${absent} is not, so this domain is not protected against spoofing.`,
+			nextStep: `Publish ${absent === 'SPF' ? 'an SPF' : 'a DMARC'} record to begin protecting your domain.`,
+		};
+	}
 	return {
 		stage: 0,
 		label: MAIL_LADDER_LABELS[0],
