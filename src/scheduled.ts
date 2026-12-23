@@ -57,6 +57,8 @@ import {
 } from './lib/client-ip-audit';
 import type { ClientIpAuditAssessment } from './lib/client-ip-audit';
 import { reapStuckBrandAudits } from './lib/brand-audit-reaper';
+import type { EnforceBrandAuditQuotaArgs } from './lib/brand-audit-quota';
+import { isMissingWatchQuotaColumn } from './lib/brand-audit-watch-columns';
 import { runSpfCanary, shouldAlertOnCanary } from './lib/spf-canary';
 import {
 	assessScanCanary,
@@ -1878,18 +1880,33 @@ interface DueWatchRow {
 	webhook_url: string | null;
 	last_run_at: number | null;
 	last_classification_hash: string | null;
+	/** Null or absent on a watch registered before the quota columns: its owner_id counts. */
+	quota_principal_id?: string | null;
+	/** Null or absent on a watch registered before the quota columns: its runs are not charged. */
+	quota_tier?: string | null;
 }
 
 interface BrandAuditWatchEnv {
 	BRAND_AUDIT_DB?: D1Database;
 	BRAND_AUDIT_QUEUE?: { send(message: unknown, options?: { contentType?: 'json' }): Promise<void> };
+	/** Mirror and counter of the monthly brand audit budget. Without them a charged run is retried on later ticks. */
+	RATE_LIMIT?: EnforceBrandAuditQuotaArgs['kv'];
+	QUOTA_COORDINATOR?: EnforceBrandAuditQuotaArgs['quotaCoordinator'];
 }
+
+/**
+ * A charged run staged by another invocation less than this long ago may still
+ * be waiting for its budget answer, so an overlapping tick leaves it alone.
+ * Shorter than the 15 min between ticks, so the next tick can retry the run.
+ */
+const CHARGE_IN_FLIGHT_MS = 10 * 60 * 1000;
 
 interface PersistedWatchAuditRow {
 	owner_id: string;
 	total_targets: number;
 	format: string;
 	target: string;
+	created_at: number;
 }
 
 async function deterministicWatchAuditId(row: DueWatchRow): Promise<string> {
@@ -1903,15 +1920,11 @@ async function deterministicWatchAuditId(row: DueWatchRow): Promise<string> {
 type WatchQueue = NonNullable<BrandAuditWatchEnv['BRAND_AUDIT_QUEUE']>;
 
 /**
- * Enumerate the due, active watches (capped at {@link MAX_WATCHES_PER_TICK}).
- * Returns `undefined` after logging when the enumeration query fails — the
- * tick then ends, exactly as before.
+ * Due, active watches in fair-share order. With the quota columns, a watch whose
+ * monthly budget is spent stays out until it resumes, so it cannot fill the page.
  */
-async function fetchDueWatches(db: D1Database, now: number): Promise<DueWatchRow[] | undefined> {
-	try {
-		const result = await db
-			.prepare(
-				`SELECT id, owner_id, domain, interval, webhook_url, last_run_at, last_classification_hash
+function dueWatchesSql(quotaColumns: boolean): string {
+	return `SELECT id, owner_id, domain, interval, webhook_url, last_run_at, last_classification_hash${quotaColumns ? ', quota_principal_id, quota_tier' : ''}
 			 FROM brand_audit_watches
 			 WHERE active = 1
 			   AND interval IN ('daily', 'weekly', 'monthly')
@@ -1921,11 +1934,35 @@ async function fetchDueWatches(db: D1Database, now: number): Promise<DueWatchRow
 			     OR (interval = 'weekly' AND last_run_at <= ?)
 			     OR (interval = 'monthly' AND last_run_at <= ?)
 			   )
+			   ${quotaColumns ? 'AND (quota_resume_at IS NULL OR quota_resume_at <= ?)' : ''}
 			 ORDER BY last_run_at ASC NULLS FIRST, id ASC
-			 LIMIT ?`,
-			)
-			.bind(now - INTERVAL_MS.daily, now - INTERVAL_MS.weekly, now - INTERVAL_MS.monthly, MAX_WATCHES_PER_TICK)
+			 LIMIT ?`;
+}
+
+async function queryDueWatches(db: D1Database, now: number): Promise<D1Result<DueWatchRow>> {
+	const cutoffs = [now - INTERVAL_MS.daily, now - INTERVAL_MS.weekly, now - INTERVAL_MS.monthly];
+	try {
+		return await db
+			.prepare(dueWatchesSql(true))
+			.bind(...cutoffs, now, MAX_WATCHES_PER_TICK)
 			.all<DueWatchRow>();
+	} catch (err) {
+		if (!isMissingWatchQuotaColumn(err)) throw err;
+		return db
+			.prepare(dueWatchesSql(false))
+			.bind(...cutoffs, MAX_WATCHES_PER_TICK)
+			.all<DueWatchRow>();
+	}
+}
+
+/**
+ * Enumerate the due, active watches (capped at {@link MAX_WATCHES_PER_TICK}).
+ * Returns `undefined` after logging when the enumeration query fails — the
+ * tick then ends, exactly as before.
+ */
+async function fetchDueWatches(db: D1Database, now: number): Promise<DueWatchRow[] | undefined> {
+	try {
+		const result = await queryDueWatches(db, now);
 		return result.results ?? [];
 	} catch (err) {
 		logError(err instanceof Error ? err : String(err), {
@@ -1948,13 +1985,48 @@ function watchPersistenceMatches(persisted: PersistedWatchAuditRow | null, row: 
 	);
 }
 
-/** Stage the audit rows, verify them, enqueue the one-target batch, then CAS `last_run_at`. */
-async function enqueueDueWatch(db: D1Database, queue: WatchQueue, row: DueWatchRow, now: number): Promise<void> {
+/**
+ * Charge one run to the watch's monthly budget. True when it may be enqueued.
+ *
+ * A refused run is unstaged, so its next attempt is charged like a new one. A
+ * spent budget also parks the watch until the next month; an unavailable
+ * counter leaves it due, so the next tick tries again.
+ */
+async function chargeWatchRun(env: BrandAuditWatchEnv, db: D1Database, row: DueWatchRow, auditId: string, now: number): Promise<boolean> {
+	const { enforceBrandAuditQuota } = await import('./lib/brand-audit-quota');
+	const verdict = await enforceBrandAuditQuota({
+		kv: env.RATE_LIMIT,
+		quotaCoordinator: env.QUOTA_COORDINATOR,
+		principalId: row.quota_principal_id ?? row.owner_id,
+		tier: row.quota_tier as EnforceBrandAuditQuotaArgs['tier'],
+		count: 1,
+		now,
+	});
+	if (verdict.allowed) return true;
+
+	const resumeAt = verdict.unavailable ? null : now + (verdict.retryAfterMs ?? 0);
+	await db.batch([
+		db.prepare('DELETE FROM brand_audit_targets WHERE audit_id = ?').bind(auditId),
+		db.prepare('DELETE FROM brand_audits WHERE id = ?').bind(auditId),
+		...(resumeAt === null ? [] : [db.prepare('UPDATE brand_audit_watches SET quota_resume_at = ? WHERE id = ?').bind(resumeAt, row.id)]),
+	]);
+	logEvent({
+		timestamp: new Date().toISOString(),
+		category: 'scheduled',
+		result: resumeAt === null ? 'brand_watch_budget_unavailable' : 'brand_watch_budget_spent',
+		severity: 'warn',
+		details: { watchId: row.id, tier: row.quota_tier, limit: verdict.limit, resumeAt },
+	});
+	return false;
+}
+
+/** Stage the audit rows, verify them, charge the run, enqueue the one-target batch, then CAS `last_run_at`. */
+async function enqueueDueWatch(env: BrandAuditWatchEnv, db: D1Database, queue: WatchQueue, row: DueWatchRow, now: number): Promise<void> {
 	const auditId = await deterministicWatchAuditId(row);
 	// D1 batch is transactional: the queue producer must never observe an
 	// audit message before both the parent and its exact target precondition
 	// exist. INSERT OR IGNORE makes an enqueue/update retry use the same rows.
-	await db.batch([
+	const [stagedAudit] = await db.batch([
 		db
 			.prepare(
 				'INSERT OR IGNORE INTO brand_audits (id, owner_id, status, total_targets, completed_targets, format, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
@@ -1967,7 +2039,7 @@ async function enqueueDueWatch(db: D1Database, queue: WatchQueue, row: DueWatchR
 
 	const persisted = (await db
 		.prepare(
-			`SELECT a.owner_id, a.total_targets, a.format, t.target
+			`SELECT a.owner_id, a.total_targets, a.format, a.created_at, t.target
 				 FROM brand_audits a
 				 JOIN brand_audit_targets t ON t.audit_id = a.id
 				 WHERE a.id = ? AND t.target = ?
@@ -1977,6 +2049,17 @@ async function enqueueDueWatch(db: D1Database, queue: WatchQueue, row: DueWatchR
 		.first()) as PersistedWatchAuditRow | null;
 	if (!watchPersistenceMatches(persisted, row)) {
 		throw new Error('brand-audit watch persistence precondition mismatch');
+	}
+
+	// The audit row is the charge marker: whoever inserts it charges the run, and
+	// a retry that finds it already there does not charge again. A watch stored
+	// without a tier predates charging and runs free.
+	if (row.quota_tier) {
+		if (stagedAudit.meta.changes === 0) {
+			if (now - (persisted?.created_at ?? 0) < CHARGE_IN_FLIGHT_MS) return;
+		} else if (!(await chargeWatchRun(env, db, row, auditId, now))) {
+			return;
+		}
 	}
 
 	// One-target batch — every watch is single-domain. A successful enqueue
@@ -1990,12 +2073,12 @@ async function enqueueDueWatch(db: D1Database, queue: WatchQueue, row: DueWatchR
 }
 
 /** One watch's tick: skip corrupt intervals, otherwise enqueue; a failure is logged and isolated to this watch. */
-async function processDueWatch(db: D1Database, queue: WatchQueue, row: DueWatchRow, now: number): Promise<void> {
+async function processDueWatch(env: BrandAuditWatchEnv, db: D1Database, queue: WatchQueue, row: DueWatchRow, now: number): Promise<void> {
 	// SQL excludes corrupt intervals before LIMIT so they cannot consume the
 	// fair-share page. Keep this runtime guard for defensive fake/adaptor rows.
 	if (!Object.prototype.hasOwnProperty.call(INTERVAL_MS, row.interval)) return;
 	try {
-		await enqueueDueWatch(db, queue, row, now);
+		await enqueueDueWatch(env, db, queue, row, now);
 	} catch (err) {
 		logError(err instanceof Error ? err : String(err), {
 			severity: 'warn',
@@ -2008,7 +2091,8 @@ async function processDueWatch(db: D1Database, queue: WatchQueue, row: DueWatchR
 /**
  * Enumerate active brand-audit watches whose `last_run_at` is older than their
  * interval (or null), enqueue a fresh `brand_audit_batch_start` for each, and
- * bump `last_run_at` so they don't re-fire in the next tick.
+ * bump `last_run_at` so they don't re-fire in the next tick. Each run is
+ * charged once to the monthly brand audit budget stored with the watch.
  *
  * The handler does NOT compute classification-hash diffs here — that's done
  * downstream when the audit completes and the consumer compares the new
@@ -2025,6 +2109,6 @@ export async function handleBrandAuditWatches(env: BrandAuditWatchEnv, _ctx: Exe
 	if (!rows) return;
 
 	for (const row of rows) {
-		await processDueWatch(db, queue, row, now);
+		await processDueWatch(env, db, queue, row, now);
 	}
 }

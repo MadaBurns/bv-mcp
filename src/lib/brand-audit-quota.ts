@@ -35,6 +35,13 @@ export interface BrandAuditQuotaCheck {
 	limit: number;
 	/** Milliseconds until the window resets. Only populated when `allowed=false`. */
 	retryAfterMs?: number;
+	/** The budget could not be read or reserved, so nothing is known about it: retry soon. Absent when it is spent. */
+	unavailable?: true;
+}
+
+/** Fail-closed refusal for a counter that could not answer. */
+function counterUnavailable(limit: number): BrandAuditQuotaCheck {
+	return { allowed: false, remaining: 0, limit, retryAfterMs: 60_000, unavailable: true };
 }
 
 /** Compute the UTC month-start timestamp (ms) for the window the given moment belongs to. */
@@ -89,28 +96,26 @@ export async function enforceBrandAuditQuota(args: EnforceBrandAuditQuotaArgs): 
 		return { allowed: false, remaining: 0, limit };
 	}
 
-	if (!kv) return { allowed: false, remaining: 0, limit, retryAfterMs: 60_000 };
+	if (!kv) return counterUnavailable(limit);
 	let initialUsed: number;
 	try {
 		const raw = await kv.get(key);
 		const parsed = raw === null ? 0 : Number.parseInt(raw, 10);
-		if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > limit) {
-			return { allowed: false, remaining: 0, limit, retryAfterMs: 60_000 };
-		}
+		if (!Number.isSafeInteger(parsed) || parsed < 0) return counterUnavailable(limit);
+		// More used than this tier allows (the identity also spends under a higher tier): spent, not broken.
+		if (parsed > limit) return { allowed: false, remaining: 0, limit, retryAfterMs: nextMonthStart(now) - now };
 		initialUsed = parsed;
 	} catch {
-		return { allowed: false, remaining: 0, limit, retryAfterMs: 60_000 };
+		return counterUnavailable(limit);
 	}
 
 	let reservation;
 	try {
 		reservation = await reserveBudgetWithCoordinator(key, count, limit, nextMonthStart(now), args.quotaCoordinator, initialUsed);
 	} catch {
-		return { allowed: false, remaining: 0, limit, retryAfterMs: 60_000 };
+		return counterUnavailable(limit);
 	}
-	if (!reservation) {
-		return { allowed: false, remaining: 0, limit, retryAfterMs: 60_000 };
-	}
+	if (!reservation) return counterUnavailable(limit);
 	if (!reservation.allowed) {
 		return { allowed: false, remaining: reservation.remaining, limit, retryAfterMs: nextMonthStart(now) - now };
 	}

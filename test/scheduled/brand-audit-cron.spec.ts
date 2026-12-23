@@ -57,7 +57,7 @@ function makeMockD1(opts: { watches?: Record<string, unknown>[]; throwOnAll?: bo
 				async all() {
 					calls.push({ sql, binds });
 					if (opts.throwOnAll) throw new Error('d1_all_failed');
-					const [dailyCutoff, weeklyCutoff, monthlyCutoff, limit] = binds as number[];
+					const [dailyCutoff, weeklyCutoff, monthlyCutoff, , limit] = binds as number[];
 					const cutoffs: Record<string, number> = { daily: dailyCutoff, weekly: weeklyCutoff, monthly: monthlyCutoff };
 					const results = (opts.watches ?? [])
 						.filter((row) => {

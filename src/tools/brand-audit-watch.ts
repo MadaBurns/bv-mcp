@@ -21,8 +21,9 @@
  * rendering quirk aside, we don't accept http for webhooks). Re-validated at
  * delivery time in `src/scheduled.ts:handleBrandAuditWatches` via safeFetch.
  *
- * Per-principal cap: 20 active watches. Prevents a single API key from
- * scheduling unbounded recurring cost.
+ * Cap: 20 active watches per quota identity. That is the organisation for people
+ * who sign in through one, else the caller. Prevents one customer from
+ * scheduling unbounded recurring cost. Ownership stays per person.
  */
 
 import { logError } from '../lib/log';
@@ -31,12 +32,13 @@ import { validateOutboundUrl, validateDomain, sanitizeDomain } from '../lib/sani
 import { createRejectedRequestBuilder } from './async-start-error-result';
 import { deriveWatchWebhookSecret } from '../lib/watch-webhook-signing';
 import { isBrandDriftReceiverTarget } from '../lib/brand-drift-receiver';
+import { isMissingWatchQuotaColumn } from '../lib/brand-audit-watch-columns';
 import type { BrandAuditWatchInterval, BrandAuditWatchRow } from '../lib/db/brand-audit-schema';
 
 import { BRAND_DISCOVERY_CATEGORY as CATEGORY } from '../lib/brand-audit-category';
 
-/** Hard cap on active watches per principal. */
-const MAX_WATCHES_PER_OWNER = 20;
+/** Hard cap on active watches per quota identity. */
+const MAX_ACTIVE_WATCHES = 20;
 
 export interface RegisterBrandAuditWatchArgs {
 	/** Domain to watch. */
@@ -67,6 +69,10 @@ export interface BrandAuditWatchDeps {
 	 * at that receiver and have the internal webhook key attached to it.
 	 */
 	allowBrandDriftReceiver?: boolean;
+	/** Counts the watch limit and the runs' monthly budget when that is not the owner (see TierAuthResult.quotaPrincipal). */
+	quotaPrincipalId?: string;
+	/** Caller's tier, stored so the cron can charge each run. Unset = runs are not charged. */
+	quotaTier?: string;
 }
 
 const SIGNING_SECRET_NOTE =
@@ -135,8 +141,54 @@ function validateRegisterInput(args: RegisterBrandAuditWatchArgs, allowBrandDrif
 }
 
 /**
- * Insert the watch row. Returns an error result when the principal is at the
- * cap or D1 throws, `undefined` on success.
+ * Keep the cap check and mutation in one SQLite statement. D1 serializes
+ * statements for a database, so concurrent registrations cannot all pass a
+ * stale preflight COUNT before inserting. A row without a quota identity
+ * (registered before the column existed) counts under its owner.
+ */
+const INSERT_WATCH_SQL = `INSERT INTO brand_audit_watches (id, owner_id, domain, interval, webhook_url, active, created_at, quota_principal_id, quota_tier)
+	SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+	WHERE (
+	  SELECT COUNT(*)
+	  FROM brand_audit_watches
+	  WHERE active = 1 AND (quota_principal_id = ? OR (quota_principal_id IS NULL AND owner_id = ?))
+	) < ?`;
+
+/** Same statement for a database without the quota columns: the cap is per owner. */
+const INSERT_WATCH_WITHOUT_QUOTA_SQL = `INSERT INTO brand_audit_watches (id, owner_id, domain, interval, webhook_url, active, created_at)
+	SELECT ?, ?, ?, ?, ?, ?, ?
+	WHERE (
+	  SELECT COUNT(*)
+	  FROM brand_audit_watches
+	  WHERE owner_id = ? AND active = 1
+	) < ?`;
+
+/** Run the capped insert. `meta.changes` is 0 when the cap was reached as the statement ran. */
+async function insertWatch(
+	args: RegisterBrandAuditWatchArgs,
+	ownerId: string,
+	deps: BrandAuditWatchDeps,
+	row: { watchId: string; domain: string; now: number },
+): Promise<D1Result> {
+	const values = [row.watchId, ownerId, row.domain, args.interval, args.webhook_url ?? null, 1, row.now];
+	const quotaId = deps.quotaPrincipalId ?? ownerId;
+	try {
+		return await deps.db
+			.prepare(INSERT_WATCH_SQL)
+			.bind(...values, quotaId, deps.quotaTier ?? null, quotaId, ownerId, MAX_ACTIVE_WATCHES)
+			.run();
+	} catch (err) {
+		if (!isMissingWatchQuotaColumn(err)) throw err;
+		return deps.db
+			.prepare(INSERT_WATCH_WITHOUT_QUOTA_SQL)
+			.bind(...values, ownerId, MAX_ACTIVE_WATCHES)
+			.run();
+	}
+}
+
+/**
+ * Insert the watch row. Returns an error result when the quota identity is at
+ * the cap or D1 throws, `undefined` on success.
  */
 async function persistWatch(
 	args: RegisterBrandAuditWatchArgs,
@@ -145,28 +197,15 @@ async function persistWatch(
 	row: { watchId: string; domain: string; now: number },
 ): Promise<CheckResult | undefined> {
 	try {
-		// Keep the cap check and mutation in one SQLite statement. D1 serializes
-		// statements for a database, so concurrent registrations cannot all pass a
-		// stale preflight COUNT before inserting. A successful no-op is reported as
-		// meta.changes=0 and means the principal was at the cap when this statement ran.
-		const insertResult = await deps.db
-			.prepare(
-				`INSERT INTO brand_audit_watches (id, owner_id, domain, interval, webhook_url, active, created_at)
-				 SELECT ?, ?, ?, ?, ?, ?, ?
-				 WHERE (
-				   SELECT COUNT(*)
-				   FROM brand_audit_watches
-				   WHERE owner_id = ? AND active = 1
-				 ) < ?`,
-			)
-			.bind(row.watchId, ownerId, row.domain, args.interval, args.webhook_url ?? null, 1, row.now, ownerId, MAX_WATCHES_PER_OWNER)
-			.run();
-
+		const insertResult = await insertWatch(args, ownerId, deps, row);
 		if (insertResult.meta.changes !== 0) return undefined;
+		const shared = deps.quotaPrincipalId !== undefined && deps.quotaPrincipalId !== ownerId;
 		return errorResult(
 			'watchLimitExceeded',
-			`Per-principal cap of ${MAX_WATCHES_PER_OWNER} active watches reached. Delete an existing watch before registering another.`,
-			{ current: MAX_WATCHES_PER_OWNER, limit: MAX_WATCHES_PER_OWNER },
+			shared
+				? `Your organization shares a limit of ${MAX_ACTIVE_WATCHES} active watches and has reached it. You or a colleague must delete a watch before another can be registered.`
+				: `Per-principal cap of ${MAX_ACTIVE_WATCHES} active watches reached. Delete an existing watch before registering another.`,
+			{ current: MAX_ACTIVE_WATCHES, limit: MAX_ACTIVE_WATCHES },
 		);
 	} catch (err) {
 		logError(err instanceof Error ? err : String(err), { category: 'brand_audit_watch', details: { stage: 'register' } });

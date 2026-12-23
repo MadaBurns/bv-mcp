@@ -3,6 +3,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+	REQUIRED_BRAND_AUDIT_WATCH_COLUMNS,
 	assertRequiredBrandAuditColumns,
 	resolveBrandAuditDatabase,
 	runBrandAuditSchemaPreflight,
@@ -19,7 +20,7 @@ describe('brand-audit remote schema preflight', () => {
 			stdout: JSON.stringify([
 				{
 					success: true,
-					results: [{ name: 'last_classification_result_json' }, { name: 'pending_webhook_json' }],
+					results: REQUIRED_BRAND_AUDIT_WATCH_COLUMNS.map((name) => ({ name })),
 				},
 			]),
 			stderr: '',
@@ -41,7 +42,14 @@ describe('brand-audit remote schema preflight', () => {
 		expect(args).not.toContain('--file');
 	});
 
-	it('fails closed when either required column is absent', () => {
+	it('names the migration to apply when only the quota columns are absent', () => {
+		const present = [{ name: 'last_classification_result_json' }, { name: 'pending_webhook_json' }];
+		expect(() => assertRequiredBrandAuditColumns(JSON.stringify([{ success: true, results: present }]))).toThrow(
+			/quota_principal_id, quota_tier, quota_resume_at\. Apply scripts\/brand-audit\/sql\/0002_watch_quota_identity\.sql before/,
+		);
+	});
+
+	it('fails closed when any required column is absent', () => {
 		expect(() =>
 			assertRequiredBrandAuditColumns(JSON.stringify([{ success: true, results: [{ name: 'last_classification_result_json' }] }])),
 		).toThrow(/pending_webhook_json/);
