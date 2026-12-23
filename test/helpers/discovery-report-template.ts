@@ -29,13 +29,13 @@ const PLAIN_REASONS: ReadonlyArray<readonly [RegExp, string]> = [
 	[/^brand app-link declaration/, 'named in an app association file of the audited domain'],
 	[/^brand-declared bug bounty scope/, 'named in the published bug bounty scope of the audited domain'],
 	[/^delegated to the brand's nameservers/, 'uses nameservers of the audited domain, which answer for it'],
-	[/^DMARC RUA reports to target/, 'named as a DMARC report address'],
+	[/^DMARC RUA reports to target/, 'linked through a DMARC report address'],
 	[/^shared registrar family/, 'same registrar and other shared records'],
-	[/^seed SPF delegates to candidate/, 'named in the SPF records of the audited domain'],
+	[/^seed SPF delegates to candidate/, 'named in the SPF record of the audited domain, or in a record it includes'],
 	[/^shared TXT verification token/, 'same verification record'],
 	[/^shared MX platform/, 'same mail platform'],
 	[/^SAN co-cert/, 'listed on the same certificate'],
-	[/^recursive SAN confirmation/, 'confirmed by a second certificate lookup'],
+	[/^recursive SAN confirmation/, 'also seen in a second certificate lookup'],
 	[/^NS overlap/, 'shared nameservers'],
 	[/^shared DKIM key/, 'same DKIM key'],
 	[/^HTTP redirect to target/, 'redirects to the audited domain'],
@@ -47,15 +47,17 @@ const PLAIN_REASONS: ReadonlyArray<readonly [RegExp, string]> = [
 	[/^lookalike score .*≥/, 'a very similar name'],
 	[/^combosquat:/, 'the brand name with other words added'],
 	[/^contains credential-phishing lure keyword/, 'a word often used in phishing names'],
-	[/^registrar mismatch/, 'a different registrar'],
+	[/^registrar mismatch/, 'not known to be at the same registrar'],
 	[/^no shared infrastructure signal/, 'no shared infrastructure'],
-	[/^the brand side does not confirm ownership/, 'the audited domain publishes nothing that confirms ownership'],
+	[/^the brand side does not confirm ownership/, 'this run found no confirmation from the audited domain'],
 	[/^the nameserver delegation could not be checked/, 'its nameservers could not be checked'],
 	[/^the nameserver delegation is not confirmed/, 'its nameservers do not confirm the link'],
 	[/^registrar lookup failed/, 'the registrar lookup failed'],
 	[/^registrar source: redacted/, 'the registry hides the registrar'],
 	[/^registrar source: notfound/, 'no registration record was found'],
+	[/^registrar enrichment skipped/, 'the registrar was not checked in time'],
 	[/^weak evidence did not clear/, 'only weak evidence'],
+	[/^(medium|low) confidence, no strong infra signal/, 'only weak evidence'],
 	[/^sprawl invariants failed/, 'the ownership evidence did not pass every check'],
 ];
 
@@ -78,8 +80,11 @@ function registrarCell(candidate: DiscoveryReportCandidate): string {
 function plainReasons(candidate: DiscoveryReportCandidate): string {
 	const parts = candidate.reasons
 		.filter((reason) => !SECTION_REASONS.test(reason))
-		// A review reason lists its ties as "seen: a, b; the brand side ...". Token values after a colon are dropped.
-		.flatMap((reason) => (reason.startsWith('seen: ') ? reason.slice('seen: '.length).split(/, |; /) : [reason]))
+		// A review reason lists its ties as "seen: a, b; the brand side ...". The token list is cut first, because it uses commas too.
+		.flatMap((reason) => (reason.startsWith('seen: ') ? reason
+						.slice('seen: '.length)
+						.replace(/(shared TXT verification token\(s\)): .*?(?=, shared MX platform|; |$)/, '$1')
+						.split(/, |; /) : [reason]))
 		.map((reason) => PLAIN_REASONS.find(([pattern]) => pattern.test(reason))?.[1] ?? 'other evidence');
 	return sentenceCase([...new Set(parts)].join('; ') || 'Other evidence');
 }
@@ -102,9 +107,11 @@ function domainRows(
 	]);
 }
 
-/** False when no discovery method reported back, so the run cannot support any "listed none" statement. */
+/** False when no discovery method gave a result, so the run cannot support any "listed none" statement. */
 function discoveryRan(model: DiscoveryReportModel): boolean {
-	return model.depth === null || model.depth.signalCoverage.requested > 0;
+	if (model.depth === null || model.depth.candidateUniverse.surfaced > 0) return true;
+	const { ok, partial } = model.depth.signalCoverage;
+	return ok + partial > 0;
 }
 
 function emptySection(model: DiscoveryReportModel): string {

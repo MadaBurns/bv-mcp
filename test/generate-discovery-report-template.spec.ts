@@ -55,7 +55,7 @@ describe('discovery report template', () => {
 	it('shows each finding under its own heading and recommends an action for each', () => {
 		const body = renderDiscoveryReportBody(model(FULL), 'customer');
 		for (const domain of ['owned', 'elsewhere', 'vendor', 'review', 'lookalike']) expect(body).toContain(`**${domain}.example**`);
-		expect(body).toContain('Listed on the same certificate; the audited domain publishes nothing that confirms ownership');
+		expect(body).toContain('Listed on the same certificate; this run found no confirmation from the audited domain');
 		expect(body.match(/^\d\. \*\*.+?\*\*/gm)).toEqual([
 			'1. **Bring domains together:**',
 			'2. **Settle ownership:**',
@@ -123,11 +123,20 @@ describe('discovery report template', () => {
 	});
 
 	it('states no result when discovery did not complete', () => {
-		const signalCoverage = { requested: 0, ok: 0, failed: 0, partial: 0, timeout: 0, skipped: 0 };
-		const body = renderDiscoveryReportBody(model([], { ...DEPTH, signalCoverage }), 'customer');
-		expect(body).toContain('**Discovery did not complete.**');
-		expect(body).toContain('| Possible impersonation | Not known |');
-		expect(body).not.toMatch(/listed no|discovery methods|registrar is known/);
+		const candidateUniverse = { ...DEPTH.candidateUniverse, surfaced: 0 };
+		for (const failures of [{ requested: 0 }, { requested: 3, failed: 1, timeout: 1, skipped: 1 }]) {
+			const signalCoverage = { ok: 0, failed: 0, partial: 0, timeout: 0, skipped: 0, ...failures };
+			const body = renderDiscoveryReportBody(model([], { ...DEPTH, candidateUniverse, signalCoverage }), 'customer');
+			expect(body).toContain('**Discovery did not complete.**');
+			expect(body).toContain('| Possible impersonation | Not known |');
+			expect(body).not.toMatch(/listed no|discovery methods|registrar is known/);
+		}
+	});
+
+	it('names one tie once when it has several verification tokens', () => {
+		const reasons = ['seen: shared TXT verification token(s): a=1, b=2, shared MX platform (m365); the brand side does not confirm ownership'];
+		const body = renderDiscoveryReportBody(model([candidate('review.example', 'indeterminate', { reasons })]), 'customer');
+		expect(body).toContain('>Same verification record; same mail platform; this run found no confirmation from the audited domain<');
 	});
 
 	it('says how many domains a truncated audit left off the list', () => {

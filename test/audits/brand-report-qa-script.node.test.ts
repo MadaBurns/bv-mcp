@@ -40,7 +40,9 @@ describe('brand report QA script behavior', () => {
 	it('rejects sales text in a customer PDF and a sales PDF without its mark', () => {
 		for (const [text, args, message] of [
 			['Internal sales version', [], 'the customer PDF has internal revenue content'],
-			['Domain discovery report', ['--sales'], 'the sales PDF is not marked'],
+			['Estimated Annual Recurring\nRevenue (ARR) Gain', [], 'the customer PDF has internal revenue content'],
+			['Report for inlandrevenue.example', ['--sales'], 'the sales PDF is not marked'],
+			['Report for inlandrevenue.example', [], '"ok": true'],
 		] as const) {
 			const workspace = makeWorkspace();
 			try {
@@ -51,7 +53,7 @@ describe('brand report QA script behavior', () => {
 				chmodSync(pdftotext, 0o755);
 				const result = runQa(workspace.reportsDir, env, args);
 
-				expect(result.status).toBe(1);
+				expect(result.status).toBe(message === '"ok": true' ? 0 : 1);
 				expect(result.stdout).toContain(message);
 			} finally {
 				rmSync(workspace.root, { recursive: true, force: true });

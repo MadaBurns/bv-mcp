@@ -142,9 +142,13 @@ function validateDomain(domain, options) {
 	if (pdfStat.size <= 0) errors.push('PDF is empty');
 	const text = pdfText(pdfPath);
 	if (text !== null) {
-		const hasRevenue = /internal sales version|revenue/i.test(text);
-		if (options.sales && !hasRevenue) errors.push('the sales PDF is not marked as the internal sales version');
+		// Fixed phrases, not the word "revenue": a domain name can contain it.
+		const marked = /internal\s+sales\s+version/i.test(text);
+		const hasRevenue = marked || /revenue\s+estimate\s+\(internal\)|annual\s+recurring\s+revenue/i.test(text);
+		if (options.sales && !marked) errors.push('the sales PDF is not marked as the internal sales version');
 		if (!options.sales && hasRevenue) errors.push('the customer PDF has internal revenue content');
+	} else {
+		console.error(`note: pdftotext could not read ${pdfPath}, so its text was not checked for revenue content`);
 	}
 	const pageInfo = pdfPageCount(pdfPath);
 	const pages = pageInfo.pages;
