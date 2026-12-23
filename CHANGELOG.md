@@ -8,6 +8,10 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+### Fixed
+
+- The username and email investigation tools need the enterprise tier. A developer or partner caller is now refused before any quota is spent, and the refusal names enterprise in its text and in `tier_required`, not developer.
+
 ### Added
 
 - Three named entry points, `TrackerDoor`, `MobileDoor` and `OperatorDoor`, let other Workers on the same Cloudflare account use the service without an API key. Each serves one path with fixed rights, and access-log rows name the caller. Any Worker on the account can bind to them, so self-hosted deployments must not share the account with untrusted code. API keys and existing bindings work as before.

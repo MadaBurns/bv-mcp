@@ -213,6 +213,9 @@ export const AGGREGATE_QUOTA_COUNTER = '__all_tools__';
  */
 export const TIER_TOOL_DAILY_LIMITS: Partial<Record<McpApiKeyTier, Record<string, number>>> = {
 	partner: {
+		// People-centric OSINT needs enterprise: a zero here refuses the call before any quota is spent.
+		osint_investigate_username_start: 0,
+		osint_investigate_email_start: 0,
 		// Metadata returns before metering; explicit inventory decision, not a quota operation.
 		get_access_context: Infinity,
 		scan_domain: 2_500_000,
@@ -254,6 +257,9 @@ export const TIER_TOOL_DAILY_LIMITS: Partial<Record<McpApiKeyTier, Record<string
 		assess_coverage: 2_000,
 	} satisfies Partial<Record<ToolNameOrAlias, number>>,
 	developer: {
+		// People-centric OSINT needs enterprise: a zero here refuses the call before any quota is spent.
+		osint_investigate_username_start: 0,
+		osint_investigate_email_start: 0,
 		brand_audit_single: 50,
 		brand_audit_batch_start: 50,
 		brand_audit_status: 5_000,
@@ -652,12 +658,20 @@ export function resolveUpgradeChannel(toolName: string, isVolume429 = false): Up
 	return 'sales';
 }
 
+/** Lowest paid tier that a paywalled tool can ask for. */
+export type RequiredPaidTier = 'developer' | 'enterprise';
+
+/** Read from the tier limits: a tool pinned to 0 for developer needs enterprise. */
+export function requiredPaidTier(toolName: string): RequiredPaidTier {
+	return tierToolDailyLimit('developer', toolName) === 0 ? 'enterprise' : 'developer';
+}
+
 /** Structured upgrade affordance attached to a paywalled JSON-RPC error's `data`. */
 export interface UpgradeData {
 	channel: UpgradeChannel;
 	url: string;
 	tool: string;
-	tier_required: 'developer';
+	tier_required: RequiredPaidTier;
 	/**
 	 * Ready-to-display call-to-action, co-located with the structured affordance so
 	 * a programmatic client can render an actionable upgrade prompt WITHOUT parsing
@@ -684,7 +698,7 @@ function buildUpgradeCta(toolName: string, channel: UpgradeChannel, volumeLimit?
 	if (volumeLimit !== undefined) return `Daily ${volumeLimit} limit reached. A higher tier raises it.`;
 	return channel === 'self_serve'
 		? `Upgrade to the developer tier to unlock ${toolName}.`
-		: `Contact us to enable ${toolName} on a vetted plan.`;
+		: `Contact us to enable ${toolName} on a vetted ${requiredPaidTier(toolName) === 'enterprise' ? 'enterprise ' : ''}plan.`;
 }
 
 /** Build the `data.upgrade` envelope for a paywalled (403) response. */
@@ -695,7 +709,7 @@ export function buildUpgradeData(toolName: string, isVolume429 = false, volumeLi
 			channel,
 			url: channel === 'self_serve' ? UPGRADE_SELF_SERVE_URL : UPGRADE_SALES_URL,
 			tool: toolName,
-			tier_required: 'developer',
+			tier_required: requiredPaidTier(toolName),
 			cta: buildUpgradeCta(toolName, channel, isVolume429 ? volumeLimitLabel : undefined),
 		},
 	};
@@ -1071,8 +1085,6 @@ export const INTENTIONALLY_PARTNER_FLAT_TOOLS: ReadonlySet<string> = new Set<Too
 	'osint_investigate_domain_start',
 	'osint_investigate_infrastructure_start',
 	'osint_investigate_supply_chain_start',
-	'osint_investigate_username_start',
-	'osint_investigate_email_start',
 ]);
 
 /**
