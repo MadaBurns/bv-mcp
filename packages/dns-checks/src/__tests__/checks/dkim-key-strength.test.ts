@@ -142,6 +142,15 @@ describe('analyzeKeyStrength — exact modulus size of generated RSA keys', () =
 		const key = toBase64(new Uint8Array([...head, ...Array(300 - head.length).fill(0xff)]));
 		expect(analyzeKeyStrength(key, 'rsa')).toEqual({ bits: 2048, strength: 'info', keyType: 'rsa' });
 	});
+
+	it('trims the padding of a long key in linear time', () => {
+		const { pkcs1 } = generatedKeys.find((k) => k.bits === 2047)!;
+		const long = `${pkcs1.slice(0, 64)}${'='.repeat(60_000)}A`;
+		const started = performance.now();
+		expect(analyzeKeyStrength(long, 'rsa')).toEqual({ bits: 2047, strength: 'medium', keyType: 'rsa' });
+		// About 1 ms when linear, and seconds when the time grows with the square of the length.
+		expect(performance.now() - started).toBeLessThan(500);
+	});
 });
 
 describe('checkDKIM — RSA keys just under 2048 bits', () => {

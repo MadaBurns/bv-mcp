@@ -137,6 +137,16 @@ export function getDkimTagValue(record: string, tag: string): string | undefined
 	return match?.[1]?.trim();
 }
 
+/**
+ * Length of `text` without its trailing `=` padding. Counted from the end, so the time grows with
+ * the padding alone; `/=+$/` rescans every inner run of `=` and is quadratic on a long one.
+ */
+function unpaddedLength(text: string): number {
+	let length = text.length;
+	while (length > 0 && text[length - 1] === '=') length--;
+	return length;
+}
+
 /** Content bounds of the DER element with `tag` at `at`, or `null` unless it fits inside `limit`. */
 function readDer(bytes: Uint8Array, at: number, tag: number, limit: number): { start: number; end: number } | null {
 	if (bytes[at] !== tag) return null;
@@ -160,7 +170,8 @@ function readDer(bytes: Uint8Array, at: number, tag: number, limit: number): { s
  * `null` when the bytes are not one of those structures.
  */
 function readRsaModulus(cleanKey: string): { bits: number; end: number } | null {
-	let head = cleanKey.slice(0, 64).replace(/=+$/, '');
+	let head = cleanKey.slice(0, 64);
+	head = head.slice(0, unpaddedLength(head));
 	if (head.length % 4 === 1) head = head.slice(0, -1);
 	let bytes: Uint8Array;
 	try {
@@ -227,7 +238,7 @@ export function analyzeKeyStrength(publicKeyBase64: string | undefined, declared
 		// Any other key: the text must reach the end of the modulus it declares.
 		const truncated = header
 			? charCount < header.fullChars * 0.7
-			: modulus !== null && Math.floor((cleanKey.replace(/=+$/, '').length * 3) / 4) < modulus.end;
+			: modulus !== null && Math.floor((unpaddedLength(cleanKey) * 3) / 4) < modulus.end;
 		if (truncated) return { bits, strength: 'high', keyType: 'rsa-malformed' };
 		if (bits < 1024) return { bits, strength: 'critical', keyType: 'rsa' };
 		if (bits < 2048) return { bits, strength: 'medium', keyType: 'rsa' };
