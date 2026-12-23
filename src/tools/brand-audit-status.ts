@@ -109,17 +109,21 @@ export async function brandAuditStatus(
 	//   2. Fire a best-effort UPDATE so the next reader (and the reaper) see
 	//      consistent state. Failure is swallowed — the next reaper tick or
 	//      polling read will retry the same flip.
+	// A stuck target that already holds a result lost only its second pass. Its
+	// first result stands, so it reads as completed; the cron reaper restores the
+	// row, because it also has to queue the PDF that waited for that pass.
 	const deadZoneTargets: BrandAuditTargetRow[] = [];
 	const renderedTargets = targets.map((t) => {
 		const hasResultJson = typeof t.result_json === 'string' && t.result_json.length > 0;
-		const isStuck = t.status === 'running' && now - targetRunningSince(t) > BRAND_AUDIT_TARGET_DEADLINE_MS;
+		const isPastDeadline = t.status === 'running' && now - targetRunningSince(t) > BRAND_AUDIT_TARGET_DEADLINE_MS;
+		const isStuck = isPastDeadline && !hasResultJson;
 		if (isStuck) {
 			deadZoneTargets.push(t);
 		}
 		let renderedStatus: BrandAuditStatus = t.status;
 		if (isStuck) {
 			renderedStatus = 'failed';
-		} else if (audit.status === 'completed' && t.status !== 'failed' && hasResultJson) {
+		} else if ((audit.status === 'completed' || isPastDeadline) && t.status !== 'failed' && hasResultJson) {
 			renderedStatus = 'completed';
 		}
 		return {

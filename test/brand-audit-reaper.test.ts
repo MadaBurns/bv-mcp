@@ -86,7 +86,7 @@ describe('reapStuckBrandAudits', () => {
 	it('returns zero-result when nothing is stuck', async () => {
 		const { db, calls } = makeMockD1({ stuckRows: [] });
 		const result = await reapStuckBrandAudits({ db, now: () => NOW });
-		expect(result).toEqual({ scannedRows: 0, reapedTargets: 0, finalizedAudits: 0, skippedOverCap: false });
+		expect(result).toEqual({ scannedRows: 0, reapedTargets: 0, restoredTargets: 0, finalizedAudits: 0, skippedOverCap: false });
 		// SELECT issued, nothing else.
 		expect(calls.filter((c) => c.sql.includes('UPDATE'))).toEqual([]);
 	});
@@ -149,7 +149,7 @@ describe('reapStuckBrandAudits', () => {
 	it('returns empty result on SELECT failure (never throws)', async () => {
 		const { db } = makeMockD1({ throwOnSelect: true });
 		const result = await reapStuckBrandAudits({ db, now: () => NOW });
-		expect(result).toEqual({ scannedRows: 0, reapedTargets: 0, finalizedAudits: 0, skippedOverCap: false });
+		expect(result).toEqual({ scannedRows: 0, reapedTargets: 0, restoredTargets: 0, finalizedAudits: 0, skippedOverCap: false });
 	});
 
 	it('skips counter tick when the flip UPDATE matched 0 rows (raced)', async () => {

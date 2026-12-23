@@ -297,7 +297,8 @@ results. It is a `vars` entry, so changing it needs a redeploy.
   pre-encryption; a DLQ would persist raw PII outside the encrypt path. Failed
   messages drop (fail-open). Do not add a DLQ here.
 - `BRAND_AUDIT_QUEUE` / `BRAND_AUDIT_PDF_QUEUE`: currently `max_retries: 3` then
-  drop; the stuck-job reaper marks orphaned audits failed. To add DLQs:
+  drop; the stuck-job reaper marks orphaned audits failed. An audit whose second
+  pass died goes back to its first result instead, and its PDF is queued. To add DLQs:
 
       npx wrangler queues create brand-audit-dlq
       # then in .dev/wrangler.deploy.jsonc, on each consumer:

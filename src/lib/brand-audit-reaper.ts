@@ -23,6 +23,12 @@
  * parent's `completed_targets` counter, and finalize the parent when its
  * `completed_targets >= total_targets`.
  *
+ * A `running` target that already holds a result is different: only the second
+ * pass (see `decideRetryEnqueue`) claims a finished target, and that pass was
+ * killed. Its first result is good and was counted, so the target goes back to
+ * `completed` without a counter tick, and the PDF that waited for the second
+ * pass is queued.
+ *
  * Idempotency: the WHERE clause filters on `status='running'`, so a target
  * reaped on a prior tick won't be reaped again.
  *
@@ -83,11 +89,15 @@ export const MAX_REAP_PER_TICK = 50;
 export interface ReaperDeps {
 	db: D1Database;
 	now?: () => number;
+	/** Queue for the PDF of a target whose second pass was killed. Absent: the target is restored without one. */
+	pdfQueue?: { send(message: unknown, options?: { contentType?: 'json' }): Promise<void> };
 }
 
 export interface ReaperResult {
 	scannedRows: number;
 	reapedTargets: number;
+	/** Targets put back to `completed` because a killed second pass left a finished first result. */
+	restoredTargets: number;
 	finalizedAudits: number;
 	skippedOverCap: boolean;
 }
@@ -113,6 +123,7 @@ export async function reapStuckBrandAudits(deps: ReaperDeps): Promise<ReaperResu
 	const result: ReaperResult = {
 		scannedRows: 0,
 		reapedTargets: 0,
+		restoredTargets: 0,
 		finalizedAudits: 0,
 		skippedOverCap: false,
 	};
@@ -136,6 +147,12 @@ export async function reapStuckBrandAudits(deps: ReaperDeps): Promise<ReaperResu
 
 	const finalizedAuditIds = new Set<string>();
 	for (const row of stuck) {
+		const firstPass = await findFirstPass(deps.db, row);
+		if (firstPass !== 'none') {
+			if (firstPass !== 'unknown' && (await restoreFirstPass(deps, row, firstPass.format, now))) result.restoredTargets += 1;
+			continue;
+		}
+
 		const flipped = await flipTargetFailed(deps.db, row, now);
 		if (!flipped) continue;
 		result.reapedTargets += 1;
@@ -151,6 +168,42 @@ export async function reapStuckBrandAudits(deps: ReaperDeps): Promise<ReaperResu
 	}
 
 	return result;
+}
+
+/** The audit format when the target already holds a first-pass result, `none` when it does not, `unknown` when D1 did not answer. */
+async function findFirstPass(db: D1Database, row: StuckTargetRow): Promise<{ format: string } | 'none' | 'unknown'> {
+	try {
+		const found = await db
+			.prepare(
+				'SELECT a.format FROM brand_audit_targets t JOIN brand_audits a ON a.id = t.audit_id WHERE t.audit_id = ? AND t.target = ? AND t.result_json IS NOT NULL LIMIT 1',
+			)
+			.bind(row.audit_id, row.target)
+			.first<{ format: string }>();
+		return found ?? 'none';
+	} catch {
+		return 'unknown';
+	}
+}
+
+/**
+ * Queue the PDF, then put the target back to `completed`. In that order, so that a failed send leaves the row
+ * `running` for the next tick. The PDF consumer skips a target that already has one, so a repeated send is harmless.
+ */
+async function restoreFirstPass(deps: ReaperDeps, row: StuckTargetRow, format: string, now: number): Promise<boolean> {
+	try {
+		if (deps.pdfQueue && (format === 'markdown' || format === 'both')) {
+			await deps.pdfQueue.send({ auditId: row.audit_id, target: row.target, format }, { contentType: 'json' });
+		}
+		const res = await deps.db
+			.prepare(
+				"UPDATE brand_audit_targets SET status = 'completed', completed_at = ? WHERE audit_id = ? AND target = ? AND status = 'running'",
+			)
+			.bind(now, row.audit_id, row.target)
+			.run();
+		return (res.meta?.changes ?? 0) > 0;
+	} catch {
+		return false;
+	}
 }
 
 async function flipTargetFailed(db: D1Database, row: StuckTargetRow, now: number): Promise<boolean> {
