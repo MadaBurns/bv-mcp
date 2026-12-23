@@ -171,6 +171,20 @@ export async function checkDANE(
 		);
 	}
 
+	// The TLSA record of some hosts was not read, so what follows covers only the others.
+	const someTlsaUnread = tlsaLookupFailures > 0 && tlsaLookupFailures < realMxHosts;
+	if (someTlsaUnread) {
+		findings.push(
+			createFinding(
+				'dane',
+				'Some mail servers could not be checked for DANE',
+				'info',
+				`The TLSA lookup failed for ${tlsaLookupFailures} of the ${realMxHosts} mail servers checked for ${domain}. This result covers only the others. Re-run the check once name resolution is working.`,
+				{ inconclusive: true, errorKind: 'dns_error' },
+			),
+		);
+	}
+
 	// Step 3: classify absence. Branch on whether the domain actually accepts mail
 	// (DANE-email-1): a domain with no MX (or only a null MX) does not receive email,
 	// so SMTP DANE is not applicable — that is an INFO note (score 100), NOT a medium
@@ -229,5 +243,5 @@ export async function checkDANE(
 
 	const result = buildCheckResult('dane', findings, undefined, recordPresent);
 	// A failed AD lookup keeps the half-measured result out of the cache so it is re-tried; a capped host list is half-measured too.
-	return dnssecUnmeasuredHosts.length > 0 || hostsCut ? { ...result, partial: true } : result;
+	return dnssecUnmeasuredHosts.length > 0 || someTlsaUnread || hostsCut ? { ...result, partial: true } : result;
 }

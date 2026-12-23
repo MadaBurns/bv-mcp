@@ -104,7 +104,7 @@ export async function queryWithRcode(
  * A resolver that took longer than this to say SERVFAIL or REFUSED is not asked again. A zone whose
  * servers are slow and broken would otherwise double the cost of every lookup and use up the scan.
  */
-const SECOND_TRY_LIMIT_MS = 1_000;
+const SECOND_TRY_LIMIT_MS = 500;
 
 /** Run `ask`, and once more past any HTTP cache when the resolver quickly said it could not answer. */
 async function askTwice<T>(ask: (fresh: boolean) => Promise<T>, rcodeOf: (reply: T) => number | undefined): Promise<T> {

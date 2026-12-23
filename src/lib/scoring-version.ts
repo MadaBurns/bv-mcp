@@ -964,7 +964,7 @@
  *   from scoring; it scored 50, or 75 beside a revoked key. With a working key the score is unchanged. (2) `dane` and `dane_https`
  *   read a DNSSEC (AD) lookup answered SERVFAIL or REFUSED as not determined, not as unsigned. (3) A
  *   takeover alias target whose A lookup is answered SERVFAIL or REFUSED is not checked, not dangling.
- *   Each is asked once more first, unless the reply took over a second. NXDOMAIN and empty NOERROR answers score as before. Population
+ *   Each is asked once more first, unless the reply took over half a second. NXDOMAIN and empty NOERROR answers score as before. Population
  *   impact is UNMEASURED against the corpus. No scoring weights, severity penalties, thresholds or
  *   profile rules changed.
  */

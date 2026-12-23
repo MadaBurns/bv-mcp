@@ -18,6 +18,7 @@
  * can move. A real change elsewhere in the dependent check is reported as usual.
  */
 
+import { isSameIssueElsewhere, splitTitle } from '../../lib/partly-measured';
 import type { FindingRow } from './diff';
 
 interface Dependency {
@@ -58,7 +59,16 @@ const DEPENDENCIES: readonly Dependency[] = [
 	...['dkim', 'mta_sts'].map((check) => ({ on: ['spf'], check, titles: [] })),
 ];
 
-/** One stored scan of a domain: its findings, and the categories whose check did not complete. */
+/** DKIM rows that only describe the probe. They come and go with a failed selector lookup. */
+const DKIM_PROBE_NOTES: ReadonlySet<string> = new Set([
+	'Some DKIM selectors could not be looked up',
+	'Similar DKIM key-strength findings consolidated',
+]);
+
+/**
+ * One stored scan of a domain: its findings, and what it did not measure. An entry is a category,
+ * or `dkim:<selector>` for one selector of a DKIM check that read the others.
+ */
 export interface StoredScan {
 	findings: readonly FindingRow[];
 	unmeasured: ReadonlySet<string>;
@@ -66,14 +76,24 @@ export interface StoredScan {
 
 const dependenciesOf = (category: string) => DEPENDENCIES.filter(({ check }) => check === category);
 
+/** The entry that says the selector this finding is about was not read. */
+function selectorNeeds(category: string, title: string): string[] {
+	const subject = category === 'dkim' ? splitTitle(title).subject : null;
+	return subject === null ? [] : [`dkim:${subject}`];
+}
+
 /** The checks that must have completed for a scan to say whether this finding is there. */
 function presenceNeeds(category: string, title: string): string[] {
 	const moving = dependenciesOf(category).filter(({ titles }) => titles === undefined || titles.some((prefix) => title.startsWith(prefix)));
-	return [category, ...moving.flatMap(({ on }) => on)];
+	return [category, ...selectorNeeds(category, title), ...moving.flatMap(({ on }) => on)];
 }
 
 /** The checks that must have completed for a scan to say how severe a finding of `category` is. */
-const severityNeeds = (category: string): string[] => [category, ...dependenciesOf(category).flatMap(({ on }) => on)];
+const severityNeeds = (category: string, title = ''): string[] => [
+	category,
+	...selectorNeeds(category, title),
+	...dependenciesOf(category).flatMap(({ on }) => on),
+];
 
 const completed = (needs: readonly string[], scan: StoredScan): boolean => !needs.some((category) => scan.unmeasured.has(category));
 
@@ -81,7 +101,7 @@ const sameFinding = (a: FindingRow, b: FindingRow): boolean => a.category === b.
 
 /**
  * Problems stored for a check that is also listed as unmeasured. Only a check that completed
- * in part stores any (a takeover sweep that missed names, a DKIM probe that missed a selector). What it did see is there, whatever
+ * in part stores any (a takeover sweep that missed names). What it did see is there, whatever
  * it missed; its `info` rows only describe the sweep.
  */
 const sightings = (scan: StoredScan): FindingRow[] =>
@@ -102,7 +122,7 @@ const regrade = (graded: FindingRow[], others: FindingRow[], count: number): Fin
 /** Update what is known about `finding` with one later scan. A scan that could not judge it changes nothing. */
 function learn(known: Known | undefined, scan: StoredScan, finding: FindingRow): Known | undefined {
 	const rows = scan.findings.filter((row) => sameFinding(row, finding));
-	if (completed(severityNeeds(finding.category), scan)) return { rows, graded: true };
+	if (completed(severityNeeds(finding.category, finding.title), scan)) return { rows, graded: true };
 	if (completed(presenceNeeds(finding.category, finding.title), scan)) {
 		const before = known?.rows ?? [];
 		return { rows: regrade(before, rows, rows.length), graded: known?.graded === true && rows.length <= before.length };
@@ -139,11 +159,23 @@ export function comparableFindings(current: StoredScan, earlier: readonly Stored
 	const out = { current: [] as FindingRow[], baseline: [] as FindingRow[] };
 	const findings = new Map<string, FindingRow>();
 	for (const scan of [current, ...earlier]) {
-		for (const row of scan.findings) findings.set(JSON.stringify([row.category, row.title]), row);
+		for (const row of scan.findings) {
+			if (row.category === 'dkim' && DKIM_PROBE_NOTES.has(row.title)) continue;
+			findings.set(JSON.stringify([row.category, row.title]), row);
+		}
 	}
 	for (const finding of findings.values()) {
 		let before: Known | undefined = earlier.length === 0 ? { rows: [], graded: true } : undefined;
 		for (const scan of [...earlier].reverse()) before = learn(before, scan, finding);
+		// A selector no earlier scan could read, beside others that were read: a fault first seen there is news.
+		const selector = selectorNeeds(finding.category, finding.title);
+		if (
+			!before &&
+			finding.severity !== 'info' &&
+			earlier.some((scan) => !completed(selector, scan) && completed([finding.category], scan))
+		) {
+			before = { rows: [], graded: true };
+		}
 		const after = learn(before, current, finding);
 		if (!after || (!before && !sightings(current).some((row) => sameFinding(row, finding)))) continue;
 		out.current.push(...after.rows);
@@ -151,5 +183,17 @@ export function comparableFindings(current: StoredScan, earlier: readonly Stored
 		const known = before?.rows ?? [];
 		out.baseline.push(...(before?.graded === false && after.graded ? regrade(after.rows, known, known.length) : known));
 	}
-	return out;
+	if (earlier.length === 0) return out;
+	const unreadIn = (scan: StoredScan, row: FindingRow) => !completed(selectorNeeds(row.category, row.title), scan);
+	const inBoth = (row: FindingRow, others: FindingRow[]) => others.some((other) => sameFinding(other, row));
+	return {
+		current: out.current.filter(
+			(row) =>
+				inBoth(row, out.baseline) ||
+				!isSameIssueElsewhere(row, out.baseline, (other) => unreadIn(current, other) || unreadIn(earlier[0], row)),
+		),
+		baseline: out.baseline.filter(
+			(row) => inBoth(row, out.current) || !isSameIssueElsewhere(row, out.current, (other) => unreadIn(earlier[0], other)),
+		),
+	};
 }

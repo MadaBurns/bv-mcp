@@ -10,15 +10,23 @@ import { computeDrift } from '../src/tools/analyze-drift';
 import type { ScanDomainResult } from '../src/tools/scan-domain';
 
 const unread = { inconclusive: true, errorKind: 'dns_error' };
+const weak = (selector: string) => createFinding('dkim', `Weak RSA key: ${selector}`, 'critical', 'x');
+const strong = (selector: string) => createFinding('dkim', `Strong RSA key: ${selector}`, 'info', 'x');
+const notRead = (...selectors: string[]) =>
+	createFinding('dkim', 'Some DKIM selectors could not be looked up', 'info', 'x', { ...unread, selectorsUnmeasured: selectors });
+const namesNotChecked = createFinding('subdomain_takeover', '1 of 15 names were not checked', 'info', 'x', {
+	...unread,
+	reason: 'names_not_checked',
+	uncheckedNames: ['app'],
+});
+const dangling = (name: string) =>
+	createFinding('subdomain_takeover', `Dangling CNAME: ${name}.example.com → gone.herokuapp.com`, 'high', 'x');
+const dnssecUnread = (category: CheckCategory) => createFinding(category, 'DNSSEC status not determined', 'info', 'x', unread);
 const CASES: [CheckCategory, Finding, Finding][] = [
-	['dane', createFinding('dane', 'DANE without DNSSEC', 'high', 'x'), createFinding('dane', 'DNSSEC status not determined', 'info', 'x', unread)],
-	['dane_https', createFinding('dane_https', 'DANE without DNSSEC', 'high', 'x'), createFinding('dane_https', 'DNSSEC status not determined', 'info', 'x', unread)],
-	['dkim', createFinding('dkim', 'Weak DKIM key: old', 'high', 'x'), createFinding('dkim', 'Some DKIM selectors could not be looked up', 'info', 'x', unread)],
-	[
-		'subdomain_takeover',
-		createFinding('subdomain_takeover', 'Dangling CNAME: a.example.com', 'high', 'x'),
-		createFinding('subdomain_takeover', 'Some names were not checked', 'info', 'x', { ...unread, reason: 'names_not_checked' }),
-	],
+	['dane', createFinding('dane', 'DANE without DNSSEC', 'high', 'x'), dnssecUnread('dane')],
+	['dane_https', createFinding('dane_https', 'DANE without DNSSEC', 'high', 'x'), dnssecUnread('dane_https')],
+	['dkim', weak('selector2'), notRead('selector2')],
+	['subdomain_takeover', dangling('app'), namesNotChecked],
 ];
 
 const score = (category: CheckCategory, overall: number, categoryScore: number, findings: Finding[]) =>
@@ -56,8 +64,89 @@ describe.each(CASES)('%s with an unread lookup', (category, issue, note) => {
 	});
 });
 
-it('does not send a note about an unread selector as a new finding', () => {
-	const healthy = createFinding('dkim', 'DKIM configured', 'info', 'x');
-	const { current, baseline } = comparableFindings(stored('dkim', [healthy, CASES[2][2]]), [stored('dkim', [healthy])]);
-	expect(current).toEqual(baseline);
+type Row = Parameters<typeof comparableFindings>[0]['findings'][number];
+const rowsOf = (list: readonly Row[]) => list.map((row) => `${row.severity} ${row.title}`).sort();
+/** What the weekly alert would call gained and lost, for DKIM findings given newest first. */
+const weekly = (now: Finding[], ...before: Finding[][]) => {
+	const { current, baseline } = comparableFindings(
+		stored('dkim', now),
+		before.map((findings) => stored('dkim', findings)),
+	);
+	const [after, earlier] = [rowsOf(current), rowsOf(baseline)];
+	return { gained: after.filter((row) => !earlier.includes(row)), lost: earlier.filter((row) => !after.includes(row)) };
+};
+const drift = (before: Finding[], after: Finding[], from = 60, to = 80) =>
+	computeDrift('example.com', score('dkim', from, from, before), score('dkim', to, to, after));
+const NOTHING = { gained: [], lost: [] };
+
+describe('one unread DKIM selector beside others that were read', () => {
+	it('sends no note about the unread selector as a change', () => {
+		expect(weekly([strong('selector1'), notRead('k1')], [strong('selector1')])).toEqual(NOTHING);
+		expect(weekly([strong('selector1')], [strong('selector1'), notRead('k1')])).toEqual(NOTHING);
+	});
+
+	it('still reports a fix on a selector that was read, however long another one fails', () => {
+		const before = [weak('selector1'), notRead('selector2')];
+		const after = [strong('selector1'), notRead('selector2')];
+		expect(weekly(after, before, before).lost).toEqual(['critical Weak RSA key: selector1']);
+		const report = drift(before, after);
+		expect(report.improvements.map((f) => f.title)).toEqual(['Weak RSA key: selector1']);
+		expect(report.classification).toBe('improving');
+	});
+
+	it('does not report a fault that several selectors share as new when it shows under the next selector', () => {
+		const both = [weak('selector2')];
+		const one = [weak('selector1'), notRead('selector2')];
+		expect(weekly(one, both)).toEqual(NOTHING);
+		expect(weekly(both, one, both)).toEqual(NOTHING);
+		expect(weekly(both, one)).toEqual(NOTHING);
+		for (const report of [drift(both, one, 60, 60), drift(one, both, 60, 60)]) {
+			expect([report.regressions, report.improvements]).toEqual([[], []]);
+			expect(report.classification).toBe('stable');
+		}
+	});
+
+	it('reports a fault on a selector that no earlier scan could read', () => {
+		const partial = [strong('selector1'), notRead('selector2')];
+		expect(weekly([strong('selector1'), weak('selector2')], partial, partial).gained).toEqual(['critical Weak RSA key: selector2']);
+	});
+
+	it('reports a new fault of another kind, and one on a selector that was read', () => {
+		const before = [strong('selector1'), strong('selector2')];
+		expect(weekly([weak('selector1'), notRead('selector2')], before).gained).toEqual(['critical Weak RSA key: selector1']);
+		expect(drift(before, [weak('selector1'), notRead('selector2')], 90, 60).classification).toBe('regressing');
+	});
+});
+
+describe('drift when part of the score change was not measured', () => {
+	const scan = (overall: number, categoryScores: Record<string, number>, findings: Finding[]) =>
+		({ overall, grade: 'B', categoryScores, findings, summary: '' }) as unknown as ScanScore;
+
+	it('calls a real improvement elsewhere improving', () => {
+		const open = createFinding('spf', 'Permissive SPF: +all', 'critical', 'x');
+		const report = computeDrift(
+			'example.com',
+			scan(55, { spf: 0, dkim: 60 }, [open, weak('selector2')]),
+			scan(86, { spf: 100, dkim: 100 }, [notRead('selector2')]),
+		);
+		expect(report.improvements.map((f) => f.title)).toEqual([open.title]);
+		expect(report.classification).toBe('improving');
+	});
+
+	it('calls a domain stable when only a check that did not run moved the score', () => {
+		const withDkim = scan(79, { spf: 100, dkim: 50 }, []);
+		const without = scan(83, { spf: 100 }, []);
+		expect(computeDrift('example.com', withDkim, without).classification).toBe('stable');
+		expect(computeDrift('example.com', without, withDkim).classification).toBe('stable');
+	});
+
+	it('still reports a takeover fix while another name keeps failing', () => {
+		const report = computeDrift(
+			'example.com',
+			scan(80, { subdomain_takeover: 75 }, [dangling('old'), namesNotChecked]),
+			scan(85, { subdomain_takeover: 100 }, [namesNotChecked]),
+		);
+		expect(report.improvements.map((f) => f.title)).toEqual([dangling('old').title]);
+		expect(report.classification).toBe('improving');
+	});
 });

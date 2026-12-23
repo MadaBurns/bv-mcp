@@ -119,7 +119,7 @@ describe('DKIM selector lookup failure', () => {
 		};
 		expect(await attempts(0)).toEqual([true, false]);
 		IN_MEMORY_CACHE.clear();
-		expect(await attempts(1_100)).toEqual([true]);
+		expect(await attempts(600)).toEqual([true]);
 	});
 
 	it('keeps the finding and score of a domain that answers and has no DKIM', async () => {
@@ -139,6 +139,8 @@ describe('DKIM selector lookup failure', () => {
 		const note = result.findings.find((f) => f.title === 'Some DKIM selectors could not be looked up');
 		expect(note?.severity).toBe('info');
 		expect(note?.detail).toContain('k1');
+		const { unreadParts } = await import('../src/lib/partly-measured');
+		expect(unreadParts(result.findings).get('dkim')).toEqual(['k1']);
 	});
 });
 
@@ -175,6 +177,20 @@ describe.each([
 		stubDns(signed(() => ({ data: ['192.0.2.1'], ad: false })));
 		expect(titles(await run()).join('|')).toMatch(WITHOUT_DNSSEC);
 	});
+});
+
+it('says when the certificate record of one of several mail servers could not be read', async () => {
+	stubDns((name, type) => {
+		if (type === 'MX' && name === DOMAIN) return { data: [`10 mx1.${DOMAIN}.`, `20 mx2.${DOMAIN}.`] };
+		if (type === 'TLSA') return name.includes('mx2') ? { fault: 'servfail' } : { data: [`3 1 1 ${'ab'.repeat(32)}`] };
+		return type === 'A' ? { data: ['192.0.2.1'], ad: true } : undefined;
+	});
+	const { checkDane } = await import('../src/tools/check-dane');
+	const { unreadParts } = await import('../src/lib/partly-measured');
+	const result = await checkDane(DOMAIN);
+	expect(titles(result)).toContain('Some mail servers could not be checked for DANE');
+	expect(result.partial).toBe(true);
+	expect(unreadParts(result.findings).get('dane')).toBe('all');
 });
 
 const TARGET = 'gone.herokuapp.com';

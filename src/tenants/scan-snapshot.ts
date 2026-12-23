@@ -22,7 +22,7 @@
  */
 
 import type { Finding } from '@blackveil/dns-checks/scoring';
-import { isPartlyMeasured } from '../lib/partly-measured';
+import { unreadParts } from '../lib/partly-measured';
 import { isCompletedCheck } from '../lib/ungraded-display';
 import type { ScanDomainResult } from '../tools/scan-domain';
 
@@ -46,11 +46,19 @@ export interface TenantScanSnapshot {
 	/**
 	 * Categories whose check did not complete (timed out or errored). Their findings are left
 	 * out of `findings`, so without this list "could not look" reads as "problem gone" in the
-	 * cycle comparison. A check that completed only in part (`isPartlyMeasured`) is also listed;
-	 * what it did find stays in `findings`. Absent on rows written before the
+	 * cycle comparison. A check that completed only in part is also listed; what it did find
+	 * stays in `findings`. For DKIM the entries are the selectors not read (`dkim:selector1`). Absent on rows written before the
 	 * field existed: such a scan is compared as if every check had completed.
 	 */
 	unmeasured?: string[];
+}
+
+/** What `unmeasured` says about one check: nothing, the check, or for DKIM the selectors it could not read. */
+function unmeasuredEntries(check: ScanDomainResult['checks'][number]): string[] {
+	if (!isCompletedCheck(check)) return [check.category];
+	const parts = unreadParts(check.findings).get(check.category);
+	if (parts === undefined) return [];
+	return check.category === 'dkim' && parts !== 'all' ? parts.map((selector) => `dkim:${selector}`) : [check.category];
 }
 
 /**
@@ -78,10 +86,9 @@ export function toTenantScanSnapshot(result: ScanDomainResult): TenantScanSnapsh
 		// dashboard defect this column was fixed for above. A domain with no score has no
 		// measured posture, so the stage must be `null` regardless of what the raw stage
 		// value is.
-		maturityStage:
-			result.score.overall === null || result.maturity?.indeterminate === true ? null : (result.maturity?.stage ?? null),
+		maturityStage: result.score.overall === null || result.maturity?.indeterminate === true ? null : (result.maturity?.stage ?? null),
 		findings: result.score.findings ?? [],
-		unmeasured: result.checks.filter((check) => !isCompletedCheck(check) || isPartlyMeasured(check.category, check.findings)).map((check) => check.category),
+		unmeasured: result.checks.flatMap(unmeasuredEntries),
 	};
 }
 
