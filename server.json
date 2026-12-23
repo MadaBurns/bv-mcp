@@ -9,6 +9,16 @@
 		"source": "github"
 	},
 	"version": "3.134.0",
+	"packages": [
+		{
+			"registryType": "npm",
+			"identifier": "blackveil-dns",
+			"version": "3.134.0",
+			"transport": {
+				"type": "stdio"
+			}
+		}
+	],
 	"remotes": [
 		{
 			"type": "streamable-http",

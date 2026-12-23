@@ -60,4 +60,22 @@ describe('npm publish surface audit', () => {
 			'MCP Registry rejects server.json descriptions longer than 100 characters',
 		).toBeLessThanOrEqual(100);
 	});
+
+	it('MCP Registry declares the npm stdio package at the same version as the release', () => {
+		const registry = JSON.parse(serverJsonText) as {
+			name: string;
+			version: string;
+			packages?: { registryType: string; identifier: string; version: string; transport: { type: string } }[];
+		};
+		const { version, mcpName } = JSON.parse(packageJsonText) as { version: string; mcpName: string };
+		const npm = registry.packages?.find((p) => p.registryType === 'npm');
+		expect(npm, 'server.json should list the blackveil-dns npm package beside the remote').toBeDefined();
+		expect(npm?.identifier).toBe(pkg.name);
+		expect(npm?.transport.type).toBe('stdio');
+		// The registry checks this version exists on npm, so it must match the release.
+		expect(npm?.version).toBe(registry.version);
+		expect(registry.version).toBe(version);
+		// The registry verifies npm ownership through package.json's mcpName.
+		expect(mcpName).toBe(registry.name);
+	});
 });

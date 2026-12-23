@@ -50,7 +50,7 @@ The consumer workflow still needs its own producer-read credential and repositor
 
 ➡️ **`SERVER_VERSION` (`src/lib/server-version.ts`) is NOT a hand-edit surface — it auto-derives** (`export const SERVER_VERSION: string = pkg.version;`). Do not `sed` it; the old sed line in this skill no longer matches and would silently no-op. Bump `package.json` and `SERVER_VERSION` follows. (Prod only advertises the new `serverInfo.version` on the _next_ `deploy:prod` after the bump — so the bump must precede the release deploy.)
 
-⚠️ **`server.json` is currently remotes-only** — it has a single top-level `version` and a `remotes` array, **no `packages` stanza**. The "TWO version fields (top-level + `packages[0].version`)" foot-gun applies **only if** an npm `packages` stanza is re-added. The npm `packages` block was removed because the MCP Registry liveness-checks npm versions and the 3.3.x line isn't published to npm. **If you re-add a `packages` stanza, you re-introduce the two-field foot-gun — sync both.**
+⚠️ **`server.json` has TWO version fields again: top-level `version` and `packages[0].version`** (the npm `blackveil-dns` stdio package, re-added 2026-12-24, BLACK-16). It was removed earlier because the MCP Registry liveness-checks the npm version and the 3.3.x line was not on npm; npm has carried every release since 3.129.x. `npm run version` (`bump-version-core.mjs`) now moves both lines together, and `test/audits/npm-publish-surface.audit.test.ts` fails if they differ. **Order matters at release: npm must have the version before `mcp-publisher publish`, or the registry rejects it.**
 
 ## `@blackveil/dns-checks` version moves in LOCKSTEP with scoring behaviour (#855)
 
@@ -102,7 +102,7 @@ Two transferable lessons:
 ## Current publish reality (verify, don't assume)
 
 - **`publish.yml` carries NO publish jobs (removed 2026-08-23).** History for context: the jobs sat behind `if: false` for ~46 minor versions (skipped = GREEN, npm rotted at `blackveil-dns` 2.13.0 / `@blackveil/dns-checks` 1.3.12); #719 re-enabled them fail-loud, but they then never once succeeded — 3.60–3.62 failed, 3.63/3.64 parked on the `production` environment reviewer. The jobs were deleted rather than re-armed (tombstone comment in the workflow explains). npm now publishes through its own workflow, `npm-publish.yml` (see "npm publishing"); `publish.yml` still carries no publish job. **Two claims previously recorded here were MEASURED FALSE on 2026-09-20 - do not restate them:** (a) there is NO self-deadlock - the `production` environment has `prevent_self_review: false` with a sole required reviewer, so the maintainer CAN approve his own deployment and a gated job waits for one click; (b) `NPM_TOKEN` IS set in that environment (created 2026-05-07, never rotated) - the real blocker is that **no workflow, script or package.json consumes it**, so setting or rotating it changes nothing observable. That token last failed `npm whoami` with E401 on the v3.62.0 publish run.
-- **MCP Registry is published manually** via `mcp-publisher publish` with `MCP_PUBLISHER_KEY` (in `.dev.vars`) + DNS-TXT auth for `com.blackveilsecurity/*` — this IS the authoritative path, not a fallback. The server entry is **remotes-only**.
+- **MCP Registry is published manually** via `mcp-publisher publish` with `MCP_PUBLISHER_KEY` (in `.dev.vars`) + DNS-TXT auth for `com.blackveilsecurity/*` — this IS the authoritative path, not a fallback. The server entry lists the remote and the npm stdio package; publish npm first.
 - Verify what's live: query the registry with `?version=latest` (CDN-cached — cache-bust, and check `?version=X.Y.Z` before trusting `latest`). `registry-drift-check.yml` compares live prod vs registry every 12h and opens a `registry-drift` issue on drift.
 
 ## npm publishing
@@ -172,7 +172,7 @@ npm run check:cf-binding-parity  # runbook step 1 (first cf deploy; see bv-mcp-o
 npm run deploy:prod              # injects private bindings, deploys the MCP Worker ONLY (via cf deploy --mode production; PRIMARY rollback: npx wrangler rollback <version-id> --name bv-dns-security-mcp -y; secondary: injector + npx wrangler rollback <version-id> --config wrangler.production.jsonc -y)
 npm run deploy:whois             # sidecar: bv-whois (cf deploy from packages/bv-whois/cloudflare.config.ts; its wrangler.jsonc is only the vitest config)
 npm run deploy:infra-probe       # sidecar: bv-infra-probe (cf deploy from packages/bv-infra-probe/; rollback: npx wrangler rollback --name bv-infra-probe)
-mcp-publisher publish            # MCP Registry, DNS-TXT-gated namespace
+mcp-publisher publish            # MCP Registry, DNS-TXT-gated namespace (only after npm has this version)
 ```
 
 The two sidecar lines are not optional extras — `deploy:prod` has never deployed either
