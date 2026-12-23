@@ -21,6 +21,7 @@ import {
 	SEVERITY_FALLBACK_IMPACT,
 	SPECIFIC_IMPACT_RULES,
 } from './explain-finding-data';
+import { EMAIL_CHECK_TYPES } from './explain-finding-email-data';
 
 export interface ExplanationResult {
 	checkType: string;
@@ -53,6 +54,24 @@ type ExplanationEntry = ExplanationTemplate;
  */
 const NON_ACTIONABLE_STATUSES = new Set(['pass', 'passed', 'ok', 'info', 'informational', 'n/a', 'na', 'skipped']);
 
+/** Statuses that are finding severities: the caller's value is echoed back as `severity`. */
+const SEVERITY_STATUSES = new Set(['critical', 'high', 'medium', 'low', 'info']);
+
+/**
+ * Answer for an email finding with no signature and no bucket entry. It asserts neither that a
+ * record exists nor that it is missing, because a severity alone says neither.
+ */
+function emailSeverityFallback(checkType: string, severity: string): ExplanationTemplate {
+	const label = checkType.replace(/_/g, ' ').replace('TLSRPT', 'TLS-RPT');
+	return {
+		title: `${label} Finding (${severity})`,
+		severity,
+		explanation: `A ${severity} ${label} finding was reported. The finding detail is the description of what was observed.`,
+		recommendation: `Act on what the finding detail says, then run the ${label} check again.`,
+		references: DEFAULT_EXPLANATION.references,
+	};
+}
+
 /**
  * Find the finding signature matching a caller-supplied `details` string.
  *
@@ -73,13 +92,14 @@ export function resolveDetailSignature(
 ): DetailSignatureRule | undefined {
 	const detail = details?.trim();
 	if (!detail) return undefined;
-	if (status && NON_ACTIONABLE_STATUSES.has(status.toLowerCase())) return undefined;
-
 	const normalizedType = checkType.toUpperCase();
 	const normalizedStatus = status?.toLowerCase();
 
 	for (const rule of DETAIL_SIGNATURES) {
 		if (rule.checkType !== normalizedType) continue;
+		if (normalizedStatus && NON_ACTIONABLE_STATUSES.has(normalizedStatus) && !(rule.appliesToInfo && normalizedStatus === 'info')) {
+			continue;
+		}
 		if (rule.statuses && (!normalizedStatus || !rule.statuses.includes(normalizedStatus))) continue;
 		if (!rule.pattern.test(detail)) continue;
 		return rule;
@@ -176,7 +196,7 @@ function signatureTier(ctx: ImpactNarrativeContext): ImpactNarrative | undefined
 	const signatureType = ctx.checkType ?? ctx.derivedCheckType;
 	if (!signatureType) return undefined;
 	const signature = resolveDetailSignature(signatureType, ctx.params.status ?? ctx.params.severity, ctx.params.detail);
-	if (!signature) return undefined;
+	if (!signature?.template.impact) return undefined;
 	return {
 		impact: signature.template.impact,
 		adverseConsequences: signature.template.adverseConsequences,
@@ -258,7 +278,9 @@ export function explainFinding(checkType: string, status: string, details?: stri
 	// Severity keeps tracking the caller's status (via the bucket entry) rather
 	// than the signature, so a signature can serve the same defect reported at
 	// different severities without contradicting the status echoed back.
-	const severity = baseEntry?.severity ?? DEFAULT_EXPLANATION.severity;
+	const lowerStatus = status.toLowerCase();
+	const isEmail = EMAIL_CHECK_TYPES.has(normalizedType);
+	const severity = SEVERITY_STATUSES.has(lowerStatus) && (baseEntry || signature || isEmail) ? lowerStatus : (baseEntry?.severity ?? DEFAULT_EXPLANATION.severity);
 
 	let entry: ExplanationTemplate;
 	if (signature) {
@@ -273,10 +295,11 @@ export function explainFinding(checkType: string, status: string, details?: stri
 			recommendation: baseEntry.genericRecommendation ?? baseEntry.recommendation,
 		};
 	} else {
-		entry = baseEntry ?? DEFAULT_EXPLANATION;
+		entry = baseEntry ?? (isEmail && SEVERITY_STATUSES.has(lowerStatus) ? emailSeverityFallback(normalizedType, lowerStatus) : DEFAULT_EXPLANATION);
 	}
 
-	const narrative = resolveImpactNarrative({ checkType: normalizedType, status, detail: details });
+	// A signature speaks for itself: borrowing the bucket's impact would describe a different finding.
+	const narrative = signature ? {} : resolveImpactNarrative({ checkType: normalizedType, status, detail: details });
 
 	// Fields are copied explicitly rather than spread: `genericExplanation` /
 	// `genericRecommendation` are authoring inputs, not part of the tool's output
