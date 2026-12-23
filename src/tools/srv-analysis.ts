@@ -54,9 +54,10 @@ const INSECURE_PAIRS: Array<{ plain: string; encrypted: string; protocol: string
  * (plain-text without encrypted variant), and reports infrastructure exposure.
  *
  * @param results - Array of SRV probe results (may include empty records)
+ * @param failedPrefixes - Prefixes whose lookup failed; nothing is claimed about their absence
  * @returns Array of findings for the srv category
  */
-export function analyzeSrvResults(results: SrvProbeResult[]): Finding[] {
+export function analyzeSrvResults(results: SrvProbeResult[], failedPrefixes: ReadonlySet<string> = new Set()): Finding[] {
 	const findings: Finding[] = [];
 	const discovered = results.filter((r) => r.records.length > 0);
 
@@ -89,7 +90,7 @@ export function analyzeSrvResults(results: SrvProbeResult[]): Finding[] {
 
 	// Check for insecure protocol exposure
 	for (const pair of INSECURE_PAIRS) {
-		if (discoveredPrefixes.has(pair.plain) && !discoveredPrefixes.has(pair.encrypted)) {
+		if (discoveredPrefixes.has(pair.plain) && !discoveredPrefixes.has(pair.encrypted) && !failedPrefixes.has(pair.encrypted)) {
 			findings.push(
 				createFinding(
 					'srv',

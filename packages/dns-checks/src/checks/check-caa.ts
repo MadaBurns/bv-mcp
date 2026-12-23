@@ -122,8 +122,8 @@ function ancestorChainToFloor(label: string, floor: string): string[] {
 /**
  * RFC 8659 CAA tree-climb: starting at the nearest ancestor above `start`, query CAA
  * up to (and including) `floor` — the PSL registrable domain, never crossed. Returns
- * the first non-empty parsed CAA RRset found. Fail-soft: a query error at a given
- * ancestor is treated as "no CAA here" and the climb continues to the next ancestor.
+ * the first non-empty parsed CAA RRset found. A query error at a given ancestor does
+ * not stop the climb; a climb that finds nothing reports which ancestor went unread.
  */
 async function climbForCaa(
 	start: string,
@@ -131,11 +131,13 @@ async function climbForCaa(
 	queryDNS: DNSQueryFunction,
 	rawQueryDNS: RawDNSQueryFunction | undefined,
 	timeout: number,
-): Promise<CaaLookup & { foundAt: string | null; unansweredRcode?: number }> {
+): Promise<CaaLookup & { foundAt: string | null; unansweredRcode?: number; failedAt?: string }> {
 	const ancestors = ancestorChainToFloor(start, floor).slice(1);
 	// First SERVFAIL/REFUSED seen on an ancestor: that level was never read, so a climb that
 	// finds nothing cannot claim "no CAA anywhere up the tree".
 	let unansweredRcode: number | undefined;
+	// Same for the first ancestor whose lookup threw.
+	let failedAt: string | undefined;
 	for (const ancestor of ancestors) {
 		try {
 			const lookup = await lookupCaa(ancestor, queryDNS, rawQueryDNS, timeout);
@@ -144,11 +146,11 @@ async function climbForCaa(
 			}
 			if (unansweredRcode === undefined && isInconclusiveRcode(lookup.rcode)) unansweredRcode = lookup.rcode;
 		} catch {
-			// Fail-soft: a resolver error at this ancestor doesn't fail the whole check —
-			// treat as "no CAA at this level" and keep climbing toward the floor.
+			// Keep climbing: a higher ancestor may still publish CAA. The caller abstains if none does.
+			failedAt ??= ancestor;
 		}
 	}
-	return { records: [], foundAt: null, unansweredRcode };
+	return { records: [], foundAt: null, unansweredRcode, failedAt };
 }
 
 /**
@@ -193,7 +195,6 @@ export async function checkCAA(
 		// Transient resolver failure — we could not MEASURE the CAA posture. Mark the category
 		// INCONCLUSIVE (checkStatus) so the scoring engine renormalizes over the remaining
 		// categories instead of penalizing a possibly-healthy domain with a scored deficiency.
-		// (The per-ancestor climb catch above is a legitimate fail-soft and stays unchanged.)
 		// `recordPresent` likewise stays undefined: the query failed, so absence was never observed.
 		return buildNotAssessedResult(
 			'caa',
@@ -244,6 +245,17 @@ export async function checkCAA(
 			}
 			if (climbed.unansweredRcode !== undefined) {
 				return buildRcodeAbstentionResult('caa', 'CAA', domain, 'CAA', climbed.unansweredRcode);
+			}
+			if (climbed.failedAt !== undefined) {
+				return buildNotAssessedResult(
+					'caa',
+					createFinding(
+						'caa',
+						'CAA records not assessed',
+						'info',
+						`The CAA lookup for ${climbed.failedAt} failed, so the CAA policy ${domain} inherits could not be read; this control was not assessed.`,
+					),
+				);
 			}
 			// Climb reached the registrable floor with nothing found — genuinely no CAA
 			// anywhere up the tree. Fall through to the existing "No CAA records" finding.

@@ -321,12 +321,20 @@ export async function queryPtrRecords(ip: string, opts?: QueryDnsOptions): Promi
  * Query SRV records and parse them into structured objects.
  * SRV data format: `priority weight port target`
  */
-export async function querySrvRecords(
+export async function querySrvRecords(name: string, opts?: QueryDnsOptions): Promise<SrvRecord[]> {
+	return (await querySrvRecordsWithRcode(name, opts)).records;
+}
+
+/**
+ * {@link querySrvRecords} with the "resolver could not answer" signal kept, so an empty
+ * SERVFAIL/REFUSED is not read as "no such service". Same lookup, same cost.
+ */
+export async function querySrvRecordsWithRcode(
 	name: string,
 	opts?: QueryDnsOptions,
-): Promise<Array<{ priority: number; weight: number; port: number; target: string }>> {
-	const records = await queryDnsRecords(name, 'SRV', opts);
-	return records.flatMap((record) => {
+): Promise<{ records: SrvRecord[]; inconclusive: boolean }> {
+	const outcome = await queryDnsRecordsWithRcode(name, 'SRV', opts);
+	const records = outcome.records.flatMap((record) => {
 		const parts = record.trim().split(/\s+/);
 		const priority = parseUnsignedInteger(parts[0], 65_535);
 		const weight = parseUnsignedInteger(parts[1], 65_535);
@@ -340,6 +348,7 @@ export async function querySrvRecords(
 			target,
 		};
 	});
+	return { records, inconclusive: outcome.inconclusive };
 }
 
 /**
