@@ -2183,8 +2183,49 @@ describe('checkShadowDomains — total probe failure abstains (#900)', () => {
 		expect(result.checkStatus).toBeUndefined();
 		expect(result.partial).toBeUndefined();
 		expect(result.passed).toBe(true);
+		expect(result.verdict).toBe('clean');
+		expect(result.verdictWithheld).toBeUndefined();
+		expect(result.findings.some((f) => /incomplete/i.test(f.title))).toBe(false);
 		expect(result.findings.some((f) => f.metadata?.registrationState === 'unregistered')).toBe(true);
 		expect(result.findings.some((f) => f.metadata?.registrationState === 'unknown')).toBe(false);
+	});
+
+	it('withholds the clean verdict and says how much it checked when some variants stay unknown', async () => {
+		globalThis.fetch = vi.fn().mockImplementation((input: string | URL | Request) => {
+			const q = parseDohQuery(input);
+			if (!q) return Promise.resolve(emptyResponse());
+			if (/(^|\.)example\.(net|org)$/.test(q.name)) return Promise.reject(new Error('DNS query failed'));
+			return Promise.resolve(nxdomainResponse(q.name));
+		});
+		const result = await runUnderFakeClock('example.com');
+		const { formatCheckResult } = await import('../src/handlers/tool-formatters');
+		const text = formatCheckResult(result);
+
+		const total = result.findings.filter((f) => f.metadata?.registrationState !== undefined).length;
+		expect(result.findings[0].title).toBe('Shadow domain check was incomplete');
+		expect(result.findings[0].detail).toContain(`Checked ${total - 2} of ${total} alternate-TLD variants`);
+		expect(result).toMatchObject({ verdict: 'not_assessed', verdictWithheld: true, partial: true });
+		expect(text).toContain('**Status:** incomplete');
+		expect(text).not.toMatch(/Clean|Passed|\*\*Score:/);
+	});
+
+	it('counts a registered variant whose email lookups failed as not checked', async () => {
+		globalThis.fetch = vi.fn().mockImplementation((input: string | URL | Request) => {
+			const q = parseDohQuery(input);
+			if (!q) return Promise.resolve(emptyResponse());
+			if (q.name === 'example.net' && (q.type === 'NS' || q.type === '2')) {
+				return Promise.resolve(nsRecords(q.name, ['ns1.example.test.', 'ns2.example.test.']));
+			}
+			if (q.name === 'example.net' && (q.type === 'MX' || q.type === '15')) {
+				return Promise.resolve(mxRecords(q.name, ['10 mail.example.test.']));
+			}
+			if (q.name.endsWith('example.net')) return Promise.reject(new Error('DNS query failed'));
+			return Promise.resolve(nxdomainResponse(q.name));
+		});
+		const result = await runUnderFakeClock('example.com');
+
+		expect(result.findings[0].metadata).toMatchObject({ uncheckedCount: 1, complete: false });
+		expect(result).toMatchObject({ verdict: 'not_assessed', verdictWithheld: true, partial: true });
 	});
 
 	it('control: nameservers that answered with nothing are a measurement, not a total failure', async () => {

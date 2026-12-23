@@ -179,7 +179,10 @@ export function formatCheckResult(result: CheckResult, format: OutputFormat = 'f
 	//
 	// The predicate MUST come from `isCompletedCheck`; re-deriving it here is banned by
 	// `test/audits/completed-evidence-predicate-ssot.audit.test.ts`.
-	if (isCompletedCheck(result)) {
+	if (isCompletedCheck(result) && result.verdictWithheld === true) {
+		// Part of the run was measured, so "not measured" would be wrong too.
+		lines.push('**Status:** incomplete, only part of this check finished');
+	} else if (isCompletedCheck(result)) {
 		// #809: `result.passed` means "did not penalize", not "the control exists" -- the same
 		// defect #705/#706/#725 closed on map_compliance/compare_baseline/the deploy verifier by
 		// routing through `isSatisfiedControl` (src/lib/control-presence.ts). This is the fourth

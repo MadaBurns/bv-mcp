@@ -9,7 +9,8 @@
 import { queryDnsRecords, queryMxRecords, queryTxtRecordsWithRcode } from '../lib/dns';
 import type { QueryDnsOptions } from '../lib/dns-types';
 import type { CheckResult, Finding } from '../lib/scoring';
-import { buildCheckResult, createFinding } from '../lib/scoring';
+import { buildCheckResult, createFinding, withVerdict } from '../lib/scoring';
+import { withholdCleanVerdict } from '../lib/unmeasured-result';
 import { extractBrandName, getEffectiveTld } from '../lib/public-suffix';
 import { validateDomain } from '../lib/sanitize';
 import {
@@ -1121,7 +1122,6 @@ export async function checkShadowDomains(domain: string, dnsOptions?: QueryDnsOp
 	let batchSize = INITIAL_BATCH_SIZE;
 	let delayMs = 0;
 	const completedProbes: VariantProbeResult[] = [];
-	const variantsChecked = registeredList.length;
 	let timedOut = false;
 
 	let cursor = 0;
@@ -1183,6 +1183,28 @@ export async function checkShadowDomains(domain: string, dnsOptions?: QueryDnsOp
 	// Detect shared NS pairs
 	findings.push(...detectSharedNs(completedProbes));
 
+	// Variants this run reached no conclusion on: registration unknown, registered but never
+	// detail-probed, or probed with the email-authentication lookups unanswered.
+	const uncheckedCount =
+		unknownVerdicts +
+		(registeredList.length - completedProbes.length) +
+		findings.filter((f) => typeof f.metadata?.variant === 'string' && f.metadata.inconclusive === true).length;
+	const variantsChecked = variants.length - uncheckedCount;
+
+	if (uncheckedCount > 0) {
+		// First among the `info` findings (the sort below is stable), so the count is read
+		// before the per-variant list.
+		findings.unshift(
+			createFinding(
+				'shadow_domains',
+				'Shadow domain check was incomplete',
+				'info',
+				`Checked ${variantsChecked} of ${variants.length} alternate-TLD variants of ${domain}. ${uncheckedCount} could not be assessed, so this is not a complete answer. Re-run to check the rest.`,
+				{ variantsGenerated: variants.length, variantsChecked, uncheckedCount, complete: false, confidence: 'heuristic' },
+			),
+		);
+	}
+
 	// Add timeout finding if we didn't finish
 	if (timedOut) {
 		findings.push(
@@ -1227,12 +1249,12 @@ export async function checkShadowDomains(domain: string, dnsOptions?: QueryDnsOp
 		result.passed = false;
 		result.checkStatus = 'error';
 	}
-	// The cache clause, independently: `unknownVerdicts > 0` means a variant went unreported,
-	// `timedOut` that registered variants were never detail-probed. Either makes this a partial
+	// The cache clause, independently: a variant without a conclusion makes this a partial
 	// answer, and both cache predicates are `!partial` — serving it would hide a later,
-	// complete one for the TTL.
-	if (unknownVerdicts > 0 || timedOut) {
+	// complete one for the TTL. A partial run that found nothing has no clean verdict either.
+	if (uncheckedCount > 0) {
 		result.partial = true;
+		return withholdCleanVerdict(withVerdict(result));
 	}
 
 	return result;

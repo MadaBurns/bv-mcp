@@ -176,14 +176,34 @@ export function buildNoPermutationsFinding(seedDomain: string): Finding {
 	);
 }
 
-/** `scan_status` — permutations were probed, but Phase 1 found no registered candidate. */
-export function buildNoRegisteredCandidatesFinding(seedDomain: string, permutationCount: number): Finding {
+const NONE_DETECTED_TITLE = 'No active lookalike domains detected';
+const NONE_DETECTED_PARTIAL_TITLE = 'No active lookalike domains detected in the part that was checked';
+
+/** "Checked 135 domain permutations", or "Checked 69 of 135 domain permutations" when lookups went unanswered. */
+function checkedClause(seedDomain: string, permutationCount: number, enumeration?: LookalikeEnumeration): string {
+	const count =
+		enumeration && !enumeration.complete
+			? `${enumeration.permutationsProbed - enumeration.unresolvedCount} of ${enumeration.permutationsProbed}`
+			: `${permutationCount}`;
+	return `Checked ${count} domain permutations of ${seedDomain}.`;
+}
+
+/**
+ * `scan_status` — permutations were probed, but Phase 1 found no registered
+ * candidate. Pass `enumeration` when some lookups went unanswered.
+ */
+export function buildNoRegisteredCandidatesFinding(
+	seedDomain: string,
+	permutationCount: number,
+	enumeration?: LookalikeEnumeration,
+): Finding {
+	const partial = enumeration !== undefined && !enumeration.complete;
 	return createFinding(
 		'lookalikes',
-		'No active lookalike domains detected',
+		partial ? NONE_DETECTED_PARTIAL_TITLE : NONE_DETECTED_TITLE,
 		'info',
-		`Checked ${permutationCount} domain permutations of ${seedDomain}. No active registrations detected.`,
-		{ findingAxis: 'scan_status' satisfies LookalikeFindingAxis },
+		`${checkedClause(seedDomain, permutationCount, enumeration)} No active registrations detected${partial ? ' among those' : ''}.`,
+		{ findingAxis: 'scan_status' satisfies LookalikeFindingAxis, ...(partial ? { enumeration, confidence: 'heuristic' } : {}) },
 	);
 }
 
@@ -199,9 +219,9 @@ export function buildNoActiveInfrastructureFinding(
 ): Finding {
 	return createFinding(
 		'lookalikes',
-		'No active lookalike domains detected',
+		enumeration.complete ? NONE_DETECTED_TITLE : NONE_DETECTED_PARTIAL_TITLE,
 		'info',
-		`Checked ${permutationCount} domain permutations of ${seedDomain}. No active registrations with DNS or mail infrastructure detected.${
+		`${checkedClause(seedDomain, permutationCount, enumeration)} No active registrations with DNS or mail infrastructure detected.${
 			enumeration.complete
 				? ''
 				: ` ⚠️ ${enumeration.unresolvedCount} lookup${enumeration.unresolvedCount > 1 ? 's' : ''} did not resolve, so this is not a conclusive "none".`

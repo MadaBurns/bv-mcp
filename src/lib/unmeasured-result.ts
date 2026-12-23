@@ -45,7 +45,7 @@
  * enforced rather than merely documented.
  */
 
-import { withVerdict, type CheckResult, type Finding } from './scoring';
+import { deriveCheckVerdict, withVerdict, type CheckResult, type Finding } from './scoring';
 
 /**
  * Markers meaning "nothing was read" — availability, not authorization.
@@ -104,6 +104,19 @@ export function markUnmeasured(result: CheckResult): CheckResult {
 	if (!isUnmeasuredResult(result)) return result;
 	if (result.checkStatus && result.verdictWithheld === true) return result;
 	return withVerdict({ ...result, checkStatus: result.checkStatus ?? 'error', verdictWithheld: true });
+}
+
+/**
+ * Withhold a clean verdict from a run that finished only part of its lookups. Finding nothing in
+ * the part that answered says nothing about the rest. A result that did find something, or that
+ * already has no verdict, is returned unchanged.
+ *
+ * `checkStatus` stays absent because part of the run WAS measured, and `score`/`passed` are left
+ * alone as in {@link markUnmeasured}. `partial` keeps the non-answer out of the cache.
+ */
+export function withholdCleanVerdict(result: CheckResult): CheckResult {
+	if (deriveCheckVerdict(result) !== 'clean') return result;
+	return withVerdict({ ...result, partial: true, verdictWithheld: true });
 }
 
 /**
