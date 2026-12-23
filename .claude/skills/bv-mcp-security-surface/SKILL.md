@@ -171,14 +171,13 @@ class and `handleBoundPublicDoorRequest` in `src/index.ts`; tests
 - A bound request is recognised by **object identity** (a module-private
   `WeakSet<Request>` filled only by the entry point), never by a header. Nothing
   a public-internet caller sends can set it.
-- **A valid key is mandatory**: no key or a wrong key → **401**. On an ordinary
-  call a throttled (429) or unreadable (503) credential keeps that status.
-  ⚠️ `get_access_context` differs from the default handler: its key lookup is
-  read-only and reports every key it cannot place as "unreadable", so the door
-  refuses any caller it cannot authenticate there with **401** (the default
-  handler serves a 503 "unavailable" receipt). Consequence: over this door the
-  diagnostic works only for keys that resolve read-only (static keys, JWTs).
-  Tier, quotas, sessions and paid-only gating are the ordinary public ones.
+- **A valid key is mandatory**: no key or a wrong key → **401**. A throttled
+  (429) or unreadable (503) credential keeps that status, `get_access_context`
+  included (the default handler answers a rejected key there with a 200 receipt,
+  `reason: credential_rejected`). Tier, quotas, sessions and paid-only gating are
+  the ordinary public ones.
+- `get_access_context` resolves trial, cached and bv-web keys **read-only**: no
+  trial use, no cache write, metered only by the in-memory control-plane limiter.
 - **`cf-connecting-ip` from the caller is dropped at the door.** A bound call
   has no edge-set client IP, and a header the calling Worker set itself is only
   its claim. So every bound request is IP `unknown`: there is no IP to put an

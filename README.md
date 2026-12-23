@@ -141,7 +141,7 @@ Use OAuth where supported or send `Authorization: Bearer <KEY>`. Clients that ca
 
 Streamable HTTP uses JSON-RPC 2.0 at `/mcp`. The server negotiates MCP `2025-11-25`, `2025-06-18` or `2025-03-26`. Send the returned `Mcp-Session-Id` and negotiated `MCP-Protocol-Version` on subsequent requests. On HTTP `404` with a session ID, discard it and send `initialize` without the stale header. See [transport options](docs/client-setup.md#transport-options). Legacy HTTP+SSE clients open `GET /mcp/sse` and post to the returned message endpoint.
 
-Check service availability with `curl https://dns-mcp.blackveilsecurity.com/health`. A health response does not verify account access. Use `get_access_context` to inspect the effective tier. If `available` is false, the tier could not be verified.
+Check service availability with `curl https://dns-mcp.blackveilsecurity.com/health`. A health response does not verify account access. Use `get_access_context` to inspect the effective tier. A key that is not accepted returns `authenticated: false` with `reason: credential_rejected`. If `available` is false, the tier could not be verified.
 
 </details>
 

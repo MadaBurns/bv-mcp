@@ -214,6 +214,11 @@ interface SessionCreateRateResult {
 	remaining: number;
 }
 
+export interface BudgetPeekResult {
+	/** Null when nothing has been reserved against this budget yet. */
+	used: number | null;
+}
+
 export interface BudgetReservationResult {
 	allowed: boolean;
 	remaining: number;
@@ -382,6 +387,11 @@ export type QuotaCoordinatorRequest =
 			coordinationKey: string;
 	  }
 	| {
+			/** Read what a budget has spent without reserving anything. */
+			kind: 'budget-peek';
+			coordinationKey: string;
+	  }
+	| {
 			kind: 'version-get';
 			coordinationKey: string;
 			defaultValue: number;
@@ -457,6 +467,7 @@ export type QuotaCoordinatorResponse =
 	| GlobalRateLimitResult
 	| SessionCreateRateResult
 	| BudgetReservationResult
+	| BudgetPeekResult
 	| OAuthDcrBudgetResult
 	| ClaimOnceResult
 	| MarkerResult
@@ -480,6 +491,7 @@ type SecurityStatePayload = Extract<
 			| 'marker-set'
 			| 'marker-has'
 			| 'marker-peek'
+			| 'budget-peek'
 			| 'version-get'
 			| 'version-peek'
 			| 'version-bump'
@@ -498,6 +510,7 @@ const SECURITY_STATE_KINDS: ReadonlySet<string> = new Set<SecurityStatePayload['
 	'marker-set',
 	'marker-has',
 	'marker-peek',
+	'budget-peek',
 	'version-get',
 	'version-peek',
 	'version-bump',
@@ -757,6 +770,14 @@ export async function setMarkerWithCoordinator(
 	namespace?: DurableObjectNamespace<QuotaCoordinator>,
 ): Promise<MarkerResult | undefined> {
 	return callCoordinator<MarkerResult>(namespace, { kind: 'marker-set', coordinationKey, expiresAt });
+}
+
+/** Read what a budget has spent, without reserving or writing. Undefined means no binding. */
+export async function peekBudgetWithCoordinator(
+	coordinationKey: string,
+	namespace?: DurableObjectNamespace<QuotaCoordinator>,
+): Promise<BudgetPeekResult | undefined> {
+	return callCoordinator<BudgetPeekResult>(namespace, { kind: 'budget-peek', coordinationKey });
 }
 
 /** Read an expiring deny marker from strong state. Undefined means no binding. */
@@ -1158,6 +1179,7 @@ const VALID_KINDS = new Set<string>([
 	'marker-set',
 	'marker-has',
 	'marker-peek',
+	'budget-peek',
 	'version-get',
 	'version-peek',
 	'version-bump',
@@ -1337,6 +1359,7 @@ export function validateQuotaPayload(raw: unknown): { valid: true; payload: Quot
 		'marker-set': ['coordinationKey', 'expiresAt'],
 		'marker-has': ['coordinationKey'],
 		'marker-peek': ['coordinationKey'],
+		'budget-peek': ['coordinationKey'],
 		'version-get': ['coordinationKey', 'defaultValue'],
 		'version-peek': ['coordinationKey', 'defaultValue'],
 		'version-bump': ['coordinationKey', 'defaultValue'],
@@ -1772,6 +1795,14 @@ export class QuotaCoordinator extends DurableObject<Env> {
 		return { present: Boolean(normalizeRecord(raw, Date.now())) };
 	}
 
+	private async handleBudgetPeek(payload: Extract<QuotaCoordinatorRequest, { kind: 'budget-peek' }>): Promise<BudgetPeekResult> {
+		const raw = await this.ctx.storage.get<CounterRecord>(coordinatedCounterKey('budget', payload.coordinationKey));
+		if (raw === undefined) return { used: null };
+		const record = normalizeRecord(raw, -Infinity);
+		if (!record) throw new Error('Unreadable budget counter');
+		return { used: record.count };
+	}
+
 	private async handleVersionPeek(payload: Extract<QuotaCoordinatorRequest, { kind: 'version-peek' }>): Promise<VersionResult> {
 		const record = await this.ctx.storage.get<VersionRecord>(coordinatedVersionKey(payload.coordinationKey));
 		if (record === undefined) return { value: payload.defaultValue };
@@ -1971,6 +2002,7 @@ export class QuotaCoordinator extends DurableObject<Env> {
 		'marker-set': (self, payload) => self.handleMarkerSet(payload),
 		'marker-has': (self, payload) => self.handleMarkerHas(payload),
 		'marker-peek': (self, payload) => self.handleMarkerPeek(payload),
+		'budget-peek': (self, payload) => self.handleBudgetPeek(payload),
 		'version-get': (self, payload) => self.handleVersionGet(payload),
 		'version-peek': (self, payload) => self.handleVersionPeek(payload),
 		'version-bump': (self, payload) => self.handleVersionBump(payload),

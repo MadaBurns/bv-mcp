@@ -153,17 +153,21 @@ describe('bound public door', () => {
 		expect(events.map((event) => event.ipMasked)).toEqual(events.map(() => '203.0.113.xxx'));
 	});
 
-	it('refuses an unrecognised key on the access-context diagnostic with 401, where the default door answers "unavailable"', async () => {
+	it('refuses an unrecognised key on the access-context diagnostic with 401, where the default door says it was rejected', async () => {
 		const diagnostic = () =>
 			mcpRequest(
 				{ jsonrpc: '2.0', id: 0, method: 'tools/call', params: { name: 'get_access_context', arguments: {} } },
 				{ Authorization: 'Bearer wrong-key' },
 			);
-		const viaBound = await send(boundDoor, keyedEnv([]), diagnostic());
+		const noService = { ...keyedEnv([]), BV_WEB: undefined } as unknown as Env;
+		const viaBound = await send(boundDoor, noService, diagnostic());
 		expect(viaBound.status).toBe(401);
-		// Control: the default door serves its read-only "unavailable" receipt for the same request.
-		const viaDefault = await send(defaultDoor, keyedEnv([]), diagnostic());
-		expect(viaDefault.status).toBe(503);
+		// Control: the default door serves its read-only receipt for the same request.
+		const viaDefault = await send(defaultDoor, noService, diagnostic());
+		expect(viaDefault.status).toBe(200);
+		expect(((await viaDefault.json()) as { result: { structuredContent: unknown } }).result.structuredContent).toMatchObject({
+			reason: 'credential_rejected',
+		});
 	});
 
 	it('refuses methods the bound door has no use for, before the app answers a preflight', async () => {

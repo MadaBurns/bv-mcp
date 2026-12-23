@@ -625,11 +625,9 @@ for (const path of authedPaths) {
 		let tierResult = keylessCaller
 			? await keylessDoorAuth(keylessCaller)
 			: await resolveTier(token, c.env, clientIp, c.req.url, { readOnly: accessContextBody !== undefined, ratePrincipal });
-		// A bound-door caller has no client IP to rate-limit by, so it must sign in. On an ordinary
-		// call a throttled or unreadable credential keeps its own 429/503 below; it is not a missing
-		// key. The access-context diagnostic resolves read-only and reports every key it cannot place
-		// as "unreadable", so there an unauthenticated bound caller is refused outright.
-		const credentialPending = accessContextBody === undefined && (tierResult.rateLimited || tierResult.storageUnavailable);
+		// A bound-door caller has no client IP to rate-limit by, so it must sign in. A throttled or
+		// unreadable credential keeps its own 429/503 below; it is not a missing key.
+		const credentialPending = tierResult.rateLimited || tierResult.storageUnavailable;
 		if (boundDoor && !tierResult.authenticated && !credentialPending) {
 			return unauthorizedResponse(unauthChallengeParams(c), Boolean(token));
 		}
@@ -646,6 +644,7 @@ for (const path of authedPaths) {
 			const result = await handleAccessContextRequest(accessContextBody, tierResult, {
 				serverVersion: SERVER_VERSION,
 				pseudonymSecret: c.env.OAUTH_SIGNING_SECRET ?? c.env.BV_API_KEY,
+				credentialPresented: Boolean(token),
 			});
 			return Response.json(result.payload, { status: result.httpStatus, headers: result.headers });
 		}
