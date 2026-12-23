@@ -415,6 +415,33 @@ describe('a run is charged exactly once under faults', () => {
 		expect(await counted('person-a', NEXT_MONTH)).toBe(1);
 	});
 
+	it('and is not lost when a tick of the new month sends it before an old refusal is stored', async () => {
+		await spendBudget('person-a', 'developer', 50);
+		vi.setSystemTime(NEXT_MONTH - 1);
+		let batches = 0;
+		const overtaken = {
+			prepare: (sql: string) => db.prepare(sql),
+			batch: async (statements: D1PreparedStatement[]) => {
+				if (++batches === 2) {
+					vi.setSystemTime(NEXT_MONTH);
+					await tick();
+				}
+				return db.batch(statements);
+			},
+		};
+		await tick({ BRAND_AUDIT_DB: overtaken });
+		expect(batches).toBe(2);
+		expect(send).toHaveBeenCalledTimes(1);
+		expect(await counted('person-a', NEXT_MONTH)).toBe(1);
+		// The consumer drops a message whose rows are gone, and the watch must not stay parked.
+		const rows = await db.prepare('SELECT a.id, t.target FROM brand_audits a JOIN brand_audit_targets t ON t.audit_id = a.id').all();
+		expect(rows.results).toEqual([{ id: sentAuditIds()[0], target: 'a.example.com' }]);
+		expect(await db.prepare('SELECT last_run_at, quota_resume_at FROM brand_audit_watches').first()).toEqual({
+			last_run_at: NEXT_MONTH,
+			quota_resume_at: null,
+		});
+	});
+
 	it('and waits while the counter still runs the previous version', async () => {
 		const kinds: string[] = [];
 		const previous = {
@@ -514,6 +541,31 @@ describe('list_brand_audit_watches', () => {
 		expect(await listed()).toMatchObject({ active: true, lastRunAt: null, pausedReason: 'monthly_budget_spent', pausedUntil: NEXT_MONTH });
 		vi.setSystemTime(NEXT_MONTH);
 		expect(await listed()).toMatchObject({ active: true, pausedReason: null, pausedUntil: null });
+	});
+
+	it('names paused watches and the end date in the text, and keeps the sentence otherwise', async () => {
+		const { handleToolsCall } = await import('../src/handlers/tools');
+		const text = async (format: 'full' | 'compact') => {
+			const out = await handleToolsCall({ name: 'list_brand_audit_watches', arguments: { format } }, undefined, {
+				brandAuditDb: db,
+				principalId: 'person-a',
+				authTier: 'developer',
+			} as never);
+			return (out.content[0] as { text: string }).text;
+		};
+		await register('person-a', 'a.example.com', { authTier: 'developer' });
+		await seedOldWatch('old', 'person-a');
+		for (const format of ['full', 'compact'] as const) {
+			expect(await text(format)).toContain('2 watch(es) for principal.');
+			expect(await text(format)).not.toContain('Paused');
+		}
+		await spendBudget('person-a', 'developer', 50);
+		await tick();
+		for (const format of ['full', 'compact'] as const) {
+			expect(await text(format)).toContain(
+				'2 watch(es) for principal. Paused because the monthly brand audit budget is spent: a.example.com (until 2030-06-01 UTC).',
+			);
+		}
 	});
 
 	it('keeps every existing field without the quota columns', async () => {

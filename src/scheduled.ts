@@ -2016,10 +2016,15 @@ async function chargeWatchRun(
 		details: { watchId: row.id, tier: row.quota_tier, limit: verdict.limit, resumeAt: parked ? resumeAt : null },
 	});
 	if (parked) {
+		// Another tick may have paid for this run from the new month and sent it
+		// since. It then moved `last_run_at`, and its rows must stay.
+		const stillDue = 'EXISTS (SELECT 1 FROM brand_audit_watches WHERE id = ? AND last_run_at IS ?)';
 		await db.batch([
-			db.prepare('DELETE FROM brand_audit_targets WHERE audit_id = ?').bind(run.id),
-			db.prepare('DELETE FROM brand_audits WHERE id = ?').bind(run.id),
-			db.prepare('UPDATE brand_audit_watches SET quota_resume_at = ? WHERE id = ?').bind(resumeAt, row.id),
+			db.prepare(`DELETE FROM brand_audit_targets WHERE audit_id = ? AND ${stillDue}`).bind(run.id, row.id, row.last_run_at),
+			db.prepare(`DELETE FROM brand_audits WHERE id = ? AND ${stillDue}`).bind(run.id, row.id, row.last_run_at),
+			db
+				.prepare('UPDATE brand_audit_watches SET quota_resume_at = ? WHERE id = ? AND last_run_at IS ?')
+				.bind(resumeAt, row.id, row.last_run_at),
 		]);
 	}
 	return false;

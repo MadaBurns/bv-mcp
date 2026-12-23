@@ -1323,11 +1323,7 @@ export function validateQuotaPayload(raw: unknown): { valid: true; payload: Quot
 	if (reservesBudget && (obj.amount as number) < 1) {
 		return { valid: false, error: 'Invalid amount: must be at least 1' };
 	}
-	if (
-		reservesBudget &&
-		(obj.initialUsed as number | undefined) !== undefined &&
-		(obj.initialUsed as number) > (obj.limit as number)
-	) {
+	if (reservesBudget && (obj.initialUsed as number | undefined) !== undefined && (obj.initialUsed as number) > (obj.limit as number)) {
 		return { valid: false, error: 'Invalid initialUsed: cannot exceed limit' };
 	}
 	if (

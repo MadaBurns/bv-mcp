@@ -328,6 +328,14 @@ function pauseFields(row: ListedWatchRow, now: number): { pausedReason: 'monthly
 	return { pausedReason: paused ? 'monthly_budget_spent' : null, pausedUntil: paused ? (row.quota_resume_at as number) : null };
 }
 
+/** Readable counterpart of {@link pauseFields}: names each paused watch and its end date. Empty when none is paused. */
+function pausedText(watches: Array<{ domain: string; pausedUntil: number | null }>): string {
+	const paused = watches.flatMap(({ domain, pausedUntil }) =>
+		pausedUntil === null ? [] : [`${domain} (until ${new Date(pausedUntil).toISOString().slice(0, 10)} UTC)`],
+	);
+	return paused.length === 0 ? '' : ` Paused because the monthly brand audit budget is spent: ${paused.join(', ')}.`;
+}
+
 /** List the caller's recurring brand-audit watches. */
 export async function listBrandAuditWatches(ownerId: string, deps: BrandAuditWatchDeps): Promise<CheckResult> {
 	const rows = await selectWatches(deps.db, ownerId);
@@ -348,11 +356,17 @@ export async function listBrandAuditWatches(ownerId: string, deps: BrandAuditWat
 	);
 
 	return buildCheckResult(CATEGORY, [
-		createFinding(CATEGORY, `Brand audit watches: ${watches.length}`, 'info', `${watches.length} watch(es) for principal.`, {
-			summary: true,
-			count: watches.length,
-			watches,
-		}),
+		createFinding(
+			CATEGORY,
+			`Brand audit watches: ${watches.length}`,
+			'info',
+			`${watches.length} watch(es) for principal.${pausedText(watches)}`,
+			{
+				summary: true,
+				count: watches.length,
+				watches,
+			},
+		),
 	]);
 }
 
