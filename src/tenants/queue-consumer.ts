@@ -30,7 +30,6 @@ import { createAnalyticsClient, hashDomain } from '../lib/analytics';
 import { parseScoringConfigCached } from '../lib/scoring-config';
 import { parseCacheTtl, parsePerCheckTimeout, parseScanTimeout } from '../lib/config';
 import { ScanQueueMessageSchema, TENANT_ID_REGEX, type ScanQueueMessage } from '../schemas/tenant-internal';
-import { streamScanResult } from '../lib/hooks/analytics-stream';
 import { synchronizeCycleProgress } from './cycle-progress';
 import { resolveTenant, type ResolverEnv, type TenantDbHandle } from './tenant-resolver';
 import { certificateIndexOptions, type CertificateIndexEnv } from '../worker/runtime-config';
@@ -161,8 +160,6 @@ async function persistFindings(tenantDb: TenantDbHandle, scanId: string, domain:
 
 export type ScanQueueConsumerEnv = ResolverEnv & CertificateIndexEnv & {
 	SCAN_CACHE?: KVNamespace;
-	BV_WEB?: Fetcher;
-	BV_WEB_INTERNAL_KEY?: string;
 	PROFILE_ACCUMULATOR?: DurableObjectNamespace;
 	/** R10 - ProfileAccumulator write-sharding mode (default-off). See BvMcpEnv in index.ts. */
 	PROFILE_ACCUMULATOR_SHARDING?: string;
@@ -566,13 +563,6 @@ export async function processScanMessage(
 	try {
 		const snapshot = captured as TenantScanSnapshot | null;
 		await persistScan(tenantDb, parsed, snapshot, clock);
-		ctx.waitUntil(streamScanResult(env, {
-			domain: parsed.domain,
-			grade: snapshot?.grade ?? null,
-			score: snapshot?.score ?? null,
-			sub_tenant_id: parsed.sub_tenant_id,
-			cycle_id: parsed.cycle_id
-		}));
 	} catch (err) {
 		// Persistence failure is transient (D1 contention, throttling). Retry.
 		// SQ-179: the prior `catch {}` discarded the thrown error entirely, so a

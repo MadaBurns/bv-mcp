@@ -12,6 +12,10 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 - **A brand audit no longer reports a clean result when discovery could not run.** If the certificate search failed and nothing else surfaced a candidate, the audit read the failure as "no candidates" and passed. It now says discovery could not complete and leaves the category unscored.
 
+### Removed
+
+- A finished tenant scan no longer sends a copy (domain, grade, score) to the website, where nothing read it. Scans are still saved in the tenant database.
+
 ## [3.134.0] - 2026-12-23
 
 Scans of several domains in one call now use more of a key's daily limits. Scores and findings are unchanged.
