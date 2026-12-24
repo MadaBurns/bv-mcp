@@ -10,7 +10,7 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ### Changed
 
-- Bulk tenant scans do less work for the same scores and findings. A queued or synchronous tenant scan no longer runs the non-scoring web posture section, which it never saved; `scan_domain` still returns it. The queue consumer recounts cycle progress every 25th saved scan and at the end, not after every domain, so `completed_total` can lag while a cycle runs. `/internal/tenants/scan` queues domains in groups of up to 100. The example overlay sets the scanner queue's `max_batch_size` to 1.
+- Bulk tenant scans do less work for the same scores and findings. A queued or synchronous tenant scan no longer runs the non-scoring web posture section, which it never saved; `scan_domain` still returns it. The queue consumer recounts cycle progress every 25th saved scan and at the end, not after every domain, so `completed_total` can lag while a cycle runs. `/internal/tenants/scan` queues domains in groups of up to 100 and sends a repeated domain once, so `total` counts distinct domains. The example overlay sets the scanner queue's `max_batch_size` to 1.
 
 ### Fixed
 

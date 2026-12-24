@@ -756,9 +756,12 @@ tenantRoutes.post('/scan', async (c) => {
 		// space on bad input. The consumer (handleScanQueue) is responsible for
 		// running the actual scan + persisting rows.
 		if (shouldQueue) {
+			// A domain named twice is sent once, as the immediate path scans it once: two runs
+			// of one domain at once collide, and the loser's failure marker can beat a good scan.
+			const queueTargets = [...new Set(validated)];
 			let queued = 0;
-			for (let i = 0; i < validated.length; i += SCAN_QUEUE_SEND_BATCH_SIZE) {
-				const group = validated.slice(i, i + SCAN_QUEUE_SEND_BATCH_SIZE).map((domain) => ({
+			for (let i = 0; i < queueTargets.length; i += SCAN_QUEUE_SEND_BATCH_SIZE) {
+				const group = queueTargets.slice(i, i + SCAN_QUEUE_SEND_BATCH_SIZE).map((domain) => ({
 					body: { cycle_id: cycleId, sub_tenant_id: tenant.subTenantId, domain, force_refresh: body.force_refresh },
 					contentType: 'json' as const,
 				}));
@@ -770,19 +773,19 @@ tenantRoutes.post('/scan', async (c) => {
 					// the response so the caller can decide to retry.
 				}
 			}
-			const notInPortfolio = enrolledForQueue ? [...new Set(validated)].filter((d) => !enrolledForQueue.has(d)) : [];
+			const notInPortfolio = enrolledForQueue ? queueTargets.filter((d) => !enrolledForQueue.has(d)) : [];
 			dispatchAudit(c, {
 				action: 'scan.start',
 				resourceType: 'cycle',
 				resourceId: cycleId,
 				subTenantId: tenantOrErr,
 				outcome: 'success',
-				blob: { total: validated.length, queued, not_in_portfolio: notInPortfolio.length },
+				blob: { total: queueTargets.length, queued, not_in_portfolio: notInPortfolio.length },
 			});
 			return c.json(
 				{
 					cycle_id: cycleId,
-					total: validated.length,
+					total: queueTargets.length,
 					queued,
 					/** Queued and scanned, but never saved, so they will not be in the cycle report. */
 					not_in_portfolio: notInPortfolio,

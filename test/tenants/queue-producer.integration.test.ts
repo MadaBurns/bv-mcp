@@ -298,6 +298,16 @@ describe('POST /internal/tenants/scan (mode=queue producer)', () => {
 		expect(groups.flat()).toEqual(domains);
 	});
 
+	it('queues a repeated domain once, in first-seen order, and counts what it sent', async () => {
+		const { customEnv, queueSend } = buildEnvWithQueue();
+		// Sanitising folds case, so the third entry is the first one again.
+		const domains = ['b.example.com', 'a.example.com', 'B.Example.com', 'a.example.com'];
+		const res = await sendRequest(makeReq({ mode: 'queue', domains }), customEnv);
+		expect(res.status).toBe(202);
+		expect(queueSend.mock.calls.map(([message]) => message.domain)).toEqual(['b.example.com', 'a.example.com']);
+		expect(await res.json()).toMatchObject({ total: 2, queued: 2 });
+	});
+
 	it('returns 400 when mode=queue but BV_SCANNER_QUEUE binding is absent', async () => {
 		const registry = makeMockD1({
 			[REGISTRY_LOOKUP_SQL]: [{ id: TEST_TENANT_ID, super_tenant_id: 'super-tenant-1', d1_db_id: 'x', active: 1 }],
