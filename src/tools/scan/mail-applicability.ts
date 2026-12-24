@@ -4,6 +4,7 @@
 
 import { type CheckCategory, type CheckResult, type Finding } from '../../lib/scoring';
 import { queryTxtRecords } from '../../lib/dns';
+import type { DohPrimaryFailureTally } from '../../lib/dns-types';
 import { parseDmarcTags } from '../check-dmarc';
 import { applySilentDomainDkimApplicability, mxDeclaresNoInboundMail } from '@blackveil/dns-checks/scoring';
 import { rebuildUnlessAbstained, notApplicableMetadata } from './result-rebuild';
@@ -18,7 +19,12 @@ export { mxDeclaresNoInboundMail };
  * this domain (non-apex host, null MX, SPF no-send policy), and escalate weak DMARC on
  * a sending domain with active impersonation.
  */
-export async function applyMailApplicability(domain: string, checkResults: CheckResult[], nonApexHost?: boolean): Promise<CheckResult[]> {
+export async function applyMailApplicability(
+	domain: string,
+	checkResults: CheckResult[],
+	nonApexHost?: boolean,
+	primaryFailureTally?: DohPrimaryFailureTally,
+): Promise<CheckResult[]> {
 	let results = checkResults;
 	const mxResult = results.find((result) => result.category === 'mx');
 
@@ -57,7 +63,7 @@ export async function applyMailApplicability(domain: string, checkResults: Check
 		// That is what CLAUDE.md has always documented ("parent DMARC sp=/p= →
 		// downgrade"); the ungated form was an implementation drift that never ran.
 		// Apex domains have no parent to inherit from, so they correctly never qualify.
-		if (await checkApexDmarcPolicy(domain)) {
+		if (await checkApexDmarcPolicy(domain, primaryFailureTally)) {
 			results = adjustForNonMailDomain(results);
 		}
 		results = adjustBimiForNonMailDomain(results);
@@ -110,12 +116,12 @@ function getParentDomain(domain: string): string | null {
 	return parts.slice(1).join('.');
 }
 
-async function checkApexDmarcPolicy(domain: string): Promise<boolean> {
+async function checkApexDmarcPolicy(domain: string, primaryFailureTally?: DohPrimaryFailureTally): Promise<boolean> {
 	const parent = getParentDomain(domain);
 	if (!parent) return false;
 
 	try {
-		const records = await queryTxtRecords(`_dmarc.${parent}`);
+		const records = await queryTxtRecords(`_dmarc.${parent}`, { primaryFailureTally });
 		const dmarcRecord = records.find((record) => record.toLowerCase().startsWith('v=dmarc1'));
 		if (!dmarcRecord) return false;
 

@@ -487,6 +487,7 @@ export async function scanDomain(domain: string, kv?: KVNamespace, runtimeOption
 		checkResults = await applyScanPostProcessing(domain, checkResults, {
 			...runtimeOptions,
 			nonApexHost: isNonApexNonMailHost,
+			primaryFailureTally,
 		});
 
 		// Re-apply score=0 and checkStatus for checks that errored or timed out.

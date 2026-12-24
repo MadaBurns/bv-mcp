@@ -76,6 +76,8 @@ export interface ScanRuntimeOptions {
 	forceRefresh?: boolean;
 	/** Internal: scan target inherits its DNS zone rather than owning a delegation. */
 	nonApexHost?: boolean;
+	/** Internal: the scan's tally of failed lookups, so a refusal during post-processing counts too. */
+	primaryFailureTally?: import('../../lib/dns-types').DohPrimaryFailureTally;
 	/**
 	 * Auth tier of the requesting principal. Threaded from ToolRuntimeOptions so
 	 * scan_domain can gate paid-tier enrichments (e.g. TLS probe Browser Rendering).
@@ -88,7 +90,7 @@ export async function applyScanPostProcessing(
 	checkResults: CheckResult[],
 	runtimeOptions?: ScanRuntimeOptions,
 ): Promise<CheckResult[]> {
-	let results = await applyMailApplicability(domain, checkResults, runtimeOptions?.nonApexHost);
+	let results = await applyMailApplicability(domain, checkResults, runtimeOptions?.nonApexHost, runtimeOptions?.primaryFailureTally);
 
 	results = await addCdnHeuristics(domain, results, {
 		certstream: runtimeOptions?.certstream,
