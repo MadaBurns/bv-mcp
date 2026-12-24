@@ -640,14 +640,42 @@ describe('chaos: scan_domain when the primary refuses lookups with HTTP 429', ()
 		expect(await cacheGet(buildScanCacheKey(domain))).toBeDefined();
 	}, 30_000);
 
-	it('Given one lookup stays refused, the graded result says so and is not cached, so a later scan asks again', async () => {
+	/** A healthy network whose primary refuses every lookup of `name` for the given types. Returns the refused queries. */
+	function refuseLookups(name: string, types: string[]): string[] {
 		installNetwork({ domain, primary: 'healthy', fallback: 'healthy' });
 		const answered = globalThis.fetch;
+		const refusals: string[] = [];
 		globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
 			const url = new URL(input instanceof Request ? input.url : String(input));
-			const refused = resolverOf(url) === 'primary' && url.searchParams.get('name') === domain && url.searchParams.get('type') === 'CAA';
-			return refused ? new Response(null, { status: 429 }) : answered(input, init);
+			const type = url.searchParams.get('type') ?? '';
+			if (resolverOf(url) !== 'primary' || url.searchParams.get('name') !== name || !types.includes(type)) return answered(input, init);
+			refusals.push(type);
+			return new Response(null, { status: 429 });
 		}) as unknown as typeof fetch;
+		return refusals;
+	}
+
+	it('Given two scans of one domain at once share a check whose lookup is refused, both say so with the same count and neither is cached', async () => {
+		// The mx check absorbs a refused address lookup and still completes, so nothing else tells the
+		// scan that joined it.
+		const mailHost = `mx1.${domain}`;
+		const { scanDomain } = await import('../../src/tools/scan-domain');
+		const aloneRefusals = refuseLookups(mailHost, ['AAAA']);
+		const alone = await scanDomain(domain);
+		expect(alone.refusedLookups).toBeGreaterThan(0);
+
+		const sharedRefusals = refuseLookups(mailHost, ['AAAA']);
+		const [first, second] = await Promise.all([scanDomain(domain), scanDomain(domain)]);
+
+		// Positive control: the checks were shared, so two scans asked no more than one.
+		expect(sharedRefusals.length).toBe(aloneRefusals.length);
+		expect(statusByCategory(second).mx).toBe('measured');
+		expect([first.refusedLookups, second.refusedLookups]).toEqual([alone.refusedLookups, alone.refusedLookups]);
+		expect(await cacheGet(buildScanCacheKey(domain))).toBeUndefined();
+	}, 30_000);
+
+	it('Given one lookup stays refused, the graded result says so and is not cached, so a later scan asks again', async () => {
+		refuseLookups(domain, ['CAA']);
 		const { scanDomain } = await import('../../src/tools/scan-domain');
 
 		const result = await scanDomain(domain, undefined, { secondaryDoh: SECONDARY_DOH });

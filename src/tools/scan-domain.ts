@@ -218,8 +218,14 @@ export async function scanDomain(domain: string, kv?: KVNamespace, runtimeOption
 	// SQ-209: scan-scoped tally of PRIMARY DoH failures, summarised in ONE
 	// analytics row once the checks settle. Instrumentation only.
 	const primaryFailureTally: DohPrimaryFailureTally = { attempts: 0, http5xx: 0, network: 0, timeout: 0, http429: 0 };
-	const refusedLookupsField = (): Pick<ScanDomainResult, 'refusedLookups'> =>
-		primaryFailureTally.refusedLookups ? { refusedLookups: primaryFailureTally.refusedLookups } : {};
+	// A check may be shared with another scan of this domain running in the isolate, whose tally then
+	// holds its refusals. One tally per scan, not per check: checks share lookups too, so a refusal one
+	// check read can be counted under another. Each is added once, this scan's own included.
+	const refusalTallies = new Set([primaryFailureTally]);
+	const refusedLookupsField = (): Pick<ScanDomainResult, 'refusedLookups'> => {
+		const refusedLookups = [...refusalTallies].reduce((sum, tally) => sum + (tally.refusedLookups ?? 0), 0);
+		return refusedLookups > 0 ? { refusedLookups } : {};
+	};
 	const scanDns: QueryDnsOptions = {
 		skipSecondaryConfirmation: true,
 		primaryFailureTally,
@@ -357,11 +363,14 @@ export async function scanDomain(domain: string, kv?: KVNamespace, runtimeOption
 							// #952/SQ-15: withhold the queue-clock extension from checks that
 							// never wait on the DNS pool — see CHECKS_WITHOUT_DNS_POOL above.
 							CHECKS_WITHOUT_DNS_POOL.has(cat) ? undefined : () => dnsSemaphore.saturatedMs(),
-						),
+						).then((result) => ({ result, tally: primaryFailureTally })),
 					forceRefresh,
 					// SQ-567: a probe-enriched ssl/dane_https run must not be joined by a scan that is not entitled to it.
 					tlsProbeEnrichmentActive(runtimeOptions) ? TLS_PROBE_KEY_SEGMENT : undefined,
-				);
+				).then(({ result, tally }) => {
+					refusalTallies.add(tally);
+					return result;
+				});
 			});
 
 	// US-16 T10: the six NON-SCORING web posture checks, only when the caller opted in (the
