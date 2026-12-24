@@ -784,6 +784,46 @@ describe('a scan with DNS lookups still refused', () => {
 	});
 });
 
+describe('a message that fails for a passing reason', () => {
+	const validMsg = {
+		cycle_id: 'cycle_test_004',
+		sub_tenant_id: TEST_TENANT_ID,
+		domain: 'example.com',
+	};
+
+	async function deliver(attempts: number, overrides: Record<string, unknown> = {}) {
+		const { handleScanQueue } = await import('../../src/tenants/queue-consumer');
+		const { customEnv } = buildEnv(overrides);
+		const ack = vi.fn();
+		const retry = vi.fn();
+		const batch = {
+			queue: 'BV_SCANNER_QUEUE',
+			messages: [{ id: 'msg-0', body: validMsg, attempts, timestamp: new Date(), ack, retry }],
+		} as unknown as MessageBatch<unknown>;
+		await handleScanQueue(batch, customEnv, createExecutionContext());
+		return { ack, retry };
+	}
+
+	it.each([
+		{ attempts: 1, delaySeconds: 30 },
+		{ attempts: 2, delaySeconds: 60 },
+	])('waits $delaySeconds s after failed scan attempt $attempts, so the attempts are not spent within seconds', async ({ attempts, delaySeconds }) => {
+		handleToolsCallMock.mockRejectedValue(new Error('simulated scan failure'));
+		const { ack, retry } = await deliver(attempts);
+		expect(ack).not.toHaveBeenCalled();
+		expect(retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds });
+	});
+
+	it('waits after a database failure too, also past the last scan attempt', async () => {
+		const { MAX_ATTEMPTS } = await import('../../src/tenants/queue-consumer');
+		const failing = makeMockD1({ throwOnSql: new Set([SCAN_COMPLETION_PROBE_SQL]) });
+		const { ack, retry } = await deliver(MAX_ATTEMPTS, { [TEST_TENANT_BINDING]: failing.db });
+		expect(handleToolsCallMock).not.toHaveBeenCalled();
+		expect(ack).not.toHaveBeenCalled();
+		expect(retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 90 });
+	});
+});
+
 describe('handleScanQueue', () => {
 	const validMsg = {
 		cycle_id: 'cycle_test_002',

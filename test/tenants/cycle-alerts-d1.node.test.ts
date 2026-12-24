@@ -916,6 +916,25 @@ describe('The scan answer agrees with the cycle report, against real D1', () => 
 		expect(await reportDomains('broken')).toEqual({ status: 200, domains: 0 });
 	});
 
+	it('counts a scan with DNS lookups still refused as errored, saves nothing, and completes when the cycle is scanned again', async () => {
+		handleToolsCallMock.mockImplementationOnce(async (call: { arguments: { domain: string } }, _kv: unknown, runtimeOptions: unknown) => {
+			(runtimeOptions as { scanResultCapture: (r: unknown) => void }).scanResultCapture({
+				...makeScanDomainResult(call.arguments.domain, { score: 40, grade: 'F' }),
+				refusedLookups: 2,
+			});
+			return { isError: false, content: [{ type: 'text', text: 'ok' }] };
+		});
+		const refused = await scanCycle('refused');
+		expect(refused).toMatchObject({ status: 200, body: { total: 1, completed: 0, errored: 1, not_in_portfolio: [] } });
+		expect(await rows('SELECT id FROM scans')).toEqual([]);
+		expect(await rows('SELECT last_scanned_at FROM domains')).toEqual([{ last_scanned_at: null }]);
+
+		const again = await scanCycle('refused');
+		expect(again.body).toMatchObject({ total: 1, completed: 1, errored: 0 });
+		expect(Object.keys(refused.body)).toEqual(Object.keys(again.body));
+		expect(await rows('SELECT score FROM scans')).toEqual([{ score: 81 }]);
+	});
+
 	it('counts one report row once for a repeated domain and for a repeated cycle id', async () => {
 		expect((await scanCycle('again', { domains: [DOMAIN, DOMAIN] })).body).toMatchObject({ total: 1, completed: 1, errored: 0 });
 		expect((await scanCycle('again', { force_refresh: true })).body).toMatchObject({ total: 1, completed: 1, errored: 0 });

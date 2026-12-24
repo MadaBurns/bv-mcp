@@ -868,6 +868,7 @@ tenantRoutes.post('/scan', async (c) => {
 					}
 
 					let captured: TenantScanSnapshot | null = null;
+					let refusedLookups = 0;
 					const result = await handleToolsCall({ name: 'scan_domain', arguments: { domain } }, c.env.SCAN_CACHE, {
 						...runtimeBase,
 						// scan_domain is an orchestrator and never invokes `resultCapture`
@@ -876,9 +877,19 @@ tenantRoutes.post('/scan', async (c) => {
 						// score/grade/result_json and no findings rows.
 						scanResultCapture: (r) => {
 							captured = toTenantScanSnapshot(r);
+							refusedLookups = r.refusedLookups ?? 0;
 						},
 					});
-					return { domain, result, captured: captured as TenantScanSnapshot | null, measuredAt: null, alreadySaved: false };
+					// DNS lookups the resolver refused can move the grade. The scan counts as failed and is
+					// not saved; the caller can scan the domain again under the same cycle id.
+					const failed = result.isError || refusedLookups > 0;
+					return {
+						domain,
+						result: { isError: failed },
+						captured: captured as TenantScanSnapshot | null,
+						measuredAt: null,
+						alreadySaved: false,
+					};
 				}),
 			);
 
