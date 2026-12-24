@@ -46,6 +46,7 @@ function makeMockD1(rowsBySql: Record<string, unknown[]> = {}) {
 			};
 			return stmt as unknown as D1PreparedStatement;
 		},
+		batch: (statements: D1PreparedStatement[]) => Promise.all(statements.map((statement) => statement.run())),
 	} as unknown as D1Database;
 	return { db, calls };
 }

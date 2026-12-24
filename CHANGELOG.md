@@ -13,6 +13,7 @@ Some DKIM scores can change (scoring model 2.14.0, dns-checks 2.18.0). DKIM scor
 ### Changed
 
 - Bulk tenant scans do less work for the same scores and findings. A queued or synchronous tenant scan no longer runs the non-scoring web posture section, which it never saved; `scan_domain` still returns it. The queue consumer recounts cycle progress every 25th saved scan and at the end, not after every domain, so `completed_total` can lag while a cycle runs. `/internal/tenants/scan` queues domains in groups of up to 100 and sends a repeated domain once, so `total` counts distinct domains. The example overlay sets the scanner queue's `max_batch_size` to 1.
+- A tenant scan, its findings and the domain's last-scanned stamp are saved in one database trip instead of three or more. The save is all or nothing: when any part fails, nothing is kept and the scan is tried again. Tenant databases reached through a dispatch Worker still save one statement at a time.
 
 ### Fixed
 

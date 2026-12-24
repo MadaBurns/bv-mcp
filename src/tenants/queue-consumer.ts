@@ -31,7 +31,7 @@ import { parseScoringConfigCached } from '../lib/scoring-config';
 import { parseCacheTtl, parsePerCheckTimeout, parseScanTimeout } from '../lib/config';
 import { ScanQueueMessageSchema, TENANT_ID_REGEX, type ScanQueueMessage } from '../schemas/tenant-internal';
 import { synchronizeCycleProgressIfDue } from './cycle-progress';
-import { resolveTenant, type ResolverEnv, type TenantDbHandle } from './tenant-resolver';
+import { resolveTenant, type ResolverEnv, type TenantDbHandle, type TenantPreparedStatement } from './tenant-resolver';
 import { certificateIndexOptions, type CertificateIndexEnv } from '../worker/runtime-config';
 import { resolveAccumulatorShardModeFromEnv } from '../lib/profile-accumulator';
 import { parseTenantScanSnapshot, toTenantScanSnapshot, type TenantScanSnapshot } from './scan-snapshot';
@@ -137,7 +137,13 @@ const FINDINGS_ROW_PLACEHOLDERS = '(?, ?, ?, ?, ?, ?, ?, ?)';
  * Equivalent end-state to the prior per-row loop on the convention backend, but
  * bounded statement count on every backend.
  */
-async function persistFindings(tenantDb: TenantDbHandle, scanId: string, domain: string, findings: readonly Finding[]): Promise<void> {
+function findingsStatements(
+	tenantDb: TenantDbHandle,
+	scanId: string,
+	domain: string,
+	findings: readonly Finding[],
+): TenantPreparedStatement[] {
+	const statements: TenantPreparedStatement[] = [];
 	for (let i = 0; i < findings.length; i += FINDINGS_INSERT_CHUNK) {
 		const chunk = findings.slice(i, i + FINDINGS_INSERT_CHUNK);
 		const sql = FINDINGS_INSERT_PREFIX + chunk.map(() => FINDINGS_ROW_PLACEHOLDERS).join(', ');
@@ -154,11 +160,9 @@ async function persistFindings(tenantDb: TenantDbHandle, scanId: string, domain:
 				f.metadata ? JSON.stringify(f.metadata) : null,
 			);
 		}
-		await tenantDb
-			.prepare(sql)
-			.bind(...binds)
-			.run();
+		statements.push(tenantDb.prepare(sql).bind(...binds));
 	}
+	return statements;
 }
 
 export type ScanQueueConsumerEnv = ResolverEnv & CertificateIndexEnv & {
@@ -242,7 +246,7 @@ export async function persistScan(
 ): Promise<void> {
 	const scanId = newRowId();
 	const scanAt = now();
-	await tenantDb
+	const insertScan = tenantDb
 		.prepare(SCANS_INSERT_SQL)
 		.bind(
 			scanId,
@@ -254,18 +258,28 @@ export async function persistScan(
 			captured?.findings.length ?? 0,
 			captured ? JSON.stringify(captured) : null,
 			msg.cycle_id,
-		)
-		.run();
+		);
+	const insertFindings = findingsStatements(tenantDb, scanId, msg.domain, captured?.findings ?? []);
 
-	if (captured?.findings.length) {
-		try {
-			await persistFindings(tenantDb, scanId, msg.domain, captured.findings);
-		} catch (err) {
-			// The cycle report counts scan rows, so a scan reported as failed must not
-			// leave one behind. Best-effort: a retry repairs what this cannot delete.
-			await deleteScan(tenantDb, scanId).catch(() => undefined);
-			throw err;
-		}
+	// One database trip, all or nothing. The other backends have no batch and keep one trip per statement.
+	if (tenantDb.backend === 'convention') {
+		const score = captured?.score ?? null;
+		const stamp =
+			typeof score === 'number'
+				? [tenantDb.prepare(MARK_DOMAIN_SCANNED_SQL).bind(scanAt, score, captured?.grade ?? null, msg.domain, scanAt)]
+				: [];
+		await tenantDb.batch([insertScan, ...insertFindings, ...stamp]);
+		return;
+	}
+
+	await insertScan.run();
+	try {
+		for (const statement of insertFindings) await statement.run();
+	} catch (err) {
+		// The cycle report counts scan rows, so a scan reported as failed must not
+		// leave one behind. Best-effort: a retry repairs what this cannot delete.
+		await deleteScan(tenantDb, scanId).catch(() => undefined);
+		throw err;
 	}
 
 	// Last, so a failed scan or findings write never marks the domain scanned.

@@ -66,12 +66,12 @@ export async function synchronizeCycleProgressIfDue(
 	cycleId: string,
 ): Promise<void> {
 	if (!registry) return;
-	const cycle = await registry
-		.prepare(CYCLE_TOTALS_SQL)
-		.bind(cycleId, tenantId)
-		.first<{ expected_total: number; errored_total: number }>();
+	const [cycle, count] = await Promise.all([
+		registry.prepare(CYCLE_TOTALS_SQL).bind(cycleId, tenantId).first<{ expected_total: number; errored_total: number }>(),
+		tenantDb.prepare(SAVED_SCANS_SQL).bind(cycleId).first<{ saved: number }>(),
+	]);
 	if (!cycle) return; // An ad hoc scan has no cycle row.
-	const saved = (await tenantDb.prepare(SAVED_SCANS_SQL).bind(cycleId).first<{ saved: number }>())?.saved ?? 0;
+	const saved = count?.saved ?? 0;
 	if (saved % CYCLE_RECOUNT_EVERY !== 0 && saved < cycle.expected_total - cycle.errored_total) return;
 	await synchronizeCycleProgress(registry, tenantDb, tenantId, cycleId);
 }
