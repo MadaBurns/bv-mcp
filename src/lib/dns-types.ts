@@ -78,6 +78,11 @@ export interface QueryDnsOptions {
 	queryCache?: Map<string, Promise<DohResponse>>;
 	/** Custom secondary DoH resolver. When set, used instead of Google DoH for empty-result confirmation. Falls back to Google if this resolver fails. */
 	secondaryDoh?: SecondaryDohConfig;
+	/**
+	 * Send the primary query without the edge cache. For a second try: the first reply, a SERVFAIL
+	 * under HTTP 200, may be stored there and would be handed back.
+	 */
+	skipEdgeCache?: boolean;
 	/** Semaphore for capping concurrent outbound DoH fetches per isolate. */
 	dnsSemaphore?: import('./semaphore').Semaphore;
 	/**

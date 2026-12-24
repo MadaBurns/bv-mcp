@@ -155,7 +155,10 @@ describe('checkDANE — INCONCLUSIVE when every TLSA lookup failed (SQ-279 item 
 		const queryDNS = mailHosts((name) => (name.includes('mx1') ? { throws: true } : { rcode: NOERROR }));
 		const { raw } = recordingRaw({ AD: false, Status: NOERROR });
 		const result = await checkDANE('example.com', queryDNS, { rawQueryDNS: raw });
-		expect(result.findings.map((f) => f.title)).toEqual(['No DANE TLSA for MX servers']);
+		// The gap is graded as before, with a note that one host was not read.
+		expect(result.findings.map((f) => f.title)).toEqual(['Some mail servers could not be checked for DANE', 'No DANE TLSA for MX servers']);
+		expect(result.score).toBe(85);
+		expect(result.partial).toBe(true);
 	});
 });
 

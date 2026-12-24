@@ -959,8 +959,16 @@
  *   unanswered sweep keeps its score. The maturity stage now follows what is published (DMARC p=none
  *   with reports, open SPF, BIMI, web-only HSTS); stages move, scores and grades do not. Population impact is UNMEASURED against the corpus. No scoring
  *   weights, severity penalties, thresholds or profile rules changed.
+ * - 2.12.0 — One failed lookup is not a fault (dns-checks 2.17.0). SCORE-BEARING for affected domains.
+ *   (1) `dkim` with any unanswered selector lookup and no working key seen is not assessed and excluded
+ *   from scoring; it scored 50, or 75 beside a revoked key. With a working key the score is unchanged. (2) `dane` and `dane_https`
+ *   read a DNSSEC (AD) lookup answered SERVFAIL or REFUSED as not determined, not as unsigned. (3) A
+ *   takeover alias target whose A lookup is answered SERVFAIL or REFUSED is not checked, not dangling.
+ *   Each is asked once more first, unless the reply took over half a second. NXDOMAIN and empty NOERROR answers score as before. Population
+ *   impact is UNMEASURED against the corpus. No scoring weights, severity penalties, thresholds or
+ *   profile rules changed.
  */
-export const SCORING_MODEL_VERSION = '2.11.0';
+export const SCORING_MODEL_VERSION = '2.12.0';
 
 /** Marker returned for an unset / default (un-overridden) scoring config. */
 const DEFAULT_CONFIG_MARKER = 'default';

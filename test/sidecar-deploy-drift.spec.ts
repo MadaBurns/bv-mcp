@@ -266,6 +266,7 @@ describe('SIDECAR_TARGETS shape', () => {
 			'src/lib/scoring.ts',
 			'src/lib/response-body.ts',
 			'src/lib/cdn-fallback-detection.ts', // #1131: Cloudflare range classification in the authoritative lane
+			'src/lib/binding-degradation.ts', // the delegation route's path and cut-short reporting, imported by probe-client
 			// deploy:infra-probe runs `cf deploy` from this package: its config + manifest are deploy inputs.
 			'packages/bv-infra-probe/cloudflare.config.ts',
 			'packages/bv-infra-probe/wrangler.config.ts',

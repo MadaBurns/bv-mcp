@@ -12,7 +12,7 @@
 import { capMxHosts, getMxHostsCutFinding } from './mx-analysis';
 import type { CheckResult, DNSQueryFunction, Finding, RawDNSQueryFunction, RawDNSResponse } from '../types';
 import { buildCheckResult, createFinding } from '../check-utils';
-import { describeRcode, isInconclusiveRcode, queryWithRcode } from '../dns-rcode';
+import { describeRcode, isInconclusiveRcode, queryWithRcode, rawQueryWithRetry } from '../dns-rcode';
 import { analyzeTlsaRecords } from './dane-analysis';
 
 /**
@@ -96,7 +96,7 @@ export async function checkDANE(
 	// MX hosts whose _25._tcp TLSA lookup errored. Read ONLY by `recordPresent` below, to tell
 	// "we looked and found no TLSA" from "we never got a look"; never scored, never a finding.
 	let tlsaLookupFailures = 0;
-	// MX hosts whose DNSSEC (AD) lookup THREW (transport error / timeout) AND that publish a TLSA
+	// MX hosts whose DNSSEC (AD) lookup threw or was not answered AND that publish a TLSA
 	// RRset: for those, DNSSEC status was never measured (SQ-264, sibling of SQ-207).
 	const dnssecUnmeasuredHosts: string[] = [];
 
@@ -124,8 +124,10 @@ export async function checkDANE(
 		let dnssecLookupFailed = false;
 		if (rawQueryDNS) {
 			try {
-				const resp = await rawQueryDNS(mxHost, 'A', true, { timeout });
+				const resp = await rawQueryWithRetry(rawQueryDNS, mxHost, 'A', true, timeout);
 				mxHasDnssec = resp.AD === true;
+				// SERVFAIL and the like say nothing about signing, the same as a thrown lookup below.
+				dnssecLookupFailed = isInconclusiveRcode(resp.Status);
 			} catch {
 				// A THROWN AD lookup never got a resolver's answer, so DNSSEC status is UNKNOWN — not
 				// "unsigned". It must not reach `analyzeTlsaRecords` as `hasDnssec: false`, which would
@@ -163,7 +165,21 @@ export async function checkDANE(
 				'dane',
 				'DNSSEC status not determined',
 				'info',
-				`The DNSSEC (AD) lookup failed before any resolver answered for MX host(s) ${dnssecUnmeasuredHosts.join(', ')}, so whether their TLSA records are DNSSEC-validated could not be determined. This is not evidence that the MX host zone is unsigned — no DNSSEC penalty is applied. Re-run the check once name resolution is working.`,
+				`The DNSSEC (AD) lookup got no answer for MX host(s) ${dnssecUnmeasuredHosts.join(', ')}, so whether their TLSA records are DNSSEC-validated could not be determined. This is not evidence that the MX host zone is unsigned — no DNSSEC penalty is applied. Re-run the check once name resolution is working.`,
+				{ inconclusive: true, errorKind: 'dns_error' },
+			),
+		);
+	}
+
+	// The TLSA record of some hosts was not read, so what follows covers only the others.
+	const someTlsaUnread = tlsaLookupFailures > 0 && tlsaLookupFailures < realMxHosts;
+	if (someTlsaUnread) {
+		findings.push(
+			createFinding(
+				'dane',
+				'Some mail servers could not be checked for DANE',
+				'info',
+				`The TLSA lookup failed for ${tlsaLookupFailures} of the ${realMxHosts} mail servers checked for ${domain}. This result covers only the others. Re-run the check once name resolution is working.`,
 				{ inconclusive: true, errorKind: 'dns_error' },
 			),
 		);
@@ -227,5 +243,5 @@ export async function checkDANE(
 
 	const result = buildCheckResult('dane', findings, undefined, recordPresent);
 	// A failed AD lookup keeps the half-measured result out of the cache so it is re-tried; a capped host list is half-measured too.
-	return dnssecUnmeasuredHosts.length > 0 || hostsCut ? { ...result, partial: true } : result;
+	return dnssecUnmeasuredHosts.length > 0 || someTlsaUnread || hostsCut ? { ...result, partial: true } : result;
 }

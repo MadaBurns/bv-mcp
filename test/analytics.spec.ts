@@ -323,6 +323,16 @@ describe('createAnalyticsClient', () => {
 		expect(point.blobs[1]).toBe('tls_probe');
 	});
 
+	it('emitBindingCallEvent writes its own index, never degradation, so a healthy call cannot raise the binding alert', () => {
+		const ds = mockDataset();
+		const client = createAnalyticsClient(ds);
+		client.emitBindingCallEvent({ component: 'infra_probe_delegation', ...ctx });
+		expect(ds.writeDataPoint).toHaveBeenCalledOnce();
+		const point = ds.writeDataPoint.mock.calls[0][0];
+		expect(point.indexes).toEqual(['binding_call']);
+		expect(point.blobs).toEqual(['infra_probe_delegation', 'NZ', 'claude_code', 'agent']);
+	});
+
 	it('emitQueueBatchEvent writes queue_batch index with handler/outcome blobs + count doubles', () => {
 		const ds = mockDataset();
 		const client = createAnalyticsClient(ds);

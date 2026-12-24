@@ -221,7 +221,11 @@ export interface AnalyticsClient {
 			 *    operator-only service binding (BV_RECON / BV_TLS_PROBE / BV_INFRA_PROBE /
 			 *    BV_WHOIS / BV_CERTSTREAM) failed at call time. Absent-on-self-host is
 			 *    deliberately NOT emitted (expected, not alertable). `component` carries
-			 *    which binding (`recon` | `tls_probe` | `infra_probe` | `whois` | `certstream`).
+			 *    which binding (`recon` | `tls_probe` | `infra_probe` | `whois` | `certstream`),
+			 *    or `infra_probe_delegation` for BV_INFRA_PROBE's delegation route.
+			 *  - `binding_partial` — the delegation route answered a 200 cut short at its own
+			 *    time limit. It and that route's `binding_timeout` alert on their share of
+			 *    the route's `binding_call` events, not on the first event.
 			 *  - `binding_route_absent` — recon answered 404 on `/osint/check` (the route
 			 *    is not served upstream, SQ-502). Emitted so the condition stays queryable,
 			 *    but `queryBindingDegradation` excludes it (standing, not an outage).
@@ -250,6 +254,7 @@ export interface AnalyticsClient {
 				| 'binding_unavailable'
 				| 'binding_5xx'
 				| 'binding_timeout'
+				| 'binding_partial'
 				| 'binding_route_absent'
 				| 'cost_ceiling_degraded'
 				| 'quota_coordinator_fallback'
@@ -266,6 +271,14 @@ export interface AnalyticsClient {
 			// signal must carry a non-excluded degradationType.
 		} & AnalyticsContext,
 	): void;
+	/**
+	 * `binding_call`: one row per call of a binding route whose failures alert on a rate, whatever
+	 * the outcome. The denominator for that rate. Its own index, so that a healthy call never
+	 * reaches the binding-degradation alert query. Today only `infra_probe_delegation` is counted.
+	 *
+	 * Blob positions (binding_call): blob1=component, blob2=country, blob3=clientType, blob4=authTier.
+	 */
+	emitBindingCallEvent(event: { component: string } & AnalyticsContext): void;
 	/**
 	 * `doh_primary` summary — ONE row per completed (non-cached) scan with the
 	 * counts of PRIMARY DoH resolver attempts and failures by class (SQ-209).
@@ -372,6 +385,7 @@ export function createAnalyticsClient(dataset?: AnalyticsDatasetLike): Analytics
 			emitRateLimitEvent: noop,
 			emitSessionEvent: noop,
 			emitDegradationEvent: noop,
+			emitBindingCallEvent: noop,
 			emitDohPrimarySummary: noop,
 			emitQuotaShardEvent: noop,
 			emitQueueBatchEvent: noop,
@@ -458,6 +472,12 @@ export function createAnalyticsClient(dataset?: AnalyticsDatasetLike): Analytics
 					event.clientType ?? 'unknown',
 					event.authTier ?? 'anon',
 				],
+			});
+		},
+		emitBindingCallEvent: (event) => {
+			safeWrite(dataset, {
+				indexes: ['binding_call'],
+				blobs: [normalizeIndex(event.component), event.country ?? 'unknown', event.clientType ?? 'unknown', event.authTier ?? 'anon'],
 			});
 		},
 		emitDohPrimarySummary: (event) => {

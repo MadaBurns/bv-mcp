@@ -36,4 +36,6 @@ export interface DelegationConsistencyEvidence {
 	childObservations: ChildAuthorityObservation[];
 	glue: GlueObservation[];
 	errors?: string[];
+	/** The probe reached its deadline. Entries carrying an `error` may be servers it did not wait for. */
+	partial?: boolean;
 }

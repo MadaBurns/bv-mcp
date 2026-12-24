@@ -2,6 +2,7 @@
 
 import type { DelegationConsistencyEvidence } from './delegation-types';
 import type { AuthoritativeDnsInfraEvidence, RootServerSetEvidence } from './types';
+import { DELEGATION_PROBE_PATH, recordPartialAnswer } from '../binding-degradation';
 import { disposeUnreadResponseBody, readJsonResponseCapped } from '../response-body';
 
 export const INFRA_PROBE_TIMEOUT_MS = 5_000;
@@ -52,7 +53,7 @@ export async function fetchDelegationConsistencyEvidence(
 	domain: string,
 	infraProbe: InfraProbeBinding,
 ): Promise<DelegationConsistencyEvidence> {
-	const response = await infraProbe.fetch('https://infra-probe.internal/probe/delegation-consistency', {
+	const response = await infraProbe.fetch(`https://infra-probe.internal${DELEGATION_PROBE_PATH}`, {
 		method: 'POST',
 		headers: { 'content-type': 'application/json' },
 		body: JSON.stringify({ hostname: normalizeInfraHostname(domain) }),
@@ -68,6 +69,7 @@ export async function fetchDelegationConsistencyEvidence(
 	if (!isUsableDelegationEvidence(evidence)) {
 		throw new Error('Invalid infra probe response: delegation consistency probe returned malformed evidence');
 	}
+	if (evidence.partial) recordPartialAnswer(infraProbe, DELEGATION_PROBE_PATH);
 	return evidence;
 }
 
@@ -87,7 +89,8 @@ function isOptionalStringArray(value: unknown): boolean {
 }
 
 function isUsableDelegationEvidence(evidence: DelegationConsistencyEvidence): boolean {
-	return isStringArray(evidence.parentNameservers)
+	return (evidence.partial === undefined || typeof evidence.partial === 'boolean')
+		&& isStringArray(evidence.parentNameservers)
 		&& isStringArray(evidence.parentDelegationNs)
 		&& Array.isArray(evidence.parentObservations)
 		&& evidence.parentObservations.every((entry) => isNamedEntry(entry) && isOptionalStringArray(entry.delegationNs))

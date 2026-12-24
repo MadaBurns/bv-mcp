@@ -26,8 +26,15 @@ export interface DNSQueryOutcome {
 	rcode?: number;
 }
 
+/** Options a check passes to an injected DNS query. An adapter may ignore any of them. */
+export interface DNSQueryOptions {
+	timeout?: number;
+	/** Set on a second try: ask the resolver again and do not answer from an HTTP cache of the first reply. */
+	fresh?: boolean;
+}
+
 /** {@link DNSQueryFunction}'s query, with the rcode kept instead of discarded. */
-export type RcodeAwareDNSQueryFunction = (domain: string, recordType: string, options?: { timeout?: number }) => Promise<DNSQueryOutcome>;
+export type RcodeAwareDNSQueryFunction = (domain: string, recordType: string, options?: DNSQueryOptions) => Promise<DNSQueryOutcome>;
 
 /**
  * DNS query function — dependency injection interface.
@@ -48,7 +55,7 @@ export type RcodeAwareDNSQueryFunction = (domain: string, recordType: string, op
  * that switches over adds no query.
  */
 export interface DNSQueryFunction {
-	(domain: string, recordType: string, options?: { timeout?: number }): Promise<string[]>;
+	(domain: string, recordType: string, options?: DNSQueryOptions): Promise<string[]>;
 	withRcode?: RcodeAwareDNSQueryFunction;
 }
 
@@ -89,7 +96,7 @@ export type RawDNSQueryFunction = (
 	domain: string,
 	recordType: string,
 	dnssecFlag?: boolean,
-	options?: { timeout?: number },
+	options?: DNSQueryOptions,
 ) => Promise<RawDNSResponse>;
 
 /**

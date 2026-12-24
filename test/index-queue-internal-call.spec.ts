@@ -100,8 +100,11 @@ describe('Worker queue entry — brand-audit internalCall closure', () => {
 			perCheckTimeoutMs: 4000,
 			secondaryDoh: { endpoint: 'https://doh.example/dns-query', token: 'doh-token' },
 			whoisBinding: whois,
-			infraProbe,
 		});
+		// The probe binding is wrapped to report its calls, so prove that it still reaches the bound service.
+		const answer = new Response('ok');
+		infraProbe.fetch.mockResolvedValue(answer);
+		expect(await options.infraProbe.fetch('https://infra-probe.internal/health')).toBe(answer);
 	});
 
 	it('resolves the same CT sources for registrar discovery and the enclosing queue job', async () => {

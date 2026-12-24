@@ -29,6 +29,7 @@ import {
 	queryLatencyByWorkloadClass,
 	queryRateLimitSurge,
 	queryTierDigest,
+	queryDelegationProbeCalls,
 	queryBindingDegradation,
 	queryQueueFailures,
 	queryTailExceptions,
@@ -39,6 +40,7 @@ import { buildAlertPayload, buildDigestPayload, sendAlert, sendFuzzingAlert } fr
 import { shouldSendRepeat, armRepeatCooldown, recoverRepeatAlert } from './lib/alert-repeat';
 import type { SendAlertOptions } from './lib/alerting';
 import { queryAnalyticsEngine, type AnalyticsRow } from './lib/analytics-engine';
+import { DELEGATION_PROBE_COMPONENT } from './lib/binding-degradation';
 import { runAbuseWatch } from './lib/abuse-watch';
 import { logEvent, logError } from './lib/log';
 import { scoreWindow } from './lib/fuzzing-detector';
@@ -371,6 +373,25 @@ const DEFAULT_MIN_ERROR_SAMPLES = 20;
 const CRON_INTERVAL_MINUTES = 15;
 /** A single present-binding failure (mis-rotated key, bv-recon 5xx) is worth surfacing. */
 const DEFAULT_BINDING_DEGRADATION_THRESHOLD = 1;
+/**
+ * Delegation probe timeouts and cut-short answers are the exception to the above: one
+ * slow name server causes one, and about 8% of direct name server checks timed out in
+ * normal running (54 of 672 over seven days, about 2 in a batch of 24). They alert only
+ * when they reach this share of the window's calls of that route AND this many. If 8% of
+ * calls fail independently, 6 or more of 24 happens in about 1% of batches; 5 or more
+ * would be about 4%.
+ */
+const PROBE_FAILURE_MIN_RATE = 0.25;
+const PROBE_FAILURE_MIN_COUNT = 3;
+/**
+ * In a window too quiet to reach that count, this many calls alert when every one of them
+ * failed. That keeps an outage visible, as a warning, at the cost of an occasional false one:
+ * a brand audit asks about an unanswered domain twice, so one slow domain can be 2 of 2.
+ * One of one says nothing.
+ */
+const PROBE_FAILURE_MIN_COUNT_ALL_FAILED = 2;
+/** From this share, and the full count, the probe is closer to down than slow, and the alert is critical. */
+const PROBE_FAILURE_CRITICAL_RATE = 0.5;
 /** A single errored async-path batch (brand-audit queue throw, cron failure) is worth surfacing. */
 const DEFAULT_QUEUE_FAILURE_THRESHOLD = 1;
 /** A single fatal Worker exception exported by the tail consumer is worth surfacing. */
@@ -914,7 +935,7 @@ export async function handleScheduled(env: ScheduledEnv, scheduledTime = Date.no
 		// the `degradation` dataset, and `queryBindingDegradation` excludes the
 		// standing `binding_route_absent` (recon 404 on /osint/check, SQ-514), so any
 		// row here is a real, present-binding failure worth surfacing.
-		const degradationRows = await lane<BindingDegradationRow[]>(
+		const allDegradationRows = await lane<BindingDegradationRow[]>(
 			'binding_degradation',
 			[],
 			async () =>
@@ -924,7 +945,38 @@ export async function handleScheduled(env: ScheduledEnv, scheduledTime = Date.no
 					queryBindingDegradation(lookback, dataset),
 				)) as BindingDegradationRow[],
 		);
-		const totalDegradations = degradationRows.reduce((sum, r) => sum + (Number(r.event_count) || 0), 0);
+		const isProbeFailure = (r: BindingDegradationRow) =>
+			r.component === DELEGATION_PROBE_COMPONENT && (r.degradation_type === 'binding_timeout' || r.degradation_type === 'binding_partial');
+		const sumEvents = (rows: BindingDegradationRow[]) => rows.reduce((sum, r) => sum + (Number(r.event_count) || 0), 0);
+		const probeFailures = sumEvents(allDegradationRows.filter(isProbeFailure));
+		let probeCalls = 0;
+		if (probeFailures > 0) {
+			const callRows = await lane<Array<{ probe_calls?: number }>>(
+				'delegation_probe_calls',
+				[],
+				async () =>
+					(await queryAnalyticsEngine(
+						env.CF_ACCOUNT_ID!,
+						env.CF_ANALYTICS_TOKEN!,
+						queryDelegationProbeCalls(lookback, dataset),
+					)) as Array<{ probe_calls?: number }>,
+			);
+			probeCalls = Number(callRows[0]?.probe_calls) || 0;
+		}
+		// Each failure is also a call. Fewer calls than failures (a failed query, no rows, lost
+		// events) is no rate at all, and then the probe alerts like any other binding: on the
+		// first event, with the severity taken from the count.
+		const isRated = (r: BindingDegradationRow) => isProbeFailure(r) && probeCalls >= probeFailures;
+		const probeFailureRate = probeCalls > 0 ? probeFailures / probeCalls : 0;
+		const probeFailuresSustained =
+			(probeFailures >= PROBE_FAILURE_MIN_COUNT && probeFailureRate >= PROBE_FAILURE_MIN_RATE) ||
+			(probeFailures >= PROBE_FAILURE_MIN_COUNT_ALL_FAILED && probeFailures === probeCalls);
+		const degradationRows = allDegradationRows.filter((r) => !isRated(r) || probeFailuresSustained);
+		const totalDegradations = sumEvents(degradationRows);
+		// Rated failures are graded by their rate, so their count does not also raise the severity.
+		const firstEventDegradations = sumEvents(degradationRows.filter((r) => !isRated(r)));
+		const probeFailuresCritical =
+			degradationRows.some(isRated) && probeFailures >= PROBE_FAILURE_MIN_COUNT && probeFailureRate >= PROBE_FAILURE_CRITICAL_RATE;
 
 		if (totalDegradations >= bindingDegradationThreshold) {
 			const components = [...new Set(degradationRows.map((r) => r.component ?? 'unknown'))].join(', ');
@@ -943,9 +995,16 @@ export async function handleScheduled(env: ScheduledEnv, scheduledTime = Date.no
 				webhookUrl,
 				buildAlertPayload({
 					title: `${subject}: ${totalDegradations} event(s) (${components}, last ${lookback}m)`,
-					severity: totalDegradations > bindingDegradationThreshold * 5 ? 'critical' : 'warning',
+					severity: firstEventDegradations > bindingDegradationThreshold * 5 || probeFailuresCritical ? 'critical' : 'warning',
 					metrics: { total_events: totalDegradations, breakdown: breakdown || '(none)' },
-					threshold: `binding_degradation_events >= ${bindingDegradationThreshold}`,
+					threshold: [
+						...(firstEventDegradations > 0 ? [`binding_degradation_events >= ${bindingDegradationThreshold}`] : []),
+						...(degradationRows.some(isRated)
+							? [
+									`${DELEGATION_PROBE_COMPONENT} timeouts and cut-short answers >= ${PROBE_FAILURE_MIN_COUNT} and >= ${PROBE_FAILURE_MIN_RATE * 100}% of delegation probe calls, or all of ${PROBE_FAILURE_MIN_COUNT_ALL_FAILED} or more (${probeFailures} of ${probeCalls})`,
+								]
+							: []),
+					].join('; '),
 				}),
 				alertOptions(env),
 			);

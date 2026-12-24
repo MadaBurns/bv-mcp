@@ -8,6 +8,24 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.136.0] - 2026-12-23
+
+A DNS lookup that gets no answer is no longer reported as a fault, and one slow nameserver no longer loses a whole check. Two kinds of score change are possible (scoring model 2.12.0, dns-checks 2.17.0). A domain whose lookup failed can score higher, or have a category left out of the score. A domain whose direct nameserver check used to time out can score lower, when the answers it now keeps prove a defect.
+
+### Changed
+
+- The operator alert for the direct name server check fires on a share of its calls, because one slow name server caused one alert. Timeouts and cut-short answers alert from a quarter of the calls and at least three, or when both of two calls fail. If the calls cannot be counted, the first failure alerts as before. Every other service-binding failure still alerts on the first event.
+
+### Fixed
+
+- `check_ns` no longer loses the whole direct check of the delegated nameservers when one of them is slow. The check stops at 4.5 seconds and keeps the answers it has. A defect they prove is reported and scored, so a domain whose direct check used to time out can now score lower. A nameserver that was not heard from is never reported as a defect, and the result says that the check was cut short. Self-hosted deployments that use `BV_INFRA_PROBE` deploy that Worker first. A result cut short always says so, and a direct `check_ns` call does not keep it in the cache.
+- **DKIM is "not assessed" when a selector lookup failed and no working key was seen**, instead of "No DKIM records found" or "DKIM keys revoked". When a working key was found, the score is the same and the result names the selectors that could not be looked up.
+- **A DNSSEC lookup that gets no answer no longer reads as "DANE without DNSSEC"** for a mail host or a web host. The result says DNSSEC status was not determined.
+- **A takeover sweep lists an alias whose target address lookup was not answered as not checked**, instead of dangling. A target that answers NXDOMAIN or an empty answer is still dangling.
+- A lookup the resolver does not answer (SERVFAIL, REFUSED) is asked once more in these three places when that reply came within half a second, and is not reused from the scan's lookup cache.
+- **`analyze_drift` and the weekly portfolio alert do not call an issue resolved because its lookup failed** in a DKIM or takeover check that read the rest, or because the DNSSEC status of a DANE record was unknown. Drift no longer calls a domain improving or regressing only because a check could not run.
+- `check_dane` says when the certificate record of some mail servers could not be looked up.
+
 ## [3.135.0] - 2026-12-23
 
 This release fixes existing features. Results now say what could not be measured instead of reading a failed lookup as clean, as a fault or as a change. A monitored domain can send a change alert after this release, because some findings have a new name. One score can move: a subdomain takeover sweep in which no name could be checked is left out of the score, where it counted as 100 before (scoring model 2.11.0, dns-checks 2.16.0).
