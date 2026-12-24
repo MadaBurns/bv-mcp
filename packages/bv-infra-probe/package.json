@@ -11,8 +11,8 @@
 		"deploy": "cf deploy"
 	},
 	"devDependencies": {
-		"@cloudflare/workers-types": "^5.20261202.1",
+		"@cloudflare/workers-types": "^5.20261214.1",
 		"cf": "1.0.0-rc.7",
-		"wrangler": "4.173.1"
+		"wrangler": "4.175.0"
 	}
 }
