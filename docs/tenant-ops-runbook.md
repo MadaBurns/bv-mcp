@@ -209,7 +209,7 @@ shape):
 		"consumers": [
 			{
 				"queue": "bv-scanner-queue",
-				"max_batch_size": 25,
+				"max_batch_size": 1,
 				"max_retries": 3,
 				"dead_letter_queue": "bv-scanner-dlq"
 			}
@@ -217,6 +217,11 @@ shape):
 	}
 }
 ```
+
+Keep `max_batch_size` at 1 (it was 25). One consumer run scans its batch one
+domain after another, while separate runs work side by side. Measured on 40
+domains: 88 s at batch size 25 against 28 s at 1, with identical results. A run
+with one domain also stays well inside the per-invocation subrequest limit.
 
 Redeploy (`npm run deploy:prod`) so `scripts/inject-private-config.cjs`
 regenerates `wrangler.production.jsonc` with the field and the final

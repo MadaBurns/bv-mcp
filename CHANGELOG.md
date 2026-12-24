@@ -8,6 +8,10 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+### Changed
+
+- Bulk tenant scans do less work for the same scores and findings. A queued or synchronous tenant scan no longer runs the non-scoring web posture section, which it never saved; `scan_domain` still returns it. The queue consumer recounts cycle progress every 25th saved scan and at the end, not after every domain, so `completed_total` can lag while a cycle runs. `/internal/tenants/scan` queues domains in groups of up to 100 and sends a repeated domain once, so `total` counts distinct domains. The example overlay sets the scanner queue's `max_batch_size` to 1.
+
 ### Fixed
 
 - A full scan no longer scores working DNSSEC as broken when one DNS resolver gives an incomplete answer. A scan now asks a second resolver before it reports a broken chain of trust. It scores DNSSEC 0 only when both agree, and leaves DNSSEC out of the score when they do not. An affected domain can score higher, for example D to B, and no longer changes grade between scans because of a missing key answer (scoring model 2.13.0).

@@ -585,6 +585,100 @@ describe('Tenant cycle lifecycle against real D1', () => {
 	});
 });
 
+describe('Cycle progress from queue consumers running side by side, against real D1', () => {
+	const DOMAINS = Array.from({ length: 60 }, (_, i) => `d${i}.example.com`);
+
+	beforeEach(async () => {
+		resetTenantResolverCache();
+		handleToolsCallMock.mockReset();
+		handleToolsCallMock.mockImplementation(async (call: { arguments: { domain: string } }, _kv: unknown, options: unknown) => {
+			emitScanCapture(options, call.arguments.domain, {
+				score: 90,
+				grade: 'A',
+				findings: [{ category: 'spf', severity: 'low', title: 'spf_soft', detail: '~all' }],
+			});
+			return { isError: false, content: [] };
+		});
+		await tenant.batch(
+			DOMAINS.map((domain) => tenant.prepare('INSERT INTO domains (domain, source, added_at) VALUES (?, ?, ?)').bind(domain, 'seed', 1)),
+		);
+		await cycle('cycle-wide', 1000, 60, null);
+	});
+
+	/** The tenant database, counting full recounts. `beforeFindings` can hold one domain's findings write. */
+	function watched(beforeFindings: (domain: string) => Promise<void> = async () => undefined) {
+		let recounts = 0;
+		const db = {
+			prepare(sql: string) {
+				if (sql.includes('AS completed_total')) recounts += 1;
+				const statement = tenant.prepare(sql);
+				if (!sql.startsWith('INSERT INTO findings')) return statement;
+				return {
+					bind: (...binds: unknown[]) => {
+						const bound = statement.bind(...binds);
+						return {
+							run: async () => {
+								await beforeFindings(binds[2] as string);
+								return bound.run();
+							},
+						};
+					},
+				};
+			},
+		};
+		return { env: { ...environment(), TENANT_DB_TENANT_1: db }, recounts: () => recounts };
+	}
+
+	async function consume(env: unknown, domain: string) {
+		const { processScanMessage } = await import('../../src/tenants/queue-consumer');
+		const message = { cycle_id: 'cycle-wide', sub_tenant_id: 'tenant-1', domain, force_refresh: true };
+		expect(await processScanMessage(message, 1, env as never, ctx)).toBe('ack');
+	}
+
+	const completedTotal = async () =>
+		(await registry.prepare("SELECT completed_total FROM tenant_cycles WHERE id = 'cycle-wide'").first<{ completed_total: number }>())
+			?.completed_total;
+
+	it('recounts far less often than it consumes and ends exactly at the expected total', async () => {
+		const { env, recounts } = watched();
+		for (let i = 0; i < DOMAINS.length; i += 8) {
+			await Promise.all(DOMAINS.slice(i, i + 8).map((domain) => consume(env, domain)));
+		}
+		expect(await completedTotal()).toBe(60);
+		expect(recounts()).toBeGreaterThan(0);
+		expect(recounts()).toBeLessThanOrEqual(20);
+	});
+
+	it('still reaches the total when the last two scans finish together', async () => {
+		let release!: () => void;
+		const held = new Promise<void>((resolve) => (release = resolve));
+		let waiting!: () => void;
+		const isWaiting = new Promise<void>((resolve) => (waiting = resolve));
+		const { env } = watched(async (domain) => {
+			if (domain !== DOMAINS[59]) return;
+			waiting();
+			await held;
+		});
+		for (const domain of DOMAINS.slice(0, 58)) await consume(env, domain);
+
+		// The last scan has its row but not yet its findings when the one before it recounts.
+		const last = consume(env, DOMAINS[59]);
+		await isWaiting;
+		await consume(env, DOMAINS[58]);
+		expect(await completedTotal()).toBe(59);
+		release();
+		await last;
+		expect(await completedTotal()).toBe(60);
+	});
+
+	it('counts errored domains as never arriving, so the rest still settle the total', async () => {
+		await registry.prepare("UPDATE tenant_cycles SET errored_total = 57 WHERE id = 'cycle-wide'").run();
+		const { env } = watched();
+		for (const domain of DOMAINS.slice(0, 3)) await consume(env, domain);
+		expect(await completedTotal()).toBe(3);
+	});
+});
+
 describe('Tenant weekly rescan coverage against real D1 (SQ-496)', () => {
 	const WEEK_MS = 168 * 3600 * 1000;
 	const DAY_MS = 24 * 3600 * 1000;
@@ -897,10 +991,10 @@ describe('The scan answer agrees with the cycle report, against real D1', () => 
 	});
 
 	it('names the domains a queued scan will not save, and knows the cycle while it runs', async () => {
-		const send = vi.fn(async () => undefined);
-		const res = await scanCycle('queued', { mode: 'queue', domains: [DOMAIN, 'outside.example.net'] }, { ...environment(), BV_SCANNER_QUEUE: { send } });
+		const sendBatch = vi.fn(async (_messages: unknown[]) => undefined);
+		const res = await scanCycle('queued', { mode: 'queue', domains: [DOMAIN, 'outside.example.net'] }, { ...environment(), BV_SCANNER_QUEUE: { sendBatch } });
 		expect(res).toMatchObject({ status: 202, body: { total: 2, queued: 2, not_in_portfolio: ['outside.example.net'] } });
-		expect(send).toHaveBeenCalledTimes(2);
+		expect(sendBatch.mock.calls.flatMap(([messages]) => messages)).toHaveLength(2);
 		expect(await reportDomains('queued')).toEqual({ status: 200, domains: 0 });
 	});
 

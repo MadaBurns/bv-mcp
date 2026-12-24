@@ -29,7 +29,7 @@ type TestEnv = Omit<typeof env, 'RATE_LIMIT' | 'QUOTA_COORDINATOR'> & {
 	BV_MCP_TENANT_KEY?: string;
 	REQUIRE_INTERNAL_AUTH?: string;
 	TENANT_REGISTRY_DB?: D1Database;
-	BV_SCANNER_QUEUE?: { send: (msg: unknown, opts?: unknown) => Promise<void> };
+	BV_SCANNER_QUEUE?: { sendBatch: (messages: { body: unknown }[]) => Promise<void> };
 	[k: string]: unknown;
 };
 
@@ -130,7 +130,11 @@ function buildEnvWithQueue(rateLimit?: KVNamespace) {
 		REQUIRE_INTERNAL_AUTH: 'true',
 		TENANT_REGISTRY_DB: registry.db,
 		[TEST_TENANT_BINDING]: tenant.db,
-		BV_SCANNER_QUEUE: { send: queueSend },
+		BV_SCANNER_QUEUE: {
+			sendBatch: async (messages: { body: Parameters<typeof queueSend>[0] }[]) => {
+				for (const message of messages) await queueSend(message.body);
+			},
+		},
 		RATE_LIMIT: rateLimit,
 		// This suite isolates endpoint accounting with its in-memory KV mirror.
 		// Atomic weighted coordinator semantics have a dedicated DO regression.
@@ -204,21 +208,21 @@ describe('POST /internal/tenants/scan (mode=queue producer)', () => {
 		const tenant = makeMockD1({
 			'SELECT domain FROM domains WHERE domain IN (?)': [],
 		});
-		const queueSend = vi.fn(async (_message: { cycle_id: string; sub_tenant_id: string; domain: string }) => {});
+		const sendBatch = vi.fn(async (_messages: { body: unknown }[]) => {});
 		const customEnv = {
 			...env,
 			BV_MCP_TENANT_KEY: TEST_INTERNAL_KEY,
 			REQUIRE_INTERNAL_AUTH: 'true',
 			TENANT_REGISTRY_DB: registry.db,
 			[TEST_TENANT_BINDING]: tenant.db,
-			BV_SCANNER_QUEUE: { send: queueSend },
+			BV_SCANNER_QUEUE: { sendBatch },
 		} as TestEnv;
 		const res = await sendRequest(
 			makeReq({ mode: 'queue', domain_ids: ['attacker-domain.com'] }),
 			customEnv,
 		);
 		expect(res.status).toBe(400);
-		expect(queueSend).not.toHaveBeenCalled();
+		expect(sendBatch).not.toHaveBeenCalled();
 	});
 
 	it('default mode (unspecified) hits the sync path and returns completed/errored fields', async () => {
@@ -275,6 +279,33 @@ describe('POST /internal/tenants/scan (mode=queue producer)', () => {
 		expect(res.status).toBe(429);
 		expect(queueSend).not.toHaveBeenCalled();
 		expect(kv._store.get(dailyScanQuotaKey())).toBe(String(PER_TENANT_QUOTAS.default.scansPerDay - 2));
+	});
+
+	it('queues 250 domains in groups of at most 100 and counts only the groups that were accepted', async () => {
+		const groups: string[][] = [];
+		const { customEnv } = buildEnvWithQueue();
+		customEnv.BV_SCANNER_QUEUE = {
+			sendBatch: async (messages) => {
+				groups.push(messages.map((message) => (message.body as { domain: string }).domain));
+				if (groups.length === 2) throw new Error('queue_unavailable');
+			},
+		};
+		const domains = Array.from({ length: 250 }, (_, i) => `group-${i}.example.com`);
+		const res = await sendRequest(makeReq({ mode: 'queue', domains }), customEnv);
+		expect(res.status).toBe(202);
+		expect(await res.json()).toMatchObject({ total: 250, queued: 150 });
+		expect(groups.map((group) => group.length)).toEqual([100, 100, 50]);
+		expect(groups.flat()).toEqual(domains);
+	});
+
+	it('queues a repeated domain once, in first-seen order, and counts what it sent', async () => {
+		const { customEnv, queueSend } = buildEnvWithQueue();
+		// Sanitising folds case, so the third entry is the first one again.
+		const domains = ['b.example.com', 'a.example.com', 'B.Example.com', 'a.example.com'];
+		const res = await sendRequest(makeReq({ mode: 'queue', domains }), customEnv);
+		expect(res.status).toBe(202);
+		expect(queueSend.mock.calls.map(([message]) => message.domain)).toEqual(['b.example.com', 'a.example.com']);
+		expect(await res.json()).toMatchObject({ total: 2, queued: 2 });
 	});
 
 	it('returns 400 when mode=queue but BV_SCANNER_QUEUE binding is absent', async () => {

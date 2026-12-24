@@ -47,6 +47,9 @@ const COMPLETED_SCANS_SQL = `
 	  AND (SELECT COUNT(*) FROM findings f WHERE f.scan_id = s.id AND f.domain = s.domain) >= COALESCE(s.finding_count, 0)
 `;
 const SYNC_COMPLETED_SQL = 'UPDATE tenant_cycles SET completed_total = MAX(completed_total, ?) WHERE id = ? AND sub_tenant_id = ?';
+// One-domain cycle: every message reaches the expected total, so it recounts.
+const CYCLE_TOTALS_SQL = 'SELECT expected_total, errored_total FROM tenant_cycles WHERE id = ? AND sub_tenant_id = ?';
+const SAVED_SCANS_SQL = 'SELECT COUNT(*) AS saved FROM scans WHERE cycle_id = ?';
 const SCANS_INSERT_SQL =
 	'INSERT INTO scans (id, domain, scan_at, score, grade, maturity_stage, finding_count, result_json, cycle_id) ' +
 	'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)';
@@ -427,11 +430,12 @@ describe('processScanMessage', () => {
 		const registry = makeMockD1({
 			throwOnSql: failures,
 			rowsBySql: {
+				[CYCLE_TOTALS_SQL]: [{ expected_total: 1, errored_total: 0 }],
 				'SELECT active FROM sub_tenants WHERE id = ? LIMIT 1': [{ active: 1 }],
 				[REGISTRY_LOOKUP_SQL]: [{ id: TEST_TENANT_ID, super_tenant_id: 'super-tenant-1', d1_db_id: 'x', active: 1 }],
 			},
 		});
-		const rows: Record<string, unknown[]> = { [COMPLETED_SCANS_SQL]: [{ completed_total: 1 }] };
+		const rows: Record<string, unknown[]> = { [COMPLETED_SCANS_SQL]: [{ completed_total: 1 }], [SAVED_SCANS_SQL]: [{ saved: 1 }] };
 		const tenant = makeMockD1({ rowsBySql: rows });
 		const customEnv = { ...env, TENANT_REGISTRY_DB: registry.db, [TEST_TENANT_BINDING]: tenant.db };
 		handleToolsCallMock.mockImplementation(async (_call, _kv, options) => {
@@ -675,11 +679,12 @@ describe('processScanMessage', () => {
 		const registry = makeMockD1({
 			throwOnSql: failures,
 			rowsBySql: {
+				[CYCLE_TOTALS_SQL]: [{ expected_total: 1, errored_total: 0 }],
 				'SELECT active FROM sub_tenants WHERE id = ? LIMIT 1': [{ active: 1 }],
 				[REGISTRY_LOOKUP_SQL]: [{ id: TEST_TENANT_ID, super_tenant_id: 'super-tenant-1', d1_db_id: 'x', active: 1 }],
 			},
 		});
-		const rows: Record<string, unknown[]> = { [COMPLETED_SCANS_SQL]: [{ completed_total: 1 }] };
+		const rows: Record<string, unknown[]> = { [COMPLETED_SCANS_SQL]: [{ completed_total: 1 }], [SAVED_SCANS_SQL]: [{ saved: 1 }] };
 		const tenant = makeMockD1({ rowsBySql: rows });
 		const customEnv = { ...env, TENANT_REGISTRY_DB: registry.db, [TEST_TENANT_BINDING]: tenant.db };
 		handleToolsCallMock.mockResolvedValue({ isError: true, content: [] });

@@ -43,7 +43,9 @@
 		"consumers": [
 			{
 				"queue": "bv-scanner-queue",
-				"max_batch_size": 25,
+				// One domain per run: a batch is scanned one message after another, so a bigger
+				// batch only delays the run. Measured 40 domains: 88 s at 25, 28 s at 1.
+				"max_batch_size": 1,
 				"max_retries": 3,
 				// Create the DLQ first with `cf queues create --queue-name bv-scanner-dlq`,
 				// THEN add this field here and redeploy — see docs/tenant-ops-runbook.md's
