@@ -14,7 +14,7 @@ import { DNS_TIMEOUT_MS } from '../lib/config';
 import { resolveZoneApex } from '../lib/zone-apex';
 import type { QueryDnsOptions } from '../lib/dns-types';
 import { buildCheckResult, createFinding, withVerdict } from '../lib/scoring';
-import type { CheckResult } from '../lib/scoring';
+import type { CheckResult, Finding } from '../lib/scoring';
 import { buildDnsErrorResult } from '../lib/dns-error-result';
 import { readJsonResponseCapped } from '../lib/response-body';
 
@@ -70,24 +70,20 @@ async function confirmAdWithGoogle(domain: string, timeoutMs = AD_CONFIRM_TIMEOU
 /**
  * Second opinion on an empty DNSKEY answer beside a published DS. Cloudflare intermittently answers
  * NOERROR with no keys for correctly signed zones, and a scan turns the transport's own empty-answer
- * confirmation off. Asked with CD=1, so a zone with bad signatures still shows its keys.
+ * confirmation off. Asked with CD=1, so a zone with bad signatures still shows its keys. Google only:
+ * a configured secondary may forward to Cloudflare, which would not be an independent opinion.
  *
  * Returns the keys, an empty array when the second resolver concluded there are none, or `null` when
  * it could not say.
  */
 async function confirmDnskey(target: string, dnsOptions?: QueryDnsOptions): Promise<string[] | null> {
-	const secondary = dnsOptions?.secondaryDoh;
 	const answer = await confirmWithSecondaryResolvers(
 		target,
 		'DNSKEY',
 		false,
 		dnsOptions?.timeoutMs ?? DNS_TIMEOUT_MS,
 		dnsOptions?.dnsSemaphore,
-		{
-			checkingDisabled: true,
-			...(secondary ? { secondaryDoh: { url: secondary.endpoint, token: secondary.token } } : {}),
-			...(dnsOptions?.signal ? { signal: dnsOptions.signal } : {}),
-		},
+		{ checkingDisabled: true, ...(dnsOptions?.signal ? { signal: dnsOptions.signal } : {}) },
 	);
 	if ('kind' in answer) return null;
 	const keys = (answer.Answer ?? []).filter((record) => record.type === RecordType.DNSKEY).map((record) => record.data);
@@ -109,12 +105,13 @@ function withKnownDnskey(queryDNS: DNSQueryFunction, target: string, keys: strin
 /**
  * The resolvers disagree or did not answer, so there is no DNSSEC verdict to score. Same retryable,
  * non-cacheable shape the package uses for a transient DNS failure (#900): `checkStatus: 'error'`
- * keeps the category OUT of the score, it does not zero it.
+ * keeps the category OUT of the score, it does not zero it. `observed` carries what was measured
+ * regardless of the verdict, such as a deprecated algorithm.
  */
-function notAssessed(detail: string): CheckResult {
+function notAssessed(detail: string, observed: Finding[] = []): CheckResult {
 	return withVerdict({
 		category: 'dnssec',
-		findings: [createFinding('dnssec', 'DNSSEC not assessed', 'info', detail, { errorKind: 'transport_error' })],
+		findings: [createFinding('dnssec', 'DNSSEC not assessed', 'info', detail, { errorKind: 'transport_error' }), ...observed],
 		score: 0,
 		passed: false,
 		partial: true,
@@ -197,7 +194,7 @@ export async function checkDnssec(domain: string, dnsOptions?: QueryDnsOptions, 
 			const keys = await confirmDnskey(dnssecTarget, dnsOptions);
 			if (keys === null) {
 				return notAssessed(
-					`A DS record is published for ${dnssecTarget}, but one resolver returned no DNSKEY and a second one did not answer. A single unconfirmed reading is not sufficient to report a DNSSEC defect; this control was not assessed.`,
+					`A DS record is published for ${dnssecTarget}, but one resolver returned no DNSKEY and a second one gave no usable answer. A single unconfirmed reading is not sufficient to report a DNSSEC defect; this control was not assessed.`,
 				);
 			}
 			// Both resolvers see a DS and no key: the chain really is broken.
@@ -236,6 +233,7 @@ export async function checkDnssec(domain: string, dnsOptions?: QueryDnsOptions, 
 				adConfirmation === 'unavailable'
 					? `The primary resolver reported DNSSEC validation failing for ${dnssecTarget}, but the independent confirmation lookup did not answer. The AD flag is known to flap between resolvers, so this single unconfirmed reading is not sufficient to report a DNSSEC defect; this control was not assessed.`
 					: `DNSKEY and DS records are published for ${dnssecTarget} and neither resolver confirmed validation, but at least one validating resolver still answers for it, which it would not do for a broken zone. This control was not assessed.`,
+				baseResult.findings.filter((f) => f.title !== 'DNSSEC validation failing'),
 			);
 		}
 

@@ -298,7 +298,8 @@ describe('checkDnssec — AD flag confirmation probe', () => {
 		const { checkDnssec } = await import('../src/tools/check-dnssec');
 		const result = await checkDnssec('example.com');
 
-		expect(result.findings.map((f) => f.title)).toEqual(['DNSSEC not assessed']);
+		expect(result.findings[0].title).toBe('DNSSEC not assessed');
+		expect(result.findings.some((f) => f.title === 'DNSSEC validation failing')).toBe(false);
 		expect(result).toMatchObject({ checkStatus: 'error', partial: true, score: 0 });
 	});
 
@@ -429,6 +430,29 @@ describe('checkDnssec — second opinion before a broken verdict', () => {
 		const keys = { DNSKEY: { records: [KEY] }, DS };
 		mockResolvers({ A: first, ...keys }, { A: second, ...keys });
 		expect(await runAsScan()).toMatchObject({ checkStatus: 'error', partial: true });
+	});
+
+	it('still reports a deprecated algorithm on a zone it does not score', async () => {
+		const zone: Resolver = { A: RESOLVES, DNSKEY: { records: ['257 3 1 AwEAAaetidLzsKWUt4swWR8yu0wPHPiUi8LU'] }, DS };
+		mockResolvers(zone, zone);
+		const result = await runAsScan();
+		expect(result.checkStatus).toBe('error');
+		expect(result.findings.some((f) => /deprecated/i.test(f.title))).toBe(true);
+	});
+
+	it('double-checks the zone apex for a name that inherits its DNSSEC', async () => {
+		const fetchMock = mockResolvers({ A: RESOLVES, DNSKEY: { records: [] }, DS }, { A: VALIDATED, DNSKEY: { records: [KEY] }, DS });
+		const { checkDnssec } = await import('../src/tools/check-dnssec');
+		const result = await checkDnssec('www.example.com', { skipSecondaryConfirmation: true, retries: 0, queryCache: new Map() }, {
+			zoneApex: 'example.com',
+			isApex: false,
+			delegationStatus: 'inherited',
+			scannedLabel: 'www.example.com',
+		} as never);
+		expect(result.controlPresent).toBe(true);
+		expect(result.score).toBeGreaterThan(75);
+		const asked = fetchMock.mock.calls.map(([url]) => new URL(url)).filter((url) => url.hostname === 'dns.google');
+		expect(new Set(asked.map((url) => url.searchParams.get('name')))).toEqual(new Set(['example.com']));
 	});
 
 	it('asks no second resolver about an unsigned zone', async () => {
