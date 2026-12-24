@@ -157,6 +157,8 @@ describe('infra probe wrangler wiring', () => {
 	describe('packages/bv-ct-index/cloudflare.config.ts (cf deploy) parity with wrangler.jsonc', () => {
 		const src = ctIndexCfConfigSource;
 		const one = (re: RegExp) => re.exec(src)?.slice(1) ?? [];
+		// Without whole-line `//` comments, so a switch that has been commented out does not count as set.
+		const uncommented = src.replace(/^\s*\/\/.*$/gm, '');
 		// Every `triggers.queue({...})` consumer in the cf config, keyed by queue name, in source order.
 		const cfConsumers = new Map(
 			[...src.matchAll(/\btriggers\.queue\((\{[^}]*\})\)/g)].map((m) => [/\bname:\s*['"]([^'"]+)['"]/.exec(m[1]!)?.[1], m[1]!] as const),
@@ -189,14 +191,14 @@ describe('infra probe wrangler wiring', () => {
 			// or the var missing from the DEPLOY config, silently stops serial/notBefore being written -- and /cert-meta
 			// and /correlate's shared-certificate signal then answer null forever for rows written while it was off.
 			expect(ctIndexConfig.vars?.CERT_DETAILS).toBe('on');
-			expect(one(/\bCERT_DETAILS:\s*bindings\.text\(\s*['"]([^'"]+)['"]\s*\)/)).toEqual(['on']);
+			expect(/\bCERT_DETAILS:\s*bindings\.text\(\s*['"]([^'"]+)['"]\s*\)/.exec(uncommented)?.[1]).toBe('on');
 		});
 
 		it("sets QUEUE_COMPRESSION to 'on' in BOTH configs, so queue compression cannot drift off one of them", () => {
 			// Both producers test `env.QUEUE_COMPRESSION === 'on'` (packages/bv-ct-index/src/tailer/index.ts and catchup.ts),
 			// so any other value, or the var missing from the DEPLOY config, silently sends plain batches again.
 			expect(ctIndexConfig.vars?.QUEUE_COMPRESSION).toBe('on');
-			expect(one(/\bQUEUE_COMPRESSION:\s*bindings\.text\(\s*['"]([^'"]+)['"]\s*\)/)).toEqual(['on']);
+			expect(/\bQUEUE_COMPRESSION:\s*bindings\.text\(\s*['"]([^'"]+)['"]\s*\)/.exec(uncommented)?.[1]).toBe('on');
 		});
 
 		it('places fetch() beside the Oceania storage with the same region hint in both configs', () => {
