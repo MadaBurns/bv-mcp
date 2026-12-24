@@ -68,7 +68,7 @@ export interface Env {
 	QUEUE_COMPRESSION?: string;
 	/**
 	 * Var: CT-log fetches per run of the bounded catch-up reader (src/tailer/catchup.ts); unset or invalid means its
-	 * default. Not declared in the wrangler configs, so a deploy never resets a value the operator set.
+	 * default. Not declared in the configs and `keep_vars` is not set, so a `cf deploy` drops a value the operator set on the Worker.
 	 */
 	CATCHUP_MAX_FETCHES?: string;
 	/** Var: entries per run of the bounded catch-up reader, shared across its rows; unset or invalid means its default. */

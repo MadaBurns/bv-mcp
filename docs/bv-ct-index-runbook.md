@@ -770,9 +770,21 @@ so that loses observations. Deploy the reader before enabling either writer.
    freshness and malformed-message logs. Producers send a v2 envelope only when it is smaller than the plain JSON.
    Both formats can arrive in the same batch.
 
-To revert, disable the switch and deploy with the dual-format reader, or restore the reader version from step 1.
-Keep that reader until all compressed producers have stopped and queued messages, retries and deliveries in flight
-have drained. The kill switch also halts the consumer, so it prevents the queue from draining.
+**Switching it off.** Either of these:
+
+- `npx wrangler rollback b93238c1-021e-43db-ad7a-117875a1add9 --name bv-ct-index` (version 47: reads both formats, writes
+  plain). This also undoes anything deployed after version 47.
+- Remove the two `QUEUE_COMPRESSION` lines (`cloudflare.config.ts`, `wrangler.jsonc`) with their audit test in
+  `test/audits/infra-probe-wrangler.audit.test.ts`, and deploy. In `wrangler.jsonc`, also remove the comma left after
+  `"CERT_DETAILS": "on"`, or the audit file cannot parse it.
+
+**Never roll back past version 42.** Versions before it cannot read compressed messages, and queued messages, retries and
+deliveries in flight can still be compressed after the producers stop. The kill switch (step 10) also stops the consumer
+that reads them, so the queue does not drain while it is on. Do not remove the code that reads compressed messages until all
+compressed producers have stopped and the queue, retries and deliveries in flight have drained.
+
+**What to watch.** Lines containing `dropping malformed message` stay at 0, and the average entries queue message falls to
+under 64 KB (`backlog_bytes` divided by `backlog_count` from `cf queues metrics get`).
 
 ## 10. Kill switch and the ops ledger
 
