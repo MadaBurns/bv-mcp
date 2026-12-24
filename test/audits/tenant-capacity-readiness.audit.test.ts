@@ -30,6 +30,9 @@ const CONCURRENT_BATCHES = 20; // dispatched in parallel from orchestrator
 const Tenant_HEADLINE_PORTFOLIO = 2_500_000;
 
 describe('Tenant capacity-readiness invariants', () => {
+	// Per-tool caps only. TIER_AGGREGATE_DAILY_LIMITS.partner (100k a day across all
+	// tools) binds first for a partner key on `/mcp`; `/internal/tools/batch`, which the
+	// projection below models, has no daily counters.
 	describe('Quota headroom (Phase 0)', () => {
 		it('partner.scan_domain quota covers a one-shot 2.5M audit', () => {
 			expect(TIER_TOOL_DAILY_LIMITS.partner?.scan_domain).toBeGreaterThanOrEqual(Tenant_HEADLINE_PORTFOLIO);

@@ -229,17 +229,33 @@ describe('tools/call with an authenticated key', () => {
 		expect(fits.headers['x-quota-total-remaining']).toBe('0');
 	});
 
-	it('partner keys count each domain per tool and keep having no total; owner keys stay unlimited', async () => {
+	it('partner keys count each domain per tool and on the total; owner keys stay unlimited', async () => {
 		const partner = await harness('partner', 'k-partner');
 		const batch = await partner.call('batch_scan', { domains: domains(10) });
 		expect(batch.headers['x-quota-remaining']).toBe(String(TIER_DAILY_LIMITS.partner - 10));
-		expect(batch.headers).not.toHaveProperty('x-quota-total-remaining');
+		expect(batch.headers['x-quota-total-remaining']).toBe(String(TIER_AGGREGATE_DAILY_LIMITS.partner - 10));
 
 		vi.resetModules();
 		const owner = await harness('owner', 'k-owner');
 		const unlimited = await owner.call('batch_scan', { domains: domains(10) });
 		expect(unlimited.httpStatus).toBe(200);
 		expect(unlimited.headers['x-quota-remaining']).toBe('Infinity');
+	});
+
+	it('a partner key past its total is refused although scan_domain has per-tool allowance left', async () => {
+		const { call, spend, dispatchMcpMethod } = await harness('partner', 'k-partner-total');
+		await spend(AGGREGATE_QUOTA_COUNTER, TIER_AGGREGATE_DAILY_LIMITS.partner, TIER_AGGREGATE_DAILY_LIMITS.partner - 1);
+
+		const last = await call('scan_domain', { domain: 'example.com' });
+		expect(last.httpStatus).toBe(200);
+		expect(last.headers['x-quota-total-remaining']).toBe('0');
+		expect(Number(last.headers['x-quota-remaining'])).toBeGreaterThan(0);
+
+		const refused = await call('scan_domain', { domain: 'example.org' });
+		expect(refused.httpStatus).toBe(429);
+		expect(refused.message).toBe('Rate limit exceeded. partner tier is limited to 100000 requests per day across all tools.');
+		expect(refused.headers['x-quota-limit']).toBe('100000');
+		expect(dispatchMcpMethod).toHaveBeenCalledTimes(1);
 	});
 
 	it.each(['free', 'agent'] as const)('a %s key is still refused before any counter', async (tier) => {

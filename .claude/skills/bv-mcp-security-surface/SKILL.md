@@ -55,9 +55,10 @@ The distinction is where the hostname came from, not how the URL is spelled.
 - Authenticated bypasses the per-IP limit but pays per-tier daily quotas, two
   counters per key: per tool (`tierToolDailyLimit`), then, only if that allowed,
   the key's total across all tools (`TIER_AGGREGATE_DAILY_LIMITS` on the
-  synthetic `__all_tools__` counter; `owner`/`partner`/`free` keys are
-  uncapped). Both deny with 429 `-32029`; the total's message ends "across all
-  tools" and its `x-quota-*` headers describe the total.
+  synthetic `__all_tools__` counter; `owner`/`free` keys are uncapped, and
+  `partner` is 100,000, which binds before its larger per-tool caps). Both deny
+  with 429 `-32029`; the total's message ends "across all tools" and its
+  `x-quota-*` headers describe the total.
 - **Multi-domain scans count per domain** on both counters: `dailyQuotaUnits`
   (`src/mcp/quota-units.ts`) for the tools in `PER_DOMAIN_QUOTA_TOOLS`
   (`batch_scan`, `batch_scan_start`, `compare_domains`,

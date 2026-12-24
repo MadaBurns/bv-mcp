@@ -183,13 +183,19 @@ export const TIER_DAILY_LIMITS: Record<McpApiKeyTier, number> = {
  *
  * There is no per-contract override carrier yet: raising one enterprise key
  * means changing this table.
+ *
+ * The partner total sits below the partner per-tool caps for scan_domain (2.5M)
+ * and the 500k checks, so on `/mcp` the total is what binds. The per-tool caps
+ * stay as they were: raising this one number opens them again for a contract
+ * that needs a multi-million-domain run on a partner key. `/internal/*` calls
+ * and the tenant scan path have their own limits and never touch this counter.
  */
 export const TIER_AGGREGATE_DAILY_LIMITS: Record<McpApiKeyTier, number> = {
 	free: Infinity,
 	agent: 2_000,
 	developer: 5_000,
 	enterprise: 50_000,
-	partner: Infinity,
+	partner: 100_000,
 	owner: Infinity,
 };
 
