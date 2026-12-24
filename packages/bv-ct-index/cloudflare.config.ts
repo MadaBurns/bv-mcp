@@ -69,6 +69,9 @@ export default defineConfig({
 			// shared-certificate signal stay null for everything indexed before this deploy. Same value in
 			// wrangler.jsonc; the parity audit holds the two together.
 			CERT_DETAILS: bindings.text('on'),
+			// 'on' makes both entries producers send the compressed form when it is smaller. Same value in wrangler.jsonc.
+			// Turning it off, and how far a rollback may go: docs/bv-ct-index-runbook.md §9d.
+			QUEUE_COMPRESSION: bindings.text('on'),
 			CT_INDEX_ADMIN_KEY: bindings.secret(),
 		},
 	},
