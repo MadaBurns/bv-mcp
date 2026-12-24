@@ -6,6 +6,11 @@
 // blocked one-shot audits. This audit locks the floor so a future regression
 // toward the lower number trips CI.
 //
+// This locks the PER-TOOL cap only. A partner key also has a daily total across
+// all tools (TIER_AGGREGATE_DAILY_LIMITS.partner, 100k), which binds first on
+// `/mcp`. A one-shot audit of this size on a partner key needs that total raised;
+// the internal batch and tenant paths are not counted against it.
+//
 // Per testing-methodology.md principle 4 — audit tests replace review checklists.
 
 import { describe, it, expect } from 'vitest';

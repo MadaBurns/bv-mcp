@@ -64,27 +64,37 @@ describe('TIER_AGGREGATE_DAILY_LIMITS audit (per-key total across all tools, SQ-
 		expect(new Set(Object.keys(TIER_AGGREGATE_DAILY_LIMITS))).toEqual(new Set(ALL_TIERS));
 	});
 
-	it('locks the starting values (operator sign-off pending; free/partner/owner uncapped)', () => {
+	it('locks the starting values (operator sign-off pending; free/owner uncapped)', () => {
 		expect(TIER_AGGREGATE_DAILY_LIMITS).toEqual({
 			free: Infinity,
 			agent: 2_000,
 			developer: 5_000,
 			enterprise: 50_000,
-			partner: Infinity,
+			partner: 100_000,
 			owner: Infinity,
 		});
 	});
 
 	it('never undercuts a per-tool cap of the same tier (that per-tool cap would be unreachable)', () => {
 		for (const tier of ALL_TIERS) {
+			// Partner is the one deliberate exception, pinned by the next test.
+			if (tier === 'partner') continue;
 			const perToolCaps = [TIER_DAILY_LIMITS[tier], ...Object.values(TIER_TOOL_DAILY_LIMITS[tier] ?? {})];
 			expect(TIER_AGGREGATE_DAILY_LIMITS[tier], tier).toBeGreaterThanOrEqual(Math.max(...perToolCaps));
 		}
 	});
 
-	it('capped tiers form a non-decreasing series (agent ≤ developer ≤ enterprise)', () => {
+	it('the partner total equals the flat per-tool limit and binds before the larger per-tool overrides', () => {
+		// The overrides above the total (scan_domain at 2.5M, the 500k checks) are kept on purpose, so
+		// raising the one total is enough to open them for a contract that needs it.
+		expect(TIER_AGGREGATE_DAILY_LIMITS.partner).toBe(TIER_DAILY_LIMITS.partner);
+		expect(TIER_TOOL_DAILY_LIMITS.partner?.scan_domain).toBeGreaterThan(TIER_AGGREGATE_DAILY_LIMITS.partner);
+	});
+
+	it('capped tiers form a non-decreasing series (agent ≤ developer ≤ enterprise ≤ partner)', () => {
 		expect(TIER_AGGREGATE_DAILY_LIMITS.agent).toBeLessThanOrEqual(TIER_AGGREGATE_DAILY_LIMITS.developer);
 		expect(TIER_AGGREGATE_DAILY_LIMITS.developer).toBeLessThanOrEqual(TIER_AGGREGATE_DAILY_LIMITS.enterprise);
+		expect(TIER_AGGREGATE_DAILY_LIMITS.enterprise).toBeLessThanOrEqual(TIER_AGGREGATE_DAILY_LIMITS.partner);
 	});
 });
 
