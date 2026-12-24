@@ -33,7 +33,7 @@ import { ScanQueueMessageSchema, TENANT_ID_REGEX, type ScanQueueMessage } from '
 import { synchronizeCycleProgressIfDue } from './cycle-progress';
 import { resolveTenant, type ResolverEnv, type TenantDbHandle } from './tenant-resolver';
 import { certificateIndexOptions, type CertificateIndexEnv } from '../worker/runtime-config';
-import{ resolveAccumulatorShardModeFromEnv } from '../lib/profile-accumulator';
+import { resolveAccumulatorShardModeFromEnv } from '../lib/profile-accumulator';
 import { parseTenantScanSnapshot, toTenantScanSnapshot, type TenantScanSnapshot } from './scan-snapshot';
 import { logError, sanitizeString } from '../lib/log';
 import type { Finding } from '../lib/scoring';
