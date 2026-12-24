@@ -8,13 +8,14 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
-Some DKIM scores can change (scoring model 2.13.0, dns-checks 2.18.0). A domain with an RSA key just under 2048 or 1024 bits can score lower. A domain with two short keys of different sizes can score higher.
+Some DKIM scores can change (scoring model 2.13.0, dns-checks 2.18.0). A domain with an RSA key just under 2048 or 1024 bits scores lower on DKIM. A key that is cut off in DNS, or two short keys of different sizes, can score lower or higher.
 
 ### Fixed
 
 - **`check_dkim` reports the exact size of an RSA key.** In the usual encoding, a key of 1816 to 2047 bits was reported as 2048 bits with no finding, and a key of 656 to 1023 bits was reported as 1024. The first group now gets the "Below recommended RSA key" finding and the second the "Weak RSA key" finding. Keys of exactly 1024, 2048, 3072 and 4096 bits score as before.
-- A key with a non-standard header that is cut off in DNS is reported as malformed, and so is a key that declares more than 16384 bits.
-- Two short keys of different sizes count once when both get the same finding ("Below recommended RSA key" or "Weak RSA key"), as two of the same size already did. The finding for the smallest key is kept.
+- A key with a non-standard header that is cut off in DNS is reported as malformed and scores 75 for DKIM, and so does a key that declares more than 16384 bits. Before, the score came from the length of the text, so a key of 150 characters or more falls from 100 or 85, and a shorter fragment rises from 60 (or falls from 85 when it is under 50 characters and has no `k=` tag).
+- Two short keys of different sizes count once when both get the same finding ("Below recommended RSA key" or "Weak RSA key"), as two of the same size already did. The finding for the smallest key is kept. The DKIM score rises when two keys used to get different findings and now get the same one: 1152 and 1536 bits, both in the bare PKCS#1 encoding, go from 70 to 85. It falls when the exact sizes give two different findings: 1024 and 2047 bits go from 85 to 70, and so do 1024 and 1152 bits, both bare PKCS#1.
+- When the lookups for a wildcard DKIM record fail and the other selectors read as revoked, DKIM is not assessed unless a key has a finding of its own. A key just under 2048 bits, a long cut-off key and a key that declares more than 16384 bits now have one, so DKIM is scored (85 or 75) where it was not assessed.
 
 ## [3.137.0] - 2026-12-24
 

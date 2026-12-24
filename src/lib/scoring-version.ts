@@ -974,11 +974,18 @@
  *   100 to 85. A key of 656 to 1023 bits (816 to 1023) was read as 1024; it now raises the critical
  *   weak-key finding and the score falls from 85 to 60.
  *   A key without a standard header whose text ends inside its modulus is high (score 75), and so is
- *   one that declares more than 16384 bits. Short keys are grouped by severity and title rather than
- *   by size, so two sizes in the same group count once, which can raise a score. When the wildcard
- *   lookups fail beside a key of 1816 to 2047 bits, DKIM is scored with that finding; it was not
- *   assessed. Failed lookups are otherwise handled as in 2.12.0. Population impact is UNMEASURED
- *   against the corpus. No scoring weights, severity penalties, thresholds or profile rules changed.
+ *   one that declares more than 16384 bits. Both were scored on the length of the text: 100 from 350
+ *   characters, 85 from 150, and 60 below that (85 under 50 characters with no k= tag), so they fall
+ *   from 100 or 85 and rise from 60. Short keys are grouped by severity and title rather than by size,
+ *   and each malformed key counts by itself, so several keys can move a score either way: 1152 and
+ *   1536 bits, both bare PKCS#1, rise from 70 to 85; 1024 and 1152 bits, both bare PKCS#1, fall from
+ *   85 to 70; 1023 and 1024 bits fall from 85 to 45; two cut-off keys of 350 characters or more fall
+ *   from 100 to 50. When the wildcard lookups fail and the other selectors read as revoked, DKIM is not
+ *   assessed unless a key raises a finding. A key of 1816 to 2047 bits, or 1992 to 2047 in bare PKCS#1
+ *   (85), and a cut-off key or one that declares more than 16384 bits, each of 350 characters or more
+ *   (75), now raise one, so DKIM is scored where it was not assessed. Failed lookups are otherwise
+ *   handled as in 2.12.0. Population impact is UNMEASURED against the corpus. No scoring weights,
+ *   severity penalties, thresholds or profile rules changed.
  */
 export const SCORING_MODEL_VERSION = '2.13.0';
 

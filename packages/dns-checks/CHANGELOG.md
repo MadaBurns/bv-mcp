@@ -6,18 +6,21 @@ All notable changes to `@blackveil/dns-checks` are documented here. The format i
 
 ## [2.18.0]
 
-This is scoring model 2.13.0. It brings the DKIM key-size change of dns-checks 2.12.1 (scoring model 2.7.1) to the current package. Failed lookups are handled as in dns-checks 2.17.0, except for the wildcard case below.
+This is scoring model 2.13.0. It brings the DKIM key-size change of dns-checks 2.12.1 (scoring model 2.7.1) to the current package. The code that handles failed lookups is that of dns-checks 2.17.0. One of its results changes, because more keys now raise a finding: see the wildcard case below. Scores can move down or up.
 
 ### Fixed
 
-- `checkDKIM` and `analyzeKeyStrength` read the exact RSA key size from the key, in either public key encoding. Before, a key of 1816 to 2047 bits (1992 to 2047 in the bare PKCS#1 encoding) was reported as 2048 bits and raised no finding, and a key of 656 to 1023 bits (816 to 1023) was reported as 1024. The `dkim` category score falls from 100 to 85 for the first group and from 85 to 60 for the second. Other sizes below 2048 keep their score and are now listed at their real size. Keys of exactly 1024, 2048, 3072 and 4096 bits score as before.
-- A key without one of the five standard headers is reported as truncated when its text ends before its modulus does. Keys with a standard header keep the existing 70% rule.
-- An RSA key that declares more than 16384 bits is a `high` "Malformed DKIM key" finding that says the key could not be read. The declared size is not printed, and `metadata.dkimKeys` lists it as `unparseable-key`.
+- `checkDKIM` and `analyzeKeyStrength` read the exact RSA key size from the key, in either public key encoding. Before, a key of 1816 to 2047 bits (1992 to 2047 in the bare PKCS#1 encoding) was reported as 2048 bits and raised no finding, and a key of 656 to 1023 bits (816 to 1023) was reported as 1024. For a single key, the `dkim` category score falls from 100 to 85 for the first group and from 85 to 60 for the second. A single complete key of any other size below 2048 bits keeps its score and is now listed at its real size. These ranges are for the usual exponent, 65537. Keys of exactly 1024, 2048, 3072 and 4096 bits score as before.
+- A key without one of the five standard headers is a `high` "Malformed DKIM key" finding when its text ends before its modulus does, and scores 75. Before, the score came from the length of the text. A cut-off key of 350 characters or more falls from 100, one of 150 to 349 characters falls from 85, and a fragment of less than 150 characters rises from 60. A fragment of less than 50 characters without a `k=` tag falls from 85. A fragment too short to show its size is still scored on its length. Keys with a standard header keep the existing 70% rule.
+- An RSA key that declares more than 16384 bits is a `high` "Malformed DKIM key" finding that says the key could not be read. The declared size is not printed, and `metadata.dkimKeys` lists it as `unparseable-key`. It scores 75, and moves from the same earlier scores as a cut-off key.
 
 ### Changed
 
-- Short keys found while probing selectors are grouped by severity and title, and the smallest key is kept, so two short keys of different sizes in the same group are penalized once, which can raise a score. The note's title is unchanged and its text now says so. A 1024-bit key and one of 1025 to 2047 bits are in different groups. `metadata.dkimKeys` still lists every key.
-- When the wildcard DKIM lookups fail beside a key of 1816 to 2047 bits, `checkDKIM` now gives a `partial` result with the short-key finding, as it already did for a 1024-bit key. It was not assessed before, because the key was read as 2048 bits.
+- Short keys found while probing selectors are grouped by severity and title, and the smallest key is kept, so two short keys of different sizes in the same group are penalized once. The note's title is unchanged and its text now says so. `metadata.dkimKeys` still lists every key.
+- With more than one key, a score can move either way. The groups are weak (under 1024 bits, 40 points), legacy (1024 bits, 15 points) and below recommended (1025 to 2047 bits, 15 points). Each group counts once and each malformed key counts 25 points. Measured against dns-checks 2.17.0:
+  - Lower: 1024 and 2047 bits, 85 to 70. 1024 and 1152 bits, both bare PKCS#1, 85 to 70. 1023 and 1024 bits, 85 to 45. Two cut-off keys of 350 characters or more, 100 to 50. Two fragments of less than 150 characters, 60 to 50.
+  - Higher: 1152 and 1536 bits, both bare PKCS#1, 70 to 85. 768 and 1020 bits, both bare PKCS#1, 45 to 60. A fragment of less than 150 characters and a 1024-bit key, 45 to 60.
+- When the wildcard DKIM lookups fail on a domain whose other selectors read as revoked, `checkDKIM` is not assessed unless a key raises a finding. Three kinds of key raised none before and raise one now, so the result is scored and `partial`: a key of 1816 to 2047 bits, or 1992 to 2047 in the bare PKCS#1 encoding (85), a cut-off key of 350 characters or more without a standard header (75), and a key of 350 characters or more that declares more than 16384 bits (75). Two such keys can score lower.
 
 The affected population has not been measured.
 
