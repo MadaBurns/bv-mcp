@@ -202,6 +202,45 @@ describe('queue-consumer persistScan — findings batching (T3)', () => {
 	});
 });
 
+describe('persistScan on a backend without a batch save', () => {
+	const message = { cycle_id: 'cycle_rest', sub_tenant_id: TEST_TENANT_ID, domain: 'example.com' };
+	const captured = { score: 80, grade: 'B', maturityStage: 2, findings: makeFindings(13) } as never;
+
+	function restHandle(failOn?: string) {
+		const ran: string[] = [];
+		const prepare = (sql: string) => {
+			const statement = {
+				bind: () => statement,
+				run: async () => {
+					ran.push(sql.split(' ').slice(0, 3).join(' '));
+					if (failOn && sql.startsWith(failOn)) throw new Error('simulated write failure');
+					return { success: true };
+				},
+			};
+			return statement;
+		};
+		const batch = async () => {
+			throw new Error('tenant_db_batch_unsupported');
+		};
+		return { handle: { backend: 'rest', prepare, batch } as never, ran };
+	}
+
+	it('saves the scan, every findings chunk and then the stamp, one statement each', async () => {
+		const { persistScan } = await import('../../src/tenants/queue-consumer');
+		const { handle, ran } = restHandle();
+		await persistScan(handle, message, captured, () => 1);
+		expect(ran).toEqual(['INSERT INTO scans', 'INSERT INTO findings', 'INSERT INTO findings', 'UPDATE domains SET']);
+	});
+
+	it('removes the scan row when a findings write fails, and does not stamp the domain', async () => {
+		const { persistScan } = await import('../../src/tenants/queue-consumer');
+		const { handle, ran } = restHandle('INSERT INTO findings');
+		await expect(persistScan(handle, message, captured, () => 1)).rejects.toThrow('simulated write failure');
+		expect(ran).toContain('DELETE FROM scans');
+		expect(ran).not.toContain('UPDATE domains SET');
+	});
+});
+
 describe('routes POST /internal/tenants/scan — findings batching (T3)', () => {
 	function buildEnvWithTenant() {
 		const registry = makeMockD1({

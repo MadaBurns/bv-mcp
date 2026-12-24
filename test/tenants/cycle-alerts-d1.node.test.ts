@@ -608,6 +608,7 @@ describe('Cycle progress from queue consumers running side by side, against real
 	/** The tenant database, counting full recounts. `beforeFindings` can hold one domain's findings write. */
 	function watched(beforeFindings: (domain: string) => Promise<void> = async () => undefined) {
 		let recounts = 0;
+		const findingsDomains = new WeakMap<object, string>();
 		const db = {
 			prepare(sql: string) {
 				if (sql.includes('AS completed_total')) recounts += 1;
@@ -616,14 +617,20 @@ describe('Cycle progress from queue consumers running side by side, against real
 				return {
 					bind: (...binds: unknown[]) => {
 						const bound = statement.bind(...binds);
-						return {
-							run: async () => {
-								await beforeFindings(binds[2] as string);
-								return bound.run();
-							},
-						};
+						findingsDomains.set(bound, binds[2] as string);
+						return bound;
 					},
 				};
+			},
+			// One statement at a time, as the backends without a batch save, so another scan can land in between.
+			async batch(statements: D1PreparedStatement[]) {
+				const results: D1Result[] = [];
+				for (const statement of statements) {
+					const domain = findingsDomains.get(statement);
+					if (domain) await beforeFindings(domain);
+					results.push(await statement.run());
+				}
+				return results;
 			},
 		};
 		return { env: { ...environment(), TENANT_DB_TENANT_1: db }, recounts: () => recounts };
@@ -868,33 +875,38 @@ describe('Tenant weekly rescan coverage against real D1 (SQ-496)', () => {
 			expect(await domainRow('never.example.com')).toEqual({ last_scanned_at: null, last_score: null, last_grade: null });
 		}, 60_000);
 
-		it('re-stamps from the persisted scan when the stamp UPDATE failed, idempotently, without a second scan row', async () => {
+		it('saves nothing when the stamp UPDATE fails, and the retry saves the whole scan once', async () => {
 			await seedDomains(['restamp.example.com']);
 			await cycle('cycle-restamp', T0, 1);
-			let failNextStamp = true;
-			const flakyTenant = new Proxy(tenant, {
-				get(target, prop) {
-					if (prop === 'prepare') {
-						return (sql: string) => {
-							if (failNextStamp && sql.startsWith('UPDATE domains SET last_scanned_at')) {
-								failNextStamp = false;
-								throw new Error('simulated stamp failure');
-							}
-							return target.prepare(sql);
-						};
-					}
-					const value = Reflect.get(target, prop, target);
-					return typeof value === 'function' ? value.bind(target) : value;
-				},
-			});
-			const env = { ...environment(), TENANT_DB_TENANT_1: flakyTenant };
+			await tenant.exec(
+				"CREATE TRIGGER fail_stamp BEFORE UPDATE OF last_scanned_at ON domains BEGIN SELECT RAISE(ABORT, 'simulated stamp failure'); END",
+			);
 			const { processScanMessage } = await import('../../src/tenants/queue-consumer');
 			const message = { cycle_id: 'cycle-restamp', sub_tenant_id: 'tenant-1', domain: 'restamp.example.com' };
-			const consume = (at: number) => processScanMessage(message, 1, env as never, { ...ctx, now: () => at });
+			const consume = (at: number) => processScanMessage(message, 1, environment() as never, { ...ctx, now: () => at });
+			const rows = async (table: 'scans' | 'findings') =>
+				(await tenant.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE domain = ?`).bind('restamp.example.com').first<{ n: number }>())?.n;
 
-			// First delivery persists the scan, but the stamp is lost.
+			expect(await consume(T0 + 1000)).toBe('retry');
+			expect(await rows('scans')).toBe(0);
+			expect(await rows('findings')).toBe(0);
+
+			await tenant.exec('DROP TRIGGER fail_stamp');
+			expect(await consume(T0 + 2000)).toBe('ack');
+			expect(await rows('scans')).toBe(1);
+			expect(await domainRow('restamp.example.com')).toEqual({ last_scanned_at: T0 + 2000, last_score: 81, last_grade: 'B+' });
+		}, 60_000);
+
+		it('re-stamps from the persisted scan when an earlier stamp was lost, idempotently, without a second scan row', async () => {
+			await seedDomains(['restamp.example.com']);
+			await cycle('cycle-restamp', T0, 1);
+			const { processScanMessage } = await import('../../src/tenants/queue-consumer');
+			const message = { cycle_id: 'cycle-restamp', sub_tenant_id: 'tenant-1', domain: 'restamp.example.com' };
+			const consume = (at: number) => processScanMessage(message, 1, environment() as never, { ...ctx, now: () => at });
+
+			// A saved scan whose stamp was lost, as a save made statement by statement can leave it.
 			expect(await consume(T0 + 1000)).toBe('ack');
-			expect(failNextStamp).toBe(false);
+			await tenant.prepare('UPDATE domains SET last_scanned_at = NULL, last_score = NULL, last_grade = NULL').run();
 			expect(await domainRow('restamp.example.com')).toEqual({ last_scanned_at: null, last_score: null, last_grade: null });
 
 			// Redelivery takes the 'complete' path and re-stamps from the persisted scan_at (not the redelivery clock).

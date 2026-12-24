@@ -58,7 +58,10 @@ function fakeD1(row: (sql: string) => unknown): D1Database {
 		all: async () => ({ results: [], success: true, meta: {} }),
 		run: async () => ({ success: true, meta: { changes: 1 } }),
 	});
-	return { prepare: statement } as unknown as D1Database;
+	return {
+		prepare: statement,
+		batch: (statements: D1PreparedStatement[]) => Promise.all(statements.map((s) => s.run())),
+	} as unknown as D1Database;
 }
 
 describe('web posture requests on the tenant scan path', () => {
