@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type DohResponse, DnsQueryError, queryDns, RecordType } from '../src/lib/dns';
 import { setupFetchMock } from './helpers/dns-mock';
 
@@ -937,6 +937,111 @@ describe('primary DoH failure instrumentation (SQ-209)', () => {
 
 		expect(tally).toEqual({ attempts: 2, http5xx: 0, network: 0, timeout: 0 });
 		expect(logged(logSpy)).not.toContain('DNS primary resolver failure');
+	});
+
+	describe('a primary lookup refused with HTTP 429', () => {
+		const refusal = (retryAfter?: string) =>
+			new Response(null, { status: 429, ...(retryAfter === undefined ? {} : { headers: { 'Retry-After': retryAfter } }) });
+		const baseOpts = { retries: 1, confirmWithSecondaryOnEmpty: false };
+
+		beforeEach(() => {
+			vi.spyOn(console, 'log').mockImplementation(() => undefined);
+		});
+		afterEach(() => {
+			vi.useRealTimers();
+		});
+
+		it('is asked again and gives the same answer as a lookup that was never refused', async () => {
+			globalThis.fetch = vi.fn().mockResolvedValue(Response.json(okBody)) as unknown as typeof fetch;
+			const unrefused = await queryDns('example.com', 'A', false, baseOpts);
+
+			const fetchMock = vi.fn().mockResolvedValueOnce(refusal()).mockResolvedValueOnce(Response.json(okBody));
+			globalThis.fetch = fetchMock as unknown as typeof fetch;
+			const tally = freshTally();
+			const response = await queryDns('example.com', 'A', false, { ...baseOpts, primaryFailureTally: tally });
+
+			expect(response).toEqual(unrefused);
+			expect(tally).toEqual({ attempts: 2, http5xx: 0, network: 0, timeout: 0, http429: 1, refusedLookups: 0 });
+			// The refusal may be stored at the edge, so the second try must not be served from there.
+			expect(fetchMock.mock.calls[0][1].cf).toBeDefined();
+			expect(fetchMock.mock.calls[1][1].cf).toBeUndefined();
+		});
+
+		it('counts every refused attempt and one refused lookup when the refusal lasts', async () => {
+			const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+			globalThis.fetch = vi.fn().mockImplementation(async () => refusal()) as unknown as typeof fetch;
+			const tally = freshTally();
+
+			await expect(queryDns('example.com', 'A', false, { ...baseOpts, primaryFailureTally: tally })).rejects.toMatchObject({
+				name: 'DnsQueryError',
+				status: 429,
+			});
+
+			expect(tally).toEqual({ attempts: 2, http5xx: 0, network: 0, timeout: 0, http429: 2, refusedLookups: 1 });
+			expect(logged(logSpy)).toContain('"errorKind":"http_429"');
+			expect(logged(logSpy)).toContain('"statusClass":"4xx"');
+		});
+
+		it('still counts the lookup as refused when the second try fails another way', async () => {
+			globalThis.fetch = vi
+				.fn()
+				.mockResolvedValueOnce(refusal())
+				.mockResolvedValueOnce(new Response(null, { status: 503 })) as unknown as typeof fetch;
+			const tally = freshTally();
+
+			await expect(queryDns('example.com', 'A', false, { ...baseOpts, primaryFailureTally: tally })).rejects.toBeInstanceOf(DnsQueryError);
+
+			expect(tally).toEqual({ attempts: 2, http5xx: 1, network: 0, timeout: 0, http429: 1, refusedLookups: 1 });
+		});
+
+		it.each([
+			{ label: 'no Retry-After', retryAfter: undefined, notBefore: 249, by: 300 },
+			{ label: 'Retry-After: 0', retryAfter: '0', notBefore: 249, by: 300 },
+			{ label: 'an unreadable Retry-After', retryAfter: 'soon', notBefore: 249, by: 300 },
+			{ label: 'a Retry-After above the cap', retryAfter: '3600', notBefore: 999, by: 1050 },
+			{ label: 'a Retry-After date above the cap', retryAfter: 'Fri, 01 Jan 2100 00:00:00 GMT', notBefore: 999, by: 1050 },
+		])('waits between $notBefore and $by ms for $label', async ({ retryAfter, notBefore, by }) => {
+			vi.useFakeTimers();
+			const fetchMock = vi.fn().mockResolvedValueOnce(refusal(retryAfter)).mockResolvedValueOnce(Response.json(okBody));
+			globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+			const pending = queryDns('example.com', 'A', false, baseOpts);
+			await vi.advanceTimersByTimeAsync(notBefore);
+			expect(fetchMock).toHaveBeenCalledTimes(1);
+			await vi.advanceTimersByTimeAsync(by - notBefore);
+			expect(fetchMock).toHaveBeenCalledTimes(2);
+			expect((await pending).Answer?.[0]?.data).toBe('192.0.2.1');
+		});
+
+		it('ends the wait and does not ask again when the caller aborts', async () => {
+			vi.useFakeTimers();
+			const fetchMock = vi.fn().mockImplementation(async () => refusal('3600'));
+			globalThis.fetch = fetchMock as unknown as typeof fetch;
+			const controller = new AbortController();
+			const tally = freshTally();
+
+			const pending = queryDns('example.com', 'A', false, { ...baseOpts, signal: controller.signal, primaryFailureTally: tally });
+			const rejected = expect(pending).rejects.toThrow('aborted by caller');
+			await vi.advanceTimersByTimeAsync(100);
+			controller.abort();
+			// No further time passes: the abort itself must end the wait.
+			await rejected;
+
+			await vi.advanceTimersByTimeAsync(5_000);
+			expect(fetchMock).toHaveBeenCalledTimes(1);
+			expect(tally).toMatchObject({ attempts: 1, http429: 1, refusedLookups: 1 });
+		});
+
+		it.each([400, 403, 404])('leaves HTTP %i as it was: one attempt, not counted', async (status) => {
+			const fetchMock = vi.fn().mockImplementation(async () => new Response(null, { status }));
+			globalThis.fetch = fetchMock as unknown as typeof fetch;
+			const tally = freshTally();
+
+			await expect(queryDns('example.com', 'A', false, { ...baseOpts, primaryFailureTally: tally })).rejects.toMatchObject({ status });
+
+			expect(fetchMock).toHaveBeenCalledTimes(1);
+			expect(tally).toEqual({ attempts: 1, http5xx: 0, network: 0, timeout: 0 });
+		});
 	});
 
 	it('does not count a SECONDARY resolver 5xx as a primary failure', async () => {

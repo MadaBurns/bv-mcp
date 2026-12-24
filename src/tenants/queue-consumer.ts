@@ -43,6 +43,8 @@ import type { Finding } from '../lib/scoring';
 export const QUEUE_MESSAGE_TIMEOUT_MS = 20_000;
 /** After this many delivery attempts, the consumer writes a DLQ row and acks. */
 export const MAX_ATTEMPTS = 3;
+/** Wait before a scan with DNS lookups still refused (HTTP 429) is delivered again, so the resolver's limit can clear. */
+export const REFUSED_LOOKUPS_RETRY_DELAY_SECONDS = 60;
 /**
  * Bound on the sanitised error message carried into the log line and the
  * `queue_dlq` finding (SQ-179). D1 error text is a diagnostic string, never
@@ -434,6 +436,9 @@ async function handlePoisonMessage(
  * Process one message. Returns:
  *   - `'ack'`     → caller should `message.ack()`
  *   - `'retry'`   → caller should rethrow to trigger Cloudflare retry
+ *   - `'retry-later'` → as `'retry'`, after `REFUSED_LOOKUPS_RETRY_DELAY_SECONDS`: the scan had DNS
+ *     lookups the resolver refused and never answered, so nothing was saved. Never on the last
+ *     attempt, where the scan is saved as measured so the domain stays in its cycle.
  *
  * Idempotency: a completed `(cycle_id, domain)` repairs progress before acking.
  * DLQ: when `attempts >= MAX_ATTEMPTS`, writes a marker row and returns `'ack'`
@@ -450,7 +455,7 @@ export async function processScanMessage(
 		/** Test seam: clock for `scans.scan_at` and the stamp. Defaults to `Date.now`. */
 		now?: () => number;
 	},
-): Promise<'ack' | 'retry'> {
+): Promise<'ack' | 'retry' | 'retry-later'> {
 	const clock = ctx.now ?? Date.now;
 	let parsed: ScanQueueMessage;
 	try {
@@ -552,6 +557,7 @@ export async function processScanMessage(
 		}
 
 		if (!captured) {
+			let refusedLookups = 0;
 			const result = await withTimeout(
 				handleToolsCall(
 					{ name: 'scan_domain', arguments: { domain: parsed.domain } },
@@ -565,6 +571,7 @@ export async function processScanMessage(
 						// pre-flight above could never find a payload to reuse.
 						scanResultCapture: (r) => {
 							captured = toTenantScanSnapshot(r);
+							refusedLookups = r.refusedLookups ?? 0;
 						},
 					},
 				),
@@ -576,6 +583,7 @@ export async function processScanMessage(
 				}
 				return 'retry';
 			}
+			if (refusedLookups > 0 && !isLastAttempt) return 'retry-later';
 		}
 	} catch (err) {
 		const reason = err instanceof Error ? err.message : 'queue_error';
@@ -635,7 +643,7 @@ export async function handleScanQueue(
 ): Promise<void> {
 	for (const message of batch.messages) {
 		const attempts = message.attempts ?? 1;
-		let outcome: 'ack' | 'retry';
+		let outcome: 'ack' | 'retry' | 'retry-later';
 		try {
 			outcome = await processScanMessage(message.body, attempts, env, {
 				waitUntil: (p) => ctx.waitUntil(p),
@@ -651,6 +659,8 @@ export async function handleScanQueue(
 		}
 		if (outcome === 'ack') {
 			message.ack();
+		} else if (outcome === 'retry-later') {
+			message.retry({ delaySeconds: REFUSED_LOOKUPS_RETRY_DELAY_SECONDS });
 		} else {
 			message.retry();
 		}

@@ -89,6 +89,15 @@ export const INFLIGHT_CLEANUP_MS = 30_000;
 /** Base delay (ms) between DNS retry attempts. Actual delay = base * (attempt+1) + jitter. */
 export const DNS_RETRY_BASE_DELAY_MS = 75;
 
+/** Wait (ms) before a lookup refused with HTTP 429 is asked again, when `Retry-After` does not ask for longer. */
+export const DNS_REFUSED_RETRY_DELAY_MS = 250;
+
+/**
+ * Longest wait (ms) a `Retry-After` can ask for. A refusal that arrives at the end of the 3 s
+ * lookup timeout, this wait and a full second try still fit in the 8 s per-check limit.
+ */
+export const DNS_REFUSED_RETRY_MAX_DELAY_MS = 1_000;
+
 /**
  * Default cap on concurrent outbound DoH fetches within a single `scan_domain`
  * fan-out. The ~19-way category fan-out would otherwise open all DoH

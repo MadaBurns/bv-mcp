@@ -11,6 +11,7 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 ### Fixed
 
 - A full scan no longer scores working DNSSEC as broken when one DNS resolver gives an incomplete answer. A scan now asks a second resolver before it reports a broken chain of trust. It scores DNSSEC 0 only when both agree, and leaves DNSSEC out of the score when they do not. An affected domain can score higher, for example D to B, and no longer changes grade between scans because of a missing key answer (scoring model 2.13.0).
+- A DNS lookup refused for too many requests (HTTP 429) is asked once more after a short wait, instead of failing at once. Refusals now show in the `doh_primary` analytics row as a fifth number, `http429`. A scan with lookups that stayed refused is not cached. In a queued portfolio scan it is tried again after a minute and nothing is saved, up to the last attempt, which is saved as before. No score weights change.
 
 ## [3.137.0] - 2026-12-24
 

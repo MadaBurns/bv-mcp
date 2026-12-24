@@ -283,14 +283,15 @@ export interface AnalyticsClient {
 	 * `doh_primary` summary — ONE row per completed (non-cached) scan with the
 	 * counts of PRIMARY DoH resolver attempts and failures by class (SQ-209).
 	 * Measures the single-resolver incident rate behind the SQ-202 failover
-	 * decision: a primary 5xx / network error / timeout abstains by design (no
-	 * secondary failover). Deliberately a SEPARATE index from `degradation` so
+	 * decision: a primary 5xx / network error / timeout / 429 refusal abstains by design
+	 * (no secondary failover). Deliberately a SEPARATE index from `degradation` so
 	 * the 15-min binding-degradation alert query is unaffected; a clean scan
 	 * still emits a row (all failure counts 0) so a rate has a denominator.
 	 *
 	 * Blob positions (doh_primary): blob1=outcome (`clean` | `failures`),
 	 * blob2=domain fingerprint, blob3=country, blob4=clientType, blob5=authTier.
-	 * Doubles: double1=attempts, double2=http5xx, double3=network, double4=timeout.
+	 * Doubles: double1=attempts, double2=http5xx, double3=network, double4=timeout,
+	 * double5=http429 (append-only; rows written before it existed read 0).
 	 */
 	emitDohPrimarySummary(
 		event: {
@@ -298,6 +299,7 @@ export interface AnalyticsClient {
 			http5xx: number;
 			network: number;
 			timeout: number;
+			http429?: number;
 			domain?: string;
 		} & AnalyticsContext,
 	): void;
@@ -621,16 +623,17 @@ function toolEventDataPoint(event: ToolEvent): AnalyticsDataPoint {
 	return { indexes: ['tool_call'], blobs: toolEventBlobs(event), doubles: toolEventDoubles(event) };
 }
 
-/** doh_primary data point: blob1=outcome, blob2=domain fingerprint, blob3-5=context; doubles 1-4 = attempts / http5xx / network / timeout. */
+/** doh_primary data point: blob1=outcome, blob2=domain fingerprint, blob3-5=context; doubles 1-5 = attempts / http5xx / network / timeout / http429. */
 function dohPrimaryDataPoint(event: DohPrimaryEvent): AnalyticsDataPoint {
+	const http429 = event.http429 ?? 0;
 	return {
 		indexes: ['doh_primary'],
 		blobs: [
-			event.http5xx + event.network + event.timeout > 0 ? 'failures' : 'clean',
+			event.http5xx + event.network + event.timeout + http429 > 0 ? 'failures' : 'clean',
 			fingerprintOrNone(event.domain),
 			...contextBlobs(event),
 		],
-		doubles: [sanitizeNumber(event.attempts), sanitizeNumber(event.http5xx), sanitizeNumber(event.network), sanitizeNumber(event.timeout)],
+		doubles: [event.attempts, event.http5xx, event.network, event.timeout, http429].map(sanitizeNumber),
 	};
 }
 

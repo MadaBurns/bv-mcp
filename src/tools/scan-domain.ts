@@ -217,7 +217,9 @@ export async function scanDomain(domain: string, kv?: KVNamespace, runtimeOption
 	// still use secondary confirmation when called directly by users.
 	// SQ-209: scan-scoped tally of PRIMARY DoH failures, summarised in ONE
 	// analytics row once the checks settle. Instrumentation only.
-	const primaryFailureTally: DohPrimaryFailureTally = { attempts: 0, http5xx: 0, network: 0, timeout: 0 };
+	const primaryFailureTally: DohPrimaryFailureTally = { attempts: 0, http5xx: 0, network: 0, timeout: 0, http429: 0 };
+	const refusedLookupsField = (): Pick<ScanDomainResult, 'refusedLookups'> =>
+		primaryFailureTally.refusedLookups ? { refusedLookups: primaryFailureTally.refusedLookups } : {};
 	const scanDns: QueryDnsOptions = {
 		skipSecondaryConfirmation: true,
 		primaryFailureTally,
@@ -272,7 +274,7 @@ export async function scanDomain(domain: string, kv?: KVNamespace, runtimeOption
 				} catch {
 					// The confirming retry itself failed transport-wise — treat the
 					// confirmed validating-SERVFAIL as a persistent unresolvable delegation.
-					return { ...buildDnsBrokenResult(domain, 'unresolvable'), scoringConfigHash };
+					return { ...buildDnsBrokenResult(domain, 'unresolvable'), scoringConfigHash, ...refusedLookupsField() };
 				}
 			}
 		} catch {
@@ -765,7 +767,7 @@ export async function scanDomain(domain: string, kv?: KVNamespace, runtimeOption
 	// non-scoring web posture section is attached here too, so it is cached with the result.
 	// SQ-487: the scored result is ready now and waits at most WEB_POSTURE_GRACE_MS for it; a check
 	// still running reads as not assessed ("deadline") and finishes under waitUntil.
-	result = await attachWebPosture({ ...result, scoringConfigHash }, webPostureRun, runtimeOptions?.waitUntil);
+	result = await attachWebPosture({ ...result, scoringConfigHash, ...refusedLookupsField() }, webPostureRun, runtimeOptions?.waitUntil);
 
 	// Cache the result (use configurable TTL if provided) — but ONLY when it is a real,
 	// gradeable measurement. An ungraded result (score.overall === null, arising from
@@ -782,7 +784,9 @@ export async function scanDomain(domain: string, kv?: KVNamespace, runtimeOption
 	// (test/characterization/scan-result-contract.spec.ts caught this on the first cut).
 	// A single errored category on an otherwise graded scan is ordinary partial
 	// degradation and keeps caching exactly as before — no new heuristic.
-	const isCacheableResult = result.score.overall !== null;
+	// One exception on the graded side: a scan with lookups still refused (HTTP 429) is not cached.
+	// The scan queue asks again after a wait, and a cached copy would hand it the same result.
+	const isCacheableResult = result.score.overall !== null && !result.refusedLookups;
 	if (isCacheableResult) {
 		// Defer the write via waitUntil when available to avoid blocking the response.
 		if (parentSignal?.aborted) throw parentSignal.reason ?? new Error('scan_aborted');
@@ -792,7 +796,7 @@ export async function scanDomain(domain: string, kv?: KVNamespace, runtimeOption
 		} else {
 			await cachePromise;
 		}
-	} else if (runtimeOptions?.analytics) {
+	} else if (result.score.overall === null && runtimeOptions?.analytics) {
 		const now = Date.now();
 		const last = recentUngradedRefusals.get(cacheKey);
 		const repeat = last !== undefined && now - last < UNGRADED_REPEAT_WINDOW_MS;
