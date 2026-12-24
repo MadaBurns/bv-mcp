@@ -8,6 +8,15 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.137.0] - 2026-12-24
+
+Partner keys get a daily total across all tools, as agent, developer and enterprise keys already have. No tool, check or score changes.
+
+### Changed
+
+- Partner keys have a daily total of 100,000 calls across all tools, on top of their per-tool limits, which are unchanged. The first call past it gets HTTP 429 (`-32029`, "… requests per day across all tools"), and allowed calls carry `x-quota-total-remaining`. A `scan_domain` run larger than that on one partner key now stops at the total. An owner key that runs as partner, because its address is outside the owner allowlist or can't be seen, gets the same total. Service-binding calls to `/internal/*` are not counted. Free and owner keys are unchanged (#1624).
+- Updated `hono` to 4.13.27 and `marked` to 18.4.2 (#1618, #1619). Lint, browser test and CodeQL tooling is updated too (#1613, #1615, #1620, #1621). No response behaviour changes are intended.
+
 ## [3.136.0] - 2026-12-23
 
 A DNS lookup that gets no answer is no longer reported as a fault, and one slow nameserver no longer loses a whole check. Two kinds of score change are possible (scoring model 2.12.0, dns-checks 2.17.0). A domain whose lookup failed can score higher, or have a category left out of the score. A domain whose direct nameserver check used to time out can score lower, when the answers it now keeps prove a defect.
