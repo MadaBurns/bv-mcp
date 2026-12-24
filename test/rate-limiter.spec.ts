@@ -15,6 +15,7 @@ import {
 	GLOBAL_CEILING_ISOLATE_FANOUT_ESTIMATE,
 	denyBiasedGlobalCeiling,
 } from '../src/lib/rate-limiter';
+import { pinRateLimitWindow } from './helpers/rate-limit-window';
 
 afterEach(() => {
 	resetAllRateLimits();
@@ -198,6 +199,8 @@ describe('rate-limiter', () => {
 		});
 
 		it('serializes concurrent KV checks per IP to reduce local race bypass', async () => {
+			// The limit counts per clock minute, so a run that crosses one would be allowed more.
+			pinRateLimitWindow();
 			const kvState = new Map<string, string>();
 			const kv = {
 				get: vi.fn(async (key: string) => kvState.get(key) ?? null),

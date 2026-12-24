@@ -6,6 +6,7 @@ import { checkToolDailyRateLimit, resetAllRateLimits, resetAllRateLimitsKv } fro
 import { getLegacyStreamCount, resetLegacySseState } from '../src/lib/legacy-sse';
 import { resetSessions } from '../src/lib/session';
 import { ACTIVE_SESSIONS } from '../src/lib/session-memory';
+import { pinRateLimitWindow } from './helpers/rate-limit-window';
 
 const TEST_API_KEY = 'test-api-key';
 
@@ -1695,6 +1696,8 @@ describe('DNS Security MCP Server', () => {
 		});
 
 		it('tools/call notifications consume exactly one rate-limit unit per request', async () => {
+			// The limit counts per clock minute, so a run that crosses one would be allowed more.
+			pinRateLimitWindow();
 			const sessionId = await initSession();
 
 			for (let i = 0; i < 50; i++) {
@@ -1735,8 +1738,22 @@ describe('DNS Security MCP Server', () => {
 		});
 
 		it('unauthenticated scan_domain requests are capped at 25/day', async () => {
-			vi.useFakeTimers();
+			// Fake only Date: the quota windows read the clock. Faking setTimeout too froze the
+			// scan's own timers (DoH retry backoff, per-check killer, scan ceiling), so one slow
+			// DoH answer hung the case until the test timeout.
+			vi.useFakeTimers({ toFake: ['Date'] });
 			vi.setSystemTime(new Date('2026-03-07T00:00:00Z'));
+			// The quota is under test, not the scan: answer every outbound fetch with an empty
+			// NXDOMAIN. Live scans made this case take 8-14s alone, and it passed fast in the
+			// full file only because the scan alias case above had left example.com in the
+			// in-memory scan cache.
+			vi.spyOn(globalThis, 'fetch').mockImplementation(
+				async () =>
+					new Response(JSON.stringify({ Status: 3, TC: false, RD: true, RA: true, AD: false, CD: false, Question: [], Answer: [] }), {
+						status: 200,
+						headers: { 'content-type': 'application/dns-json' },
+					}),
+			);
 
 			try {
 				const sessionId = await initSession();

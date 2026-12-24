@@ -1,5 +1,5 @@
 import { env, runInDurableObject, createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from '../../src/index';
 import { resetQuotaCoordinatorState, EMA_REGISTRY_INSTANCE_NAME, type QuotaCoordinator } from '../../src/lib/quota-coordinator';
 import { MAX_REQUEST_BODY_BYTES, OAUTH_JWT_TTL_SECONDS } from '../../src/lib/config';
@@ -201,6 +201,9 @@ beforeAll(async () => {
 	rogue = await makeSigner('k1');
 });
 
+/** Resetting stored state visits 50 storage objects; on a slow CI runner that can pass the 10 s hook default. */
+const STATE_RESET_TIMEOUT_MS = 30_000;
+
 beforeEach(async () => {
 	await clearKvPrefix(env.SESSION_STORE, 'oauth:');
 	await resetQuotaCoordinatorState(env.QUOTA_COORDINATOR);
@@ -208,14 +211,17 @@ beforeEach(async () => {
 	jwksFetches = 0;
 	stubNetwork();
 	await putRegistryRecord(tenant());
-});
+}, STATE_RESET_TIMEOUT_MS);
 
 afterEach(async () => {
 	vi.unstubAllGlobals();
 	vi.restoreAllMocks();
 	await clearKvPrefix(env.SESSION_STORE, 'oauth:');
+}, STATE_RESET_TIMEOUT_MS);
+// beforeEach already resets the quota state, so once at the end is enough here.
+afterAll(async () => {
 	await resetQuotaCoordinatorState(env.QUOTA_COORDINATOR);
-});
+}, STATE_RESET_TIMEOUT_MS);
 
 describe('POST /oauth/token grant_type=jwt-bearer (ID-JAG)', () => {
 	it('mints a tenant-tier access token with scope mcp and no refresh_token', async () => {
