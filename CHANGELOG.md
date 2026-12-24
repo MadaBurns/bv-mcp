@@ -8,15 +8,15 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
-Some DKIM scores can change (scoring model 2.14.0, dns-checks 2.18.0). A domain with an RSA key just under 2048 or 1024 bits scores lower on DKIM. A key that is cut off in DNS, or two short keys of different sizes, can score lower or higher.
+Some DKIM scores can change (scoring model 2.14.0, dns-checks 2.18.0). DKIM scores lower for a domain whose only RSA key is complete, in the usual encoding with exponent 65537, and of 1816 to 2047 or 656 to 1023 bits, when there is no other DKIM finding and every lookup is answered. With several keys, or with a cut-off or oversized key, the score can fall, rise or stay the same.
 
 ### Fixed
 
 - A full scan no longer scores working DNSSEC as broken when one DNS resolver gives an incomplete answer. A scan now asks a second resolver before it reports a broken chain of trust. It scores DNSSEC 0 only when both agree, and leaves DNSSEC out of the score when they do not. An affected domain can score higher, for example D to B, and no longer changes grade between scans because of a missing key answer (scoring model 2.13.0).
-- **`check_dkim` reports the exact size of an RSA key.** In the usual encoding, a key of 1816 to 2047 bits was reported as 2048 bits with no finding, and a key of 656 to 1023 bits was reported as 1024. The first group now gets the "Below recommended RSA key" finding and the second the "Weak RSA key" finding. Keys of exactly 1024, 2048, 3072 and 4096 bits score as before.
-- A key with a non-standard header that is cut off in DNS is reported as malformed and scores 75 for DKIM, and so does a key that declares more than 16384 bits. Before, the score came from the length of the text, so a key of 150 characters or more falls from 100 or 85, and a shorter fragment rises from 60 (or falls from 85 when it is under 50 characters and has no `k=` tag).
-- Two short keys of different sizes count once when both get the same finding ("Below recommended RSA key" or "Weak RSA key"), as two of the same size already did. The finding for the smallest key is kept. The DKIM score rises when two keys used to get different findings and now get the same one: 1152 and 1536 bits, both in the bare PKCS#1 encoding, go from 70 to 85. It falls when the exact sizes give two different findings: 1024 and 2047 bits go from 85 to 70, and so do 1024 and 1152 bits, both bare PKCS#1.
-- When the lookups for a wildcard DKIM record fail and the other selectors read as revoked, DKIM is not assessed unless a key has a finding of its own. A key just under 2048 bits, a long cut-off key and a key that declares more than 16384 bits now have one, so DKIM is scored (85 or 75) where it was not assessed.
+- **`check_dkim` reports the exact size of an RSA key.** In the usual encoding, with exponent 65537, a key of 1816 to 2047 bits was reported as 2048 bits with no finding, and a key of 656 to 1023 bits was reported as 1024. The first now gets the "Below recommended RSA key" finding and the second the "Weak RSA key" finding. As the only key, with no other finding, the first scores 85 instead of 100 and the second 60 instead of 85. A single complete key of 1024, 2048, 3072 or 4096 bits scores as before.
+- A key with a non-standard header is reported as malformed when it is cut off in DNS before the end of its modulus, and so is a key that declares more than 16384 bits. On its own, a fragment too short to show its size is scored as before.
+- When keys are found at more than one selector, short keys with the same finding count once, whatever their sizes. The finding for the smallest key is kept. In tests with one key in the usual encoding at each of two selectors, 1024 and 2047 bits went from 85 to 70, 512 and 1023 bits from 45 to 60, and 1536 and 2047 bits stayed at 85.
+- When the lookups for a wildcard DKIM record fail, DKIM can now be scored where it was not assessed, because the key now has a finding. This can happen with a key just under 2048 bits, or with a cut-off or oversized key of 350 characters or more.
 
 ## [3.137.0] - 2026-12-24
 
