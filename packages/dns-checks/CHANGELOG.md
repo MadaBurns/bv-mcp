@@ -4,6 +4,23 @@ All notable changes to `@blackveil/dns-checks` are documented here. The format i
 
 ## [Unreleased]
 
+## [2.18.0]
+
+This is scoring model 2.13.0. It brings the DKIM key-size change of dns-checks 2.12.1 (scoring model 2.7.1) to the current package. Failed lookups are handled as in dns-checks 2.17.0, except for the wildcard case below.
+
+### Fixed
+
+- `checkDKIM` and `analyzeKeyStrength` read the exact RSA key size from the key, in either public key encoding. Before, a key of 1816 to 2047 bits (1992 to 2047 in the bare PKCS#1 encoding) was reported as 2048 bits and raised no finding, and a key of 656 to 1023 bits (816 to 1023) was reported as 1024. The `dkim` category score falls from 100 to 85 for the first group and from 85 to 60 for the second. Other sizes below 2048 keep their score and are now listed at their real size. Keys of exactly 1024, 2048, 3072 and 4096 bits score as before.
+- A key without one of the five standard headers is reported as truncated when its text ends before its modulus does. Keys with a standard header keep the existing 70% rule.
+- An RSA key that declares more than 16384 bits is a `high` "Malformed DKIM key" finding that says the key could not be read. The declared size is not printed, and `metadata.dkimKeys` lists it as `unparseable-key`.
+
+### Changed
+
+- Short keys found while probing selectors are grouped by severity and title, and the smallest key is kept, so two short keys of different sizes in the same group are penalized once, which can raise a score. The note's title is unchanged and its text now says so. A 1024-bit key and one of 1025 to 2047 bits are in different groups. `metadata.dkimKeys` still lists every key.
+- When the wildcard DKIM lookups fail beside a key of 1816 to 2047 bits, `checkDKIM` now gives a `partial` result with the short-key finding, as it already did for a 1024-bit key. It was not assessed before, because the key was read as 2048 bits.
+
+The affected population has not been measured.
+
 ## [2.17.0]
 
 ### Added

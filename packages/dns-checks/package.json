@@ -1,6 +1,6 @@
 {
 	"name": "@blackveil/dns-checks",
-	"version": "2.17.0",
+	"version": "2.18.0",
 	"description": "BlackVeil Security SDK for DNS and email security checks. Use your own resolver or HTTP client to assess SPF, DKIM, DMARC and more with built-in scoring.",
 	"keywords": [
 		"blackveil",

@@ -967,8 +967,20 @@
  *   Each is asked once more first, unless the reply took over half a second. NXDOMAIN and empty NOERROR answers score as before. Population
  *   impact is UNMEASURED against the corpus. No scoring weights, severity penalties, thresholds or
  *   profile rules changed.
+ * - 2.13.0 — DKIM reads the exact RSA key size from the key itself (dns-checks 2.18.0). SCORE-BEARING
+ *   for affected keys. Scoring model 2.7.1 (dns-checks 2.12.1) made the same change to the older
+ *   2.7.0 line. A key of 1816 to 2047 bits (1992 to 2047 in the bare PKCS#1 encoding) was read as
+ *   2048; it now raises the medium short-key finding and the synthetic DKIM category score falls from
+ *   100 to 85. A key of 656 to 1023 bits (816 to 1023) was read as 1024; it now raises the critical
+ *   weak-key finding and the score falls from 85 to 60.
+ *   A key without a standard header whose text ends inside its modulus is high (score 75), and so is
+ *   one that declares more than 16384 bits. Short keys are grouped by severity and title rather than
+ *   by size, so two sizes in the same group count once, which can raise a score. When the wildcard
+ *   lookups fail beside a key of 1816 to 2047 bits, DKIM is scored with that finding; it was not
+ *   assessed. Failed lookups are otherwise handled as in 2.12.0. Population impact is UNMEASURED
+ *   against the corpus. No scoring weights, severity penalties, thresholds or profile rules changed.
  */
-export const SCORING_MODEL_VERSION = '2.12.0';
+export const SCORING_MODEL_VERSION = '2.13.0';
 
 /** Marker returned for an unset / default (un-overridden) scoring config. */
 const DEFAULT_CONFIG_MARKER = 'default';

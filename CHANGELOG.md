@@ -8,6 +8,14 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+Some DKIM scores can change (scoring model 2.13.0, dns-checks 2.18.0). A domain with an RSA key just under 2048 or 1024 bits can score lower. A domain with two short keys of different sizes can score higher.
+
+### Fixed
+
+- **`check_dkim` reports the exact size of an RSA key.** In the usual encoding, a key of 1816 to 2047 bits was reported as 2048 bits with no finding, and a key of 656 to 1023 bits was reported as 1024. The first group now gets the "Below recommended RSA key" finding and the second the "Weak RSA key" finding. Keys of exactly 1024, 2048, 3072 and 4096 bits score as before.
+- A key with a non-standard header that is cut off in DNS is reported as malformed, and so is a key that declares more than 16384 bits.
+- Two short keys of different sizes count once when both get the same finding ("Below recommended RSA key" or "Weak RSA key"), as two of the same size already did. The finding for the smallest key is kept.
+
 ## [3.137.0] - 2026-12-24
 
 Partner keys get a daily total across all tools, as agent, developer and enterprise keys already have. No tool, check or score changes.
