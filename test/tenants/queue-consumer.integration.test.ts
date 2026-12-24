@@ -47,6 +47,9 @@ const COMPLETED_SCANS_SQL = `
 	  AND (SELECT COUNT(*) FROM findings f WHERE f.scan_id = s.id AND f.domain = s.domain) >= COALESCE(s.finding_count, 0)
 `;
 const SYNC_COMPLETED_SQL = 'UPDATE tenant_cycles SET completed_total = MAX(completed_total, ?) WHERE id = ? AND sub_tenant_id = ?';
+// One-domain cycle: every message reaches the expected total, so it recounts.
+const CYCLE_TOTALS_SQL = 'SELECT expected_total, errored_total FROM tenant_cycles WHERE id = ? AND sub_tenant_id = ?';
+const SAVED_SCANS_SQL = 'SELECT COUNT(*) AS saved FROM scans WHERE cycle_id = ?';
 const SCANS_INSERT_SQL =
 	'INSERT INTO scans (id, domain, scan_at, score, grade, maturity_stage, finding_count, result_json, cycle_id) ' +
 	'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)';
@@ -427,11 +430,12 @@ describe('processScanMessage', () => {
 		const registry = makeMockD1({
 			throwOnSql: failures,
 			rowsBySql: {
+				[CYCLE_TOTALS_SQL]: [{ expected_total: 1, errored_total: 0 }],
 				'SELECT active FROM sub_tenants WHERE id = ? LIMIT 1': [{ active: 1 }],
 				[REGISTRY_LOOKUP_SQL]: [{ id: TEST_TENANT_ID, super_tenant_id: 'super-tenant-1', d1_db_id: 'x', active: 1 }],
 			},
 		});
-		const rows: Record<string, unknown[]> = { [COMPLETED_SCANS_SQL]: [{ completed_total: 1 }] };
+		const rows: Record<string, unknown[]> = { [COMPLETED_SCANS_SQL]: [{ completed_total: 1 }], [SAVED_SCANS_SQL]: [{ saved: 1 }] };
 		const tenant = makeMockD1({ rowsBySql: rows });
 		const customEnv = { ...env, TENANT_REGISTRY_DB: registry.db, [TEST_TENANT_BINDING]: tenant.db };
 		handleToolsCallMock.mockImplementation(async (_call, _kv, options) => {
@@ -675,11 +679,12 @@ describe('processScanMessage', () => {
 		const registry = makeMockD1({
 			throwOnSql: failures,
 			rowsBySql: {
+				[CYCLE_TOTALS_SQL]: [{ expected_total: 1, errored_total: 0 }],
 				'SELECT active FROM sub_tenants WHERE id = ? LIMIT 1': [{ active: 1 }],
 				[REGISTRY_LOOKUP_SQL]: [{ id: TEST_TENANT_ID, super_tenant_id: 'super-tenant-1', d1_db_id: 'x', active: 1 }],
 			},
 		});
-		const rows: Record<string, unknown[]> = { [COMPLETED_SCANS_SQL]: [{ completed_total: 1 }] };
+		const rows: Record<string, unknown[]> = { [COMPLETED_SCANS_SQL]: [{ completed_total: 1 }], [SAVED_SCANS_SQL]: [{ saved: 1 }] };
 		const tenant = makeMockD1({ rowsBySql: rows });
 		const customEnv = { ...env, TENANT_REGISTRY_DB: registry.db, [TEST_TENANT_BINDING]: tenant.db };
 		handleToolsCallMock.mockResolvedValue({ isError: true, content: [] });
@@ -732,6 +737,96 @@ describe('processScanMessage', () => {
 	// fire `setTimeout` callbacks under workerd's `cloudflare:test` pool.
 	// The error path is exercised by the rejecting-handleToolsCall case
 	// above (same code branch — `withTimeout` simply rejects).
+});
+
+describe('a scan with DNS lookups still refused', () => {
+	const validMsg = {
+		cycle_id: 'cycle_test_003',
+		sub_tenant_id: TEST_TENANT_ID,
+		domain: 'example.com',
+	};
+
+	async function consume(attempts: number, refusedLookups: number | undefined) {
+		resetTenantResolverCache();
+		handleToolsCallMock.mockImplementation(async (_call, _kv, runtimeOptions) => {
+			(runtimeOptions as { scanResultCapture: (r: unknown) => void }).scanResultCapture({
+				...makeScanDomainResult('example.com', { score: 90, grade: 'A' }),
+				...(refusedLookups === undefined ? {} : { refusedLookups }),
+			});
+			return { isError: false, content: [{ type: 'text', text: 'ok' }] };
+		});
+		const { handleScanQueue } = await import('../../src/tenants/queue-consumer');
+		const { customEnv, tenantCalls } = buildEnv();
+		const ack = vi.fn();
+		const retry = vi.fn();
+		const batch = {
+			queue: 'BV_SCANNER_QUEUE',
+			messages: [{ id: 'msg-0', body: validMsg, attempts, timestamp: new Date(), ack, retry }],
+		} as unknown as MessageBatch<unknown>;
+		await handleScanQueue(batch, customEnv, createExecutionContext());
+		return { ack, retry, writes: tenantCalls.filter((c) => /^(INSERT|UPDATE|DELETE)/.test(c.sql)) };
+	}
+
+	it('is put back on the queue with a delay and saves nothing', async () => {
+		const { ack, retry, writes } = await consume(1, 3);
+		expect(ack).not.toHaveBeenCalled();
+		expect(retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 60 });
+		expect(writes).toEqual([]);
+	});
+
+	it('is saved with its grade on the last attempt, as a scan with no refusal is', async () => {
+		const { MAX_ATTEMPTS } = await import('../../src/tenants/queue-consumer');
+		const refused = await consume(MAX_ATTEMPTS, 3);
+		const unrefused = await consume(MAX_ATTEMPTS, undefined);
+		for (const { ack, retry, writes } of [refused, unrefused]) {
+			expect(ack).toHaveBeenCalledOnce();
+			expect(retry).not.toHaveBeenCalled();
+			const inserts = writes.filter((c) => c.sql === SCANS_INSERT_SQL);
+			expect(inserts).toHaveLength(1);
+			expect(inserts[0]!.binds.slice(3, 5)).toEqual([90, 'A']);
+		}
+		expect(refused.writes.map((c) => c.sql)).toEqual(unrefused.writes.map((c) => c.sql));
+	});
+});
+
+describe('a message that fails for a passing reason', () => {
+	const validMsg = {
+		cycle_id: 'cycle_test_004',
+		sub_tenant_id: TEST_TENANT_ID,
+		domain: 'example.com',
+	};
+
+	async function deliver(attempts: number, overrides: Record<string, unknown> = {}) {
+		const { handleScanQueue } = await import('../../src/tenants/queue-consumer');
+		const { customEnv } = buildEnv(overrides);
+		const ack = vi.fn();
+		const retry = vi.fn();
+		const batch = {
+			queue: 'BV_SCANNER_QUEUE',
+			messages: [{ id: 'msg-0', body: validMsg, attempts, timestamp: new Date(), ack, retry }],
+		} as unknown as MessageBatch<unknown>;
+		await handleScanQueue(batch, customEnv, createExecutionContext());
+		return { ack, retry };
+	}
+
+	it.each([
+		{ attempts: 1, delaySeconds: 30 },
+		{ attempts: 2, delaySeconds: 60 },
+	])('waits $delaySeconds s after failed scan attempt $attempts, so the attempts are not spent within seconds', async ({ attempts, delaySeconds }) => {
+		handleToolsCallMock.mockRejectedValue(new Error('simulated scan failure'));
+		const { ack, retry } = await deliver(attempts);
+		expect(ack).not.toHaveBeenCalled();
+		expect(retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds });
+	});
+
+	it('waits after a database failure too, also past the last scan attempt', async () => {
+		const { MAX_ATTEMPTS } = await import('../../src/tenants/queue-consumer');
+		const failing = makeMockD1({ throwOnSql: new Set([SCAN_COMPLETION_PROBE_SQL]) });
+		const { ack, retry } = await deliver(MAX_ATTEMPTS, { [TEST_TENANT_BINDING]: failing.db });
+		expect(handleToolsCallMock).not.toHaveBeenCalled();
+		expect(ack).not.toHaveBeenCalled();
+		expect(retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 90 });
+	});
 });
 
 describe('handleScanQueue', () => {

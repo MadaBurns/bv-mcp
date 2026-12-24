@@ -421,14 +421,14 @@ describe('POST /internal/tenants/scan', () => {
 		const registry = makeMockD1({
 			[REGISTRY_LOOKUP_SQL]: [{ id: TEST_TENANT_ID, super_tenant_id: 'super-tenant-1', d1_db_id: 'fake-d1-uuid', active: 1 }],
 		});
-		const queueSend = async () => {};
+		const sendBatch = async () => {};
 		const customEnv = {
 			...env,
 			BV_MCP_TENANT_KEY: TEST_INTERNAL_KEY,
 			REQUIRE_INTERNAL_AUTH: 'true',
 			TENANT_REGISTRY_DB: registry.db,
 			[TEST_TENANT_BINDING]: tenantDb,
-			BV_SCANNER_QUEUE: { send: queueSend },
+			BV_SCANNER_QUEUE: { sendBatch },
 			QUOTA_COORDINATOR: undefined,
 		} as unknown as TestEnv;
 		const res = await sendRequest(makeReq({ mode: 'queue', domain_ids: enrolled }), customEnv);

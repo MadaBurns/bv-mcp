@@ -41,7 +41,6 @@ import {
 import { discoverBrandDomains, discoveryCompleteness } from '../tools/discover-brand-domains';
 import { brandPublishedEvidence, type BrandEvidenceObservation } from '../lib/brand-evidence';
 import { certificateIndexOptions, ctSourceOptions, type CtSourceEnv } from '../worker/runtime-config';
-import { parseWebPostureEnabled } from '../tools/scan/web-posture';
 import { computeFingerprint, fingerprintsDiffer } from './dns-fingerprint';
 import { resolveTenant, type ResolverEnv, type TenantDbHandle } from './tenant-resolver';
 import { recordAuditEvent } from './audit';
@@ -61,7 +60,7 @@ import type { QuotaCoordinator } from '../lib/quota-coordinator';
  * without dragging in the full ambient definitions.
  */
 type ScanQueueProducer = {
-	send(message: ScanQueueMessage, options?: { contentType?: 'json' }): Promise<unknown>;
+	sendBatch(messages: { body: ScanQueueMessage; contentType?: 'json' }[]): Promise<unknown>;
 };
 
 type TenantEnv = ResolverEnv & CtSourceEnv & {
@@ -101,6 +100,11 @@ export const tenantRoutes = new Hono<{ Bindings: TenantEnv }>();
 const DEFAULT_SCAN_CONCURRENCY = 10;
 /** Keep default sync scans small; larger sets use the existing queue producer. */
 export const MAX_DEFAULT_SYNC_SCAN_DOMAINS = 50;
+/**
+ * The most messages one `sendBatch` call takes. A call is also limited to 256 KB; a scan
+ * message is under 600 bytes (schema-bounded ids and domain), so 100 stay well under it.
+ */
+const SCAN_QUEUE_SEND_BATCH_SIZE = 100;
 const PORTFOLIO_UPSERT_SQL =
 	'INSERT INTO domains (domain, source, added_at) VALUES (?, ?, ?) ' + 'ON CONFLICT(domain) DO UPDATE SET source = excluded.source';
 /** Default discovery seeds. A domain that discovery added is not a seed: one wrong match would vouch for the next. */
@@ -747,42 +751,41 @@ tenantRoutes.post('/scan', async (c) => {
 		const concurrency = body.concurrency ?? DEFAULT_SCAN_CONCURRENCY;
 		const startedAt = Date.now();
 
-		// Phase 2 fast-path: enqueue one message per domain and return 202.
+		// Phase 2 fast-path: enqueue one message per domain, in groups, and return 202.
 		// Validation has already run above, so the producer never burns queue
 		// space on bad input. The consumer (handleScanQueue) is responsible for
 		// running the actual scan + persisting rows.
 		if (shouldQueue) {
+			// A domain named twice is sent once, as the immediate path scans it once: two runs
+			// of one domain at once collide, and the loser's failure marker can beat a good scan.
+			const queueTargets = [...new Set(validated)];
 			let queued = 0;
-			for (const domain of validated) {
+			for (let i = 0; i < queueTargets.length; i += SCAN_QUEUE_SEND_BATCH_SIZE) {
+				const group = queueTargets.slice(i, i + SCAN_QUEUE_SEND_BATCH_SIZE).map((domain) => ({
+					body: { cycle_id: cycleId, sub_tenant_id: tenant.subTenantId, domain, force_refresh: body.force_refresh },
+					contentType: 'json' as const,
+				}));
 				try {
-					await scannerQueue!.send(
-						{
-							cycle_id: cycleId,
-							sub_tenant_id: tenant.subTenantId,
-							domain,
-							force_refresh: body.force_refresh,
-						},
-						{ contentType: 'json' },
-					);
-					queued += 1;
+					await scannerQueue!.sendBatch(group);
+					queued += group.length;
 				} catch {
-					// Per-message send failures are logged elsewhere; surface aggregate
-					// shortfall in the response so the caller can decide to retry.
+					// A failed group is left out of `queued`; surface the shortfall in
+					// the response so the caller can decide to retry.
 				}
 			}
-			const notInPortfolio = enrolledForQueue ? [...new Set(validated)].filter((d) => !enrolledForQueue.has(d)) : [];
+			const notInPortfolio = enrolledForQueue ? queueTargets.filter((d) => !enrolledForQueue.has(d)) : [];
 			dispatchAudit(c, {
 				action: 'scan.start',
 				resourceType: 'cycle',
 				resourceId: cycleId,
 				subTenantId: tenantOrErr,
 				outcome: 'success',
-				blob: { total: validated.length, queued, not_in_portfolio: notInPortfolio.length },
+				blob: { total: queueTargets.length, queued, not_in_portfolio: notInPortfolio.length },
 			});
 			return c.json(
 				{
 					cycle_id: cycleId,
-					total: validated.length,
+					total: queueTargets.length,
 					queued,
 					/** Queued and scanned, but never saved, so they will not be in the cycle report. */
 					not_in_portfolio: notInPortfolio,
@@ -809,7 +812,8 @@ tenantRoutes.post('/scan', async (c) => {
 			perCheckTimeoutMs: parsePerCheckTimeout(c.env.PER_CHECK_TIMEOUT_MS),
 			secondaryDoh: c.env.BV_DOH_ENDPOINT ? { endpoint: c.env.BV_DOH_ENDPOINT, token: c.env.BV_DOH_TOKEN } : undefined,
 			...certificateIndexOptions(c.env),
-			webPostureEnabled: parseWebPostureEnabled(c.env.WEB_POSTURE_ENABLED),
+			// The saved snapshot and this response hold no web posture section, so it does not run.
+			webPostureEnabled: false,
 			forceRefresh: body.force_refresh,
 		};
 
@@ -868,6 +872,7 @@ tenantRoutes.post('/scan', async (c) => {
 					}
 
 					let captured: TenantScanSnapshot | null = null;
+					let refusedLookups = 0;
 					const result = await handleToolsCall({ name: 'scan_domain', arguments: { domain } }, c.env.SCAN_CACHE, {
 						...runtimeBase,
 						// scan_domain is an orchestrator and never invokes `resultCapture`
@@ -876,9 +881,19 @@ tenantRoutes.post('/scan', async (c) => {
 						// score/grade/result_json and no findings rows.
 						scanResultCapture: (r) => {
 							captured = toTenantScanSnapshot(r);
+							refusedLookups = r.refusedLookups ?? 0;
 						},
 					});
-					return { domain, result, captured: captured as TenantScanSnapshot | null, measuredAt: null, alreadySaved: false };
+					// DNS lookups the resolver refused can move the grade. The scan counts as failed and is
+					// not saved; the caller can scan the domain again under the same cycle id.
+					const failed = result.isError || refusedLookups > 0;
+					return {
+						domain,
+						result: { isError: failed },
+						captured: captured as TenantScanSnapshot | null,
+						measuredAt: null,
+						alreadySaved: false,
+					};
 				}),
 			);
 

@@ -12,13 +12,14 @@ function mockDataset() {
 }
 
 describe('emitDohPrimarySummary (doh_primary layout)', () => {
-	it('writes outcome, domain fingerprint and context blobs plus the four counters in order', () => {
+	it('writes outcome, domain fingerprint and context blobs plus the five counters in order', () => {
 		const ds = mockDataset();
 		createAnalyticsClient(ds).emitDohPrimarySummary({
 			attempts: 12,
 			http5xx: 1,
 			network: 2,
 			timeout: 3,
+			http429: 4,
 			domain: 'example.com',
 			country: 'NZ',
 			clientType: 'claude_code',
@@ -28,7 +29,7 @@ describe('emitDohPrimarySummary (doh_primary layout)', () => {
 		expect(ds.writeDataPoint).toHaveBeenCalledWith({
 			indexes: ['doh_primary'],
 			blobs: ['failures', hashDomain('example.com'), 'NZ', 'claude_code', 'agent'],
-			doubles: [12, 1, 2, 3],
+			doubles: [12, 1, 2, 3, 4],
 		});
 	});
 
@@ -38,7 +39,7 @@ describe('emitDohPrimarySummary (doh_primary layout)', () => {
 		expect(ds.writeDataPoint).toHaveBeenCalledWith({
 			indexes: ['doh_primary'],
 			blobs: ['clean', 'none', 'unknown', 'unknown', 'anon'],
-			doubles: [7, 0, 0, 0],
+			doubles: [7, 0, 0, 0, 0],
 		});
 	});
 
@@ -46,6 +47,7 @@ describe('emitDohPrimarySummary (doh_primary layout)', () => {
 		['http5xx', { http5xx: 1, network: 0, timeout: 0 }],
 		['network', { http5xx: 0, network: 1, timeout: 0 }],
 		['timeout', { http5xx: 0, network: 0, timeout: 1 }],
+		['http429', { http5xx: 0, network: 0, timeout: 0, http429: 1 }],
 	])('flags failures when only %s is non-zero', (_label, counts) => {
 		const ds = mockDataset();
 		createAnalyticsClient(ds).emitDohPrimarySummary({ attempts: 1, ...counts });
@@ -56,7 +58,7 @@ describe('emitDohPrimarySummary (doh_primary layout)', () => {
 		const ds = mockDataset();
 		createAnalyticsClient(ds).emitDohPrimarySummary({ attempts: Number.NaN, http5xx: -3, network: 0, timeout: 0 });
 		const point = ds.writeDataPoint.mock.calls[0][0];
-		expect(point.doubles).toEqual([0, 0, 0, 0]);
+		expect(point.doubles).toEqual([0, 0, 0, 0, 0]);
 		// The failure-class decision uses the raw (unclamped) sum: -3 is not > 0.
 		expect(point.blobs[0]).toBe('clean');
 	});

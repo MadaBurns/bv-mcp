@@ -109,14 +109,16 @@ export async function runCheckRetry(
  * A direct call computes a different result (e.g. `check_ssl` adds CT certificate metadata) and
  * is not bound to this scan's timeout and abort signal, so the two must never join each other's
  * run. Direct check_* calls keep their own KV-backed per-check cache under `buildCheckCacheKey`.
+ *
+ * `run` returns whatever a joining scan needs beside the check result (its lookup tally).
  */
-export function runDedupedCheck(
+export function runDedupedCheck<T>(
 	domain: string,
 	category: CheckCategory,
-	run: () => Promise<CheckResult>,
+	run: () => Promise<T>,
 	skipCache?: boolean,
 	keyVariant?: string,
-): Promise<CheckResult> {
+): Promise<T> {
 	return runWithCache(buildScanCheckInflightKey(domain, category, keyVariant), run, undefined, undefined, skipCache, () => false, true);
 }
 

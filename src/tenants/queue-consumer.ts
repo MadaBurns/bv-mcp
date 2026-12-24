@@ -30,10 +30,9 @@ import { createAnalyticsClient, hashDomain } from '../lib/analytics';
 import { parseScoringConfigCached } from '../lib/scoring-config';
 import { parseCacheTtl, parsePerCheckTimeout, parseScanTimeout } from '../lib/config';
 import { ScanQueueMessageSchema, TENANT_ID_REGEX, type ScanQueueMessage } from '../schemas/tenant-internal';
-import { synchronizeCycleProgress } from './cycle-progress';
+import { synchronizeCycleProgressIfDue } from './cycle-progress';
 import { resolveTenant, type ResolverEnv, type TenantDbHandle } from './tenant-resolver';
 import { certificateIndexOptions, type CertificateIndexEnv } from '../worker/runtime-config';
-import { parseWebPostureEnabled } from '../tools/scan/web-posture';
 import { resolveAccumulatorShardModeFromEnv } from '../lib/profile-accumulator';
 import { parseTenantScanSnapshot, toTenantScanSnapshot, type TenantScanSnapshot } from './scan-snapshot';
 import { logError, sanitizeString } from '../lib/log';
@@ -43,6 +42,10 @@ import type { Finding } from '../lib/scoring';
 export const QUEUE_MESSAGE_TIMEOUT_MS = 20_000;
 /** After this many delivery attempts, the consumer writes a DLQ row and acks. */
 export const MAX_ATTEMPTS = 3;
+/** Wait before a scan with DNS lookups still refused (HTTP 429) is delivered again, so the resolver's limit can clear. */
+export const REFUSED_LOOKUPS_RETRY_DELAY_SECONDS = 60;
+/** Wait per attempt already made before any other failed message is delivered again (30 s, 60 s, ...). */
+const FAILURE_RETRY_DELAY_SECONDS = 30;
 /**
  * Bound on the sanitised error message carried into the log line and the
  * `queue_dlq` finding (SQ-179). D1 error text is a diagnostic string, never
@@ -355,7 +358,7 @@ export async function repairPartialScanIfNeeded(tenantDb: TenantDbHandle, cycleI
 /** Registry writes are retryable even after the scan's attempt budget is spent. */
 async function finishMessage(env: ScanQueueConsumerEnv, tenantDb: TenantDbHandle, msg: ScanQueueMessage): Promise<'ack' | 'retry'> {
 	try {
-		await synchronizeCycleProgress(env.TENANT_REGISTRY_DB, tenantDb, msg.sub_tenant_id, msg.cycle_id);
+		await synchronizeCycleProgressIfDue(env.TENANT_REGISTRY_DB, tenantDb, msg.sub_tenant_id, msg.cycle_id);
 		return 'ack';
 	} catch {
 		return 'retry';
@@ -433,7 +436,10 @@ async function handlePoisonMessage(
 /**
  * Process one message. Returns:
  *   - `'ack'`     → caller should `message.ack()`
- *   - `'retry'`   → caller should rethrow to trigger Cloudflare retry
+ *   - `'retry'`   → caller should `message.retry()` after {@link retryDelaySeconds}
+ *   - `'retry-later'` → as `'retry'`, after `REFUSED_LOOKUPS_RETRY_DELAY_SECONDS`: the scan had DNS
+ *     lookups the resolver refused and never answered, so nothing was saved. Never on the last
+ *     attempt, where the scan is saved as measured so the domain stays in its cycle.
  *
  * Idempotency: a completed `(cycle_id, domain)` repairs progress before acking.
  * DLQ: when `attempts >= MAX_ATTEMPTS`, writes a marker row and returns `'ack'`
@@ -450,7 +456,7 @@ export async function processScanMessage(
 		/** Test seam: clock for `scans.scan_at` and the stamp. Defaults to `Date.now`. */
 		now?: () => number;
 	},
-): Promise<'ack' | 'retry'> {
+): Promise<'ack' | 'retry' | 'retry-later'> {
 	const clock = ctx.now ?? Date.now;
 	let parsed: ScanQueueMessage;
 	try {
@@ -509,7 +515,8 @@ export async function processScanMessage(
 		perCheckTimeoutMs: parsePerCheckTimeout(env.PER_CHECK_TIMEOUT_MS),
 		secondaryDoh: env.BV_DOH_ENDPOINT ? { endpoint: env.BV_DOH_ENDPOINT, token: env.BV_DOH_TOKEN } : undefined,
 		...certificateIndexOptions(env),
-		webPostureEnabled: parseWebPostureEnabled(env.WEB_POSTURE_ENABLED),
+		// The saved snapshot holds no web posture section, so a queued scan does not run it.
+		webPostureEnabled: false,
 		forceRefresh: parsed.force_refresh,
 	};
 
@@ -552,6 +559,7 @@ export async function processScanMessage(
 		}
 
 		if (!captured) {
+			let refusedLookups = 0;
 			const result = await withTimeout(
 				handleToolsCall(
 					{ name: 'scan_domain', arguments: { domain: parsed.domain } },
@@ -565,6 +573,7 @@ export async function processScanMessage(
 						// pre-flight above could never find a payload to reuse.
 						scanResultCapture: (r) => {
 							captured = toTenantScanSnapshot(r);
+							refusedLookups = r.refusedLookups ?? 0;
 						},
 					},
 				),
@@ -576,6 +585,7 @@ export async function processScanMessage(
 				}
 				return 'retry';
 			}
+			if (refusedLookups > 0 && !isLastAttempt) return 'retry-later';
 		}
 	} catch (err) {
 		const reason = err instanceof Error ? err.message : 'queue_error';
@@ -614,6 +624,14 @@ export async function processScanMessage(
 }
 
 /**
+ * How long a message waits before its next delivery. Without a wait, a short database or resolver
+ * problem uses up every attempt within seconds and leaves the domain with a row that has no score.
+ */
+function retryDelaySeconds(outcome: 'retry' | 'retry-later', attempts: number): number {
+	return outcome === 'retry-later' ? REFUSED_LOOKUPS_RETRY_DELAY_SECONDS : FAILURE_RETRY_DELAY_SECONDS * attempts;
+}
+
+/**
  * Cloudflare Queue consumer entrypoint. Iterates a batch of scan messages,
  * defers each to `processScanMessage`, and acks/retries individually.
  *
@@ -635,7 +653,7 @@ export async function handleScanQueue(
 ): Promise<void> {
 	for (const message of batch.messages) {
 		const attempts = message.attempts ?? 1;
-		let outcome: 'ack' | 'retry';
+		let outcome: 'ack' | 'retry' | 'retry-later';
 		try {
 			outcome = await processScanMessage(message.body, attempts, env, {
 				waitUntil: (p) => ctx.waitUntil(p),
@@ -652,7 +670,7 @@ export async function handleScanQueue(
 		if (outcome === 'ack') {
 			message.ack();
 		} else {
-			message.retry();
+			message.retry({ delaySeconds: retryDelaySeconds(outcome, attempts) });
 		}
 	}
 }

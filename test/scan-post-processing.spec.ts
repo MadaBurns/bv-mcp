@@ -326,6 +326,23 @@ describe('scan-post-processing helpers', () => {
 			vi.doUnmock('../src/lib/dns');
 		});
 
+		it('counts a refused lookup of the parent DMARC record, so the scan is not saved as a clean one', async () => {
+			const realFetch = globalThis.fetch;
+			globalThis.fetch = vi.fn(async () => new Response(null, { status: 429 })) as unknown as typeof fetch;
+			try {
+				const { applyScanPostProcessing } = await import('../src/tools/scan/post-processing');
+				const results = [
+					...EMAIL_FINDINGS(),
+					buildCheckResult('mx', [createFinding('mx', 'Null MX record (RFC 7505)', 'info', 'Declares it accepts no email.')], false),
+				];
+				const primaryFailureTally = { attempts: 0, http5xx: 0, network: 0, timeout: 0, http429: 0, refusedLookups: 0 };
+				await applyScanPostProcessing('sub.example.com', results, { primaryFailureTally });
+				expect(primaryFailureTally.refusedLookups).toBe(1);
+			} finally {
+				globalThis.fetch = realFetch;
+			}
+		});
+
 		it('does NOT downgrade a no-MX domain whose parent DMARC is only p=none (no enforcement)', async () => {
 			vi.doMock('../src/lib/dns', () => ({ queryTxtRecords: vi.fn().mockResolvedValue(['v=DMARC1; p=none']) }));
 			const { applyScanPostProcessing } = await import('../src/tools/scan/post-processing');

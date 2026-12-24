@@ -76,6 +76,12 @@ export interface ScanDomainResult {
 	 * after the score was ready reads as not assessed (`notAssessedReason: 'deadline'`).
 	 */
 	webPosture?: WebPostureSection;
+	/**
+	 * How many DNS lookups the resolver refused for too many requests (HTTP 429) and never answered
+	 * in this scan. The score may be off by what they would have said, so such a result is not
+	 * cached, and a caller that can wait (the scan queue) scans again. Absent when there were none.
+	 */
+	refusedLookups?: number;
 }
 
 /** `scanDomain` options: the scan runtime options plus the scan_domain tool's web posture opt-in. */

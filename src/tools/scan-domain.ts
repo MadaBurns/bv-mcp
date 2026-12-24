@@ -217,7 +217,15 @@ export async function scanDomain(domain: string, kv?: KVNamespace, runtimeOption
 	// still use secondary confirmation when called directly by users.
 	// SQ-209: scan-scoped tally of PRIMARY DoH failures, summarised in ONE
 	// analytics row once the checks settle. Instrumentation only.
-	const primaryFailureTally: DohPrimaryFailureTally = { attempts: 0, http5xx: 0, network: 0, timeout: 0 };
+	const primaryFailureTally: DohPrimaryFailureTally = { attempts: 0, http5xx: 0, network: 0, timeout: 0, http429: 0 };
+	// A check may be shared with another scan of this domain running in the isolate, whose tally then
+	// holds its refusals. One tally per scan, not per check: checks share lookups too, so a refusal one
+	// check read can be counted under another. Each is added once, this scan's own included.
+	const refusalTallies = new Set([primaryFailureTally]);
+	const refusedLookupsField = (): Pick<ScanDomainResult, 'refusedLookups'> => {
+		const refusedLookups = [...refusalTallies].reduce((sum, tally) => sum + (tally.refusedLookups ?? 0), 0);
+		return refusedLookups > 0 ? { refusedLookups } : {};
+	};
 	const scanDns: QueryDnsOptions = {
 		skipSecondaryConfirmation: true,
 		primaryFailureTally,
@@ -272,7 +280,7 @@ export async function scanDomain(domain: string, kv?: KVNamespace, runtimeOption
 				} catch {
 					// The confirming retry itself failed transport-wise — treat the
 					// confirmed validating-SERVFAIL as a persistent unresolvable delegation.
-					return { ...buildDnsBrokenResult(domain, 'unresolvable'), scoringConfigHash };
+					return { ...buildDnsBrokenResult(domain, 'unresolvable'), scoringConfigHash, ...refusedLookupsField() };
 				}
 			}
 		} catch {
@@ -355,11 +363,14 @@ export async function scanDomain(domain: string, kv?: KVNamespace, runtimeOption
 							// #952/SQ-15: withhold the queue-clock extension from checks that
 							// never wait on the DNS pool — see CHECKS_WITHOUT_DNS_POOL above.
 							CHECKS_WITHOUT_DNS_POOL.has(cat) ? undefined : () => dnsSemaphore.saturatedMs(),
-						),
+						).then((result) => ({ result, tally: primaryFailureTally })),
 					forceRefresh,
 					// SQ-567: a probe-enriched ssl/dane_https run must not be joined by a scan that is not entitled to it.
 					tlsProbeEnrichmentActive(runtimeOptions) ? TLS_PROBE_KEY_SEGMENT : undefined,
-				);
+				).then(({ result, tally }) => {
+					refusalTallies.add(tally);
+					return result;
+				});
 			});
 
 	// US-16 T10: the six NON-SCORING web posture checks, only when the caller opted in (the
@@ -476,6 +487,7 @@ export async function scanDomain(domain: string, kv?: KVNamespace, runtimeOption
 		checkResults = await applyScanPostProcessing(domain, checkResults, {
 			...runtimeOptions,
 			nonApexHost: isNonApexNonMailHost,
+			primaryFailureTally,
 		});
 
 		// Re-apply score=0 and checkStatus for checks that errored or timed out.
@@ -765,7 +777,7 @@ export async function scanDomain(domain: string, kv?: KVNamespace, runtimeOption
 	// non-scoring web posture section is attached here too, so it is cached with the result.
 	// SQ-487: the scored result is ready now and waits at most WEB_POSTURE_GRACE_MS for it; a check
 	// still running reads as not assessed ("deadline") and finishes under waitUntil.
-	result = await attachWebPosture({ ...result, scoringConfigHash }, webPostureRun, runtimeOptions?.waitUntil);
+	result = await attachWebPosture({ ...result, scoringConfigHash, ...refusedLookupsField() }, webPostureRun, runtimeOptions?.waitUntil);
 
 	// Cache the result (use configurable TTL if provided) — but ONLY when it is a real,
 	// gradeable measurement. An ungraded result (score.overall === null, arising from
@@ -782,7 +794,9 @@ export async function scanDomain(domain: string, kv?: KVNamespace, runtimeOption
 	// (test/characterization/scan-result-contract.spec.ts caught this on the first cut).
 	// A single errored category on an otherwise graded scan is ordinary partial
 	// degradation and keeps caching exactly as before — no new heuristic.
-	const isCacheableResult = result.score.overall !== null;
+	// One exception on the graded side: a scan with lookups still refused (HTTP 429) is not cached.
+	// The scan queue asks again after a wait, and a cached copy would hand it the same result.
+	const isCacheableResult = result.score.overall !== null && !result.refusedLookups;
 	if (isCacheableResult) {
 		// Defer the write via waitUntil when available to avoid blocking the response.
 		if (parentSignal?.aborted) throw parentSignal.reason ?? new Error('scan_aborted');
@@ -792,7 +806,7 @@ export async function scanDomain(domain: string, kv?: KVNamespace, runtimeOption
 		} else {
 			await cachePromise;
 		}
-	} else if (runtimeOptions?.analytics) {
+	} else if (result.score.overall === null && runtimeOptions?.analytics) {
 		const now = Date.now();
 		const last = recentUngradedRefusals.get(cacheKey);
 		const repeat = last !== undefined && now - last < UNGRADED_REPEAT_WINDOW_MS;

@@ -111,6 +111,13 @@ export interface DohPrimaryFailureTally {
 	network: number;
 	/** Attempts that hit the per-fetch timeout. */
 	timeout: number;
+	/** Attempts refused with HTTP 429 (too many requests). Absent reads as 0. */
+	http429?: number;
+	/**
+	 * Lookups refused with HTTP 429 and not answered since: refused on every try, failed another way
+	 * on the second, or stopped while waiting. A lookup answered on its second try does not count.
+	 */
+	refusedLookups?: number;
 }
 
 /**
