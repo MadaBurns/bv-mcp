@@ -130,8 +130,10 @@ saved for this cycle, so it equals `summary.domains` in `/report/:cycle_id` when
 the cycle id is used for one scan. `total` is `completed` + `errored` + the
 length of `not_in_portfolio`; a domain named twice counts once.
 
-- `errored`: the scan failed, or its result could not be saved
-  (log `tenant_scan_persist_failed`).
+- `errored`: the scan failed, its result could not be saved
+  (log `tenant_scan_persist_failed`), or the DNS resolver refused some of its
+  lookups (HTTP 429). Nothing is saved, so scan the domain again under the same
+  cycle id.
 - `not_in_portfolio`: domains that were scanned but not saved, because stored
   scans belong to portfolio domains. Add them with `/portfolio`, then scan again.
 - A second scan within 24 hours with unchanged DNS reuses the last result and is

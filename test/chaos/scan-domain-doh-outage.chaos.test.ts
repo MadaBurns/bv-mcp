@@ -61,8 +61,9 @@ type Resolver = 'primary' | 'google' | 'bvdns';
  * DOMException('TimeoutError') that `AbortSignal.timeout` produces in the runtime.
  * That is the boundary shape of a resolver that never answered in time. It fires
  * immediately, so the test does not wait out the real 3s DNS timeout.
+ * `http429-once` refuses the first try of each lookup and answers the next.
  */
-type ResolverMode = 'healthy' | 'http503' | 'timeout';
+type ResolverMode = 'healthy' | 'http503' | 'timeout' | 'http429' | 'http429-once';
 
 interface DohQuery {
 	resolver: Resolver;
@@ -178,6 +179,7 @@ function installNetwork(opts: {
 	policyStatus?: number;
 }) {
 	const queries: DohQuery[] = [];
+	const refusedOnce = new Set<string>();
 	let hung = 0;
 	const zone = healthyZone(opts.domain);
 	globalThis.fetch = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
@@ -198,6 +200,10 @@ function installNetwork(opts: {
 		}
 		const mode = resolver === 'primary' ? opts.primary : opts.fallback;
 		if (mode === 'http503') return new Response('upstream unavailable', { status: 503 });
+		if (mode === 'http429' || (mode === 'http429-once' && !refusedOnce.has(url.search))) {
+			refusedOnce.add(url.search);
+			return new Response('too many requests', { status: 429 });
+		}
 		if (mode === 'timeout') throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
 		return dohAnswer(name, type, zone.get(`${name}|${type}`) ?? []);
 	}) as unknown as typeof fetch;
@@ -589,6 +595,7 @@ describe('chaos: scan_domain emits one primary-DoH failure summary row (SQ-209)'
 	it.each([
 		{ mode: 'http503' as const, klass: 'http5xx' as const },
 		{ mode: 'timeout' as const, klass: 'timeout' as const },
+		{ mode: 'http429' as const, klass: 'http429' as const },
 	])(
 		'Given the primary $mode on every query, exactly ONE summary row is emitted (not one per query) and its $klass count is positive',
 		async ({ mode, klass }) => {
@@ -606,4 +613,47 @@ describe('chaos: scan_domain emits one primary-DoH failure summary row (SQ-209)'
 			expect(row.attempts).toBeGreaterThanOrEqual(row[klass]);
 		},
 	);
+});
+
+// ---------------------------------------------------------------------------
+// H5: the primary refuses lookups for too many requests (HTTP 429)
+// ---------------------------------------------------------------------------
+
+describe('chaos: scan_domain when the primary refuses lookups with HTTP 429', () => {
+	const domain = 'example.org';
+
+	async function scan(primary: ResolverMode) {
+		IN_MEMORY_CACHE.clear();
+		installNetwork({ domain, primary, fallback: 'healthy' });
+		const { scanDomain } = await import('../../src/tools/scan-domain');
+		return scanDomain(domain, undefined, { secondaryDoh: SECONDARY_DOH });
+	}
+
+	it('Given every lookup is refused once and then answered, the score, statuses and findings equal those of an unrefused scan', async () => {
+		const unrefused = await scan('healthy');
+		const refusedOnce = await scan('http429-once');
+
+		expect(unrefused.score.overall).not.toBeNull();
+		expect(refusedOnce.score).toEqual(unrefused.score);
+		expect(statusByCategory(refusedOnce)).toEqual(statusByCategory(unrefused));
+		expect(refusedOnce.refusedLookups).toBeUndefined();
+		expect(await cacheGet(buildScanCacheKey(domain))).toBeDefined();
+	}, 30_000);
+
+	it('Given one lookup stays refused, the graded result says so and is not cached, so a later scan asks again', async () => {
+		installNetwork({ domain, primary: 'healthy', fallback: 'healthy' });
+		const answered = globalThis.fetch;
+		globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = new URL(input instanceof Request ? input.url : String(input));
+			const refused = resolverOf(url) === 'primary' && url.searchParams.get('name') === domain && url.searchParams.get('type') === 'CAA';
+			return refused ? new Response(null, { status: 429 }) : answered(input, init);
+		}) as unknown as typeof fetch;
+		const { scanDomain } = await import('../../src/tools/scan-domain');
+
+		const result = await scanDomain(domain, undefined, { secondaryDoh: SECONDARY_DOH });
+
+		expect(result.score.overall).not.toBeNull();
+		expect(result.refusedLookups).toBeGreaterThan(0);
+		expect(await cacheGet(buildScanCacheKey(domain))).toBeUndefined();
+	}, 30_000);
 });

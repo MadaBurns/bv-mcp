@@ -18,10 +18,23 @@
  *    emits one `doh_primary` Analytics Engine summary row (see
  *    `AnalyticsClient.emitDohPrimarySummary`). Instrumentation only — it changes
  *    no query, retry, cache or scoring behaviour and adds no subrequests.
+ *  - A primary HTTP 429 (too many requests) is a refusal, not an answer: the lookup
+ *    waits, longer when `Retry-After` asks for it but never past a cap, and is asked
+ *    again within the same retry count. `refusedLookups` in the tally says how many
+ *    lookups never got an answer, so a scan can tell its caller. Every other status
+ *    below 500 is still thrown at once.
  */
 
 import { isInconclusiveRcode } from '@blackveil/dns-checks';
-import { DNS_TIMEOUT_MS, DNS_RETRIES, DNS_CONFIRM_WITH_SECONDARY_ON_EMPTY, DOH_EDGE_CACHE_TTL, DNS_RETRY_BASE_DELAY_MS } from './config';
+import {
+	DNS_TIMEOUT_MS,
+	DNS_RETRIES,
+	DNS_CONFIRM_WITH_SECONDARY_ON_EMPTY,
+	DNS_REFUSED_RETRY_DELAY_MS,
+	DNS_REFUSED_RETRY_MAX_DELAY_MS,
+	DOH_EDGE_CACHE_TTL,
+	DNS_RETRY_BASE_DELAY_MS,
+} from './config';
 import {
 	type DohResponse,
 	type DohOutcome,
@@ -57,7 +70,7 @@ function resolverLabel(url: string): 'cloudflare' | 'google' | 'configured_secon
  */
 function recordPrimaryFailure(
 	tally: DohPrimaryFailureTally | undefined,
-	errorKind: 'http_5xx' | 'network' | 'timeout',
+	errorKind: 'http_5xx' | 'http_429' | 'network' | 'timeout',
 	attempt: number,
 	url: string,
 	type: RecordTypeName,
@@ -65,6 +78,7 @@ function recordPrimaryFailure(
 	try {
 		if (tally) {
 			if (errorKind === 'http_5xx') tally.http5xx++;
+			else if (errorKind === 'http_429') tally.http429 = (tally.http429 ?? 0) + 1;
 			else if (errorKind === 'timeout') tally.timeout++;
 			else tally.network++;
 		}
@@ -73,7 +87,7 @@ function recordPrimaryFailure(
 			category: 'dns-transport',
 			details: {
 				resolver: resolverLabel(url),
-				statusClass: errorKind === 'http_5xx' ? '5xx' : 'none',
+				statusClass: errorKind === 'http_5xx' ? '5xx' : errorKind === 'http_429' ? '4xx' : 'none',
 				attempt,
 				errorKind,
 				recordType: type,
@@ -102,6 +116,32 @@ function hasTypedAnswers(response: DohResponse, type: RecordTypeName): boolean {
 
 function retryDelay(attempt: number): Promise<void> {
 	return new Promise((r) => setTimeout(r, DNS_RETRY_BASE_DELAY_MS * (attempt + 1) + Math.random() * 50));
+}
+
+/** Wait before asking again after HTTP 429: what `Retry-After` asks for (seconds or a date), within our own bounds. */
+function refusedRetryDelayMs(retryAfter: string | null): number {
+	const seconds = Number(retryAfter);
+	const asked = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(retryAfter ?? '') - Date.now();
+	const wait = Number.isFinite(asked) ? asked : 0;
+	return Math.min(Math.max(wait, DNS_REFUSED_RETRY_DELAY_MS), DNS_REFUSED_RETRY_MAX_DELAY_MS) + Math.random() * 50;
+}
+
+/** Resolves after `ms`, or as soon as `signal` aborts; the caller re-checks the signal. */
+function waitUnlessAborted(ms: number, signal?: AbortSignal): Promise<void> {
+	return new Promise((resolve) => {
+		if (signal?.aborted) return resolve();
+		const done = () => {
+			clearTimeout(timer);
+			signal?.removeEventListener('abort', done);
+			resolve();
+		};
+		const timer = setTimeout(done, ms);
+		signal?.addEventListener('abort', done, { once: true });
+	});
+}
+
+function countRefusedLookup(tally: DohPrimaryFailureTally | undefined, change: 1 | -1): void {
+	if (tally) tally.refusedLookups = (tally.refusedLookups ?? 0) + change;
 }
 
 function logSecondaryFailure(url: string, reason: 'network' | 'timeout' | 'parse', caller?: AbortSignal, fetchSignal?: AbortSignal): void {
@@ -236,6 +276,9 @@ async function queryDnsUncached(domain: string, type: RecordTypeName, dnssecChec
 	const callerSignal = opts?.signal;
 	const url = buildDohUrl(CLOUDFLARE_DOH_ENDPOINT, domain, type, dnssecCheck, opts?.checkingDisabled);
 
+	// Set by the first HTTP 429; the lookup counts as refused until an answer arrives.
+	let refused = false;
+
 	for (let attempt = 0; attempt <= retries; attempt++) {
 		// Caller-abort short-circuits before each attempt — don't bother
 		// kicking off a new fetch the caller has already cancelled.
@@ -257,7 +300,8 @@ async function queryDnsUncached(domain: string, type: RecordTypeName, dnssecChec
 					headers: { Accept: 'application/dns-json' },
 					signal: fetchSignal,
 					redirect: 'manual',
-					...(opts?.skipEdgeCache ? {} : { cf: { cacheTtl: DOH_EDGE_CACHE_TTL, cacheEverything: true } }),
+					// The refusal may be stored at the edge and would be handed back to the second try.
+					...(opts?.skipEdgeCache || refused ? {} : { cf: { cacheTtl: DOH_EDGE_CACHE_TTL, cacheEverything: true } }),
 				});
 			};
 			response = await (sem ? sem.run(dispatch, callerSignal) : dispatch());
@@ -286,6 +330,15 @@ async function queryDnsUncached(domain: string, type: RecordTypeName, dnssecChec
 		if (!response.ok) {
 			const status = response.status;
 			await disposeUnreadResponseBody(response);
+			if (status === 429) {
+				recordPrimaryFailure(opts?.primaryFailureTally, 'http_429', attempt, url, type);
+				if (!refused) countRefusedLookup(opts?.primaryFailureTally, 1);
+				refused = true;
+				if (attempt < retries) {
+					await waitUnlessAborted(refusedRetryDelayMs(response.headers.get('retry-after')), callerSignal);
+					continue;
+				}
+			}
 			if (status >= 500) recordPrimaryFailure(opts?.primaryFailureTally, 'http_5xx', attempt, url, type);
 			if (attempt < retries && status >= 500) {
 				await retryDelay(attempt);
@@ -307,6 +360,7 @@ async function queryDnsUncached(domain: string, type: RecordTypeName, dnssecChec
 			throw new DnsQueryError('Invalid DoH response format', domain, type);
 		}
 		const data = validated.data as DohResponse;
+		if (refused) countRefusedLookup(opts?.primaryFailureTally, -1);
 
 		if (confirmWithSecondaryOnEmpty && !opts?.skipSecondaryConfirmation && !hasTypedAnswers(data, type)) {
 			// The caller's signal rides into the secondary fetches too (PR #903
