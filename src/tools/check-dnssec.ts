@@ -5,14 +5,16 @@
  * Thin wrapper around @blackveil/dns-checks — delegates all logic to the shared package.
  */
 
-import { checkDNSSEC } from '@blackveil/dns-checks';
-import type { ZoneContext } from '@blackveil/dns-checks';
-import { queryDns, DnsQueryError } from '../lib/dns';
+import { checkDNSSEC, isInconclusiveRcode } from '@blackveil/dns-checks';
+import type { DNSQueryFunction, ZoneContext } from '@blackveil/dns-checks';
+import { queryDns, DnsQueryError, RecordType } from '../lib/dns';
 import { makeQueryDNS } from '../lib/dns-query-adapter';
+import { confirmWithSecondaryResolvers } from '../lib/dns-transport';
+import { DNS_TIMEOUT_MS } from '../lib/config';
 import { resolveZoneApex } from '../lib/zone-apex';
 import type { QueryDnsOptions } from '../lib/dns-types';
 import { buildCheckResult, createFinding, withVerdict } from '../lib/scoring';
-import type { CheckResult } from '../lib/scoring';
+import type { CheckResult, Finding } from '../lib/scoring';
 import { buildDnsErrorResult } from '../lib/dns-error-result';
 import { readJsonResponseCapped } from '../lib/response-body';
 
@@ -22,22 +24,24 @@ const GOOGLE_DOH_ENDPOINT = 'https://dns.google/resolve';
 const AD_CONFIRM_TIMEOUT_MS = 3000;
 const DOH_MAX_BODY_BYTES = 512 * 1024;
 
+/** RCODE 2. A validating resolver answers it for a zone whose signatures do not check out. */
+const RCODE_SERVFAIL = 2;
+
 /**
  * Outcome of the second-opinion AD probe.
  *
- * ⚠️ These are THREE states, not two. `contradicted` means Google answered and said AD=false;
- * `unavailable` means Google never answered, so we learned nothing. Collapsing them (as this
- * helper did until #1065) makes an unreachable probe indistinguishable from a real negative,
- * and the caller then scores a Core-tier DNSSEC penalty nobody measured.
+ * ⚠️ FOUR states, and only `refused` supports a broken verdict. `confirmed`: Google validated the
+ * zone. `resolves`: Google answered without the AD flag — a validating resolver that hands out the
+ * answer has NOT found the zone bogus. `refused`: SERVFAIL, what a bogus zone gets. `unavailable`:
+ * no usable answer, so we learned nothing (#1065).
  */
-type AdConfirmation = 'confirmed' | 'contradicted' | 'unavailable';
+type AdConfirmation = 'confirmed' | 'resolves' | 'refused' | 'unavailable';
 
 /**
- * Confirm the AD (Authenticated Data) flag via Google DoH.
- * Sends a single A-record query with CD=0.
+ * Ask Google DoH for a validated A answer (CD=0).
  *
- * Returns `unavailable` — never `contradicted` — on transport failure, a non-2xx response, or a
- * body that exceeds the cap: "we could not ask" is not "the answer was no".
+ * Returns `unavailable` on transport failure, a non-2xx response, an unusable body or any other
+ * inconclusive rcode: "we could not ask" is not "the answer was no".
  */
 async function confirmAdWithGoogle(domain: string, timeoutMs = AD_CONFIRM_TIMEOUT_MS): Promise<AdConfirmation> {
 	try {
@@ -52,13 +56,67 @@ async function confirmAdWithGoogle(domain: string, timeoutMs = AD_CONFIRM_TIMEOU
 			void resp.body?.cancel().catch(() => undefined);
 			return 'unavailable';
 		}
-		const data = await readJsonResponseCapped<{ AD?: boolean }>(resp, DOH_MAX_BODY_BYTES);
+		const data = await readJsonResponseCapped<{ AD?: boolean; Status?: number }>(resp, DOH_MAX_BODY_BYTES);
 		// A capped/unparseable body yields undefined — that is a non-answer, not a negative.
 		if (data === undefined || data === null) return 'unavailable';
-		return data.AD === true ? 'confirmed' : 'contradicted';
+		if (data.AD === true) return 'confirmed';
+		if (data.Status === RCODE_SERVFAIL) return 'refused';
+		return typeof data.Status === 'number' && !isInconclusiveRcode(data.Status) ? 'resolves' : 'unavailable';
 	} catch {
 		return 'unavailable';
 	}
+}
+
+/**
+ * Second opinion on an empty DNSKEY answer beside a published DS. Cloudflare intermittently answers
+ * NOERROR with no keys for correctly signed zones, and a scan turns the transport's own empty-answer
+ * confirmation off. Asked with CD=1, so a zone with bad signatures still shows its keys. Google only:
+ * a configured secondary may forward to Cloudflare, which would not be an independent opinion.
+ *
+ * Returns the keys, an empty array when the second resolver concluded there are none, or `null` when
+ * it could not say.
+ */
+async function confirmDnskey(target: string, dnsOptions?: QueryDnsOptions): Promise<string[] | null> {
+	const answer = await confirmWithSecondaryResolvers(
+		target,
+		'DNSKEY',
+		false,
+		dnsOptions?.timeoutMs ?? DNS_TIMEOUT_MS,
+		dnsOptions?.dnsSemaphore,
+		{ checkingDisabled: true, ...(dnsOptions?.signal ? { signal: dnsOptions.signal } : {}) },
+	);
+	if ('kind' in answer) return null;
+	const keys = (answer.Answer ?? []).filter((record) => record.type === RecordType.DNSKEY).map((record) => record.data);
+	return keys.length === 0 && isInconclusiveRcode(answer.Status) ? null : keys;
+}
+
+/** Serve `keys` for the target's DNSKEY lookup and pass every other query through. */
+function withKnownDnskey(queryDNS: DNSQueryFunction, target: string, keys: string[]): DNSQueryFunction {
+	const isTarget = (name: string, type: string): boolean => name === target && type === 'DNSKEY';
+	const wrapped: DNSQueryFunction = async (name, type, options) => (isTarget(name, type) ? keys : queryDNS(name, type, options));
+	const withRcode = queryDNS.withRcode;
+	if (withRcode) {
+		wrapped.withRcode = async (name, type, options) =>
+			isTarget(name, type) ? { records: keys, rcode: 0 } : withRcode(name, type, options);
+	}
+	return wrapped;
+}
+
+/**
+ * The resolvers disagree or did not answer, so there is no DNSSEC verdict to score. Same retryable,
+ * non-cacheable shape the package uses for a transient DNS failure (#900): `checkStatus: 'error'`
+ * keeps the category OUT of the score, it does not zero it. `observed` carries what was measured
+ * regardless of the verdict, such as a deprecated algorithm.
+ */
+function notAssessed(detail: string, observed: Finding[] = []): CheckResult {
+	return withVerdict({
+		category: 'dnssec',
+		findings: [createFinding('dnssec', 'DNSSEC not assessed', 'info', detail, { errorKind: 'transport_error' }), ...observed],
+		score: 0,
+		passed: false,
+		partial: true,
+		checkStatus: 'error' as const,
+	});
 }
 
 /**
@@ -100,9 +158,11 @@ function augmentWithSource(domain: string, baseResult: CheckResult): CheckResult
  * and audits algorithm and digest type security.
  * Augments validated results with `dnssecSource: 'domain_configured'` metadata.
  *
- * When the primary resolver reports AD=false but DNSKEY+DS records exist ("validation failing"),
- * fires a confirmation probe to Google DoH. If Google says AD=true (edge flap), re-runs the
- * check with the corrected flag to avoid score instability.
+ * Neither broken-chain verdict is scored on the primary resolver's word alone:
+ *  - "chain of trust incomplete" (DS, no DNSKEY) stands only if a second resolver also sees no key.
+ *  - "validation failing" (DS + DNSKEY, no AD) stands only if both resolvers refuse to resolve the
+ *    zone. If Google validates it, the check re-runs with the corrected flag.
+ * Anything in between is reported as not assessed and left out of the score.
  */
 export async function checkDnssec(domain: string, dnsOptions?: QueryDnsOptions, zone?: ZoneContext): Promise<CheckResult> {
 	const resolvedZone = zone ?? (await resolveZoneApex(domain, dnsOptions));
@@ -114,14 +174,34 @@ export async function checkDnssec(domain: string, dnsOptions?: QueryDnsOptions, 
 	const dnssecTarget =
 		resolvedZone && !resolvedZone.isApex && resolvedZone.delegationStatus === 'inherited' ? resolvedZone.zoneApex : domain;
 	try {
-		const baseResult = (await checkDNSSEC(domain, makeQueryDNS(dnsOptions), {
-			timeout: dnsOptions?.timeoutMs ?? 5000,
-			zone: resolvedZone,
-			rawQueryDNS: async (d, type, dnssecFlag) => {
-				const resp = await queryDns(d, type as Parameters<typeof queryDns>[1], dnssecFlag ?? false, dnsOptions);
-				return { AD: resp.AD, Answer: resp.Answer };
-			},
-		})) as CheckResult;
+		const queryDNS = makeQueryDNS(dnsOptions);
+		let primaryRefused = false;
+		const evaluate = async (query: DNSQueryFunction, adOverride?: true): Promise<CheckResult> =>
+			(await checkDNSSEC(domain, query, {
+				timeout: dnsOptions?.timeoutMs ?? 5000,
+				zone: resolvedZone,
+				rawQueryDNS: async (d, type, dnssecFlag) => {
+					const resp = await queryDns(d, type as Parameters<typeof queryDns>[1], dnssecFlag ?? false, dnsOptions);
+					primaryRefused = resp.Status === RCODE_SERVFAIL;
+					return { AD: adOverride ?? resp.AD, Answer: resp.Answer };
+				},
+			})) as CheckResult;
+
+		let activeQuery = queryDNS;
+		let baseResult = await evaluate(activeQuery);
+
+		if (baseResult.findings.some((f) => f.title === 'DNSSEC chain of trust incomplete')) {
+			const keys = await confirmDnskey(dnssecTarget, dnsOptions);
+			if (keys === null) {
+				return notAssessed(
+					`A DS record is published for ${dnssecTarget}, but one resolver returned no DNSKEY and a second one gave no usable answer. A single unconfirmed reading is not sufficient to report a DNSSEC defect; this control was not assessed.`,
+				);
+			}
+			// Both resolvers see a DS and no key: the chain really is broken.
+			if (keys.length === 0) return baseResult;
+			activeQuery = withKnownDnskey(queryDNS, dnssecTarget, keys);
+			baseResult = await evaluate(activeQuery);
+		}
 
 		// checkDNSSEC marks a transient transport failure as inconclusive (checkStatus:'error' + an
 		// info "DNSSEC not assessed" finding) rather than throwing — propagate that so a transient DNS
@@ -141,52 +221,20 @@ export async function checkDnssec(domain: string, dnsOptions?: QueryDnsOptions, 
 			return baseResult;
 		}
 
-		// AD flag confirmation probe: when the primary resolver reports "DNSSEC validation failing"
-		// (AD=false but DNSKEY+DS exist), confirm with Google DoH before trusting the verdict.
-		// The AD flag flaps across Cloudflare edge nodes — Google provides a stable second opinion.
-		const validationFailing = baseResult.findings.some((f) => f.title === 'DNSSEC validation failing');
-		if (validationFailing) {
+		// The primary resolver's AD flag flaps, so a lone AD=false is not trustworthy enough to score.
+		if (baseResult.findings.some((f) => f.title === 'DNSSEC validation failing')) {
 			const adConfirmation = await confirmAdWithGoogle(dnssecTarget, dnsOptions?.timeoutMs ?? AD_CONFIRM_TIMEOUT_MS);
-
-			// #1065: the whole reason this probe exists is that the primary resolver's AD flag flaps,
-			// so a lone AD=false is NOT trustworthy enough to score on its own. When the second opinion
-			// is unavailable we therefore have no trustworthy reading at all — abstain rather than keep
-			// a Core-tier penalty. Same retryable, non-cacheable shape the package uses for a transient
-			// DNS failure (buildNotAssessedResult, #900): score 0 + partial + checkStatus 'error' keeps
-			// the category OUT of the score (renormalized), it does not zero it.
-			if (adConfirmation === 'unavailable') {
-				return withVerdict({
-					category: 'dnssec',
-					findings: [
-						createFinding(
-							'dnssec',
-							'DNSSEC not assessed',
-							'info',
-							`The primary resolver reported DNSSEC validation failing for ${dnssecTarget}, but the independent confirmation lookup did not answer. The AD flag is known to flap between resolvers, so this single unconfirmed reading is not sufficient to report a DNSSEC defect; this control was not assessed.`,
-							{ errorKind: 'transport_error' },
-						),
-					],
-					score: 0,
-					passed: false,
-					partial: true,
-					checkStatus: 'error' as const,
-				});
-			}
-
 			if (adConfirmation === 'confirmed') {
-				// Google says AD=true — re-run with corrected flag to get the right findings
-				const correctedResult = (await checkDNSSEC(domain, makeQueryDNS(dnsOptions), {
-					timeout: dnsOptions?.timeoutMs ?? 5000,
-					zone: resolvedZone,
-					rawQueryDNS: async (d, type, dnssecFlag) => {
-						const resp = await queryDns(d, type as Parameters<typeof queryDns>[1], dnssecFlag ?? false, dnsOptions);
-						return { AD: true, Answer: resp.Answer };
-					},
-				})) as CheckResult;
-				return augmentWithSource(dnssecTarget, correctedResult);
+				return augmentWithSource(dnssecTarget, await evaluate(activeQuery, true));
 			}
-			// Google also says AD=false (or failed) — keep the original finding
-			return baseResult;
+			// Neither resolver will hand out an answer for the zone: it is broken.
+			if (adConfirmation === 'refused' && primaryRefused) return baseResult;
+			return notAssessed(
+				adConfirmation === 'unavailable'
+					? `The primary resolver reported DNSSEC validation failing for ${dnssecTarget}, but the independent confirmation lookup did not answer. The AD flag is known to flap between resolvers, so this single unconfirmed reading is not sufficient to report a DNSSEC defect; this control was not assessed.`
+					: `DNSKEY and DS records are published for ${dnssecTarget} and neither resolver confirmed validation, but at least one validating resolver still answers for it, which it would not do for a broken zone. This control was not assessed.`,
+				baseResult.findings.filter((f) => f.title !== 'DNSSEC validation failing'),
+			);
 		}
 
 		return augmentWithSource(dnssecTarget, baseResult);

@@ -145,9 +145,11 @@ describe('DNSSEC finding consolidation', () => {
 		expect(result.findings.some((f) => f.title === 'DNSSEC not enabled')).toBe(false);
 	});
 
-	it('emits HIGH when DNSKEY+DS present but AD not set', async () => {
-		// AD=false, DNSKEY present, DS present
-		mockDnssecResponses(false, true, true);
+	it('emits HIGH when DNSKEY+DS are present and no resolver will answer for the zone', async () => {
+		const published = mockDnssecResponses(false, true, true);
+		globalThis.fetch = vi.fn((url: string) =>
+			url.includes('type=A&') || url.endsWith('type=A') ? Promise.resolve(servfailResponse('example.com', 1)) : published(url),
+		) as unknown as typeof fetch;
 		const result = await run();
 		expect(result.findings.some((f) => f.title === 'DNSSEC validation failing' && f.severity === 'high')).toBe(true);
 	});
@@ -291,15 +293,14 @@ describe('checkDnssec — AD flag confirmation probe', () => {
 		expect(result.score).toBeGreaterThan(75);
 	});
 
-	it('preserves finding when Google also confirms AD=false', async () => {
-		// Both primary and Google say AD=false — DNSSEC really is broken
+	it('does not call a zone broken when it resolves on both resolvers without the AD flag', async () => {
 		mockDnssecWithGoogleConfirmation({ primaryAd: false, hasDnskey: true, hasDs: true, googleAd: false });
 		const { checkDnssec } = await import('../src/tools/check-dnssec');
 		const result = await checkDnssec('example.com');
 
-		const validationFailing = result.findings.find((f) => f.title === 'DNSSEC validation failing');
-		expect(validationFailing).toBeDefined();
-		expect(validationFailing!.severity).toBe('high');
+		expect(result.findings[0].title).toBe('DNSSEC not assessed');
+		expect(result.findings.some((f) => f.title === 'DNSSEC validation failing')).toBe(false);
+		expect(result).toMatchObject({ checkStatus: 'error', partial: true, score: 0 });
 	});
 
 	/**
@@ -348,5 +349,116 @@ describe('checkDnssec — AD flag confirmation probe', () => {
 			(call: unknown[]) => typeof call[0] === 'string' && call[0].startsWith('https://dns.google/resolve') && call[0].includes('type=A'),
 		);
 		expect(adProbeCalls).toHaveLength(0);
+	});
+});
+
+describe('checkDnssec — second opinion before a broken verdict', () => {
+	const KEY = '257 3 13 mdsswUyr3DPW132mOi8V9xESWE8jTo0dxCjjnopKl+GqJxpVXckHAeF+KkxLbxILfDLUT0rAK9iUzy1L53eKGQ==';
+	type Reply = { status?: number; ad?: boolean; records?: string[] } | 'down';
+	type Resolver = Record<'A' | 'DNSKEY' | 'DS', Reply>;
+	const NUMBER = { A: 1, DNSKEY: 48, DS: 43 } as const;
+	const DS: Reply = { records: ['12345 13 2 abc123'] };
+	const RESOLVES: Reply = { records: ['192.0.2.1'] };
+	const VALIDATED: Reply = { records: ['192.0.2.1'], ad: true };
+	const REFUSED: Reply = { status: 2 };
+
+	function mockResolvers(cloudflare: Resolver, google: Resolver) {
+		const fetchMock = vi.fn(async (input: string) => {
+			const url = new URL(input);
+			const type = url.searchParams.get('type') as keyof Resolver;
+			const reply = (url.hostname === 'dns.google' ? google : cloudflare)[type] ?? { records: [] };
+			if (reply === 'down') throw new Error('unreachable');
+			const answers = (reply.records ?? []).map((data) => ({ name: 'example.com', type: NUMBER[type], TTL: 300, data }));
+			return createDohResponse([{ name: 'example.com', type: NUMBER[type] ?? 0 }], answers, {
+				ad: reply.ad ?? false,
+				status: reply.status ?? 0,
+			});
+		});
+		globalThis.fetch = fetchMock as unknown as typeof fetch;
+		return fetchMock;
+	}
+
+	/** The options a full scan passes: the transport's own empty-answer confirmation is off. */
+	async function runAsScan() {
+		const { checkDnssec } = await import('../src/tools/check-dnssec');
+		return checkDnssec('example.com', { skipSecondaryConfirmation: true, retries: 0, queryCache: new Map() }, {
+			zoneApex: 'example.com',
+			isApex: true,
+			delegationStatus: 'apex',
+			scannedLabel: 'example.com',
+		} as never);
+	}
+
+	it('keeps the score when only the first resolver misses the DNSKEY', async () => {
+		mockResolvers({ A: RESOLVES, DNSKEY: { records: [] }, DS }, { A: VALIDATED, DNSKEY: { records: [KEY] }, DS });
+		const result = await runAsScan();
+		expect(result.findings.some((f) => f.title === 'DNSSEC chain of trust incomplete')).toBe(false);
+		expect(result.checkStatus).not.toBe('error');
+		expect(result.controlPresent).toBe(true);
+		expect(result.score).toBeGreaterThan(75);
+	});
+
+	it('scores 0 when both resolvers see a DS and no DNSKEY', async () => {
+		mockResolvers({ A: RESOLVES, DNSKEY: { records: [] }, DS }, { A: REFUSED, DNSKEY: { records: [] }, DS });
+		const result = await runAsScan();
+		expect(result.findings.some((f) => f.title === 'DNSSEC chain of trust incomplete')).toBe(true);
+		expect(result.checkStatus).not.toBe('error');
+		expect(result.score).toBe(0);
+	});
+
+	it.each([
+		['does not answer', 'down' as Reply],
+		['answers SERVFAIL', REFUSED],
+	])('leaves DNSSEC out of the score when the second resolver %s', async (_name, second) => {
+		mockResolvers({ A: RESOLVES, DNSKEY: { records: [] }, DS }, { A: VALIDATED, DNSKEY: second, DS });
+		expect(await runAsScan()).toMatchObject({ checkStatus: 'error', partial: true, score: 0 });
+	});
+
+	it('scores 0 when neither resolver will resolve a zone that publishes DS and DNSKEY', async () => {
+		const zone: Resolver = { A: REFUSED, DNSKEY: { records: [KEY] }, DS };
+		mockResolvers(zone, zone);
+		const result = await runAsScan();
+		expect(result.findings.some((f) => f.title === 'DNSSEC validation failing')).toBe(true);
+		expect(result.checkStatus).not.toBe('error');
+		expect(result.score).toBe(0);
+	});
+
+	it.each([
+		['first', RESOLVES, REFUSED],
+		['second', REFUSED, RESOLVES],
+	])('does not call a zone broken when only the %s resolver answers for it', async (_name, first, second) => {
+		const keys = { DNSKEY: { records: [KEY] }, DS };
+		mockResolvers({ A: first, ...keys }, { A: second, ...keys });
+		expect(await runAsScan()).toMatchObject({ checkStatus: 'error', partial: true });
+	});
+
+	it('still reports a deprecated algorithm on a zone it does not score', async () => {
+		const zone: Resolver = { A: RESOLVES, DNSKEY: { records: ['257 3 1 AwEAAaetidLzsKWUt4swWR8yu0wPHPiUi8LU'] }, DS };
+		mockResolvers(zone, zone);
+		const result = await runAsScan();
+		expect(result.checkStatus).toBe('error');
+		expect(result.findings.some((f) => /deprecated/i.test(f.title))).toBe(true);
+	});
+
+	it('double-checks the zone apex for a name that inherits its DNSSEC', async () => {
+		const fetchMock = mockResolvers({ A: RESOLVES, DNSKEY: { records: [] }, DS }, { A: VALIDATED, DNSKEY: { records: [KEY] }, DS });
+		const { checkDnssec } = await import('../src/tools/check-dnssec');
+		const result = await checkDnssec('www.example.com', { skipSecondaryConfirmation: true, retries: 0, queryCache: new Map() }, {
+			zoneApex: 'example.com',
+			isApex: false,
+			delegationStatus: 'inherited',
+			scannedLabel: 'www.example.com',
+		} as never);
+		expect(result.controlPresent).toBe(true);
+		expect(result.score).toBeGreaterThan(75);
+		const asked = fetchMock.mock.calls.map(([url]) => new URL(url)).filter((url) => url.hostname === 'dns.google');
+		expect(new Set(asked.map((url) => url.searchParams.get('name')))).toEqual(new Set(['example.com']));
+	});
+
+	it('asks no second resolver about an unsigned zone', async () => {
+		const unsigned: Resolver = { A: RESOLVES, DNSKEY: { records: [] }, DS: { records: [] } };
+		const fetchMock = mockResolvers(unsigned, unsigned);
+		expect((await runAsScan()).score).toBe(60);
+		expect(fetchMock.mock.calls.some(([url]) => url.startsWith('https://dns.google/'))).toBe(false);
 	});
 });

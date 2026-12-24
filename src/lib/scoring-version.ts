@@ -967,8 +967,15 @@
  *   Each is asked once more first, unless the reply took over half a second. NXDOMAIN and empty NOERROR answers score as before. Population
  *   impact is UNMEASURED against the corpus. No scoring weights, severity penalties, thresholds or
  *   profile rules changed.
+ * - 2.13.0 — DNSSEC is not scored as broken on one resolver's word. SCORE-BEARING for affected domains.
+ *   (1) "DNSSEC chain of trust incomplete" (DS published, no DNSKEY) scores 0 only when a second resolver
+ *   also sees no DNSKEY; a full scan did not ask one. With the keys found, the domain is scored as
+ *   signed. (2) "DNSSEC validation failing" scores 0 only when both resolvers answer SERVFAIL for the
+ *   zone; it also did so when both answered without the AD flag. Anything unconfirmed is not assessed
+ *   and excluded. Scores move up only. Measured 2026-12-24: 1 of 171 well-known domains, scoring 87 or
+ *   64 from scan to scan. No scoring weights, severity penalties, thresholds or profile rules changed.
  */
-export const SCORING_MODEL_VERSION = '2.12.0';
+export const SCORING_MODEL_VERSION = '2.13.0';
 
 /** Marker returned for an unset / default (un-overridden) scoring config. */
 const DEFAULT_CONFIG_MARKER = 'default';
