@@ -192,6 +192,13 @@ describe('infra probe wrangler wiring', () => {
 			expect(one(/\bCERT_DETAILS:\s*bindings\.text\(\s*['"]([^'"]+)['"]\s*\)/)).toEqual(['on']);
 		});
 
+		it("sets QUEUE_COMPRESSION to 'on' in BOTH configs, so queue compression cannot drift off one of them", () => {
+			// Both producers test `env.QUEUE_COMPRESSION === 'on'` (packages/bv-ct-index/src/tailer/index.ts and catchup.ts),
+			// so any other value, or the var missing from the DEPLOY config, silently sends plain batches again.
+			expect(ctIndexConfig.vars?.QUEUE_COMPRESSION).toBe('on');
+			expect(one(/\bQUEUE_COMPRESSION:\s*bindings\.text\(\s*['"]([^'"]+)['"]\s*\)/)).toEqual(['on']);
+		});
+
 		it('places fetch() beside the Oceania storage with the same region hint in both configs', () => {
 			// The bucket and the database are both in Oceania, and a first-page read makes several serial round trips to them
 			// inside a 1500 ms deadline. A hint in only one file would leave the deployed Worker running wherever its caller does.
