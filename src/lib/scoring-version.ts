@@ -967,7 +967,14 @@
  *   Each is asked once more first, unless the reply took over half a second. NXDOMAIN and empty NOERROR answers score as before. Population
  *   impact is UNMEASURED against the corpus. No scoring weights, severity penalties, thresholds or
  *   profile rules changed.
- * - 2.13.0 — DKIM reads the exact RSA key size from the key itself (dns-checks 2.18.0). SCORE-BEARING
+ * - 2.13.0 — DNSSEC is not scored as broken on one resolver's word. SCORE-BEARING for affected domains.
+ *   (1) "DNSSEC chain of trust incomplete" (DS published, no DNSKEY) scores 0 only when a second resolver
+ *   also sees no DNSKEY; a full scan did not ask one. With the keys found, the domain is scored as
+ *   signed. (2) "DNSSEC validation failing" scores 0 only when both resolvers answer SERVFAIL for the
+ *   zone; it also did so when both answered without the AD flag. Anything unconfirmed is not assessed
+ *   and excluded. Scores move up only. Measured 2026-12-24: 1 of 171 well-known domains, scoring 87 or
+ *   64 from scan to scan. No scoring weights, severity penalties, thresholds or profile rules changed.
+ * - 2.14.0 — DKIM reads the exact RSA key size from the key itself (dns-checks 2.18.0). SCORE-BEARING
  *   for affected keys. Scoring model 2.7.1 (dns-checks 2.12.1) made the same change to the older
  *   2.7.0 line. A key of 1816 to 2047 bits (1992 to 2047 in the bare PKCS#1 encoding) was read as
  *   2048; it now raises the medium short-key finding and the synthetic DKIM category score falls from
@@ -984,10 +991,10 @@
  *   assessed unless a key raises a finding. A key of 1816 to 2047 bits, or 1992 to 2047 in bare PKCS#1
  *   (85), and a cut-off key or one that declares more than 16384 bits, each of 350 characters or more
  *   (75), now raise one, so DKIM is scored where it was not assessed. Failed lookups are otherwise
- *   handled as in 2.12.0. Population impact is UNMEASURED against the corpus. No scoring weights,
+ *   handled as in 2.13.0. Population impact is UNMEASURED against the corpus. No scoring weights,
  *   severity penalties, thresholds or profile rules changed.
  */
-export const SCORING_MODEL_VERSION = '2.13.0';
+export const SCORING_MODEL_VERSION = '2.14.0';
 
 /** Marker returned for an unset / default (un-overridden) scoring config. */
 const DEFAULT_CONFIG_MARKER = 'default';

@@ -6,7 +6,7 @@ All notable changes to `@blackveil/dns-checks` are documented here. The format i
 
 ## [2.18.0]
 
-This is scoring model 2.13.0. It brings the DKIM key-size change of dns-checks 2.12.1 (scoring model 2.7.1) to the current package. The code that handles failed lookups is that of dns-checks 2.17.0. One of its results changes, because more keys now raise a finding: see the wildcard case below. Scores can move down or up.
+This is scoring model 2.14.0. It brings the DKIM key-size change of dns-checks 2.12.1 (scoring model 2.7.1) to the current package. The code that handles failed lookups is that of dns-checks 2.17.0. One of its results changes, because more keys now raise a finding: see the wildcard case below. Scores can move down or up.
 
 ### Fixed
 
