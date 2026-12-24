@@ -138,11 +138,76 @@ export function getDkimTagValue(record: string, tag: string): string | undefined
 }
 
 /**
- * Analyze key strength based on key type and base64 character count.
+ * Length of `text` without its trailing `=` padding. Counted from the end, so the time grows with
+ * the padding alone; `/=+$/` rescans every inner run of `=` and is quadratic on a long one.
+ */
+function unpaddedLength(text: string): number {
+	let length = text.length;
+	while (length > 0 && text[length - 1] === '=') length--;
+	return length;
+}
+
+/** Content bounds of the DER element with `tag` at `at`, or `null` unless it fits inside `limit`. */
+function readDer(bytes: Uint8Array, at: number, tag: number, limit: number): { start: number; end: number } | null {
+	if (bytes[at] !== tag) return null;
+	let start = at + 2;
+	let length = bytes[at + 1];
+	if (length > 0x80 && length <= 0x84) {
+		const lengthEnd = start + length - 0x80;
+		for (length = 0; start < lengthEnd; start++) length = length * 256 + bytes[start];
+	} else if (length >= 0x80) {
+		return null;
+	}
+	const end = start + length;
+	// A missing byte makes `end` NaN, which fails this comparison too.
+	return end <= limit ? { start, end } : null;
+}
+
+/**
+ * Exact modulus size an RSA public key declares, and the byte offset where that modulus ends.
+ * Accepts SubjectPublicKeyInfo and bare PKCS#1 RSAPublicKey. Everything it reads precedes the
+ * modulus data, so 64 characters are enough and a truncated key still reports its declared size.
+ * `null` when the bytes are not one of those structures.
+ */
+function readRsaModulus(cleanKey: string): { bits: number; end: number } | null {
+	let head = cleanKey.slice(0, 64);
+	head = head.slice(0, unpaddedLength(head));
+	if (head.length % 4 === 1) head = head.slice(0, -1);
+	let bytes: Uint8Array;
+	try {
+		bytes = Uint8Array.from(atob(head), (c) => c.charCodeAt(0));
+	} catch {
+		return null;
+	}
+
+	const outer = readDer(bytes, 0, 0x30, Infinity);
+	if (!outer) return null;
+	let key: { start: number; end: number } | null = outer;
+	const algorithm = readDer(bytes, outer.start, 0x30, outer.end);
+	if (algorithm) {
+		const bitString = readDer(bytes, algorithm.end, 0x03, outer.end);
+		// The first content byte of a BIT STRING counts its unused bits.
+		key = bitString && readDer(bytes, bitString.start + 1, 0x30, bitString.end);
+	}
+	const modulus = key && readDer(bytes, key.start, 0x02, key.end);
+	if (!modulus) return null;
+
+	let first = modulus.start;
+	while (first < modulus.end && bytes[first] === 0) first++;
+	if (first >= modulus.end || first >= bytes.length) return null;
+	return { bits: (modulus.end - first) * 8 - (Math.clz32(bytes[first]) - 24), end: modulus.end };
+}
+
+/** Largest RSA modulus OpenSSL accepts. A bigger declared size is not a usable key. */
+const MAX_RSA_BITS = 16384;
+
+/**
+ * Analyze key strength from the declared key type and the key material.
  * RSA policy (RFC 8301 §3.2): <1024 bits violates the mandatory minimum;
  * 1024 meets the minimum but falls below the recommended 2048 bits (medium).
  * Complete 2048+ keys are info. Truncated DER is high because it cannot verify.
- * For unrecognized RSA headers, bit-length is estimated from base64 character count.
+ * RSA size is the exact modulus length read from the DER. Only when that cannot be read does
+ * it fall back to the known header table, then to an estimate from base64 character count.
  * For Ed25519 keys, always returns info (strong by design).
  */
 export function analyzeKeyStrength(publicKeyBase64: string | undefined, declaredKeyType: string): DkimKeyAnalysis {
@@ -162,18 +227,22 @@ export function analyzeKeyStrength(publicKeyBase64: string | undefined, declared
 	// a 2048-bit key split across multiple TXT records, where the resolver returns only a
 	// short fragment) from being mis-measured as a weak short key by the char-count heuristic.
 	const header = RSA_SPKI_HEADERS.find((h) => cleanKey.startsWith(h.prefix));
-	if (header) {
-		// A complete key of this size has ~fullChars base64 chars. Real truncations seen in
+	const modulus = readRsaModulus(cleanKey);
+	const bits = modulus?.bits ?? header?.bits;
+	if (bits !== undefined) {
+		if (bits > MAX_RSA_BITS) return { bits: null, strength: 'high', keyType: 'rsa-malformed' };
+		// Standard header: a complete key has ~fullChars base64 chars. Real truncations seen in
 		// the wild are short fragments (≤60% of full); requiring <70% flags those as malformed
 		// — rather than inventing a small bit-count and escalating to a false "weak key"
 		// critical — while leaving near-complete keys to the normal strength mapping.
-		if (charCount < header.fullChars * 0.7) {
-			return { bits: header.bits, strength: 'high', keyType: 'rsa-malformed' };
-		}
-		if (header.bits <= 512) return { bits: 512, strength: 'critical', keyType: 'rsa' };
-		if (header.bits <= 1024) return { bits: 1024, strength: 'medium', keyType: 'rsa' };
-		if (header.bits < 2048) return { bits: header.bits, strength: 'medium', keyType: 'rsa' };
-		return { bits: header.bits, strength: 'info', keyType: 'rsa' };
+		// Any other key: the text must reach the end of the modulus it declares.
+		const truncated = header
+			? charCount < header.fullChars * 0.7
+			: modulus !== null && Math.floor((unpaddedLength(cleanKey) * 3) / 4) < modulus.end;
+		if (truncated) return { bits, strength: 'high', keyType: 'rsa-malformed' };
+		if (bits < 1024) return { bits, strength: 'critical', keyType: 'rsa' };
+		if (bits < 2048) return { bits, strength: 'medium', keyType: 'rsa' };
+		return { bits, strength: 'info', keyType: 'rsa' };
 	}
 
 	if (declaredKeyType === 'rsa-default' && charCount < 50) {
@@ -232,8 +301,8 @@ export function describeDkimKey(
 	if (declared !== null && declared !== 'rsa' && declared !== 'ed25519') return notAssessed('unknown-key-type');
 
 	const analysis = analyzeKeyStrength(publicKey, declared ?? 'rsa-default');
-	if (analysis.keyType === 'rsa-malformed') return notAssessed('truncated-key');
 	if (analysis.keyType === 'unknown' || analysis.bits === null) return notAssessed('unparseable-key');
+	if (analysis.keyType === 'rsa-malformed') return notAssessed('truncated-key');
 	return { selector, status: 'assessed', keyType: analysis.keyType, bits: analysis.bits };
 }
 
@@ -251,8 +320,12 @@ function strongRsaBitsFromLength(charCount: number): number {
 	return 4096;
 }
 
+/**
+ * Keep one short-key finding per severity and title ("Below recommended RSA key"), the one with
+ * the smallest key, so that one weakness repeated across selectors is penalized once.
+ */
 export function consolidateSelectorProbeKeyStrengthFindings(findings: Finding[]): void {
-	const seen = new Set<string>();
+	const smallest = new Map<string, { finding: Finding; bits: number }>();
 	let removed = 0;
 
 	for (let index = findings.length - 1; index >= 0; index--) {
@@ -263,14 +336,15 @@ export function consolidateSelectorProbeKeyStrengthFindings(findings: Finding[])
 		const keyType = finding.metadata?.keyType;
 		if (typeof estimatedBits !== 'number' || keyType !== 'rsa') continue;
 
-		const key = `${finding.severity}:${estimatedBits}:${keyType}`;
-		if (seen.has(key)) {
-			findings.splice(index, 1);
+		// The title ends with the selector, so group on the part before it.
+		const group = `${finding.severity}:${finding.title.split(':')[0]}`;
+		const kept = smallest.get(group);
+		if (kept) {
+			findings.splice(estimatedBits < kept.bits ? findings.indexOf(kept.finding) : index, 1);
 			removed += 1;
-			continue;
+			if (estimatedBits >= kept.bits) continue;
 		}
-
-		seen.add(key);
+		smallest.set(group, { finding, bits: estimatedBits });
 	}
 
 	if (removed > 0) {
@@ -279,7 +353,7 @@ export function consolidateSelectorProbeKeyStrengthFindings(findings: Finding[])
 				'dkim',
 				'Similar DKIM key-strength findings consolidated',
 				'info',
-				`Consolidated ${removed} duplicate selector-probe key-strength finding(s) to reduce repeated penalty for identical key profiles across selectors.`,
+				`Consolidated ${removed} similar selector-probe key-strength finding(s) across selectors, so the same weakness is penalized once. The finding for the smallest key is kept.`,
 			),
 		);
 	}
