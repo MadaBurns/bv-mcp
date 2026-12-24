@@ -8,6 +8,10 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+### Removed
+
+- An unused setup field in `smithery.yaml`. The manifest now lists the plain server address.
+
 ## [3.138.0] - 2026-12-24
 
 Some DKIM scores can change (scoring model 2.14.0, dns-checks 2.18.0). DKIM scores lower for a domain whose only RSA key is complete, in the usual encoding with exponent 65537, and of 1816 to 2047 or 656 to 1023 bits, when there is no other DKIM finding and every lookup is answered. With several keys, or with a cut-off or oversized key, the score can fall, rise or stay the same.

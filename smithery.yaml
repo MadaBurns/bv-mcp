@@ -10,17 +10,4 @@ description: >-
 
 startCommand:
   type: http
-  configSchema:
-    type: object
-    properties:
-      apiKey:
-        type: string
-        title: API Key
-        description: >-
-          Optional API key. The hosted server ignores keys sent in the URL,
-          which is how this field is passed, so a key entered here is served
-          as the free tier; send the key as an Authorization header instead.
-          Leave blank to use the free tier: 25 scans/day per IP and at most
-          50 requests a minute per IP. Other checks have tool-specific limits.
-    required: []
-  url: "https://dns-mcp.blackveilsecurity.com/mcp{{#if apiKey}}?api_key={{apiKey}}{{/if}}"
+  url: "https://dns-mcp.blackveilsecurity.com/mcp"

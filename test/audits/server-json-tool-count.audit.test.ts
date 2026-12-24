@@ -34,6 +34,11 @@ describe('smithery.yaml manifest', () => {
 		expect(smitheryYamlText).toContain('url:');
 	});
 
+	it('has no setup fields and lists the plain server address', () => {
+		expect(smitheryYamlText).not.toContain('configSchema');
+		expect(smitheryYamlText).toMatch(/^\s*url: "https:\/\/dns-mcp\.blackveilsecurity\.com\/mcp"$/m);
+	});
+
 	it('contains a description or displayName with the honest PUBLIC tool count', () => {
 		// Smithery is a public directory listing; a user connects to the public /mcp
 		// endpoint and sees the PUBLIC tools (internal-only tools are hidden from
