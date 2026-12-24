@@ -188,7 +188,8 @@ export const TIER_DAILY_LIMITS: Record<McpApiKeyTier, number> = {
  * and the 500k checks, so on `/mcp` the total is what binds. The per-tool caps
  * stay as they were: raising this one number opens them again for a contract
  * that needs a multi-million-domain run on a partner key. `/internal/*` calls
- * and the tenant scan path have their own limits and never touch this counter.
+ * have no daily counter, and the tenant scan path has its own; neither touches
+ * this one.
  */
 export const TIER_AGGREGATE_DAILY_LIMITS: Record<McpApiKeyTier, number> = {
 	free: Infinity,
