@@ -8,9 +8,15 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+Some DKIM scores can change (scoring model 2.14.0, dns-checks 2.18.0). DKIM scores lower for a domain whose only RSA key is complete, in the usual encoding with exponent 65537, and of 1816 to 2047 or 656 to 1023 bits, when there is no other DKIM finding and every lookup is answered. With several keys, or with a cut-off or oversized key, the score can fall, rise or stay the same.
+
 ### Fixed
 
 - A full scan no longer scores working DNSSEC as broken when one DNS resolver gives an incomplete answer. A scan now asks a second resolver before it reports a broken chain of trust. It scores DNSSEC 0 only when both agree, and leaves DNSSEC out of the score when they do not. An affected domain can score higher, for example D to B, and no longer changes grade between scans because of a missing key answer (scoring model 2.13.0).
+- **`check_dkim` reports the exact size of an RSA key.** In the usual encoding, with exponent 65537, a key of 1816 to 2047 bits was reported as 2048 bits with no finding, and a key of 656 to 1023 bits was reported as 1024. The first now gets the "Below recommended RSA key" finding and the second the "Weak RSA key" finding. As the only key, with no other finding, the first scores 85 instead of 100 and the second 60 instead of 85. A single complete key of 1024, 2048, 3072 or 4096 bits scores as before.
+- A key with a non-standard header is reported as malformed when it is cut off in DNS before the end of its modulus, and so is a key that declares more than 16384 bits. On its own, a fragment too short to show its size is scored as before.
+- When keys are found at more than one selector, short keys with the same finding count once, whatever their sizes. The finding for the smallest key is kept. In tests with one key in the usual encoding at each of two selectors, 1024 and 2047 bits went from 85 to 70, 512 and 1023 bits from 45 to 60, and 1536 and 2047 bits stayed at 85.
+- When the lookups for a wildcard DKIM record fail, DKIM can now be scored where it was not assessed, because the key now has a finding. This can happen with a key just under 2048 bits, or with a cut-off or oversized key of 350 characters or more.
 
 ## [3.137.0] - 2026-12-24
 
