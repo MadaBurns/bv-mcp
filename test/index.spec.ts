@@ -6,6 +6,7 @@ import { checkToolDailyRateLimit, resetAllRateLimits, resetAllRateLimitsKv } fro
 import { getLegacyStreamCount, resetLegacySseState } from '../src/lib/legacy-sse';
 import { resetSessions } from '../src/lib/session';
 import { ACTIVE_SESSIONS } from '../src/lib/session-memory';
+import { pinRateLimitWindow } from './helpers/rate-limit-window';
 
 const TEST_API_KEY = 'test-api-key';
 
@@ -1695,6 +1696,8 @@ describe('DNS Security MCP Server', () => {
 		});
 
 		it('tools/call notifications consume exactly one rate-limit unit per request', async () => {
+			// The limit counts per clock minute, so a run that crosses one would be allowed more.
+			pinRateLimitWindow();
 			const sessionId = await initSession();
 
 			for (let i = 0; i < 50; i++) {

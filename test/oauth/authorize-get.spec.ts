@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from '../../src/index';
 import { putClient } from '../../src/oauth/storage';
 import { clearKvPrefix } from '../helpers/kv';
+import { pinRateLimitWindow } from '../helpers/rate-limit-window';
 
 const CLAUDE_WEB_CIMD = 'https://claude.ai/oauth/mcp-oauth-client-metadata';
 const CLAUDE_CODE_CIMD = 'https://claude.ai/oauth/claude-code-client-metadata';
@@ -216,6 +217,7 @@ describe('GET /oauth/authorize', () => {
 describe('GET /oauth/authorize — Client ID Metadata Document clients', () => {
 	afterEach(() => {
 		vi.unstubAllGlobals();
+		vi.restoreAllMocks();
 	});
 
 	function cimdAuthorizeRequest(clientId: string, redirectUri: string): Request {
@@ -295,6 +297,8 @@ describe('GET /oauth/authorize — Client ID Metadata Document clients', () => {
 	}
 
 	it('answers "Unknown client_id" without fetching once an IP exceeds 10 CIMD cache-miss fetches per minute', async () => {
+		// The limit counts per clock minute, so a run that crosses one would be allowed more.
+		pinRateLimitWindow();
 		const realFetch = globalThis.fetch;
 		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
 			const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;

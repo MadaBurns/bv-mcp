@@ -5,7 +5,7 @@
 // table and the issuer-index rules in test/oauth/ema-tenants.spec.ts.
 
 import { env, createExecutionContext, runInDurableObject, waitOnExecutionContext } from 'cloudflare:test';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from '../src';
 import { OAUTH_KV_PREFIX } from '../src/lib/config';
 import {
@@ -152,6 +152,9 @@ function holdDiscovery(): { release: () => void; started: () => number } {
 /** Serves OIDC discovery for the test issuers (jwks overridable per issuer); records every fetch. */
 let fetches: string[];
 let discovery: Record<string, string>;
+/** Resetting stored state visits 50 storage objects; on a slow CI runner that can pass the 10 s hook default. */
+const STATE_RESET_TIMEOUT_MS = 30_000;
+
 beforeEach(async () => {
 	await clearKvPrefix(env.SESSION_STORE, OAUTH_KV_PREFIX);
 	await resetQuotaCoordinatorState(env.QUOTA_COORDINATOR);
@@ -167,13 +170,16 @@ beforeEach(async () => {
 			headers: { 'Content-Type': 'application/json' },
 		});
 	});
-});
+}, STATE_RESET_TIMEOUT_MS);
 afterEach(async () => {
 	vi.unstubAllGlobals();
 	vi.restoreAllMocks();
 	await clearKvPrefix(env.SESSION_STORE, OAUTH_KV_PREFIX);
+}, STATE_RESET_TIMEOUT_MS);
+// beforeEach already resets the quota state, so once at the end is enough here.
+afterAll(async () => {
 	await resetQuotaCoordinatorState(env.QUOTA_COORDINATOR);
-});
+}, STATE_RESET_TIMEOUT_MS);
 
 describe('EMA route gates: self-serve on the mint key, operator routes on the admin key', () => {
 	const selfServeRoutes: Array<[string, string]> = [

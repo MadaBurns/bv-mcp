@@ -13,6 +13,7 @@ import {
 	resetGlobalDailyLimit,
 } from '../src/lib/rate-limiter';
 import { FREE_TOOL_DAILY_LIMITS, GLOBAL_DAILY_TOOL_LIMIT } from '../src/lib/config';
+import { pinRateLimitWindow } from './helpers/rate-limit-window';
 
 afterEach(() => {
 	resetAllRateLimits();
@@ -411,6 +412,8 @@ describe('rate-limit chaos tests', () => {
 	// -----------------------------------------------------------------------
 	describe('KV-backed edge cases', () => {
 		it('KV minute limit blocks at exactly 50', async () => {
+			// The limit counts per clock minute, so a run that crosses one would be allowed more.
+			pinRateLimitWindow();
 			const kvState = new Map<string, string>();
 			const kv = {
 				get: vi.fn(async (key: string) => kvState.get(key) ?? null),
