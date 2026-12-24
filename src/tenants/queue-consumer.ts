@@ -30,11 +30,10 @@ import { createAnalyticsClient, hashDomain } from '../lib/analytics';
 import { parseScoringConfigCached } from '../lib/scoring-config';
 import { parseCacheTtl, parsePerCheckTimeout, parseScanTimeout } from '../lib/config';
 import { ScanQueueMessageSchema, TENANT_ID_REGEX, type ScanQueueMessage } from '../schemas/tenant-internal';
-import { synchronizeCycleProgress } from './cycle-progress';
+import { synchronizeCycleProgressIfDue } from './cycle-progress';
 import { resolveTenant, type ResolverEnv, type TenantDbHandle } from './tenant-resolver';
 import { certificateIndexOptions, type CertificateIndexEnv } from '../worker/runtime-config';
-import { parseWebPostureEnabled } from '../tools/scan/web-posture';
-import { resolveAccumulatorShardModeFromEnv } from '../lib/profile-accumulator';
+import{ resolveAccumulatorShardModeFromEnv } from '../lib/profile-accumulator';
 import { parseTenantScanSnapshot, toTenantScanSnapshot, type TenantScanSnapshot } from './scan-snapshot';
 import { logError, sanitizeString } from '../lib/log';
 import type { Finding } from '../lib/scoring';
@@ -355,7 +354,7 @@ export async function repairPartialScanIfNeeded(tenantDb: TenantDbHandle, cycleI
 /** Registry writes are retryable even after the scan's attempt budget is spent. */
 async function finishMessage(env: ScanQueueConsumerEnv, tenantDb: TenantDbHandle, msg: ScanQueueMessage): Promise<'ack' | 'retry'> {
 	try {
-		await synchronizeCycleProgress(env.TENANT_REGISTRY_DB, tenantDb, msg.sub_tenant_id, msg.cycle_id);
+		await synchronizeCycleProgressIfDue(env.TENANT_REGISTRY_DB, tenantDb, msg.sub_tenant_id, msg.cycle_id);
 		return 'ack';
 	} catch {
 		return 'retry';
@@ -509,7 +508,8 @@ export async function processScanMessage(
 		perCheckTimeoutMs: parsePerCheckTimeout(env.PER_CHECK_TIMEOUT_MS),
 		secondaryDoh: env.BV_DOH_ENDPOINT ? { endpoint: env.BV_DOH_ENDPOINT, token: env.BV_DOH_TOKEN } : undefined,
 		...certificateIndexOptions(env),
-		webPostureEnabled: parseWebPostureEnabled(env.WEB_POSTURE_ENABLED),
+		// The saved snapshot holds no web posture section, so a queued scan does not run it.
+		webPostureEnabled: false,
 		forceRefresh: parsed.force_refresh,
 	};
 
