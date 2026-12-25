@@ -21,6 +21,7 @@ import {
 	checkBroadIpRanges,
 	countRecursiveLookups,
 	estimateTxtRrsetBytes,
+	evaluateUnlistedSender,
 	extractSpfSignalDomains,
 	findSpfDefects,
 	isNoSendPolicy,
@@ -254,9 +255,38 @@ export async function checkSPF(domain: string, queryDNS: DNSQueryFunction, optio
 	// so a finding-attached signal could never affirm it.
 	const spfAll = allQualifier ?? 'no-all-mechanism';
 
+	// Recursive DNS lookup budget (RFC 7208 §4.6.4)
+	const state: RecursiveState = {
+		totalQueries: 0,
+		visited: new Set([domain]),
+		cache: new Map(),
+		findings: [],
+		circularDetected: false,
+		// The domain's own record, so that a chain leading back to it reads as the loop it is.
+		targets: new Map([[domain.toLowerCase(), { status: 'record', record: spf }]]),
+	};
+	const recursiveLookupCount = await countRecursiveLookups(spf, 0, state, queryDNS, timeout);
+
+	// An include or redirect that lets every server send leaves the domain as open as its own
+	// `+all`. Several SPF records are a PermError (§4.5), so then nothing passes.
+	const unlistedSender = evaluateUnlistedSender(spf, state.targets!);
+	const openVia = allQualifier !== '+all' && spfRecords.length === 1 && unlistedSender.result === 'pass' ? unlistedSender.via : [];
+
+	if (openVia.length > 0) {
+		findings.push(
+			createFinding(
+				'spf',
+				'Permissive SPF: +all',
+				'critical',
+				`The SPF record of ${domain} leads to ${openVia.join(', then ')}, whose record uses "+all". That allows any server to send email as ${domain}. Remove the include or redirect, or have the owner of ${openVia[openVia.length - 1]} end that record with "-all" or "~all".`,
+				spfMetadata,
+			),
+		);
+	}
+
 	if (allQualifier !== undefined) {
 		const qualifier = allQualifier;
-		if (RISKY_MECHANISMS.includes(qualifier.toLowerCase())) {
+		if (RISKY_MECHANISMS.includes(qualifier.toLowerCase()) && openVia.length === 0) {
 			findings.push(
 				createFinding(
 					'spf',
@@ -316,17 +346,6 @@ export async function checkSPF(domain: string, queryDNS: DNSQueryFunction, optio
 	// Check for overly broad IP ranges
 	findings.push(...checkBroadIpRanges(spf, spfMetadata));
 
-	// Recursive DNS lookup budget (RFC 7208 §4.6.4)
-	const state: RecursiveState = {
-		totalQueries: 0,
-		visited: new Set([domain]),
-		cache: new Map(),
-		findings: [],
-		circularDetected: false,
-		targets: new Map(),
-	};
-	const recursiveLookupCount = await countRecursiveLookups(spf, 0, state, queryDNS, timeout);
-
 	// Add any circular-include findings from recursive expansion
 	findings.push(...state.findings);
 
@@ -371,7 +390,7 @@ export async function checkSPF(domain: string, queryDNS: DNSQueryFunction, optio
 
 	// Informational trust-surface findings should not suppress the clean SPF status.
 	const issueFindings = findings.filter((f) => !(f.metadata?.trustSurface && f.severity === 'info'));
-	const defects = findSpfDefects(spf, state.targets!, spfMetadata);
+	const defects = findSpfDefects(spf, state.targets!, spfMetadata, openVia.length > 0);
 	if (issueFindings.length === 0 && defects.length > 0) {
 		// These take the place of the clean status; applicability reads that from the marker.
 		findings.push(...defects.map((f) => ({ ...f, metadata: { ...f.metadata, spfRecordOtherwiseClean: true } })));

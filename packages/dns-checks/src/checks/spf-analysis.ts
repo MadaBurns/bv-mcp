@@ -60,13 +60,19 @@ export const MAX_RECURSION_DEPTH = 10;
 /** Maximum total DNS queries during recursive expansion. */
 export const MAX_RECURSIVE_QUERIES = 10;
 
+/** Terms that query DNS in one evaluation; one more is a PermError (RFC 7208 §4.6.4). */
+const SPF_LOOKUP_LIMIT = 10;
+
 export type SpfLookupAnalysis = {
 	count: number;
 	mechanisms: string[];
 };
 
 /** What the include/redirect walk read at one target name. */
-export type SpfTargetObservation = { status: 'record'; record: string } | { status: 'no-record' } | { status: 'unreadable' };
+export type SpfTargetObservation =
+	| { status: 'record'; record: string; /** More than one SPF record: a PermError (RFC 7208 §4.5). */ multiple?: true }
+	| { status: 'no-record' }
+	| { status: 'unreadable' };
 
 export type RecursiveState = {
 	/** Filled by the walk with what each queried target answered. */
@@ -205,14 +211,14 @@ export async function countRecursiveLookups(
 
 		try {
 			const { records: txtRecords, rcode } = await queryWithRcode(queryDNS, targetDomain, 'TXT', timeout ?? 5000);
-			const published = txtRecords.find((record) => /^v=spf1(\s|$)/i.test(record.trim()));
+			const [published, ...others] = txtRecords.filter((record) => /^v=spf1(\s|$)/i.test(record.trim()));
 			state.targets?.set(
 				targetDomain,
 				isInconclusiveRcode(rcode)
 					? { status: 'unreadable' }
 					: published === undefined
 						? { status: 'no-record' }
-						: { status: 'record', record: published },
+						: { status: 'record', record: published, ...(others.length > 0 ? { multiple: true } : {}) },
 			);
 			const nestedSpf = txtRecords.find((record) => record.toLowerCase().startsWith('v=spf1'));
 
@@ -369,14 +375,75 @@ export function unreadableSpfTargets(targets: Map<string, SpfTargetObservation>)
 }
 
 /**
+ * What a record answers for a server it does not list. `via` names the include and redirect
+ * targets that lead to the `+all`, nearest first. `unknown` means a lookup that was not answered
+ * could decide the result.
+ */
+type UnlistedSenderResult = { result: 'pass'; via: string[] } | { result: 'no-pass' | 'permerror' | 'unknown' };
+
+/** The result at an include or redirect target, from what the lookup walk observed there. */
+function evaluateTarget(target: string, targets: Map<string, SpfTargetObservation>, lookups: { used: number }): UnlistedSenderResult {
+	const observed = targets.get(target);
+	// A macro target is expanded per message, so the literal name says nothing.
+	if (observed === undefined || observed.status === 'unreadable' || target.includes('%')) return { result: 'unknown' };
+	if (observed.status === 'no-record' || observed.multiple) return { result: 'permerror' };
+	const nested = evaluateUnlistedSender(observed.record, targets, lookups);
+	return nested.result === 'pass' ? { result: 'pass', via: [target, ...nested.via] } : nested;
+}
+
+/**
+ * Evaluate a record as RFC 7208 does for a server that no address term lists: the first
+ * `all`, or include whose target passes, decides, and `redirect=` applies only when none did.
+ * Asks nothing: it reads what the lookup walk already observed. A loop ends at the lookup limit.
+ */
+export function evaluateUnlistedSender(
+	spfRecord: string,
+	targets: Map<string, SpfTargetObservation>,
+	lookups: { used: number } = { used: 0 },
+): UnlistedSenderResult {
+	if (findSpfSyntaxErrors(spfRecord).length > 0) return { result: 'permerror' };
+
+	const isRedirect = (term: string) => /^redirect=/i.test(term);
+	const terms = withoutIgnoredRedirect(spfRecord).split(/\s+/);
+	let unread = false;
+	for (const term of [...terms.filter((t) => !isRedirect(t)), ...terms.filter(isRedirect)]) {
+		const passes = !/^[?~-]/.test(term);
+		if (/^[+?~-]?all$/i.test(term)) {
+			if (passes) return { result: 'pass', via: [] };
+			break;
+		}
+		if (analyzeSpfLookupBudget(term).count > 0 && ++lookups.used > SPF_LOOKUP_LIMIT) return { result: 'permerror' };
+
+		const { includes, redirect } = extractLookupDomains(term);
+		const target = redirect ?? includes[0];
+		if (target === undefined) continue;
+		const nested = evaluateTarget(target, targets, lookups);
+		if (nested.result === 'permerror') return nested;
+		if (nested.result === 'pass') {
+			if (passes) return nested;
+			break;
+		}
+		if (nested.result === 'unknown') {
+			// Unanswered, a plain include either passes or is stepped over, so a later pass still
+			// holds. One with a qualifier could refuse the server first.
+			if (!passes) return nested;
+			unread = true;
+		}
+	}
+	return { result: unread ? 'unknown' : 'no-pass' };
+}
+
+/**
  * Syntax errors, unusable include/redirect targets and a redirect that lands on a permissive
  * record. Reads only what the lookup walk already observed; a target the walk never queried
- * (query budget) is not judged.
+ * (query budget) is not judged. `openReported` says the permissive record already has its own
+ * finding, so it is not named again.
  */
 export function findSpfDefects(
 	spfRecord: string,
 	targets: Map<string, SpfTargetObservation>,
 	metadata: Record<string, unknown>,
+	openReported: boolean,
 ): Finding[] {
 	const findings: Finding[] = [];
 
@@ -423,6 +490,8 @@ export function findSpfDefects(
 			);
 		}
 	}
+
+	if (openReported) return findings;
 
 	// Follow the apex record's own redirect chain to the record that decides the result.
 	const followed = new Set<string>();

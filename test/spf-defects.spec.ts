@@ -29,12 +29,7 @@ const DMARC = { '_dmarc.example.com': ['v=DMARC1; p=reject'] };
 
 const CASES: { label: string; zone: Record<string, string[] | 'SERVFAIL'>; titles: string[] }[] = [
 	{
-		label: 'a redirect to an open record',
-		zone: { 'example.com': ['v=spf1 redirect=_spf.t.com'], '_spf.t.com': ['v=spf1 +all'] },
-		titles: ['SPF redirect target allows any sender: +all'],
-	},
-	{
-		label: 'a redirect chain ending open',
+		label: 'a redirect chain ending in a neutral rule',
 		zone: { 'example.com': ['v=spf1 redirect=a.t.com'], 'a.t.com': ['v=spf1 redirect=b.t.com'], 'b.t.com': ['v=spf1 ?all'] },
 		titles: ['SPF redirect target allows any sender: ?all'],
 	},
@@ -97,6 +92,33 @@ describe('check_spf records that do not work as published', () => {
 		expect(result.findings[0].detail).toContain('did not complete for broken.t.com');
 		expect(result.findings[0].detail).not.toContain('properly configured');
 		expect(result.score).toBe(100);
+	});
+
+	it.each([
+		['an include', 'v=spf1 include:_spf.t.com -all'],
+		['a redirect', 'v=spf1 redirect=_spf.t.com'],
+	])('treats %s to +all like a direct +all in the score, maturity stage and spoofability', async (_label, record) => {
+		const { checkSpf } = await import('../src/tools/check-spf');
+		const { computeMaturityStage } = await import('../src/tools/scan/maturity-staging');
+		const { assessSpoofability } = await import('../src/tools/assess-spoofability');
+		const read = async (own: string) => {
+			mockTxt({ ...DMARC, 'example.com': [own], '_spf.t.com': ['v=spf1 +all'] });
+			const result = await checkSpf('example.com');
+			return {
+				score: result.score,
+				passed: result.passed,
+				critical: result.findings.filter((f) => f.severity === 'critical').map((f) => f.title),
+				stage: computeMaturityStage([result]).stage,
+				spoofability: await assessSpoofability('example.com'),
+			};
+		};
+		const direct = await read('v=spf1 +all');
+		const through = await read(record);
+		expect(direct.critical).toEqual(['Permissive SPF: +all']);
+		expect({ ...through, spoofability: through.spoofability.spfProtection }).toEqual({
+			...direct,
+			spoofability: direct.spoofability.spfProtection,
+		});
 	});
 
 	it('accepts valid terms, macros and unknown modifiers', async () => {
