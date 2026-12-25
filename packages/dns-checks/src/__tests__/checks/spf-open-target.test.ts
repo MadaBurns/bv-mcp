@@ -205,6 +205,11 @@ describe('checkSPF on a record that is open through an include or redirect', () 
 		'a:%{x}.example.com',
 		'a:%.example.com',
 		'exp=mailhost',
+		'ip4:192.0.02.1',
+		'ip4:192.0.2.1/024',
+		'ip6:2001:db8::/064',
+		'a:\u00e9.example.com',
+		'custom=\u00e9',
 	])('reads %s as a syntax error, so nobody passes', async (term) => {
 		expect(findSpfSyntaxErrors(`v=spf1 ${term} -all`)).toEqual([term]);
 
@@ -231,6 +236,9 @@ describe('checkSPF on a record that is open through an include or redirect', () 
 		'exp=explain._spf.%{d}',
 		'ip4:192.0.2.0/24',
 		'ip6:2001:db8::/32',
+		'ip4:0.0.0.0/0',
+		'ip6:::/0',
+		'ip6:2001:0db8::1/128',
 		'custom=%{d}',
 	])('accepts %s', (term) => {
 		expect(findSpfSyntaxErrors(`v=spf1 ${term} -all`)).toEqual([]);

@@ -307,10 +307,10 @@ export function isNoSendPolicy(spf: string): boolean {
 	return !hasAuthorizing;
 }
 
-/** `ip4` address: four decimal octets. */
+/** `ip4` address: four decimal octets without leading zeros. */
 function isIp4Address(address: string): boolean {
 	const octets = address.split('.');
-	return octets.length === 4 && octets.every((octet) => /^\d{1,3}$/.test(octet) && Number(octet) <= 255);
+	return octets.length === 4 && octets.every((octet) => /^(0|[1-9]\d{0,2})$/.test(octet) && Number(octet) <= 255);
 }
 
 /** `ip6` address, parsed by the URL standard's IPv6 parser. */
@@ -336,6 +336,8 @@ function isSpfDomainSpec(spec: string): boolean {
 
 /** One term against the RFC 7208 §12 grammar. */
 function isValidSpfTerm(rawTerm: string): boolean {
+	// Every term is visible ASCII.
+	if (/[^\x21-\x7e]/.test(rawTerm)) return false;
 	// A term holds no space, so a space can stand for a macro. A `%` left over is malformed.
 	const term = rawTerm.replace(SPF_MACRO, ' ');
 	if (term.includes('%')) return false;
@@ -349,7 +351,7 @@ function isValidSpfTerm(rawTerm: string): boolean {
 	if (named) return isSpfDomainSpec(named[1]);
 	const host = mechanism.match(/^(?:a|mx)(?::([^/]+))?(\/(\d|[12]\d|3[0-2]))?(\/\/(\d|[1-9]\d|1[01]\d|12[0-8]))?$/i);
 	if (host) return host[1] === undefined || isSpfDomainSpec(host[1]);
-	const ip = mechanism.match(/^ip([46]):([^/]+)(?:\/(\d{1,3}))?$/i);
+	const ip = mechanism.match(/^ip([46]):([^/]+)(?:\/(0|[1-9]\d{0,2}))?$/i);
 	if (!ip) return false;
 	const [, family, address, prefix] = ip;
 	if (prefix !== undefined && Number(prefix) > (family === '4' ? 32 : 128)) return false;
