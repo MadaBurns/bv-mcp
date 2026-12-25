@@ -993,9 +993,10 @@
  *   HEAD, that page's own headers were graded: a strict refusal page passed, and a bare one scored 45
  *   with missing-header findings. If GET is refused there too, the category is now not assessed and
  *   excluded. The GET retry also keeps using GET through redirects, so a site that refuses only HEAD
- *   is graded on its real page. Measured 2026-12-25 with dns-checks 2.11.0 from one home network: 33
- *   of 139 graded results, out of 174 well-known sites, came from a refusal page. Overall score
- *   impact is UNMEASURED. No scoring weights, severity penalties, thresholds or profile rules changed.
+ *   is graded on its real page, and one whose redirected GET fails to load is not assessed.
+ *   Measured 2026-12-25 with dns-checks 2.11.0 from one home network: 33 of 139 graded results, out
+ *   of 174 well-known sites, came from a refusal page. Overall score impact is UNMEASURED. No scoring
+ *   weights, severity penalties, thresholds or profile rules changed.
  */
 export const SCORING_MODEL_VERSION = '2.15.0';
 

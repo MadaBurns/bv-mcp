@@ -11,10 +11,10 @@ This is scoring model 2.15.0.
 ### Fixed
 
 - `checkHTTPSecurity` is not assessed (`checkStatus: 'error'`) when a site redirects and the page it leads to refuses both HEAD and GET. Before, the refusal page's own headers were graded: a strict one passed, and a bare one scored 45 with missing-header findings.
-- After HEAD is refused with 403 or 405, the GET retry keeps using GET through redirects. Before, it went back to HEAD, so a site that refuses only HEAD was refused again and its real page was never read. If that GET then fails to load, the check is not assessed and `partial`.
+- After HEAD is refused with 403 or 405, the GET retry keeps using GET through redirects. Before, it went back to HEAD, so a site that refuses only HEAD was refused again and its real page was never read. If a GET after a redirect then fails to load, the check is not assessed and `partial`.
 - The bodies of GET retries are always released.
 
-Scores can move, and many affected sites lose their `http_security` result because it was never theirs. In one run on 25 December 2026 from a single home network, 33 of the 139 results that dns-checks 2.11.0 graded, out of 174 well-known sites, came from a refusal page. The affected share of other domains, or from other networks, has not been measured.
+Scores can move. An affected site that refuses GET too no longer has an `http_security` result. In one run on 25 December 2026 from a single home network, 33 of the 139 results that dns-checks 2.11.0 graded, out of 174 well-known sites, came from a refusal page. The affected share of other domains, or from other networks, has not been measured.
 
 ## [2.18.0]
 

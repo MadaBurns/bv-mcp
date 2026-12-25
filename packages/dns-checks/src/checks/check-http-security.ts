@@ -480,9 +480,7 @@ export async function checkHTTPSecurity(
 			// Other 4xx (404, 429, etc.) — blocked or rejected
 			inconclusive = 'error';
 			unmeasuredZero = true;
-			findings.push(
-				requestRejectedFinding(domain, response.status),
-			);
+			findings.push(requestRejectedFinding(domain, response.status));
 		}
 	} catch (err) {
 		if (err instanceof RobotsDisallowedError) {
