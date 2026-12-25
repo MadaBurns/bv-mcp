@@ -10,10 +10,12 @@
 
 import { env, createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
+import { SERVER_VERSION } from '../src/lib/server-version';
 import worker from '../src';
 
 const TEST_INTERNAL_KEY = 'tools-analytics-internal-key-32-bytes';
 const TEST_OAUTH_MINT_KEY = 'oauth-mint-internal-key-32-bytes-minimum';
+const ASSESS_KEY = 'assess-capability-key-fixture-0123456789ab';
 const DMARC_KEY = 'dmarc-enrichment-test-key-32-bytes-minimum';
 
 type TestEnv = typeof env & { BV_WEB_INTERNAL_KEY?: string; BV_MCP_OAUTH_MINT_KEY?: string; REQUIRE_INTERNAL_AUTH?: string };
@@ -178,11 +180,63 @@ describe('internal tools+analytics auth gate', () => {
 		});
 	});
 
+	describe.each([undefined, 'false'])('assess capability (REQUIRE_INTERNAL_AUTH=%s)', (requireAuth) => {
+		const customEnv = {
+			...env,
+			BV_WEB_INTERNAL_KEY: TEST_INTERNAL_KEY,
+			BV_MCP_ASSESS_KEY: ASSESS_KEY,
+			REQUIRE_INTERNAL_AUTH: requireAuth,
+		};
+		const post = (path: string, body: unknown, otherHeaders: Record<string, string> = {}, bearer = ASSESS_KEY) =>
+			send(new Request<unknown, IncomingRequestCfProperties>(`https://example.test${path}`, {
+				method: 'POST',
+				headers: { 'content-type': 'application/json', authorization: `Bearer ${bearer}`, ...otherHeaders },
+				body: JSON.stringify(body),
+			}), customEnv);
+		const spf = { name: 'check_spf', arguments: { domain: 'example.com', force_refresh: true } };
+
+		it('runs an approved check and names the release that answered', async () => {
+			const { mockTxtRecords } = await import('./helpers/dns-mock');
+			mockTxtRecords(['v=spf1 -all']);
+			const result = await post('/internal/tools/call?format=structured', spf, { 'x-bv-caller': 'assess' });
+			expect(result.status).toBe(200);
+			expect(await result.json()).toMatchObject({ isError: false, release: SERVER_VERSION, result: { category: 'spf' } });
+			const web = await post('/internal/tools/call?format=structured', spf, {}, TEST_INTERNAL_KEY);
+			expect(await web.json()).not.toHaveProperty('release');
+		});
+
+		it.each([
+			'scan_domain',
+			'scan',
+			'batch_scan',
+			'check_authoritative_dns_infra',
+			'check_lookalikes',
+			'discover_subdomains',
+			'osint_investigate_domain_start',
+			'validate_fix',
+			'resolve_spf_chain',
+			'no_such_tool',
+		])('refuses %s', async (name) => {
+			const result = await post('/internal/tools/call', { ...spf, name }, { 'x-bv-caller': 'agent-chat' });
+			expect(result.status).toBe(403);
+			expect(await result.json()).toEqual({ error: 'assess_tool_not_allowed' });
+		});
+
+		it('opens no other door and carries no tenant context', async () => {
+			expect((await post('/internal/tools/batch', { tool: spf.name, domains: ['example.test'] })).status).toBe(401);
+			expect((await post('/internal/analytics/digest', {})).status).toBe(401);
+			expect((await post('/internal/tenants/scan', {})).status).not.toBe(200);
+			const tenant = await post('/internal/tools/call', spf, { 'x-tenant': 'synthetic-tenant', 'x-auth-tier': 'enterprise' });
+			expect(tenant.status).toBe(403);
+			expect(await tenant.json()).toEqual({ error: 'tenant_context_not_allowed' });
+		});
+	});
+
 	// SQ-471: a defined-but-invalid OPTIONAL capability must
 	// disable only itself. It used to 503 every caller of /internal/tools/*, including the valid
 	// BV_WEB_INTERNAL_KEY path. The gate's primary credential keeps its fail-closed 503.
 	describe('defined-but-invalid optional capabilities disable only themselves', () => {
-		const OPTIONAL_KEYS = ['BV_MCP_TOOL_DELEGATION_KEY', 'BV_MCP_WATCH_CLEANUP_KEY', 'BV_MCP_DMARC_ENRICHMENT_KEY'] as const;
+		const OPTIONAL_KEYS = ['BV_MCP_TOOL_DELEGATION_KEY', 'BV_MCP_WATCH_CLEANUP_KEY', 'BV_MCP_DMARC_ENRICHMENT_KEY', 'BV_MCP_ASSESS_KEY'] as const;
 		const toolCall = (token: string, extra: Record<string, string> = {}, path = '/internal/tools/call') =>
 			new Request<unknown, IncomingRequestCfProperties>(`http://example.com${path}`, {
 				method: 'POST',
