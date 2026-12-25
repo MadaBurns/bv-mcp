@@ -429,6 +429,18 @@ export function spfAllQualifier(result: CheckResult): SpfAllQualifier | undefine
 }
 
 /**
+ * Did the SPF check find that any server passes SPF for the domain, through its own `+all` or
+ * through an include or redirect that leads to one? `?all` is not this: it refuses nobody, but
+ * nobody passes. `false` means "not found", which includes a check that never ran.
+ *
+ * Unlike {@link spfAllQualifier}, which is the term the domain publishes itself, this follows its
+ * includes and redirects. Use it instead of matching "Permissive SPF" titles: `?all` shares them.
+ */
+export function spfAllowsAnySender(result: CheckResult): boolean {
+	return result.findings.some((finding) => finding.category === 'spf' && finding.metadata?.allowsAnySender === true);
+}
+
+/**
  * Read the MTA-STS policy mode off a check result, or `undefined` when it was not
  * determined — no `_mta-sts` TXT record, or a policy file that could not be fetched
  * or parsed. `undefined` is NOT `none`: treating an unreadable policy as mode `none`

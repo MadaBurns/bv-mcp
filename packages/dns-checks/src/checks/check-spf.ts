@@ -272,6 +272,9 @@ export async function checkSPF(domain: string, queryDNS: DNSQueryFunction, optio
 	const unlistedSender = evaluateUnlistedSender(spf, state.targets!);
 	const openVia = allQualifier !== '+all' && spfRecords.length === 1 && unlistedSender.result === 'pass' ? unlistedSender.via : [];
 
+	// Read through `spfAllowsAnySender()`. Only a result that passes everyone carries it, never `?all`.
+	const openMetadata = { ...spfMetadata, allowsAnySender: true };
+
 	if (openVia.length > 0) {
 		findings.push(
 			createFinding(
@@ -279,7 +282,7 @@ export async function checkSPF(domain: string, queryDNS: DNSQueryFunction, optio
 				'Permissive SPF: +all',
 				'critical',
 				`The SPF record of ${domain} leads to ${openVia.join(', then ')}, whose record uses "+all". That allows any server to send email as ${domain}. Remove the include or redirect, or have the owner of ${openVia[openVia.length - 1]} end that record with "-all" or "~all".`,
-				spfMetadata,
+				openMetadata,
 			),
 		);
 	}
@@ -293,7 +296,7 @@ export async function checkSPF(domain: string, queryDNS: DNSQueryFunction, optio
 					`Permissive SPF: ${qualifier}`,
 					'critical',
 					`SPF record uses "${qualifier}" which allows any server to send email as ${domain}. Use "-all" (hard fail) or "~all" (soft fail) instead.`,
-					spfMetadata,
+					qualifier === '+all' ? openMetadata : spfMetadata,
 				),
 			);
 		} else if (qualifier.toLowerCase() === '~all') {

@@ -16,7 +16,7 @@ Some SPF scores can fall (scoring model 2.16.0, dns-checks 2.20.0). A domain who
 
 - **`check_http_security` does not grade a refusal page.** When a site redirects and the page it leads to refuses the request, the result is not assessed. Before, a refusal page with strict headers passed and one without them was reported as missing every header.
 - A site that answers only HEAD requests with 403 or 405 after a redirect is now graded on its real page.
-- **`check_spf` finds a record that lets anyone send through an include or redirect.** It reports the critical "Permissive SPF: +all" finding and names the record that allows it. Before, an include was not reported and a redirect was a low finding that did not change the score. The low finding for a redirect to `?all` stays.
+- **`check_spf` finds a record that lets anyone send through an include or redirect.** It reports the critical "Permissive SPF: +all" finding and names the record that allows it. Before, an include was not reported and a redirect was a low finding that did not change the score. The low finding for a redirect to `?all` stays. The maturity stage gives such a record no credit, and its next step says to remove the include or redirect.
 
 ## [3.138.0] - 2026-12-24
 

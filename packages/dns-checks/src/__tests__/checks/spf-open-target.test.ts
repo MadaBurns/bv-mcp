@@ -8,6 +8,7 @@
 
 import { describe, it, expect, vi } from 'vitest';
 import { checkSPF } from '../../checks/check-spf';
+import { spfAllowsAnySender, spfAllQualifier } from '../../scoring';
 import type { DNSQueryFunction, Finding } from '../../types';
 
 type Zone = Record<string, string[] | 'FAILS'>;
@@ -121,6 +122,8 @@ describe('checkSPF on a record that is open through an include or redirect', () 
 		expect(others).toEqual([]);
 		expect(finding).toMatchObject({ category: 'spf', severity: 'critical', title: critical(direct.findings)[0].title });
 		expect(finding.detail).toContain(openName);
+		expect(finding.metadata?.allowsAnySender).toBe(true);
+		expect(spfAllowsAnySender(result)).toBe(true);
 		expect(result.score).toBeLessThanOrEqual(direct.score);
 		// The low redirect note would only repeat the critical finding.
 		expect(result.findings.filter((f) => f.title.startsWith('SPF redirect target allows'))).toEqual([]);
@@ -146,7 +149,32 @@ describe('checkSPF on a record that is open through an include or redirect', () 
 	});
 
 	it.each(NOT_OPEN)('raises no such finding for %s', async (_label, zone) => {
-		expect(critical((await check(zone)).findings)).toEqual([]);
+		const result = await check(zone);
+		expect(critical(result.findings)).toEqual([]);
+		expect(result.findings.filter((f) => f.metadata && 'allowsAnySender' in f.metadata)).toEqual([]);
+		expect(spfAllowsAnySender(result)).toBe(false);
+	});
+
+	it.each(['v=spf1 +all', 'v=spf1 all'])('marks the direct %s', async (record) => {
+		const result = await check({ [HOME]: [record] });
+		expect(critical(result.findings).map((f) => f.metadata?.allowsAnySender)).toEqual([true]);
+		expect(spfAllowsAnySender(result)).toBe(true);
+	});
+
+	it.each(['v=spf1 ?all', 'v=spf1 ~all', 'v=spf1 -all', 'v=spf1 ip4:192.0.2.1'])('does not mark %s', async (record) => {
+		const result = await check({ [HOME]: [record] });
+		expect(result.findings.filter((f) => f.metadata && 'allowsAnySender' in f.metadata)).toEqual([]);
+		expect(spfAllowsAnySender(result)).toBe(false);
+	});
+
+	it('does not mark a redirect to a neutral rule', async () => {
+		const result = await check({ [HOME]: ['v=spf1 redirect=a.example'], 'a.example': ['v=spf1 ?all'] });
+		expect(spfAllowsAnySender(result)).toBe(false);
+	});
+
+	it('keeps the qualifier signal as the one the domain publishes itself', async () => {
+		expect(spfAllQualifier(await check(OPEN[0][1]))).toBe('-all');
+		expect(spfAllQualifier(await check(OPEN[2][1]))).toBe('no-all-mechanism');
 	});
 
 	it('keeps the low note for a redirect to a neutral rule', async () => {

@@ -8,6 +8,10 @@ All notable changes to `@blackveil/dns-checks` are documented here. The format i
 
 This is scoring model 2.16.0.
 
+### Added
+
+- The critical "Permissive SPF: +all" finding carries `metadata.allowsAnySender: true`, for a domain's own `+all` or bare `all` and for one reached through an include or redirect. `?all`, which shares the title prefix and severity, does not carry it. `spfAllowsAnySender(result)` is exported to read it. The result's `metadata.spfAll` is still the term the domain publishes itself.
+
 ### Fixed
 
 - `checkSPF` reports a `critical` "Permissive SPF: +all" finding when an `include:` or `redirect=` leads to a record that lets every server send, at any depth it reads. It carries the same metadata as the finding for a domain's own `+all`, and its detail names the records on the way. Before, an include raised nothing and scored 100, and a redirect raised a `low` finding and scored 100. Without other findings, each now scores 60, as a direct `+all` does.

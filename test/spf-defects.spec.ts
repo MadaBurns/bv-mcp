@@ -115,6 +115,7 @@ describe('check_spf records that do not work as published', () => {
 		const direct = await read('v=spf1 +all');
 		const through = await read(record);
 		expect(direct.critical).toEqual(['Permissive SPF: +all']);
+		expect(direct.spoofability.spfProtection).toBe(0);
 		expect({ ...through, spoofability: through.spoofability.spfProtection }).toEqual({
 			...direct,
 			spoofability: direct.spoofability.spfProtection,
