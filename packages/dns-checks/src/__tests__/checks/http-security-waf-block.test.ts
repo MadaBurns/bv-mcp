@@ -174,6 +174,53 @@ describe('checkHTTPSecurity — a never-completed probe is inconclusive, not a m
 			expect(result.passed).toBe(true);
 			expect(result.findings.some((f) => f.title === 'No Content-Security-Policy')).toBe(false);
 		});
+
+		it.each([
+			['strict headers', STRICT_HEADERS],
+			['no headers', {}],
+		])('is not assessed when HEAD is refused and the GET hop then fails, on a redirect with %s', async (_label, headers) => {
+			const result = await checkHTTPSecurity('example.com', async (url, init) => {
+				if (url !== 'https://example.com/home') {
+					return new Response(null, { status: 301, headers: { ...headers, location: 'https://example.com/home' } });
+				}
+				if (init?.method === 'HEAD') return new Response(null, { status: 403 });
+				throw new Error('connection reset');
+			});
+			expect(result.checkStatus).toBe('error');
+			expect(result.score).toBe(0);
+			expect(result.passed).toBe(false);
+			expect(result.partial).toBe(true);
+			expect(result.findings).toHaveLength(1);
+			expect(result.findings[0].title).toBe('HTTPS connection failed');
+			expect(result.findings[0].metadata).toMatchObject({ inconclusive: true });
+			expect(result.findings[0].metadata?.missingControl).toBeUndefined();
+		});
+	});
+
+	describe('every GET body is released', () => {
+		/** Refuses HEAD, answers each GET with a tracked body, and counts the bodies left open. */
+		const openBodiesAfter = async (answer: (url: string) => ResponseInit): Promise<number> => {
+			let open = 0;
+			await checkHTTPSecurity('example.com', async (url, init) => {
+				if (init?.method === 'HEAD') return new Response(null, { status: 403 });
+				open++;
+				const body = new ReadableStream({
+					cancel() {
+						open--;
+					},
+				});
+				return new Response(body, answer(url));
+			});
+			return open;
+		};
+
+		it.each([
+			['the GET is refused too', () => ({ status: 403 })],
+			['the page loads', () => ({ status: 200 })],
+			['the redirects never end', () => ({ status: 301, headers: { location: 'https://example.com/again' } })],
+		])('when %s', async (_label, answer) => {
+			expect(await openBodiesAfter(answer)).toBe(0);
+		});
 	});
 
 	it('the robots.txt skip is NOT zeroed — a voluntary abstention, not a failed probe', async () => {

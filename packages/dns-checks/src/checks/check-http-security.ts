@@ -108,6 +108,20 @@ function requestRejectedFinding(domain: string, status: number): Finding {
 }
 
 /**
+ * The finding when no page was ever delivered. No `missingControl` (issue #638): nothing about
+ * the headers was established.
+ */
+function connectionFindingFor(domain: string, message: 'Connection timed out' | 'Connection failed'): Finding {
+	return createFinding(
+		'http_security',
+		`HTTPS ${message.toLowerCase()}`,
+		'medium',
+		`Could not fetch https://${domain} to check security headers: ${message}.`,
+		{ inconclusive: true },
+	);
+}
+
+/**
  * Follow redirects manually to get the final response with security headers.
  * Redirect responses (e.g., nist.gov → www.nist.gov) typically lack security
  * headers, causing false negatives if we analyze the 301 instead of the 200.
@@ -137,6 +151,9 @@ function requestRejectedFinding(domain: string, status: number): Finding {
  * pre-existing shapes this ticket does not touch, and the caller's "still a redirect after
  * max hops" branch remains their (unchanged) landing spot.
  *
+ * `hopFailed` is true when a hop's request threw for a reason other than a timeout, so
+ * `response` is still the redirect before it.
+ *
  * `method` is the method of the request that started the chain. The GET fallback runs because
  * HEAD was refused, so its hops must be GETs too: a HEAD there meets the same refusal again.
  */
@@ -145,7 +162,7 @@ async function followRedirects(
 	fetchFn: FetchFunction,
 	budgetMs: number,
 	method: 'HEAD' | 'GET',
-): Promise<{ response: Response; deadlineExceeded: boolean; hopCapExceeded: boolean }> {
+): Promise<{ response: Response; deadlineExceeded: boolean; hopCapExceeded: boolean; hopFailed?: boolean }> {
 	const deadlineAt = Date.now() + budgetMs;
 	for (let hop = 0; hop < MAX_REDIRECT_HOPS; hop++) {
 		const status = response.status;
@@ -194,7 +211,7 @@ async function followRedirects(
 			// Includes SSRF rejection from a safeFetch wrapper — fall out of the
 			// redirect loop and let analysis run with whatever headers we already
 			// have, treating the hostile redirect target as a network failure.
-			return { response, deadlineExceeded: false, hopCapExceeded: false };
+			return { response, deadlineExceeded: false, hopCapExceeded: false, hopFailed: true };
 		}
 	}
 
@@ -374,6 +391,9 @@ export async function checkHTTPSecurity(
 				// Same shared-budget contract as the HEAD-triggered call above (#1093): what's LEFT
 				// of timeoutMs, not a fresh copy of it.
 				const getFollowed = await followRedirects(getResponse, fetchFn, Math.max(0, timeoutMs - (Date.now() - headStartedAt)), 'GET');
+				// Only the status and headers are read from here on, so release the GET's body now,
+				// whichever branch below runs. workerd cancels a stream that is left open.
+				void getFollowed.response.body?.cancel().catch(() => undefined);
 				if (getFollowed.deadlineExceeded) {
 					inconclusive = 'timeout';
 					unmeasuredZero = true;
@@ -386,6 +406,13 @@ export async function checkHTTPSecurity(
 					unmeasuredZero = true;
 					transientUnmeasured = true;
 					findings.push(redirectLoopFinding(domain));
+				} else if (getFollowed.hopFailed) {
+					// HEAD was refused and the GET never reached a page. The response still held is a
+					// redirect, and grading its headers would score a page nobody saw.
+					inconclusive = 'error';
+					unmeasuredZero = true;
+					transientUnmeasured = true;
+					findings.push(connectionFindingFor(domain, 'Connection failed'));
 				} else {
 					const followed = getFollowed.response;
 					if (followed.status === 0 || followed.status >= 500) {
@@ -427,12 +454,10 @@ export async function checkHTTPSecurity(
 					} else {
 						findings.push(...analyzeSecurityHeaders(followed.headers));
 					}
-					// GET fallback returns a real body we never read (followRedirects only
-					// cancels it when it redirects); release it so workerd doesn't cancel a
-					// stalled stream.
-					void followed.body?.cancel().catch(() => undefined);
 				}
 			} else {
+				// The GET was refused too, or failed. A refusal page has a body nobody reads.
+				void getResponse?.body?.cancel().catch(() => undefined);
 				inconclusive = 'error';
 				unmeasuredZero = true;
 				findings.push(applianceBlockFinding(domain, response.status));
@@ -482,17 +507,7 @@ export async function checkHTTPSecurity(
 			// for the 5-minute TTL and re-served to every direct check_http_security call.
 			transientUnmeasured = true;
 			const message = isTimeout ? 'Connection timed out' : 'Connection failed';
-			findings.push(
-				createFinding(
-					'http_security',
-					`HTTPS ${message.toLowerCase()}`,
-					'medium',
-					`Could not fetch https://${domain} to check security headers: ${message}.`,
-					// No `missingControl` (issue #638) — the connection never delivered a response, so
-					// nothing about the headers was established. See `unmeasuredZero` above.
-					{ inconclusive: true },
-				),
-			);
+			findings.push(connectionFindingFor(domain, message));
 		}
 	}
 
