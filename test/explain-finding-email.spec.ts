@@ -73,6 +73,7 @@ describe('explain_finding on the findings the email checks emit', () => {
 		expect(result.matchedSignature).toBe(signature);
 		expect(result.severity).toBe('critical');
 		expect(result.recommendation).toMatch(advice);
+		expect(explainFinding('SPF', finding.severity, `${finding.title}. ${finding.detail}`).matchedSignature).toBe(signature);
 	});
 
 	it('keeps the severity and asserts no presence when an email detail is unknown or absent', async () => {

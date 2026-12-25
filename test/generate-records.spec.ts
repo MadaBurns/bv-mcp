@@ -145,6 +145,8 @@ describe('generateSpfRecord', () => {
 		['v=spf1 ipv4:192.0.2.1 include:_spf.google.com -all', 'ipv4:192.0.2.1'],
 		['v=spf1 ip4:203.0.113.300 mx -all', 'ip4:203.0.113.300'],
 		['v=spf1 redirect=_a.example.net redirect=_b.example.net', 'redirect=_b.example.net'],
+		['v=spf1 mx exist:%{i}._spf.example.net -all', 'exist:%{i}._spf.example.net'],
+		['v=spf1 mx a:192.0.2.1 -all', 'a:192.0.2.1'],
 	])('gives no record when the current one has a syntax error (%s)', async (spf, term) => {
 		mockTxtRecords([spf]);
 		const record = await run('example.com', ['google']);
@@ -165,7 +167,6 @@ describe('generateSpfRecord', () => {
 	});
 
 	it.each([
-		['v=spf1 mx exist:%{i}._spf.example.net -all', 'exist:%{i}._spf.example.net'],
 		['v=spf1 mx include=_spf.google.com -all', 'include=_spf.google.com'],
 		['v=spf1 mx include:spf.prot\u00e9ction.example -all', '1 term(s)'],
 	])('says so when it leaves out a term before "all" (%s)', async (spf, named) => {

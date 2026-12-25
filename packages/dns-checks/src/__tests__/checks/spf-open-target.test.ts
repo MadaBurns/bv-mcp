@@ -8,7 +8,7 @@
 
 import { describe, it, expect, vi } from 'vitest';
 import { checkSPF } from '../../checks/check-spf';
-import { findOpenSpfPath, observeSpfRecord, type SpfTargetObservation } from '../../checks/spf-analysis';
+import { findOpenSpfPath, findSpfSyntaxErrors, observeSpfRecord, type SpfTargetObservation } from '../../checks/spf-analysis';
 import { spfAllowsAnySender, spfAllQualifier } from '../../scoring';
 import type { DNSQueryFunction, Finding } from '../../types';
 
@@ -190,6 +190,50 @@ describe('checkSPF on a record that is open through an include or redirect', () 
 		const result = await check(zone);
 		expect(critical(result.findings).map((f) => f.title)).toEqual(['Permissive SPF: +all']);
 		expect(spfAllowsAnySender(result)).toBe(false);
+	});
+
+	// RFC 7208 §12: a domain ends in a dot and a label that is not all digits, or in a macro, and an address takes no macro.
+	it.each([
+		'a:192.0.2.1',
+		'mx:192.0.2.1/24',
+		'a:mailhost',
+		'include:mailhost',
+		'include:spf.example.com,',
+		'ptr:mailhost',
+		'ip4:%{i}',
+		'bogus:%{i}',
+		'a:%{x}.example.com',
+		'a:%.example.com',
+		'exp=mailhost',
+	])('reads %s as a syntax error, so nobody passes', async (term) => {
+		expect(findSpfSyntaxErrors(`v=spf1 ${term} -all`)).toEqual([term]);
+
+		const included = await check({ [HOME]: [`v=spf1 ${term} include:a.example -all`], 'a.example': ['v=spf1 +all'] });
+		expect(critical(included.findings)).toEqual([]);
+		expect(spfAllowsAnySender(included)).toBe(false);
+
+		const direct = await check({ [HOME]: [`v=spf1 ${term} +all`] });
+		expect(critical(direct.findings)).toHaveLength(1);
+		expect(spfAllowsAnySender(direct)).toBe(false);
+	});
+
+	it.each([
+		'a',
+		'a/24//64',
+		'mx:mail.example.com/24',
+		'a:mail.example.com.',
+		'include:_spf.example.xn--p1ai',
+		'exists:%{ir}.%{v}._spf.%{d2}',
+		'exists:%{l1r-}.%{d}.example.com',
+		'include:%{d/}',
+		'ptr:example.com',
+		'redirect=_spf.%{d}',
+		'exp=explain._spf.%{d}',
+		'ip4:192.0.2.0/24',
+		'ip6:2001:db8::/32',
+		'custom=%{d}',
+	])('accepts %s', (term) => {
+		expect(findSpfSyntaxErrors(`v=spf1 ${term} -all`)).toEqual([]);
 	});
 
 	it('marks a direct +all after ten lookups', async () => {

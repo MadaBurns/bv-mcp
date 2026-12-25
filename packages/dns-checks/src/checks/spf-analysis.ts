@@ -324,18 +324,31 @@ function isIp6Address(address: string): boolean {
 	}
 }
 
-/** One term against the RFC 7208 §12 grammar. Terms carrying macros are not judged. */
-function isValidSpfTerm(term: string): boolean {
-	if (term.includes('%')) return true;
+/** A well-formed macro (§7.1). */
+const SPF_MACRO = /%(?:\{[slodiphcrtv]\d*r?[-.+,/_=]*\}|[%_-])/gi;
+
+/** `domain-spec`, with each macro already replaced by a space: ends in a macro, or in a dot and a last label that is not all digits. */
+function isSpfDomainSpec(spec: string): boolean {
+	if (spec.endsWith(' ')) return true;
+	const label = spec.replace(/\.$/, '').match(/\.([a-z0-9-]+)$/i)?.[1];
+	return label !== undefined && !/^-|-$|^\d+$/.test(label);
+}
+
+/** One term against the RFC 7208 §12 grammar. */
+function isValidSpfTerm(rawTerm: string): boolean {
+	// A term holds no space, so a space can stand for a macro. A `%` left over is malformed.
+	const term = rawTerm.replace(SPF_MACRO, ' ');
+	if (term.includes('%')) return false;
 	// A modifier takes no qualifier; unknown modifiers are allowed (§6).
 	const modifier = term.match(/^([a-z][a-z0-9_.-]*)=(.*)$/i);
-	if (modifier) return !/^(redirect|exp)$/i.test(modifier[1]) || modifier[2] !== '';
+	if (modifier) return !/^(redirect|exp)$/i.test(modifier[1]) || isSpfDomainSpec(modifier[2]);
 
 	const mechanism = term.replace(/^[+?~-]/, '');
-	if (/^all$/i.test(mechanism)) return true;
-	if (/^(include|exists):.+$/i.test(mechanism)) return true;
-	if (/^ptr(:.+)?$/i.test(mechanism)) return true;
-	if (/^(a|mx)(:[^/]+)?(\/(\d|[12]\d|3[0-2]))?(\/\/(\d|[1-9]\d|1[01]\d|12[0-8]))?$/i.test(mechanism)) return true;
+	if (/^(all|ptr)$/i.test(mechanism)) return true;
+	const named = mechanism.match(/^(?:include|exists|ptr):(.+)$/i);
+	if (named) return isSpfDomainSpec(named[1]);
+	const host = mechanism.match(/^(?:a|mx)(?::([^/]+))?(\/(\d|[12]\d|3[0-2]))?(\/\/(\d|[1-9]\d|1[01]\d|12[0-8]))?$/i);
+	if (host) return host[1] === undefined || isSpfDomainSpec(host[1]);
 	const ip = mechanism.match(/^ip([46]):([^/]+)(?:\/(\d{1,3}))?$/i);
 	if (!ip) return false;
 	const [, family, address, prefix] = ip;
