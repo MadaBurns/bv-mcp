@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { spfAllowsAnySender } from '@blackveil/dns-checks/scoring';
 import { buildCheckResult, computeScanScore, createFinding, type CheckResult } from '../src/lib/scoring';
 import { setupFetchMock, createDohResponse } from './helpers/dns-mock';
 
@@ -143,11 +144,12 @@ describe('check_spf records that do not work as published', () => {
 });
 
 describe('resolve_spf_chain record problems', () => {
-	async function types(zone: Record<string, string[]>) {
+	async function issues(zone: Record<string, string[] | 'SERVFAIL'>) {
 		mockTxt(zone);
 		const { resolveSpfChain } = await import('../src/tools/resolve-spf-chain');
-		return (await resolveSpfChain('example.com')).issues.map((i) => i.type);
+		return (await resolveSpfChain('example.com')).issues;
 	}
+	const types = async (zone: Record<string, string[]>) => (await issues(zone)).map((i) => i.type);
 
 	it('reports a domain with no SPF record as missing, not as a wasted include', async () => {
 		expect(await types({})).toEqual(['missing_record']);
@@ -157,7 +159,56 @@ describe('resolve_spf_chain record problems', () => {
 		expect(await types({ 'example.com': ['v=spf1 -all', 'v=spf1 ~all'] })).toEqual(['duplicate_record']);
 	});
 
-	it('reports a redirect to an open record', async () => {
-		expect(await types({ 'example.com': ['v=spf1 redirect=_spf.t.com'], '_spf.t.com': ['v=spf1 +all'] })).toEqual(['open_redirect']);
+	const OPEN: [string, Record<string, string[] | 'SERVFAIL'>, string][] = [
+		['an include', { 'example.com': ['v=spf1 include:a.t.com -all'], 'a.t.com': ['v=spf1 +all'] }, 'open_include'],
+		['a redirect', { 'example.com': ['v=spf1 redirect=a.t.com'], 'a.t.com': ['v=spf1 all'] }, 'open_redirect'],
+		[
+			'an include two levels down',
+			{ 'example.com': ['v=spf1 include:a.t.com -all'], 'a.t.com': ['v=spf1 include:b.t.com -all'], 'b.t.com': ['v=spf1 +all'] },
+			'open_include',
+		],
+		[
+			'a redirect two levels down',
+			{ 'example.com': ['v=spf1 redirect=a.t.com'], 'a.t.com': ['v=spf1 redirect=b.t.com'], 'b.t.com': ['v=spf1 +all'] },
+			'open_redirect',
+		],
+		[
+			'a redirect inside an include',
+			{ 'example.com': ['v=spf1 include:a.t.com -all'], 'a.t.com': ['v=spf1 redirect=b.t.com'], 'b.t.com': ['v=spf1 +all'] },
+			'open_include',
+		],
+	];
+	const CLOSED: [string, Record<string, string[] | 'SERVFAIL'>][] = [
+		['a normal include', { 'example.com': ['v=spf1 include:a.t.com -all'], 'a.t.com': ['v=spf1 ip4:192.0.2.1 -all'] }],
+		['an include with a minus', { 'example.com': ['v=spf1 -include:a.t.com -all'], 'a.t.com': ['v=spf1 +all'] }],
+		['an include of a neutral rule', { 'example.com': ['v=spf1 include:a.t.com -all'], 'a.t.com': ['v=spf1 ?all'] }],
+		['a redirect to a neutral rule', { 'example.com': ['v=spf1 redirect=a.t.com'], 'a.t.com': ['v=spf1 ?all'] }],
+		['a redirect beside an all', { 'example.com': ['v=spf1 redirect=a.t.com -all'], 'a.t.com': ['v=spf1 +all'] }],
+		['an unanswered include', { 'example.com': ['v=spf1 include:a.t.com -all'], 'a.t.com': 'SERVFAIL' }],
+		['two records at the included name', { 'example.com': ['v=spf1 include:a.t.com -all'], 'a.t.com': ['v=spf1 +all', 'v=spf1 -all'] }],
+		['two records on the domain', { 'example.com': ['v=spf1 include:a.t.com -all', 'v=spf1 -all'], 'a.t.com': ['v=spf1 +all'] }],
+		['a loop before the open include', { 'example.com': ['v=spf1 include:example.com include:a.t.com -all'], 'a.t.com': ['v=spf1 +all'] }],
+	];
+	const checkSpfSaysOpen = async (zone: Record<string, string[] | 'SERVFAIL'>) => {
+		mockTxt({ ...DMARC, ...zone });
+		const { checkSpf } = await import('../src/tools/check-spf');
+		return spfAllowsAnySender(await checkSpf('example.com'));
+	};
+
+	it.each(OPEN)('reports %s to +all once, as critical, as check_spf does', async (_label, zone, type) => {
+		const found = await issues(zone);
+		expect(found.map((i) => [i.type, i.severity])).toEqual([[type, 'critical']]);
+		expect(found[0].detail).toContain(zone['b.t.com'] ? 'b.t.com' : 'a.t.com');
+		expect(await checkSpfSaysOpen(zone)).toBe(true);
+	});
+
+	it.each(CLOSED)('reports nothing critical for %s, as check_spf does', async (_label, zone) => {
+		expect((await issues(zone)).filter((i) => i.severity === 'critical')).toEqual([]);
+		expect(await checkSpfSaysOpen(zone)).toBe(false);
+	});
+
+	it('keeps the low issue for a redirect to a neutral rule', async () => {
+		const found = await issues({ 'example.com': ['v=spf1 redirect=a.t.com'], 'a.t.com': ['v=spf1 ?all'] });
+		expect(found.map((i) => [i.type, i.severity])).toEqual([['open_redirect', 'low']]);
 	});
 });

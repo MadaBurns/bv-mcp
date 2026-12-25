@@ -8,7 +8,7 @@
 
 import type { OutputFormat } from '../handlers/tool-args';
 import type { QueryDnsOptions } from '../lib/dns-types';
-import { describeRcode } from '@blackveil/dns-checks';
+import { describeRcode, findOpenSpfPath, observeSpfRecord, type SpfTargetObservation } from '@blackveil/dns-checks';
 import { queryTxtRecordsWithRcode } from '../lib/dns';
 import { sanitizeDnsData, sanitizeOutputText } from '../lib/output-sanitize';
 
@@ -34,7 +34,8 @@ export interface SpfIssue {
 		| 'redirect_ignored'
 		| 'missing_record'
 		| 'duplicate_record'
-		| 'open_redirect';
+		| 'open_redirect'
+		| 'open_include';
 	severity: 'critical' | 'high' | 'medium' | 'low';
 	detail: string;
 	/** Set on `lookup_inconclusive`: the probe never concluded, so nothing is claimed about the record. */
@@ -91,6 +92,10 @@ interface ChainState {
 	truncated: boolean;
 	/** At least one TXT lookup never concluded. */
 	inconclusive: boolean;
+	/** What each queried name answered, for `findOpenSpfPath`. A name not queried is absent. */
+	observed: Map<string, SpfTargetObservation>;
+	/** The low issue raised for each redirect to a permissive record. */
+	redirectIssues: { target: string; issue: SpfIssue }[];
 }
 
 /**
@@ -147,6 +152,7 @@ async function resolveNode(
 			const outcome = await queryTxtRecordsWithRcode(normalized, dnsOptions);
 			if (outcome.inconclusive) {
 				state.inconclusive = true;
+				state.observed.set(normalized, { status: 'unreadable' });
 				const reason = `DNS lookup inconclusive (${describeRcode(outcome.rcode)})`;
 				issues.push({
 					type: 'lookup_inconclusive',
@@ -158,8 +164,10 @@ async function resolveNode(
 				return { domain: normalized, record: null, lookups: 0, mechanisms: [], children: [], error: reason };
 			}
 			txtRecords = outcome.records;
+			state.observed.set(normalized, observeSpfRecord(txtRecords));
 		} catch {
 			state.inconclusive = true;
+			state.observed.set(normalized, { status: 'unreadable' });
 			issues.push({
 				type: 'lookup_inconclusive',
 				severity: 'medium',
@@ -218,11 +226,13 @@ async function resolveNode(
 			children.push(child);
 			const childAll = /^redirect=/i.test(mech) ? child.mechanisms.find((m) => ALL_MECHANISM.test(m)) : undefined;
 			if (childAll && /^([+?]|all)/i.test(childAll)) {
-				issues.push({
+				const issue: SpfIssue = {
 					type: 'open_redirect',
 					severity: 'low',
 					detail: `${normalized} redirects to ${child.domain}, whose record ends in "${childAll}": ${childAll.startsWith('?') ? 'no server is refused' : 'any server is allowed to send'}.`,
-				});
+				};
+				issues.push(issue);
+				state.redirectIssues.push({ target: child.domain, issue });
 			}
 		}
 
@@ -258,6 +268,25 @@ function sanitizeNode(node: SpfNode): SpfNode {
 }
 
 /**
+ * The critical issue for a domain whose include or redirect lets every server pass SPF, by the
+ * rule `check_spf` uses. It replaces the low issue for the redirect that reaches the same record.
+ */
+function reportOpenPath(domain: string, tree: SpfNode, issues: SpfIssue[], state: ChainState): void {
+	const via = findOpenSpfPath(domain, state.observed)?.slice(1) ?? [];
+	if (via.length === 0) return;
+	const openName = via[via.length - 1];
+	for (const { target, issue } of state.redirectIssues) {
+		if (target === openName) issues.splice(issues.indexOf(issue), 1);
+	}
+	const throughInclude = tree.mechanisms.some((mech) => !/^redirect=/i.test(mech) && extractTarget(mech) === via[0]);
+	issues.unshift({
+		type: throughInclude ? 'open_include' : 'open_redirect',
+		severity: 'critical',
+		detail: `Any server is allowed to send as ${domain}: its record leads to ${via.join(', then ')}, whose record uses "+all".`,
+	});
+}
+
+/**
  * Recursively resolve the full SPF include chain for a domain.
  *
  * @param domain - Validated, sanitized domain
@@ -266,8 +295,10 @@ function sanitizeNode(node: SpfNode): SpfNode {
 export async function resolveSpfChain(domain: string, dnsOptions?: QueryDnsOptions): Promise<SpfChainResult> {
 	const issues: SpfIssue[] = [];
 	const allSeen = new Map<string, number>();
-	const state: ChainState = { counted: 0, truncated: false, inconclusive: false };
+	const state: ChainState = { counted: 0, truncated: false, inconclusive: false, observed: new Map(), redirectIssues: [] };
 	const tree = await resolveNode(domain, new Set(), allSeen, 0, issues, state, dnsOptions);
+
+	reportOpenPath(domain, tree, issues, state);
 
 	const totalLookups = tree.lookups;
 	const maxDepth = computeMaxDepth(tree);

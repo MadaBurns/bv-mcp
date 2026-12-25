@@ -74,6 +74,13 @@ export type SpfTargetObservation =
 	| { status: 'no-record' }
 	| { status: 'unreadable' };
 
+/** What a TXT answer says about SPF at one name. Every element of `txtRecords` is one whole record. */
+export function observeSpfRecord(txtRecords: string[]): SpfTargetObservation {
+	const [record, ...others] = txtRecords.filter((txt) => /^v=spf1(\s|$)/i.test(txt.trim()));
+	if (record === undefined) return { status: 'no-record' };
+	return { status: 'record', record, ...(others.length > 0 ? { multiple: true } : {}) };
+}
+
 export type RecursiveState = {
 	/** Filled by the walk with what each queried target answered. */
 	targets?: Map<string, SpfTargetObservation>;
@@ -211,15 +218,7 @@ export async function countRecursiveLookups(
 
 		try {
 			const { records: txtRecords, rcode } = await queryWithRcode(queryDNS, targetDomain, 'TXT', timeout ?? 5000);
-			const [published, ...others] = txtRecords.filter((record) => /^v=spf1(\s|$)/i.test(record.trim()));
-			state.targets?.set(
-				targetDomain,
-				isInconclusiveRcode(rcode)
-					? { status: 'unreadable' }
-					: published === undefined
-						? { status: 'no-record' }
-						: { status: 'record', record: published, ...(others.length > 0 ? { multiple: true } : {}) },
-			);
+			state.targets?.set(targetDomain, isInconclusiveRcode(rcode) ? { status: 'unreadable' } : observeSpfRecord(txtRecords));
 			const nestedSpf = txtRecords.find((record) => record.toLowerCase().startsWith('v=spf1'));
 
 			if (nestedSpf) {
@@ -381,7 +380,7 @@ export function unreadableSpfTargets(targets: Map<string, SpfTargetObservation>)
  */
 type UnlistedSenderResult = { result: 'pass'; via: string[] } | { result: 'no-pass' | 'permerror' | 'unknown' };
 
-/** The result at an include or redirect target, from what the lookup walk observed there. */
+/** The result at one name, from what the lookup walk observed there. */
 function evaluateTarget(target: string, targets: Map<string, SpfTargetObservation>, lookups: { used: number }): UnlistedSenderResult {
 	const observed = targets.get(target);
 	// A macro target is expanded per message, so the literal name says nothing.
@@ -396,10 +395,10 @@ function evaluateTarget(target: string, targets: Map<string, SpfTargetObservatio
  * `all`, or include whose target passes, decides, and `redirect=` applies only when none did.
  * Asks nothing: it reads what the lookup walk already observed. A loop ends at the lookup limit.
  */
-export function evaluateUnlistedSender(
+function evaluateUnlistedSender(
 	spfRecord: string,
 	targets: Map<string, SpfTargetObservation>,
-	lookups: { used: number } = { used: 0 },
+	lookups: { used: number },
 ): UnlistedSenderResult {
 	if (findSpfSyntaxErrors(spfRecord).length > 0) return { result: 'permerror' };
 
@@ -424,13 +423,23 @@ export function evaluateUnlistedSender(
 			break;
 		}
 		if (nested.result === 'unknown') {
-			// Unanswered, a plain include either passes or is stepped over, so a later pass still
-			// holds. One with a qualifier could refuse the server first.
+			// A working rule behind a plain include either passes or is stepped over, so a later
+			// pass still holds. One with a qualifier could refuse the server first.
 			if (!passes) return nested;
 			unread = true;
 		}
 	}
 	return { result: unread ? 'unknown' : 'no-pass' };
+}
+
+/**
+ * The names from `domain` to the record whose `+all` lets every server pass SPF for it, or
+ * `undefined` when nothing shows that every server does. `[domain]` alone means its own record.
+ * `observed` holds what each name answered, `domain` included, keyed in lower case.
+ */
+export function findOpenSpfPath(domain: string, observed: Map<string, SpfTargetObservation>): string[] | undefined {
+	const evaluated = evaluateTarget(domain.toLowerCase(), observed, { used: 0 });
+	return evaluated.result === 'pass' ? evaluated.via : undefined;
 }
 
 /**

@@ -21,10 +21,11 @@ import {
 	checkBroadIpRanges,
 	countRecursiveLookups,
 	estimateTxtRrsetBytes,
-	evaluateUnlistedSender,
 	extractSpfSignalDomains,
+	findOpenSpfPath,
 	findSpfDefects,
 	isNoSendPolicy,
+	observeSpfRecord,
 	type RecursiveState,
 	unreadableSpfTargets,
 } from './spf-analysis';
@@ -262,15 +263,14 @@ export async function checkSPF(domain: string, queryDNS: DNSQueryFunction, optio
 		cache: new Map(),
 		findings: [],
 		circularDetected: false,
-		// The domain's own record, so that a chain leading back to it reads as the loop it is.
-		targets: new Map([[domain.toLowerCase(), { status: 'record', record: spf }]]),
+		// The domain's own record: where the evaluation starts, and where a loop leads back to.
+		targets: new Map([[domain.toLowerCase(), observeSpfRecord(txtRecords)]]),
 	};
 	const recursiveLookupCount = await countRecursiveLookups(spf, 0, state, queryDNS, timeout);
 
 	// An include or redirect that lets every server send leaves the domain as open as its own
-	// `+all`. Several SPF records are a PermError (§4.5), so then nothing passes.
-	const unlistedSender = evaluateUnlistedSender(spf, state.targets!);
-	const openVia = allQualifier !== '+all' && spfRecords.length === 1 && unlistedSender.result === 'pass' ? unlistedSender.via : [];
+	// `+all`, which is reported below.
+	const openVia = allQualifier === '+all' ? [] : (findOpenSpfPath(domain, state.targets!) ?? []).slice(1);
 
 	// Read through `spfAllowsAnySender()`. Only a result that passes everyone carries it, never `?all`.
 	const openMetadata = { ...spfMetadata, allowsAnySender: true };

@@ -11,13 +11,14 @@ This is scoring model 2.16.0.
 ### Added
 
 - The critical "Permissive SPF: +all" finding carries `metadata.allowsAnySender: true`, for a domain's own `+all` or bare `all` and for one reached through an include or redirect. `?all`, which shares the title prefix and severity, does not carry it. `spfAllowsAnySender(result)` is exported to read it. The result's `metadata.spfAll` is still the term the domain publishes itself.
+- `findOpenSpfPath` and `observeSpfRecord`, the rule behind that finding, are exported for callers that read the records themselves.
 
 ### Fixed
 
 - `checkSPF` reports a `critical` "Permissive SPF: +all" finding when an `include:` or `redirect=` leads to a record that lets every server send, at any depth it reads. It carries the same metadata as the finding for a domain's own `+all`, and its detail names the records on the way. Before, an include raised nothing and scored 100, and a redirect raised a `low` finding and scored 100. Without other findings, each now scores 60, as a direct `+all` does.
 - The low "SPF redirect target allows any sender: +all" finding is no longer added beside it. The `?all` form of that finding is unchanged.
 
-The reading follows RFC 7208. An include with `-`, `~` or `?` in front, a redirect beside an `all`, and anything after a matching `all` let nobody in. The same holds where a receiver would return PermError first: a syntax error, two SPF records at one name, an include or redirect target without SPF, or an eleventh lookup. A lookup that was not answered raises no such finding by itself. No lookup was added.
+The reading follows RFC 7208. An include with `-`, `~` or `?` in front, a redirect beside an `all`, and anything after a matching `all` let nobody in. The same holds where a receiver would return PermError first: a syntax error, two SPF records at one name, an include or redirect target without SPF, or an eleventh lookup. A lookup that was not answered raises no such finding by itself. When a plain include could not be read and a later include or redirect was read and lets every server send, the finding is still raised, because a working rule at the unread name could only let a server in or be stepped over. When the unread include has `-`, `~` or `?` in front, it is not raised, because that include could refuse the server first. No lookup was added.
 
 The affected population has not been measured.
 
