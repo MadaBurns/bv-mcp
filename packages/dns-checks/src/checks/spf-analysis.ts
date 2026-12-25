@@ -361,11 +361,12 @@ function isValidSpfTerm(rawTerm: string): boolean {
 /** Terms that make a receiver return PermError: malformed, unknown, or a repeated `redirect=`/`exp=`. */
 export function findSpfSyntaxErrors(spfRecord: string): string[] {
 	const seenModifiers = new Set<string>();
+	// Only a space separates terms (§12). `\s` and `trim()` would also drop a tab or a no-break space.
 	return spfRecord
-		.trim()
-		.split(/\s+/)
-		.slice(1)
+		.replace(/^\s*v=spf1/i, '')
+		.split(' ')
 		.filter((term) => {
+			if (term === '') return false;
 			const name = term.match(/^(redirect|exp)=/i)?.[1].toLowerCase();
 			if (name !== undefined) {
 				if (seenModifiers.has(name)) return true;

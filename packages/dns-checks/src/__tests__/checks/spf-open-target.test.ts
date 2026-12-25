@@ -222,6 +222,20 @@ describe('checkSPF on a record that is open through an include or redirect', () 
 		expect(spfAllowsAnySender(direct)).toBe(false);
 	});
 
+	// Only a space separates terms, so any other blank character is part of the term.
+	it.each(['\t', '\u00a0', '\u3000', '\ufeff'])('does not read %j as a separator', async (blank) => {
+		for (const terms of [`ip4:192.0.2.1${blank}include:a.example`, `custom=a${blank} include:a.example`]) {
+			const result = await check({ [HOME]: [`v=spf1 ${terms} -all`], 'a.example': ['v=spf1 +all'] });
+			expect(result.findings.map((f) => f.title)).toContain('SPF syntax error');
+			expect(critical(result.findings)).toEqual([]);
+			expect(spfAllowsAnySender(result)).toBe(false);
+		}
+	});
+
+	it('accepts several spaces between terms and at the end', () => {
+		expect(findSpfSyntaxErrors('v=spf1  mx   -all  ')).toEqual([]);
+	});
+
 	it.each([
 		'a',
 		'a/24//64',
