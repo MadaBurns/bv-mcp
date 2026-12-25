@@ -8,6 +8,13 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+Some HTTP security scores can change (scoring model 2.15.0, dns-checks 2.19.0). A site that redirects and then refuses the scanner is no longer scored on its refusal page.
+
+### Fixed
+
+- **`check_http_security` does not grade a refusal page.** When a site redirects and the page it leads to refuses the request, the result is not assessed. Before, a refusal page with strict headers passed and one without them was reported as missing every header.
+- A site that refuses only HEAD requests after a redirect is now graded on its real page.
+
 ## [3.138.0] - 2026-12-24
 
 Some DKIM scores can change (scoring model 2.14.0, dns-checks 2.18.0). DKIM scores lower for a domain whose only RSA key is complete, in the usual encoding with exponent 65537, and of 1816 to 2047 or 656 to 1023 bits, when there is no other DKIM finding and every lookup is answered. With several keys, or with a cut-off or oversized key, the score can fall, rise or stay the same.
