@@ -431,7 +431,8 @@ export function spfAllQualifier(result: CheckResult): SpfAllQualifier | undefine
 /**
  * Did the SPF check find that any server passes SPF for the domain, through its own `+all` or
  * through an include or redirect that leads to one? `?all` is not this: it refuses nobody, but
- * nobody passes. `false` means "not found", which includes a check that never ran.
+ * nobody passes. Nor is a `+all` that receivers do not reach, because of a second SPF record, say.
+ * `false` means "not found", which includes a check that never ran.
  *
  * Unlike {@link spfAllQualifier}, which is the term the domain publishes itself, this follows its
  * includes and redirects. Use it instead of matching "Permissive SPF" titles: `?all` shares them.

@@ -270,10 +270,12 @@ export async function checkSPF(domain: string, queryDNS: DNSQueryFunction, optio
 
 	// An include or redirect that lets every server send leaves the domain as open as its own
 	// `+all`, which is reported below.
-	const openVia = allQualifier === '+all' ? [] : (findOpenSpfPath(domain, state.targets!) ?? []).slice(1);
+	const openPath = findOpenSpfPath(domain, state.targets!);
+	const openVia = allQualifier === '+all' ? [] : (openPath ?? []).slice(1);
 
-	// Read through `spfAllowsAnySender()`. Only a result that passes everyone carries it, never `?all`.
-	const openMetadata = { ...spfMetadata, allowsAnySender: true };
+	// Read through `spfAllowsAnySender()`. Only a record that passes everyone carries it: never `?all`,
+	// nor a `+all` that receivers do not reach, such as one beside a second SPF record.
+	const openMetadata = openPath ? { ...spfMetadata, allowsAnySender: true } : spfMetadata;
 
 	if (openVia.length > 0) {
 		findings.push(
@@ -296,7 +298,7 @@ export async function checkSPF(domain: string, queryDNS: DNSQueryFunction, optio
 					`Permissive SPF: ${qualifier}`,
 					'critical',
 					`SPF record uses "${qualifier}" which allows any server to send email as ${domain}. Use "-all" (hard fail) or "~all" (soft fail) instead.`,
-					qualifier === '+all' ? openMetadata : spfMetadata,
+					openMetadata,
 				),
 			);
 		} else if (qualifier.toLowerCase() === '~all') {

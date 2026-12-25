@@ -202,10 +202,12 @@ async function resolveNode(
 		const hasAll = mechanisms.some((m) => ALL_MECHANISM.test(m));
 
 		// Count in evaluation order and resolve include:/redirect= targets while within the limit.
+		// A redirect is evaluated last, wherever it is written (RFC 7208 §6.1).
+		const isRedirect = (mech: string) => /^redirect=/i.test(mech);
 		const children: SpfNode[] = [];
 		let ownLookups = 0;
-		for (const mech of mechanisms) {
-			if (hasAll && /^redirect=/i.test(mech)) {
+		for (const mech of [...mechanisms.filter((m) => !isRedirect(m)), ...mechanisms.filter(isRedirect)]) {
+			if (hasAll && isRedirect(mech)) {
 				issues.push({
 					type: 'redirect_ignored',
 					severity: 'low',
@@ -224,7 +226,7 @@ async function resolveNode(
 			}
 			const child = await resolveNode(target, path, allSeen, depth + 1, issues, state, dnsOptions);
 			children.push(child);
-			const childAll = /^redirect=/i.test(mech) ? child.mechanisms.find((m) => ALL_MECHANISM.test(m)) : undefined;
+			const childAll = isRedirect(mech) ? child.mechanisms.find((m) => ALL_MECHANISM.test(m)) : undefined;
 			if (childAll && /^([+?]|all)/i.test(childAll)) {
 				const issue: SpfIssue = {
 					type: 'open_redirect',

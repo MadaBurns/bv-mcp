@@ -86,6 +86,12 @@ describe('open SPF earns no credit', () => {
 		expect(web.nextStep).toMatch(/remove the SPF include or redirect/i);
 	});
 
+	it('mail ladder: a direct +all beside an include without SPF still earns no credit', async () => {
+		const stage = computeMaturityStage([await spf('v=spf1 include:none.example.net +all'), await dmarc('v=DMARC1; p=reject')]);
+		expect(stage.stage).toBe(0);
+		expect(stage.nextStep).toContain('Replace the permissive SPF "all" term');
+	});
+
 	it('mail ladder: a redirect to +all that receivers reject as an error is not read as open', async () => {
 		const zone = { [DOMAIN]: ['v=spf1 redirect=_spf.example.net'], '_spf.example.net': ['v=spf1 ip4:nonsense +all'] };
 		const stage = computeMaturityStage([await checkSPF(DOMAIN, txt(zone)), await dmarc('v=DMARC1; p=reject')]);

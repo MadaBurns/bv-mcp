@@ -8,6 +8,7 @@
 
 import { describe, it, expect, vi } from 'vitest';
 import { checkSPF } from '../../checks/check-spf';
+import { findOpenSpfPath, observeSpfRecord, type SpfTargetObservation } from '../../checks/spf-analysis';
 import { spfAllowsAnySender, spfAllQualifier } from '../../scoring';
 import type { DNSQueryFunction, Finding } from '../../types';
 
@@ -56,6 +57,17 @@ const OPEN: [string, Zone, string][] = [
 	[
 		'an include after one that could not be read',
 		{ [HOME]: ['v=spf1 include:down.example include:a.example -all'], 'down.example': 'FAILS', 'a.example': ['v=spf1 +all'] },
+		'a.example',
+	],
+	[
+		'an include that is the tenth lookup',
+		{ [HOME]: [`v=spf1 ${'a '.repeat(9)}include:a.example -all`], 'a.example': ['v=spf1 +all'] },
+		'a.example',
+	],
+	// A redirect is read last, wherever it is written, so the one here is never reached.
+	[
+		'an include written after a modifier to a name without SPF',
+		{ [HOME]: ['v=spf1 redirect=none.example include:a.example'], 'a.example': ['v=spf1 +all'] },
 		'a.example',
 	],
 	[
@@ -110,6 +122,11 @@ const NOT_OPEN: [string, Zone][] = [
 	['two SPF records on the domain', { [HOME]: ['v=spf1 include:a.example -all', 'v=spf1 -all'], 'a.example': ['v=spf1 +all'] }],
 	['an include past the lookup limit', { [HOME]: [`v=spf1 ${'a '.repeat(10)}include:a.example -all`], 'a.example': ['v=spf1 +all'] }],
 	['a loop before the open include', { [HOME]: [`v=spf1 include:${HOME} include:a.example -all`], 'a.example': ['v=spf1 +all'] }],
+	[
+		'a redirect written before an include with no SPF record',
+		{ [HOME]: ['v=spf1 redirect=a.example include:none.example'], 'a.example': ['v=spf1 +all'] },
+	],
+	['an included record that starts with a space', { [HOME]: ['v=spf1 include:a.example -all'], 'a.example': [' v=spf1 +all'] }],
 	['a macro target', { [HOME]: ['v=spf1 include:%{d}.a.example -all'], '%{d}.a.example': ['v=spf1 +all'] }],
 ];
 
@@ -159,6 +176,34 @@ describe('checkSPF on a record that is open through an include or redirect', () 
 		const result = await check({ [HOME]: [record] });
 		expect(critical(result.findings).map((f) => f.metadata?.allowsAnySender)).toEqual([true]);
 		expect(spfAllowsAnySender(result)).toBe(true);
+	});
+
+	it.each<[string, Zone]>([
+		['a second SPF record', { [HOME]: ['v=spf1 +all', 'v=spf1 -all'] }],
+		['an include with no SPF record', { [HOME]: ['v=spf1 include:none.example +all'] }],
+		['a syntax error', { [HOME]: ['v=spf1 ip4:nonsense +all'] }],
+		['eleven lookups', { [HOME]: [`v=spf1 ${'a '.repeat(11)}+all`] }],
+		['a loop', { [HOME]: [`v=spf1 include:${HOME} +all`] }],
+		['a refusing include that matches everyone first', { [HOME]: ['v=spf1 -include:a.example +all'], 'a.example': ['v=spf1 +all'] }],
+		['a refusing include that could not be read', { [HOME]: ['v=spf1 -include:a.example +all'], 'a.example': 'FAILS' }],
+	])('keeps a direct +all critical but does not mark it beside %s', async (_label, zone) => {
+		const result = await check(zone);
+		expect(critical(result.findings).map((f) => f.title)).toEqual(['Permissive SPF: +all']);
+		expect(spfAllowsAnySender(result)).toBe(false);
+	});
+
+	it('marks a direct +all after ten lookups', async () => {
+		expect(spfAllowsAnySender(await check({ [HOME]: [`v=spf1 ${'a '.repeat(10)}+all`] }))).toBe(true);
+	});
+
+	it('claims nothing past a name the walk did not reach', () => {
+		const observed = new Map<string, SpfTargetObservation>([
+			[HOME, observeSpfRecord(['v=spf1 include:skipped.example include:a.example -all'])],
+			['a.example', observeSpfRecord(['v=spf1 +all'])],
+		]);
+		expect(findOpenSpfPath(HOME, observed)).toBeUndefined();
+		observed.set('skipped.example', { status: 'unreadable' });
+		expect(findOpenSpfPath(HOME, observed)).toEqual([HOME, 'a.example']);
 	});
 
 	it.each(['v=spf1 ?all', 'v=spf1 ~all', 'v=spf1 -all', 'v=spf1 ip4:192.0.2.1'])('does not mark %s', async (record) => {

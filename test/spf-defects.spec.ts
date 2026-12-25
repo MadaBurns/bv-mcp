@@ -177,6 +177,15 @@ describe('resolve_spf_chain record problems', () => {
 			{ 'example.com': ['v=spf1 include:a.t.com -all'], 'a.t.com': ['v=spf1 redirect=b.t.com'], 'b.t.com': ['v=spf1 +all'] },
 			'open_include',
 		],
+		[
+			'an include written after a redirect that uses up the lookups',
+			{
+				'example.com': ['v=spf1 redirect=b.t.com include:a.t.com'],
+				'b.t.com': [`v=spf1 ${'a '.repeat(10)}-all`],
+				'a.t.com': ['v=spf1 +all'],
+			},
+			'open_include',
+		],
 	];
 	const CLOSED: [string, Record<string, string[] | 'SERVFAIL'>][] = [
 		['a normal include', { 'example.com': ['v=spf1 include:a.t.com -all'], 'a.t.com': ['v=spf1 ip4:192.0.2.1 -all'] }],
@@ -187,6 +196,14 @@ describe('resolve_spf_chain record problems', () => {
 		['an unanswered include', { 'example.com': ['v=spf1 include:a.t.com -all'], 'a.t.com': 'SERVFAIL' }],
 		['two records at the included name', { 'example.com': ['v=spf1 include:a.t.com -all'], 'a.t.com': ['v=spf1 +all', 'v=spf1 -all'] }],
 		['two records on the domain', { 'example.com': ['v=spf1 include:a.t.com -all', 'v=spf1 -all'], 'a.t.com': ['v=spf1 +all'] }],
+		[
+			'an include after one with no SPF, both written after a redirect that uses up the lookups',
+			{
+				'example.com': ['v=spf1 redirect=b.t.com include:none.t.com include:a.t.com'],
+				'b.t.com': [`v=spf1 ${'a '.repeat(8)}include:a.t.com`],
+				'a.t.com': ['v=spf1 +all'],
+			},
+		],
 		['a loop before the open include', { 'example.com': ['v=spf1 include:example.com include:a.t.com -all'], 'a.t.com': ['v=spf1 +all'] }],
 	];
 	const checkSpfSaysOpen = async (zone: Record<string, string[] | 'SERVFAIL'>) => {
@@ -197,13 +214,15 @@ describe('resolve_spf_chain record problems', () => {
 
 	it.each(OPEN)('reports %s to +all once, as critical, as check_spf does', async (_label, zone, type) => {
 		const found = await issues(zone);
-		expect(found.map((i) => [i.type, i.severity])).toEqual([[type, 'critical']]);
-		expect(found[0].detail).toContain(zone['b.t.com'] ? 'b.t.com' : 'a.t.com');
+		const open = found.filter((i) => i.type.startsWith('open_'));
+		expect(open.map((i) => [i.type, i.severity])).toEqual([[type, 'critical']]);
+		const openName = Object.keys(zone).find((name) => /^v=spf1 \+?all$/.test(zone[name][0]))!;
+		expect(open[0].detail).toContain(openName);
 		expect(await checkSpfSaysOpen(zone)).toBe(true);
 	});
 
-	it.each(CLOSED)('reports nothing critical for %s, as check_spf does', async (_label, zone) => {
-		expect((await issues(zone)).filter((i) => i.severity === 'critical')).toEqual([]);
+	it.each(CLOSED)('reports no open record for %s, as check_spf does', async (_label, zone) => {
+		expect((await issues(zone)).filter((i) => i.type.startsWith('open_') && i.severity === 'critical')).toEqual([]);
 		expect(await checkSpfSaysOpen(zone)).toBe(false);
 	});
 

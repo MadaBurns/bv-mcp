@@ -52,6 +52,14 @@ const NOTHING = 'No action is needed for this finding.';
 const ROWS: Record<string, Row[]> = {
 	SPF: [
 		[
+			'TARGET_ALLOWS_ANY',
+			/^The SPF record of \S+ leads to /i,
+			'SPF Lets Any Server Send Through an Include or Redirect',
+			'This domain\'s record includes or redirects to a record that ends in "+all". Every server passes that record, so every server passes SPF for this domain too, whatever its own record ends in.',
+			'Remove the include or redirect if you do not need it. If you do, ask the owner of the target record to end it with "-all" or "~all", and take the include or redirect out until they have.',
+			'Any server can send mail that passes SPF for this domain, and that pass can satisfy DMARC.',
+		],
+		[
 			'NEUTRAL_ALL',
 			/uses "\?all"/i,
 			'SPF Ends in Neutral ("?all")',

@@ -74,9 +74,12 @@ export type SpfTargetObservation =
 	| { status: 'no-record' }
 	| { status: 'unreadable' };
 
-/** What a TXT answer says about SPF at one name. Every element of `txtRecords` is one whole record. */
+/**
+ * What a TXT answer says about SPF at one name. Every element of `txtRecords` is one whole record.
+ * One that does not begin with the version is not SPF, a leading space included (RFC 7208 §4.5).
+ */
 export function observeSpfRecord(txtRecords: string[]): SpfTargetObservation {
-	const [record, ...others] = txtRecords.filter((txt) => /^v=spf1(\s|$)/i.test(txt.trim()));
+	const [record, ...others] = txtRecords.filter((txt) => /^v=spf1(\s|$)/i.test(txt));
 	if (record === undefined) return { status: 'no-record' };
 	return { status: 'record', record, ...(others.length > 0 ? { multiple: true } : {}) };
 }
@@ -376,15 +379,17 @@ export function unreadableSpfTargets(targets: Map<string, SpfTargetObservation>)
 /**
  * What a record answers for a server it does not list. `via` names the include and redirect
  * targets that lead to the `+all`, nearest first. `unknown` means a lookup that was not answered
- * could decide the result.
+ * could decide the result. `not-asked` means the walk stopped before a name the evaluation needs.
  */
-type UnlistedSenderResult = { result: 'pass'; via: string[] } | { result: 'no-pass' | 'permerror' | 'unknown' };
+type UnlistedSenderResult = { result: 'pass'; via: string[] } | { result: 'no-pass' | 'permerror' | 'unknown' | 'not-asked' };
 
 /** The result at one name, from what the lookup walk observed there. */
 function evaluateTarget(target: string, targets: Map<string, SpfTargetObservation>, lookups: { used: number }): UnlistedSenderResult {
-	const observed = targets.get(target);
 	// A macro target is expanded per message, so the literal name says nothing.
-	if (observed === undefined || observed.status === 'unreadable' || target.includes('%')) return { result: 'unknown' };
+	if (target.includes('%')) return { result: 'unknown' };
+	const observed = targets.get(target);
+	if (observed === undefined) return { result: 'not-asked' };
+	if (observed.status === 'unreadable') return { result: 'unknown' };
 	if (observed.status === 'no-record' || observed.multiple) return { result: 'permerror' };
 	const nested = evaluateUnlistedSender(observed.record, targets, lookups);
 	return nested.result === 'pass' ? { result: 'pass', via: [target, ...nested.via] } : nested;
@@ -417,7 +422,7 @@ function evaluateUnlistedSender(
 		const target = redirect ?? includes[0];
 		if (target === undefined) continue;
 		const nested = evaluateTarget(target, targets, lookups);
-		if (nested.result === 'permerror') return nested;
+		if (nested.result === 'permerror' || nested.result === 'not-asked') return nested;
 		if (nested.result === 'pass') {
 			if (passes) return nested;
 			break;

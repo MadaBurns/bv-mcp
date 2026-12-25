@@ -242,7 +242,8 @@ export function capMaturityStage(maturity: MaturityStage, score: number, profile
  */
 function spfOpenness(check: CheckResult | undefined): 'pass' | 'neutral' | null {
 	if (!measured(check)) return null;
-	if (spfAllowsAnySender(check!)) return 'pass';
+	// The domain's own `+all` earns no credit either, even where an error keeps receivers from reaching it.
+	if (spfAllowsAnySender(check!) || spfAllQualifier(check!) === '+all') return 'pass';
 	return check!.findings.some((f: Finding) => /^(Permissive SPF|SPF redirect target allows any sender)/i.test(f.title)) ? 'neutral' : null;
 }
 
