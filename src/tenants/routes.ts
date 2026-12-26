@@ -41,7 +41,6 @@ import {
 import { discoverBrandDomains, discoveryCompleteness } from '../tools/discover-brand-domains';
 import { brandPublishedEvidence, type BrandEvidenceObservation } from '../lib/brand-evidence';
 import { certificateIndexOptions, ctSourceOptions, type CtSourceEnv } from '../worker/runtime-config';
-import { computeFingerprint, fingerprintsDiffer } from './dns-fingerprint';
 import { resolveTenant, type ResolverEnv, type TenantDbHandle } from './tenant-resolver';
 import { recordAuditEvent } from './audit';
 import { checkAndRecord, PER_TENANT_QUOTAS, type RateLimitBucket } from './per-tenant-rate-limit';
@@ -50,7 +49,9 @@ import { resolveAccumulatorShardModeFromEnv } from '../lib/profile-accumulator';
 import type { AuditEvent } from '../schemas/audit';
 import type { CheckResult } from '../lib/scoring';
 import { cycleHoldsScan, persistScan, repairPartialScanIfNeeded } from './queue-consumer';
-import { parseTenantScanSnapshot, toTenantScanSnapshot, type TenantScanSnapshot } from './scan-snapshot';
+import { computeScoringConfigHash } from '../lib/scoring-version';
+import { measuredFingerprint, scanPreflight, scanTimestamp } from './scan-reuse';
+import { toTenantScanSnapshot, type TenantScanSnapshot } from './scan-snapshot';
 import { readBoundedText } from '../lib/request-body';
 import type { QuotaCoordinator } from '../lib/quota-coordinator';
 
@@ -814,8 +815,8 @@ tenantRoutes.post('/scan', async (c) => {
 			...certificateIndexOptions(c.env),
 			// The saved snapshot and this response hold no web posture section, so it does not run.
 			webPostureEnabled: false,
-			forceRefresh: body.force_refresh,
 		};
+		const configHash = computeScoringConfigHash(runtimeBase.scoringConfig);
 
 		// `completed` means "in this cycle's report": it is counted from the saved scan,
 		// never from the scan alone. The report holds one scan per domain and cycle, so a
@@ -835,63 +836,43 @@ tenantRoutes.post('/scan', async (c) => {
 						return { domain, result: { isError: false }, captured: null, measuredAt: null, alreadySaved: true };
 					}
 
-					// Phase 6: Fingerprint pre-flight
-					if (!body.force_refresh) {
-						try {
-							// Look up the last scan and fingerprint for this domain
-							const lastScan = await tenantDb
-								.prepare('SELECT result_json, scan_at FROM scans WHERE domain = ? ORDER BY scan_at DESC LIMIT 1')
-								.bind(domain)
-								.first<{ result_json: string; scan_at: number }>();
-
-							if (lastScan && lastScan.result_json) {
-								const domainRow = await tenantDb
-									.prepare('SELECT fingerprint FROM domains WHERE domain = ?')
-									.bind(domain)
-									.first<{ fingerprint: string | null }>();
-
-								const now = Date.now();
-								const oneDayMs = 24 * 3600 * 1000;
-								const isRecent = now - lastScan.scan_at < oneDayMs;
-
-								if (isRecent) {
-									const fp = await computeFingerprint(domain);
-									if (fp.kind === 'ok' && !fingerprintsDiffer(fp.fingerprint, domainRow?.fingerprint ?? null)) {
-										const captured = parseTenantScanSnapshot(lastScan.result_json);
-										// Reuse the last scan for this cycle, under the time it was measured: a new
-										// time would keep a daily caller on the same scan forever.
-										if (captured) {
-											return { domain, result: { isError: false }, captured, measuredAt: lastScan.scan_at, alreadySaved: false };
-										}
-									}
-								}
-							}
-						} catch {
-							// Fingerprint pre-flight is best-effort. Fall through to full scan on error.
-						}
+					const measurement = await scanPreflight(tenantDb, domain, Date.now, configHash, body.force_refresh);
+					if (measurement) {
+						return { domain, result: { isError: false }, captured: measurement.snapshot, measuredAt: measurement.measuredAt, alreadySaved: false };
 					}
 
+					const tenantMeasurement = { now: Date.now, queryCache: new Map() };
+					let cached = false;
+					let measuredAt: number | null = null;
 					let captured: TenantScanSnapshot | null = null;
 					let refusedLookups = 0;
 					const result = await handleToolsCall({ name: 'scan_domain', arguments: { domain } }, c.env.SCAN_CACHE, {
 						...runtimeBase,
+						forceRefresh: true,
+						tenantMeasurement,
 						// scan_domain is an orchestrator and never invokes `resultCapture`
 						// (a single-CheckResult hook). Using that hook here left `captured`
 						// null on every scan, so every persisted row carried null
 						// score/grade/result_json and no findings rows.
 						scanResultCapture: (r) => {
 							captured = toTenantScanSnapshot(r);
+							measuredAt = scanTimestamp(r);
+							cached = r.cached;
 							refusedLookups = r.refusedLookups ?? 0;
 						},
 					});
 					// DNS lookups the resolver refused can move the grade. The scan counts as failed and is
 					// not saved; the caller can scan the domain again under the same cycle id.
 					const failed = result.isError || refusedLookups > 0;
+					const snapshot = captured as TenantScanSnapshot | null;
+					if (!failed && !cached && snapshot?.grade && snapshot.score !== null) {
+						snapshot.observedFingerprint = await measuredFingerprint(domain, tenantMeasurement);
+					}
 					return {
 						domain,
 						result: { isError: failed },
-						captured: captured as TenantScanSnapshot | null,
-						measuredAt: null,
+						captured: snapshot,
+						measuredAt: measuredAt ?? Date.now(),
 						alreadySaved: false,
 					};
 				}),

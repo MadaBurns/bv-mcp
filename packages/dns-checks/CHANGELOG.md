@@ -4,6 +4,12 @@ All notable changes to `@blackveil/dns-checks` are documented here. The format i
 
 ## [Unreleased]
 
+## [2.21.0]
+
+### Added
+
+- The SPF parity corpus now covers an open include, an open redirect, a malformed target and a neutral redirect. Scoring model 2.16.0 is unchanged.
+
 ## [2.20.0]
 
 This is scoring model 2.16.0.

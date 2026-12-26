@@ -91,6 +91,9 @@ export interface ToolRuntimeOptions {
 	 * `resultCapture` silently never fires for scan_domain.
 	 */
 	scanResultCapture?: (result: import('../tools/scan-domain').ScanDomainResult) => void;
+	forceRefresh?: boolean;
+	/** A fresh tenant scan owns its DNS inputs and measurement clock. */
+	tenantMeasurement?: import('../tools/scan-domain').ScanDomainOptions['tenantMeasurement'];
 	/** Override cache TTL in seconds for scan results. Threaded to scanDomain. */
 	cacheTtlSeconds?: number;
 	/** Scan-level wall-clock budget in milliseconds. Threaded to scanDomain. */

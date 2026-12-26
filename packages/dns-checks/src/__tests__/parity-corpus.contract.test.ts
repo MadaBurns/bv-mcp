@@ -10,7 +10,7 @@
  *
  * Design: bv-web docs/superpowers/specs/2026-05-31-cross-repo-scoring-parity-gate-design.md
  */
-import { describe, it, expect } from 'vitest';
+import { assert, describe, it, expect } from 'vitest';
 import {
 	checkDMARC,
 	checkDANEHTTPS,
@@ -26,7 +26,7 @@ import {
 	checkMTASTS,
 	checkNS,
 } from '../checks';
-import { scoreIndicatesMissingControl } from '../scoring';
+import { scoreIndicatesMissingControl, spfAllowsAnySender } from '../scoring';
 import pkg from '../../package.json';
 import {
 	DMARC_PARITY_FIXTURES,
@@ -185,6 +185,21 @@ describe('TLS-RPT parity corpus — bv-mcp full checkTLSRPT', () => {
 });
 
 describe('SPF parity corpus — bv-mcp full checkSPF', () => {
+	it.each([
+		['permissive +all', 'critical', 60],
+		['open include', 'critical', 60],
+		['open redirect', 'critical', 60],
+		['malformed target', null, 100],
+		['neutral redirect', 'low', 100],
+	] as const)('pins the sender verdict and score for %s', async (name, severity, score) => {
+		const fx = SPF_PARITY_FIXTURES.find((fixture) => fixture.name === name);
+		assert.isDefined(fx);
+		const result = await checkSPF(fx.domain, async (host, type) => type === 'TXT' ? (fx.txtByName[host] ?? []) : []);
+		expect(result.score).toBe(score);
+		expect(spfAllowsAnySender(result)).toBe(severity === 'critical');
+		expect(result.findings.filter((f) => f.severity !== 'info').map((f) => f.severity)).toEqual(severity ? [severity] : []);
+	});
+
 	for (const fx of SPF_PARITY_FIXTURES) {
 		it(`scores "${fx.name}" → ${fx.expectedScore} (missingControl=${fx.expectedMissingControl})`, async () => {
 			const queryDNS = (async (name: string, type: string) =>

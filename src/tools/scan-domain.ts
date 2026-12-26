@@ -32,7 +32,7 @@ import {
 	type AdaptiveWeightsResponse,
 	type ScanTelemetry,
 } from '../lib/adaptive-weights';
-import { computeScoringConfigHash } from '../lib/scoring-version';
+import { computeScoringConfigHash, SCORING_MODEL_VERSION } from '../lib/scoring-version';
 import { TLS_PROBE_KEY_SEGMENT, buildScanCacheKey, cacheGet, cacheSet } from '../lib/cache';
 import type { DohPrimaryFailureTally, QueryDnsOptions } from '../lib/dns-types';
 import { queryDns } from '../lib/dns';
@@ -144,6 +144,9 @@ function tlsProbeKeySuffix(profile: string | undefined, runtimeOptions?: ScanDom
 export async function scanDomain(domain: string, kv?: KVNamespace, runtimeOptions?: ScanDomainOptions): Promise<ScanDomainResult> {
 	if (runtimeOptions?.signal?.aborted) throw runtimeOptions.signal.reason ?? new Error('scan_aborted');
 	const scanStartTime = Date.now();
+	const measurement = runtimeOptions?.tenantMeasurement;
+	// Anchor the measurement before DNS, even if scoring or a sibling scan is slow.
+	const measurementTime = measurement ? { timestamp: new Date(measurement.now()).toISOString() } : {};
 	const timeoutBudget = resolveScanTimeoutBudget(runtimeOptions);
 	const explicitProfile = runtimeOptions?.profile;
 	const isExplicit = explicitProfile && explicitProfile !== 'auto';
@@ -229,7 +232,8 @@ export async function scanDomain(domain: string, kv?: KVNamespace, runtimeOption
 	const scanDns: QueryDnsOptions = {
 		skipSecondaryConfirmation: true,
 		primaryFailureTally,
-		queryCache: new Map(),
+		queryCache: measurement?.queryCache ?? new Map(),
+		...(measurement && { skipEdgeCache: true }),
 		secondaryDoh: runtimeOptions?.secondaryDoh,
 		dnsSemaphore,
 		signal: scanSignal,
@@ -265,7 +269,7 @@ export async function scanDomain(domain: string, kv?: KVNamespace, runtimeOption
 			// Shared with the individual check_* tools' NXDOMAIN gate (#1128) — one predicate.
 			const apexClass = await probeApexRcode(domain, scanDns);
 			if (apexClass === 'nxdomain') {
-				return { ...buildNonResolvingResult(domain), scoringConfigHash };
+				return { ...buildNonResolvingResult(domain), ...measurementTime, scoringConfigHash };
 			}
 			if (apexClass === 'servfail') {
 				// CD-disabled retry on a fresh cache (no cd=0/default collision).
@@ -276,11 +280,11 @@ export async function scanDomain(domain: string, kv?: KVNamespace, runtimeOption
 						queryCache: new Map(),
 					});
 					// Resolves only with validation off ⇒ DNSSEC-bogus; still SERVFAIL/other ⇒ unresolvable.
-					return { ...buildDnsBrokenResult(domain, cdDisabled.Status === 0 ? 'dnssec_bogus' : 'unresolvable'), scoringConfigHash };
+					return { ...buildDnsBrokenResult(domain, cdDisabled.Status === 0 ? 'dnssec_bogus' : 'unresolvable'), ...measurementTime, scoringConfigHash };
 				} catch {
 					// The confirming retry itself failed transport-wise — treat the
 					// confirmed validating-SERVFAIL as a persistent unresolvable delegation.
-					return { ...buildDnsBrokenResult(domain, 'unresolvable'), scoringConfigHash, ...refusedLookupsField() };
+					return { ...buildDnsBrokenResult(domain, 'unresolvable'), ...measurementTime, scoringConfigHash, ...refusedLookupsField() };
 				}
 			}
 		} catch {
@@ -342,28 +346,31 @@ export async function scanDomain(domain: string, kv?: KVNamespace, runtimeOption
 				// per-check signal alive until either source fires.
 				const perCheckAbort = new AbortController();
 				const perCheckSignal = AbortSignal.any([perCheckAbort.signal, scanSignal]);
+				const run = () =>
+					safeCheck(
+						cat,
+						() =>
+							CHECK_DISPATCH[cat](
+								domain,
+								scanDns,
+								runtimeOptions,
+								perCheckSignal,
+								zone,
+								robotsMemo,
+								fetchBudgetFor(timeoutBudget.perCheckTimeoutMs),
+							),
+						timeoutBudget.perCheckTimeoutMs,
+						() => perCheckAbort.abort(),
+						// #952/SQ-15: withhold the queue-clock extension from checks that
+						// never wait on the DNS pool — see CHECKS_WITHOUT_DNS_POOL above.
+						CHECKS_WITHOUT_DNS_POOL.has(cat) ? undefined : () => dnsSemaphore.saturatedMs(),
+					).then((result) => ({ result, tally: primaryFailureTally }));
+				// The shared in-flight check may have started before this observation.
+				if (measurement) return run().then(({ result }) => result);
 				return runDedupedCheck(
 					domain,
 					cat,
-					() =>
-						safeCheck(
-							cat,
-							() =>
-								CHECK_DISPATCH[cat](
-									domain,
-									scanDns,
-									runtimeOptions,
-									perCheckSignal,
-									zone,
-									robotsMemo,
-									fetchBudgetFor(timeoutBudget.perCheckTimeoutMs),
-								),
-							timeoutBudget.perCheckTimeoutMs,
-							() => perCheckAbort.abort(),
-							// #952/SQ-15: withhold the queue-clock extension from checks that
-							// never wait on the DNS pool — see CHECKS_WITHOUT_DNS_POOL above.
-							CHECKS_WITHOUT_DNS_POOL.has(cat) ? undefined : () => dnsSemaphore.saturatedMs(),
-						).then((result) => ({ result, tally: primaryFailureTally })),
+					run,
 					forceRefresh,
 					// SQ-567: a probe-enriched ssl/dane_https run must not be joined by a scan that is not entitled to it.
 					tlsProbeEnrichmentActive(runtimeOptions) ? TLS_PROBE_KEY_SEGMENT : undefined,
@@ -777,7 +784,11 @@ export async function scanDomain(domain: string, kv?: KVNamespace, runtimeOption
 	// non-scoring web posture section is attached here too, so it is cached with the result.
 	// SQ-487: the scored result is ready now and waits at most WEB_POSTURE_GRACE_MS for it; a check
 	// still running reads as not assessed ("deadline") and finishes under waitUntil.
-	result = await attachWebPosture({ ...result, scoringConfigHash, ...refusedLookupsField() }, webPostureRun, runtimeOptions?.waitUntil);
+	result = await attachWebPosture(
+		{ ...result, ...measurementTime, scoringConfigHash, scoringModelVersion: SCORING_MODEL_VERSION, ...refusedLookupsField() },
+		webPostureRun,
+		runtimeOptions?.waitUntil,
+	);
 
 	// Cache the result (use configurable TTL if provided) — but ONLY when it is a real,
 	// gradeable measurement. An ungraded result (score.overall === null, arising from

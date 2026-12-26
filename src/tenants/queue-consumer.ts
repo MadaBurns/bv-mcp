@@ -34,7 +34,10 @@ import { synchronizeCycleProgressIfDue } from './cycle-progress';
 import { resolveTenant, type ResolverEnv, type TenantDbHandle, type TenantPreparedStatement } from './tenant-resolver';
 import { certificateIndexOptions, type CertificateIndexEnv } from '../worker/runtime-config';
 import { resolveAccumulatorShardModeFromEnv } from '../lib/profile-accumulator';
-import { parseTenantScanSnapshot, toTenantScanSnapshot, type TenantScanSnapshot } from './scan-snapshot';
+import { computeScoringConfigHash } from '../lib/scoring-version';
+import type { DnsQueryFn } from './dns-fingerprint';
+import { measuredFingerprint, scanPreflight, scanTimestamp } from './scan-reuse';
+import { toTenantScanSnapshot, type TenantScanSnapshot } from './scan-snapshot';
 import { logError, sanitizeString } from '../lib/log';
 import type { Finding } from '../lib/scoring';
 
@@ -110,6 +113,13 @@ const FINDINGS_INSERT_SQL =
 const MARK_DOMAIN_SCANNED_SQL =
 	'UPDATE domains SET last_scanned_at = ?, last_score = ?, last_grade = COALESCE(?, last_grade) ' +
 	'WHERE domain = ? AND (last_scanned_at IS NULL OR last_scanned_at < ?)';
+// The scheduler may already have touched fingerprint_at at inspection. Equality
+// is safe only until a scan has claimed that instant. Keep both fields together
+// even on backends where the final UPDATE runs outside a transaction.
+const MARK_OBSERVATION_SQL =
+	'UPDATE domains SET last_scanned_at = ?, last_score = ?, last_grade = ?, fingerprint = ?, fingerprint_at = ? ' +
+	'WHERE domain = ? AND (fingerprint_at IS NULL OR fingerprint_at <= ?) AND (last_scanned_at IS NULL OR last_scanned_at < ?)';
+
 /** The persisted scan a `'complete'` redelivery re-stamps from. */
 const SCAN_STAMP_SOURCE_SQL = 'SELECT scan_at, score, grade FROM scans WHERE id = ?';
 const DELETE_FINDINGS_FOR_SCAN_SQL = 'DELETE FROM findings WHERE scan_id = ?';
@@ -261,14 +271,12 @@ export async function persistScan(
 		);
 	const insertFindings = findingsStatements(tenantDb, scanId, msg.domain, captured?.findings ?? []);
 
+	const stamp = msg.fingerprint && captured?.observedFingerprint !== msg.fingerprint
+		? null
+		: domainStamp(tenantDb, msg, scanAt, captured?.score ?? null, captured?.grade ?? null, captured?.refusedLookups);
 	// One database trip, all or nothing. The other backends have no batch and keep one trip per statement.
 	if (tenantDb.backend === 'convention') {
-		const score = captured?.score ?? null;
-		const stamp =
-			typeof score === 'number'
-				? [tenantDb.prepare(MARK_DOMAIN_SCANNED_SQL).bind(scanAt, score, captured?.grade ?? null, msg.domain, scanAt)]
-				: [];
-		await tenantDb.batch([insertScan, ...insertFindings, ...stamp]);
+		await tenantDb.batch([insertScan, ...insertFindings, ...(stamp ? [stamp] : [])]);
 		return;
 	}
 
@@ -286,8 +294,25 @@ export async function persistScan(
 	// This write is the only one that can fail after the scan row is durable,
 	// and a retry would find the scan complete. It stays best-effort, and the
 	// `'complete'` redelivery path re-stamps from the persisted row
-	// (`restampCompletedScan`), so a missed stamp is repaired, not just logged.
-	await stampDomainScanned(tenantDb, msg, scanAt, captured?.score ?? null, captured?.grade ?? null);
+	// (`restampCompletedScan`), except for guarded scheduled observations.
+	await stampDomainScanned(msg, stamp);
+}
+
+function domainStamp(
+	tenantDb: TenantDbHandle,
+	msg: Omit<ScanQueueMessage, 'sub_tenant_id'>,
+	scanAt: number,
+	score: number | null,
+	grade: string | null,
+	refusedLookups?: number,
+) {
+	if (typeof score !== 'number') return null;
+	if (msg.force_refresh && msg.fingerprint && msg.fingerprint_at !== undefined && grade && refusedLookups === 0) {
+		if (msg.fingerprint_at > scanAt) return null;
+		return tenantDb.prepare(MARK_OBSERVATION_SQL)
+			.bind(scanAt, score, grade, msg.fingerprint, msg.fingerprint_at, msg.domain, msg.fingerprint_at, msg.fingerprint_at);
+	}
+	return tenantDb.prepare(MARK_DOMAIN_SCANNED_SQL).bind(scanAt, score, grade, msg.domain, scanAt);
 }
 
 /**
@@ -301,15 +326,12 @@ export async function persistScan(
  * `displayGradeFor` returns null for ungraded scans).
  */
 async function stampDomainScanned(
-	tenantDb: TenantDbHandle,
 	msg: { cycle_id: string; domain: string },
-	scanAt: number,
-	score: number | null,
-	grade: string | null,
+	stamp: ReturnType<typeof domainStamp>,
 ): Promise<void> {
-	if (typeof score !== 'number') return;
+	if (!stamp) return;
 	try {
-		await tenantDb.prepare(MARK_DOMAIN_SCANNED_SQL).bind(scanAt, score, grade, msg.domain, scanAt).run();
+		await stamp.run();
 	} catch (err) {
 		logError(err instanceof Error ? err : String(err), {
 			severity: 'warn',
@@ -332,7 +354,8 @@ async function restampCompletedScan(tenantDb: TenantDbHandle, cycleId: string, d
 			.bind(scanId)
 			.first<{ scan_at: number; score: number | null; grade: string | null }>();
 		if (!row) return;
-		await stampDomainScanned(tenantDb, { cycle_id: cycleId, domain }, Number(row.scan_at), row.score ?? null, row.grade ?? null);
+		const msg = { cycle_id: cycleId, domain };
+		await stampDomainScanned(msg, domainStamp(tenantDb, msg, Number(row.scan_at), row.score ?? null, row.grade ?? null));
 	} catch (err) {
 		logError(err instanceof Error ? err : String(err), {
 			severity: 'warn',
@@ -351,7 +374,12 @@ export async function cycleHoldsScan(tenantDb: TenantDbHandle, cycleId: string, 
 	return existing !== null && Number(existing.persisted_findings ?? 0) >= Number(existing.finding_count ?? 0);
 }
 
-export async function repairPartialScanIfNeeded(tenantDb: TenantDbHandle, cycleId: string, domain: string): Promise<'complete' | 'repaired' | 'missing'> {
+export async function repairPartialScanIfNeeded(
+	tenantDb: TenantDbHandle,
+	cycleId: string,
+	domain: string,
+	restamp = true,
+): Promise<'complete' | 'repaired' | 'missing'> {
 	const existing = await tenantDb
 		.prepare(SCAN_COMPLETION_PROBE_SQL)
 		.bind(cycleId, domain)
@@ -361,7 +389,9 @@ export async function repairPartialScanIfNeeded(tenantDb: TenantDbHandle, cycleI
 	const expectedFindings = Number(existing.finding_count ?? 0);
 	const persistedFindings = Number(existing.persisted_findings ?? 0);
 	if (persistedFindings >= expectedFindings) {
-		await restampCompletedScan(tenantDb, cycleId, domain, existing.id);
+		// Replaying a scheduled scan without the original observation guards
+		// could promote a stale result. A missed fallback stamp costs a rescan.
+		if (restamp) await restampCompletedScan(tenantDb, cycleId, domain, existing.id);
 		return 'complete';
 	}
 
@@ -388,7 +418,7 @@ async function deadLetterMessage(
 	try {
 		// Persistence may have failed after creating a partial scan. Repair it
 		// before inserting the marker, while preserving a concurrently completed scan.
-		if ((await repairPartialScanIfNeeded(tenantDb, msg.cycle_id, msg.domain)) !== 'complete') {
+		if ((await repairPartialScanIfNeeded(tenantDb, msg.cycle_id, msg.domain, msg.fingerprint === undefined)) !== 'complete') {
 			await writeDlqRow(tenantDb, msg, reason);
 		}
 		return finishMessage(env, tenantDb, msg);
@@ -467,6 +497,7 @@ export async function processScanMessage(
 	ctx: {
 		waitUntil: (p: Promise<unknown>) => void;
 		onPoisonAck?: () => void;
+		dnsQuery?: DnsQueryFn;
 		/** Test seam: clock for `scans.scan_at` and the stamp. Defaults to `Date.now`. */
 		now?: () => number;
 	},
@@ -498,7 +529,7 @@ export async function processScanMessage(
 	// duplicate scan rows. A partial scan row is not considered complete until
 	// the expected findings are present; retry repairs the stale row first.
 	try {
-		const status = await repairPartialScanIfNeeded(tenantDb, parsed.cycle_id, parsed.domain);
+		const status = await repairPartialScanIfNeeded(tenantDb, parsed.cycle_id, parsed.domain, parsed.fingerprint === undefined);
 		if (status === 'complete') {
 			return finishMessage(env, tenantDb, parsed);
 		}
@@ -531,47 +562,15 @@ export async function processScanMessage(
 		...certificateIndexOptions(env),
 		// The saved snapshot holds no web posture section, so a queued scan does not run it.
 		webPostureEnabled: false,
-		forceRefresh: parsed.force_refresh,
 	};
-
-	let captured: TenantScanSnapshot | null = null;
+	const configHash = computeScoringConfigHash(runtimeOptions.scoringConfig);
+	const measurement = await scanPreflight(tenantDb, parsed.domain, clock, configHash, parsed.force_refresh);
+	let measuredAt = measurement?.measuredAt;
+	let cached = !!measurement;
+	const tenantMeasurement = { now: clock, queryCache: new Map() };
+	const deadline = Date.now() + QUEUE_MESSAGE_TIMEOUT_MS;
+	let captured: TenantScanSnapshot | null = measurement?.snapshot ?? null;
 	try {
-		// Phase 6: Fingerprint pre-flight
-		if (!parsed.force_refresh) {
-			try {
-				const lastScan = await tenantDb
-					.prepare('SELECT result_json, scan_at FROM scans WHERE domain = ? ORDER BY scan_at DESC LIMIT 1')
-					.bind(parsed.domain)
-					.first<{ result_json: string; scan_at: number }>();
-
-				if (lastScan && lastScan.result_json) {
-					const domainRow = await tenantDb
-						.prepare('SELECT fingerprint FROM domains WHERE domain = ?')
-						.bind(parsed.domain)
-						.first<{ fingerprint: string | null }>();
-
-					const now = clock();
-					const oneDayMs = 24 * 3600 * 1000;
-					const isRecent = now - lastScan.scan_at < oneDayMs;
-
-					if (isRecent) {
-						const { computeFingerprint, fingerprintsDiffer } = await import('./dns-fingerprint');
-						const fp = await computeFingerprint(parsed.domain);
-						if (fp.kind === 'ok' && !fingerprintsDiffer(fp.fingerprint, domainRow?.fingerprint ?? null)) {
-							// Successfully skipped full scan.
-							// Note: We don't re-persist the scan row for the new cycle_id here
-							// to keep the cycle consistent with the skip logic.
-							// But wait, the cycle alert sweep needs a scan row for THIS cycle_id
-							// to find the findings. So we DO need to persist it.
-							captured = parseTenantScanSnapshot(lastScan.result_json);
-						}
-					}
-				}
-			} catch {
-				// Fingerprint pre-flight is best-effort.
-			}
-		}
-
 		if (!captured) {
 			let refusedLookups = 0;
 			const result = await withTimeout(
@@ -580,6 +579,8 @@ export async function processScanMessage(
 					env.SCAN_CACHE,
 					{
 						...runtimeOptions,
+						forceRefresh: true,
+						tenantMeasurement,
 						// scan_domain is an orchestrator and never invokes `resultCapture`
 						// (a single-CheckResult hook). Using that hook here left `captured`
 						// null on every scan, so every persisted row carried null
@@ -587,6 +588,8 @@ export async function processScanMessage(
 						// pre-flight above could never find a payload to reuse.
 						scanResultCapture: (r) => {
 							captured = toTenantScanSnapshot(r);
+							measuredAt = scanTimestamp(r);
+							cached = r.cached;
 							refusedLookups = r.refusedLookups ?? 0;
 						},
 					},
@@ -611,7 +614,15 @@ export async function processScanMessage(
 
 	try {
 		const snapshot = captured as TenantScanSnapshot | null;
-		await persistScan(tenantDb, parsed, snapshot, clock);
+		const scanAt = measuredAt ?? clock();
+		if (!measurement && snapshot) {
+			const fresh = !cached && snapshot.score !== null && snapshot.grade && snapshot.refusedLookups === 0;
+			const observed = fresh
+				? await measuredFingerprint(parsed.domain, tenantMeasurement, ctx.dnsQuery, Math.min(2000, deadline - Date.now()))
+				: null;
+			snapshot.observedFingerprint = parsed.fingerprint && observed !== parsed.fingerprint ? null : observed;
+		}
+		await persistScan(tenantDb, parsed, snapshot, () => scanAt);
 	} catch (err) {
 		// Persistence failure is transient (D1 contention, throttling). Retry.
 		// SQ-179: the prior `catch {}` discarded the thrown error entirely, so a

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: BUSL-1.1
 import { env, createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { parseScoringConfigCached } from '../../src/lib/scoring-config';
+import { SCORING_MODEL_VERSION, computeScoringConfigHash } from '../../src/lib/scoring-version';
+import { emitScanCapture } from '../helpers/scan-capture';
 import worker from '../../src';
 import { resetTenantResolverCache } from '../../src/tenants/tenant-resolver';
 import * as dnsFingerprint from '../../src/tenants/dns-fingerprint';
@@ -57,15 +60,27 @@ describe('Phase 6 Fingerprint Pre-flight Integration', () => {
 	beforeEach(() => {
 		resetTenantResolverCache();
 		vi.restoreAllMocks();
+		vi.clearAllMocks();
 	});
 
-	it('should skip full scan when fingerprint matches and last scan is recent', async () => {
+	it.each([[23, false], [23, true], [24, false], [25, false], [-1, false]] as const)('checks direct scan age at %ih, forced %s', async (hours, force_refresh) => {
+		const now = Date.now();
+		vi.spyOn(Date, 'now').mockReturnValue(now);
+		vi.mocked(handleToolsCall).mockImplementation(async (_call, _kv, options) => {
+			emitScanCapture(options, 'example.com', { measuredAt: now - 10_000 });
+			return { isError: false, content: [] };
+		});
 		const e = env as TestEnv;
 		e.BV_MCP_TENANT_KEY = TEST_INTERNAL_KEY;
 		e.REQUIRE_INTERNAL_AUTH = 'true';
 
-		const lastScanResult = { score: 95, grade: 'A+', maturityStage: 3, findings: [] };
-		const measuredAt = Date.now() - 1000;
+		const lastScanResult = { score: 95, grade: 'A+', maturityStage: 3,
+			findings: [{ category: 'spf', severity: 'low', title: 'spf_soft', detail: '~all' }],
+			scoringModelVersion: SCORING_MODEL_VERSION,
+			scoringConfigHash: computeScoringConfigHash(parseScoringConfigCached(typeof e.SCORING_CONFIG === 'string' ? e.SCORING_CONFIG : undefined)),
+			refusedLookups: 0, observedFingerprint: 'a'.repeat(32),
+		};
+		const measuredAt = now - hours * 3600000;
 		const registry = makeMockD1({
 			[REGISTRY_LOOKUP_SQL]: [{ id: TEST_TENANT_ID, super_tenant_id: 'super-tenant-1', d1_db_id: 'fake-d1-uuid', active: 1 }],
 		});
@@ -73,7 +88,7 @@ describe('Phase 6 Fingerprint Pre-flight Integration', () => {
 			['SELECT result_json, scan_at FROM scans WHERE domain = ? ORDER BY scan_at DESC LIMIT 1']: [
 				{ result_json: JSON.stringify(lastScanResult), scan_at: measuredAt }
 			],
-			['SELECT fingerprint FROM domains WHERE domain = ?']: [{ fingerprint: 'match' }]
+			['SELECT fingerprint FROM domains WHERE domain = ?']: [{ fingerprint: 'a'.repeat(32) }]
 		});
 
 		e.TENANT_REGISTRY_DB = registry.db;
@@ -81,8 +96,8 @@ describe('Phase 6 Fingerprint Pre-flight Integration', () => {
 
 		const fpSpy = vi.spyOn(dnsFingerprint, 'computeFingerprint').mockResolvedValue({
 			kind: 'ok',
-			domain: 'test.com',
-			fingerprint: 'match',
+			domain: 'example.com',
+			fingerprint: 'a'.repeat(32),
 			capturedAt: Date.now(),
 			records: {}
 		} as unknown as Awaited<ReturnType<typeof dnsFingerprint.computeFingerprint>>);
@@ -95,7 +110,7 @@ describe('Phase 6 Fingerprint Pre-flight Integration', () => {
 				'X-Tenant-Scope': TEST_TENANT_ID,
 				'Content-Type': 'application/json',
 			},
-			body: JSON.stringify({ domains: ['test.com'] }),
+			body: JSON.stringify({ domains: ['example.com'], force_refresh }),
 		});
 
 		const ctx = createExecutionContext();
@@ -103,50 +118,22 @@ describe('Phase 6 Fingerprint Pre-flight Integration', () => {
 		await waitOnExecutionContext(ctx);
 
 		expect(res.status).toBe(200);
-		const body = await res.json() as { completed: number };
+		const body = await res.json() as { completed: number; cycle_id: string };
 		expect(body.completed).toBe(1);
-		
-		// Full scan should NOT be called
-		expect(handleToolsCall).not.toHaveBeenCalled();
-		expect(fpSpy).toHaveBeenCalled();
-		
-		// The reused scan is saved for this cycle, so the report holds what `completed` counts,
-		// under the time it was measured.
-		const persistenceCall = tenant.calls.find(c => c.sql.includes('INSERT INTO scans'));
-		expect(persistenceCall?.binds.slice(1, 5)).toEqual(['test.com', measuredAt, 95, 'A+']);
-	});
 
-	it('should perform full scan when force_refresh is true', async () => {
-		const e = env as TestEnv;
-		e.BV_MCP_TENANT_KEY = TEST_INTERNAL_KEY;
-		e.REQUIRE_INTERNAL_AUTH = 'true';
-
-		const registry = makeMockD1({
-			[REGISTRY_LOOKUP_SQL]: [{ id: TEST_TENANT_ID, super_tenant_id: 'super-tenant-1', d1_db_id: 'fake-d1-uuid', active: 1 }],
-		});
-		const tenant = makeMockD1();
-
-		e.TENANT_REGISTRY_DB = registry.db;
-		e[TEST_TENANT_BINDING] = tenant.db;
-
-		vi.mocked(handleToolsCall).mockResolvedValue({ isError: false, result: {} } as unknown as Awaited<ReturnType<typeof handleToolsCall>>);
-
-		const req = new Request('https://api.blackveil.local/internal/tenants/scan', {
-			method: 'POST',
-			headers: {
-				'Authorization': `Bearer ${TEST_INTERNAL_KEY}`,
-				'X-Tenant': TEST_TENANT_ID,
-				'X-Tenant-Scope': TEST_TENANT_ID,
-				'Content-Type': 'application/json',
-			},
-			body: JSON.stringify({ domains: ['test.com'], force_refresh: true }),
-		});
-
-		const ctx = createExecutionContext();
-		const res = await worker.fetch(req, e, ctx);
-		await waitOnExecutionContext(ctx);
-
-		expect(res.status).toBe(200);
-		expect(handleToolsCall).toHaveBeenCalled();
+		const inserts = tenant.calls.filter(c => c.sql.includes('INSERT INTO scans'));
+		expect(inserts).toHaveLength(1);
+		expect(inserts[0]!.binds[8]).toBe(body.cycle_id);
+		if (hours === 23 && !force_refresh) {
+			expect(handleToolsCall).not.toHaveBeenCalled();
+			expect(fpSpy).toHaveBeenCalled();
+			expect(inserts[0]!.binds.slice(1, 5)).toEqual(['example.com', measuredAt, 95, 'A+']);
+			expect(tenant.calls.find(c => c.sql.startsWith('UPDATE domains SET last_scanned_at'))?.binds[0]).toBe(measuredAt);
+			expect(tenant.calls.find(c => c.sql.startsWith('INSERT INTO findings'))?.binds.slice(3, 7)).toEqual(['spf', 'low', 'spf_soft', '~all']);
+		} else {
+			expect(handleToolsCall).toHaveBeenCalledOnce();
+			expect(vi.mocked(handleToolsCall).mock.calls[0]?.[2]).toMatchObject({ forceRefresh: true });
+			expect(inserts[0]!.binds[2]).toBe(now - 10_000);
+		}
 	});
 });

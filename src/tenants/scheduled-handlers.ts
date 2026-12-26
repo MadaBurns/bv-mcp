@@ -98,8 +98,8 @@ const DUE_DOMAINS_SQL = `
 	ORDER BY max(COALESCE(last_scanned_at, 0), COALESCE(fingerprint_at, 0)), domain
 	LIMIT ?
 `;
-const UPDATE_FINGERPRINT_SQL =
-	'UPDATE domains SET fingerprint = ?, fingerprint_at = ? WHERE domain = ?';
+const TOUCH_INSPECTION_SQL =
+	'UPDATE domains SET fingerprint_at = ? WHERE domain = ? AND (fingerprint_at IS NULL OR fingerprint_at < ?)';
 /**
  * Cloudflare can deliver the weekly `0 2 * * SUN` event twice or let a slow tick
  * overlap the next invocation. A tenant cycle that started this recently belongs
@@ -223,12 +223,22 @@ const BASELINE_FINDINGS_SQL = `
 // unreadable copy: such a scan is compared as if every check had completed.
 const unmeasuredSql = (scan: string) => `CASE WHEN json_valid(${scan}.result_json) THEN ${scan}.result_json -> '$.unmeasured' END`;
 
+// Report only transitions between known policies. Missing or invalid legacy fields
+// cannot establish a change. Keep the details out of the customer finding diff.
+const policyChangedSql = (field: 'scoringModelVersion' | 'scoringConfigHash') => `CASE
+	WHEN json_valid(current.result_json) AND json_valid(earlier.result_json) THEN
+		json_type(current.result_json, '$.${field}') = 'text' AND json_type(earlier.result_json, '$.${field}') = 'text'
+		AND NULLIF(current.result_json ->> '$.${field}', '') <> NULLIF(earlier.result_json ->> '$.${field}', '')
+	END`;
+
 // Both compared scans of each domain. A separate statement so the JSON is parsed once
 // per scan, not once per finding. Same rows and bind order as BASELINE_FINDINGS_SQL.
 const UNMEASURED_CHECKS_SQL = `
 	SELECT current.domain, earlier.id AS baseline_id,
 	       ${unmeasuredSql('current')} AS current_unmeasured,
-	       ${unmeasuredSql('earlier')} AS baseline_unmeasured
+	       ${unmeasuredSql('earlier')} AS baseline_unmeasured,
+	       ${policyChangedSql('scoringModelVersion')} AS model_changed,
+	       ${policyChangedSql('scoringConfigHash')} AS config_changed
 	FROM scans current
 	LEFT JOIN scans earlier ON earlier.id = (${LATEST_PRIOR_SCAN_ID_SQL})
 	WHERE current.cycle_id = ? AND current.score IS NOT NULL
@@ -304,6 +314,8 @@ interface UnmeasuredChecksRowDb {
 	baseline_id: string | null;
 	current_unmeasured: string | null;
 	baseline_unmeasured: string | null;
+	model_changed: number | null;
+	config_changed: number | null;
 }
 
 interface OlderScanRowDb {
@@ -358,7 +370,7 @@ function toFindingRow(row: FindingRowDb): FindingRow {
 async function readComparedFindings(
 	tenantDb: TenantDbHandle,
 	cycle: PendingCycleRow,
-): Promise<{ current: FindingRow[]; baseline: FindingRow[] }> {
+): Promise<{ current: FindingRow[]; baseline: FindingRow[]; modelChanges: number; configChanges: number }> {
 	const [currentRows, baselineRows, unmeasuredRows] = await Promise.all([
 		tenantDb.prepare(FINDINGS_FOR_CYCLE_SQL).bind(cycle.id).all<FindingRowDb>(),
 		tenantDb.prepare(BASELINE_FINDINGS_SQL).bind(cycle.started_at, cycle.id).all<FindingRowDb>(),
@@ -368,6 +380,12 @@ async function readComparedFindings(
 	const baselineFindings = groupByDomain(baselineRows.results);
 	const lists = new Map((unmeasuredRows.results ?? []).map((row) => [row.domain, row]));
 
+	let modelChanges = 0;
+	let configChanges = 0;
+	for (const row of lists.values()) {
+		if (row.model_changed) modelChanges++;
+		if (row.config_changed) configChanges++;
+	}
 	const compared = new Map<string, { current: StoredScan; earlier: StoredScan[] }>();
 	/** Per domain that still needs an older scan, the id of the oldest one read. */
 	let open = new Map<string, string>();
@@ -395,7 +413,7 @@ async function readComparedFindings(
 	}
 
 	const sides = [...compared.values()].map(({ current, earlier }) => comparableFindings(current, earlier));
-	return { current: sides.flatMap((side) => side.current), baseline: sides.flatMap((side) => side.baseline) };
+	return { modelChanges, configChanges, current: sides.flatMap((side) => side.current), baseline: sides.flatMap((side) => side.baseline) };
 }
 
 /**
@@ -530,14 +548,26 @@ async function rescanTenant(
 
 	const cycleId = deps.newCycleId();
 	let queuedCount = 0;
-	let erroredCount = 0;
-	const selectedDomains: string[] = [];
+	const failedInspections: string[] = [];
+	const selectedDomains: (ScanQueueMessage & { fingerprint_at: number })[] = [];
+
+	// Rotate even ungraded domains through the capped due list (SQ-533).
+	// Only a completed scan may publish the observed hash.
+	async function touchInspection(domain: string, at: number) {
+		try {
+			await tenantDb.prepare(TOUCH_INSPECTION_SQL).bind(at, domain, at).run();
+		} catch {
+			// Best-effort rotation. Never suppress a due scan on a failed touch.
+		}
+	}
 
 	for (const row of dueDomains) {
 		try {
-			const fp = await computeFingerprint(row.domain, { dnsQuery: deps.dnsQuery });
+			const fp = await computeFingerprint(row.domain, {
+				dnsQuery: deps.dnsQuery, now: deps.now, requireComplete: true, dnsOptions: { skipEdgeCache: true },
+			});
 			if (fp.kind === 'error') {
-				erroredCount += 1;
+				failedInspections.push(row.domain);
 				continue;
 			}
 
@@ -546,19 +576,21 @@ async function rescanTenant(
 
 			const shouldEnqueue = row.last_scanned_at === null || fingerprintsDiffer(fp.fingerprint, row.fingerprint) || stale;
 
-			// Always refresh the cached fingerprint so silent drift is captured even
-			// when we skip the scan.
-			try {
-				await tenantDb.prepare(UPDATE_FINGERPRINT_SQL).bind(fp.fingerprint, fp.capturedAt, row.domain).run();
-			} catch {
-				// Best-effort cache refresh — don't surface as cycle error.
+			if (!shouldEnqueue) {
+				await touchInspection(row.domain, fp.capturedAt);
+				continue;
 			}
 
-			if (!shouldEnqueue) continue;
-
-			selectedDomains.push(row.domain);
+			selectedDomains.push({
+				cycle_id: cycleId,
+				sub_tenant_id: tenant.id,
+				domain: row.domain,
+				force_refresh: true,
+				fingerprint: fp.fingerprint,
+				fingerprint_at: fp.capturedAt,
+			});
 		} catch (err) {
-			erroredCount += 1;
+			failedInspections.push(row.domain);
 			logError(err instanceof Error ? err : String(err), {
 				severity: 'warn',
 				category: 'tenant.scheduled',
@@ -571,6 +603,7 @@ async function rescanTenant(
 		}
 	}
 
+	let erroredCount = failedInspections.length;
 	const expectedTotal = selectedDomains.length + erroredCount;
 	if (expectedTotal === 0) return;
 
@@ -621,13 +654,20 @@ async function rescanTenant(
 		return;
 	}
 
+	// Only the winning cycle rotates failed inspections. Persistent DNS failures
+	// would otherwise occupy the entire capped due list on every tick.
+	for (const domain of failedInspections) await touchInspection(domain, tNow);
+
 	// The complete expected count and fingerprint errors must exist before any
 	// consumer can run. A failed insert above publishes no work.
 	let sendErrors = 0;
 	const sendLoopStartedAt = Date.now();
-	for (const domain of selectedDomains) {
+	for (const message of selectedDomains) {
+		// Only the winning dispatch can touch queued work. Otherwise a duplicate
+		// tick would invalidate an observation that is still in flight.
+		await touchInspection(message.domain, message.fingerprint_at);
 		try {
-			await env.BV_SCANNER_QUEUE!.send({ cycle_id: cycleId, sub_tenant_id: tenant.id, domain }, { contentType: 'json' });
+			await env.BV_SCANNER_QUEUE!.send(message, { contentType: 'json' });
 			queuedCount += 1;
 		} catch (err) {
 			sendErrors += 1;
@@ -988,7 +1028,7 @@ async function processCycleAlert(
 		return;
 	}
 
-	let findings: { current: FindingRow[]; baseline: FindingRow[] };
+	let findings: Awaited<ReturnType<typeof readComparedFindings>>;
 	try {
 		findings = await readComparedFindings(tenantDb, cycle);
 	} catch (err) {
@@ -1021,14 +1061,20 @@ async function processCycleAlert(
 		webhookUrl: webhookUrl || 'https://placeholder.invalid/',
 	});
 
-	if (payload.totals.deltas === 0) {
-		await stamp('no_diff');
-		return;
+	// Only the winning sweep owns the transition event and any delivery.
+	const noDiff = payload.totals.deltas === 0;
+	if (!(await stamp(noDiff ? 'no_diff' : ALERT_OUTCOME_SENDING))) return;
+	const { modelChanges, configChanges } = findings;
+	if (modelChanges || configChanges) {
+		logEvent({
+			timestamp: new Date().toISOString(),
+			category: 'tenant.scheduled',
+			severity: 'info',
+			details: { message: 'tenant_alert_scoring_change', cycleId: cycle.id, modelChanges, configChanges },
+		});
 	}
 
-	// Claim before delivering: overlapping sweeps can both reach this point for
-	// one cycle, and only the sweep whose guarded stamp changed the row may send.
-	if (!(await stamp(ALERT_OUTCOME_SENDING))) return;
+	if (noDiff) return;
 	const result = await deps.send(payload, { ALERT_WEBHOOK_URL: webhookUrl }, { bvWeb: env.BV_WEB });
 	await stamp(result.delivered ? 'sent' : 'webhook_failed', true);
 }

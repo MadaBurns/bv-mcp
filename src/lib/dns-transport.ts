@@ -227,6 +227,14 @@ export class DnsQueryError extends Error {
 	}
 }
 
+export function dnsQueryCacheKey(domain: string, type: RecordTypeName, dnssecCheck = false, checkingDisabled = false): string {
+	// Include `checkingDisabled` in the key so a `cd=1` (validation-off) query
+	// never returns a cached `cd=0`/default result for the same domain:type.
+	// Suffix is OMITTED when checkingDisabled is falsy so the historical key
+	// format (`domain:type:dnssecCheck`) is preserved for all existing callers.
+	return `${domain}:${type}:${dnssecCheck}${checkingDisabled ? ':cd1' : ''}`;
+}
+
 /**
  * Query Cloudflare DoH for DNS records.
  *
@@ -245,11 +253,7 @@ export async function queryDns(domain: string, type: RecordTypeName, dnssecCheck
 		return queryDnsUncached(domain, type, dnssecCheck, opts);
 	}
 
-	// Include `checkingDisabled` in the key so a `cd=1` (validation-off) query
-	// never returns a cached `cd=0`/default result for the same domain:type.
-	// Suffix is OMITTED when checkingDisabled is falsy so the historical key
-	// format (`domain:type:dnssecCheck`) is preserved for all existing callers.
-	const cacheKey = `${domain}:${type}:${dnssecCheck}${opts?.checkingDisabled ? ':cd1' : ''}`;
+	const cacheKey = dnsQueryCacheKey(domain, type, dnssecCheck, opts?.checkingDisabled);
 	const existing = cache.get(cacheKey);
 	if (existing) {
 		return existing;

@@ -1542,11 +1542,10 @@ async function clientIpAuditDigestLine(env: ScheduledEnv): Promise<string> {
 	return `client_ip_audit: ${assessment.status} (${counts}, last ${windowHours}h)`;
 }
 
-/** R2 Class A writes per UTC day on the CT index ledger above which the daily check alerts: about twice the steady 122,498 of 2026-12-17. */
+/** R2 Class A writes per UTC day on the CT index ledger above which the daily check alerts: about 2.09 times the 119,453 recorded on 2026-12-25. */
 export const CT_INDEX_R2_CLASS_A_DAILY_CEILING = 250_000;
 /**
- * Ledger D1 rows per UTC day above which the daily check alerts: about twice the 832,246 rows D1 itself reported on
- * 2026-12-26. The ledger's own count is lower than what D1 bills, so the real margin is wider.
+ * Ledger D1 rows per UTC day above which the daily check alerts: about 1.47 times the 1,152,946 recorded on 2026-12-25.
  */
 export const CT_INDEX_D1_ROWS_DAILY_CEILING = 1_700_000;
 

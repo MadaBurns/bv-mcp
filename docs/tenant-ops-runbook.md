@@ -75,6 +75,12 @@ tenant's last cycle is refused the same way, so wait out the window first.
 Cycle alerts are sent to `ALERT_WEBHOOK_URL` when a completed cycle differs
 from its baseline. See `src/schemas/tenant-alerts.ts` for the payload schema.
 
+When a scoring policy changes, look up `tenant_alert_scoring_change` by
+`cycleId`. The log counts domains with a known model or configuration change
+against their latest eligible prior scan (`modelChanges` and `configChanges`).
+A domain can count in both. Missing historical values cannot establish a
+change. The webhook still reports measured finding changes independently.
+
 General triage:
 
 - Critical findings gained: urgent operator review.
@@ -136,8 +142,8 @@ length of `not_in_portfolio`; a domain named twice counts once.
   cycle id.
 - `not_in_portfolio`: domains that were scanned but not saved, because stored
   scans belong to portfolio domains. Add them with `/portfolio`, then scan again.
-- A second scan within 24 hours with unchanged DNS reuses the last result and is
-  saved under the time that result was measured. `force_refresh` scans anew.
+- Reuse requires unchanged DNS and an eligible result measured less than 24 hours
+  ago. Reuse preserves the original measurement time. `force_refresh` scans anew.
 - A cycle id that already holds a scan of the domain keeps that scan, also with
   `force_refresh`. Use a new cycle id for a new measurement.
 
@@ -182,6 +188,15 @@ fail-soft. Common checks:
 | Alert never fires for first cycle | No baseline yet | Wait for the next completed cycle. |
 | Webhook failures repeat | Receiver outage | Fix receiver, then re-trigger deliberately. |
 | Duplicate cycle/domain rows | Schema drift | Verify the unique index migration. |
+
+### Scheduled scan rollout
+
+Deploy the queue consumer before the scheduled producer, or update both atomically.
+The new consumer accepts legacy messages. Older strict consumers reject scheduled
+messages carrying `force_refresh`, `fingerprint` and `fingerprint_at` and can acknowledge
+them as malformed without scanning the domain. Before rolling back the consumer,
+stop the new producer and drain outstanding messages, including delayed retries,
+with the compatible consumer.
 
 ### Dead-Letter Queue Setup
 
@@ -420,13 +435,15 @@ Recommended handling:
   one.** A domain that DLQs every cycle is failing to scan; chase the queue
   troubleshooting table above rather than the row's null score.
 
-One behaviour change to expect on the first cycle after the capture fix: the
-24-hour fingerprint pre-flight requires a parseable snapshot in `result_json` to
-short-circuit a re-scan. With every historical row null it could never fire, so
-every cycle did full work. Once rows carry a snapshot, unchanged domains within
-the window start being skipped as designed — a drop in per-cycle scan volume is
-expected there, not a regression. `parseTenantScanSnapshot` deliberately rejects
-DLQ and legacy rows, so neither can be mistaken for a reusable result.
+Older snapshots remain readable for history. Reuse requires a graded snapshot
+less than 24 hours old with the current scoring model and configuration hash,
+zero recorded refusals and a verified fingerprint matching both the saved domain
+and current DNS. Expect extra fresh scans as older snapshots are replaced.
+
+Tenant scans derive the fingerprint from the DNS answers used by that scan.
+The scheduled consumer compares it with the observation sent by the producer.
+Missing, inconclusive or mismatched answers prevent promotion and reuse.
+Shared scan cache entries lack this binding, so tenant scans bypass them.
 
 ## Cost Governance
 

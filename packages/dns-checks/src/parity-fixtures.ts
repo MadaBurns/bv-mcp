@@ -40,7 +40,7 @@ export interface DmarcParityFixture {
 }
 
 /** Must equal the package version (asserted by both repos' version-lock). */
-export const PARITY_CORPUS_VERSION = '2.20.0';
+export const PARITY_CORPUS_VERSION = '2.21.0';
 
 /**
  * MX parity fixture. No-MX scoring is SPF-context (NIST SP 800-177r1 §4.4.2):
@@ -569,6 +569,38 @@ export const SPF_PARITY_FIXTURES: SpfParityFixture[] = [
 		expectedMissingControl: false,
 	},
 	{ check: 'spf', name: 'permissive +all', domain: 'example.com', txtByName: { 'example.com': ['v=spf1 +all'] }, expectedScore: 60, expectedMissingControl: false },
+	{
+		check: 'spf',
+		name: 'open include',
+		domain: 'example.com',
+		txtByName: { 'example.com': ['v=spf1 include:spf.example.com -all'], 'spf.example.com': ['v=spf1 +all'] },
+		expectedScore: 60,
+		expectedMissingControl: false,
+	},
+	{
+		check: 'spf',
+		name: 'open redirect',
+		domain: 'example.com',
+		txtByName: { 'example.com': ['v=spf1 redirect=spf.example.com'], 'spf.example.com': ['v=spf1 +all'] },
+		expectedScore: 60,
+		expectedMissingControl: false,
+	},
+	{
+		check: 'spf',
+		name: 'malformed target',
+		domain: 'example.com',
+		txtByName: { 'example.com': ['v=spf1 include:spf.example.com -all'], 'spf.example.com': ['v=spf1 ip4:nonsense +all'] },
+		expectedScore: 100,
+		expectedMissingControl: false,
+	},
+	{
+		check: 'spf',
+		name: 'neutral redirect',
+		domain: 'example.com',
+		txtByName: { 'example.com': ['v=spf1 redirect=spf.example.com'], 'spf.example.com': ['v=spf1 ?all'] },
+		expectedScore: 100,
+		expectedMissingControl: false,
+	},
 	{ check: 'spf', name: 'ptr mechanism (deprecated)', domain: 'example.com', txtByName: { 'example.com': ['v=spf1 ptr -all'] }, expectedScore: 85, expectedMissingControl: false },
 	{ check: 'spf', name: '>10 DNS lookups (RFC 7208 §4.6.4)', domain: 'example.com', txtByName: SPF_OVERLIMIT_TXT, expectedScore: 75, expectedMissingControl: false },
 ];

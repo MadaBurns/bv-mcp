@@ -136,8 +136,16 @@ export const ScanQueueMessageSchema = z
 		sub_tenant_id: z.string().regex(TENANT_ID_REGEX),
 		domain: z.string().min(1).max(253),
 		force_refresh: z.boolean().optional(),
+		fingerprint: z.string().regex(/^[a-f0-9]{32}$/).optional(),
+		fingerprint_at: z.number().int().nonnegative().optional(),
 		runtime_options: ScanQueueRuntimeOptionsSchema.optional(),
 	})
-	.strict();
+	.strict()
+	.refine(
+		(msg) => msg.fingerprint === undefined
+			? msg.fingerprint_at === undefined
+			: msg.fingerprint_at !== undefined && msg.force_refresh === true,
+		'An observed fingerprint requires its capture time and a forced scan',
+	);
 
 export type ScanQueueMessage = z.infer<typeof ScanQueueMessageSchema>;

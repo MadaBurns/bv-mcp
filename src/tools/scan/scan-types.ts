@@ -5,6 +5,7 @@
  * split out of scan-domain.ts (SQ-537); scan-domain.ts re-exports both.
  */
 
+import type { QueryDnsOptions } from '../../lib/dns-types';
 import type { CheckResult, DomainContext, ScanScore } from '../../lib/scoring';
 import type { MaturityStage } from './maturity-staging';
 import type { ScanRuntimeOptions } from './post-processing';
@@ -63,6 +64,8 @@ export interface ScanDomainResult {
 	 * cache entries written before this field existed.
 	 */
 	scoringConfigHash?: string;
+	/** Original scoring policy, absent on older cached scans. */
+	scoringModelVersion?: string;
 	/**
 	 * NON-SCORING web posture section (US-16 T10): web content, CSP quality, HSTS preload, HTTP
 	 * redirect chain, security.txt and certificate posture. Kept OUT of `checks`, so nothing here
@@ -91,4 +94,6 @@ export interface ScanDomainOptions extends ScanRuntimeOptions {
 	 * handler sets it, because every other caller discards the section (SQ-487).
 	 */
 	webPosture?: boolean;
+	/** A fresh tenant scan owns its DNS inputs and measurement clock. */
+	tenantMeasurement?: { now: () => number; queryCache: NonNullable<QueryDnsOptions['queryCache']> };
 }

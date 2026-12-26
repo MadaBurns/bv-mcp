@@ -17,7 +17,12 @@
  */
 
 import { env, createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { parseScoringConfigCached } from '../../src/lib/scoring-config';
+import { SCORING_MODEL_VERSION, computeScoringConfigHash } from '../../src/lib/scoring-version';
+import { makeScanDomainResult } from '../helpers/scan-capture';
+import { cacheSet, cacheDelete } from '../../src/lib/cache';
+import { resolveScanCacheKey } from '../../src/tools/scan-domain';
 import worker from '../../src';
 import { resetTenantResolverCache } from '../../src/tenants/tenant-resolver';
 import { MAX_INTERNAL_BATCH_BODY_BYTES, MAX_TENANT_PORTFOLIO_BODY_BYTES } from '../../src/lib/config';
@@ -250,6 +255,71 @@ describe('POST /internal/tenants/scan', () => {
 			body: JSON.stringify(body),
 		});
 	}
+
+	it('binds a scheduled scan to its own uncached DNS, without joining an older SPF check', async () => {
+		const { computeFingerprint } = await import('../../src/tenants/dns-fingerprint');
+		const { processScanMessage } = await import('../../src/tenants/queue-consumer');
+		const { createDohResponse } = await import('../helpers/dns-mock');
+		const { runDedupedCheck } = await import('../../src/tools/scan/check-retry');
+		const { customEnv, tenantCalls } = buildEnvWithTenant();
+		const domain = 'fresh.example.com';
+		const txt: string[] = [];
+		vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+			const params = new URL(String(input)).searchParams;
+			const data = init?.cf?.cacheEverything ? 'v=spf1 +all' : 'v=spf1 -all';
+			const apexTxt = params.get('name') === domain && params.get('type') === 'TXT';
+			if (apexTxt) txt.push(data);
+			return createDohResponse([{ name: domain, type: 16 }], [{ name: domain, type: 16, TTL: 60, data }]);
+		});
+		let release!: () => void;
+		const pending = new Promise<void>((resolve) => { release = resolve; });
+		const older = runDedupedCheck(domain, 'spf', () => pending, true);
+		try {
+			const fp = await computeFingerprint(domain, { dnsOptions: { skipEdgeCache: true }, requireComplete: true });
+			if (fp.kind !== 'ok') throw new Error('fixture fingerprint');
+			expect(txt.splice(0)).toEqual(['v=spf1 -all']);
+			const msg = {
+				cycle_id: 'fresh', sub_tenant_id: TEST_TENANT_ID, domain, force_refresh: true,
+				fingerprint: fp.fingerprint, fingerprint_at: 100,
+			};
+			const ctx = { waitUntil: (_p: Promise<unknown>) => undefined, now: () => 200 };
+			expect(await processScanMessage(msg, 1, customEnv as never, ctx)).toBe('ack');
+			expect(txt).toEqual(['v=spf1 -all']);
+			const row = tenantCalls.find(c => c.sql.startsWith('INSERT INTO scans'))!.binds;
+			expect(row[2]).toBe(200);
+			expect(JSON.parse(row[7] as string).observedFingerprint).toBe(fp.fingerprint);
+			expect(tenantCalls.some(c => c.sql.startsWith('UPDATE domains') && c.binds.includes(fp.fingerprint))).toBe(true);
+		} finally {
+			release();
+			await older;
+			vi.unstubAllGlobals();
+			await cacheDelete(resolveScanCacheKey(domain));
+		}
+	});
+
+	it.each([true, false])('bypasses unbound KV even with matching config (%s)', async (matches) => {
+		const { mockTxtRecords } = await import('../helpers/dns-mock');
+		mockTxtRecords(['v=spf1 -all']);
+		const { customEnv, tenantCalls } = buildEnvWithTenant();
+		const domain = 'cached.example.com';
+		const key = resolveScanCacheKey(domain);
+		const measuredAt = Date.now() - 60000;
+		const hash = computeScoringConfigHash(parseScoringConfigCached(typeof customEnv.SCORING_CONFIG === 'string' ? customEnv.SCORING_CONFIG : undefined));
+		await cacheSet(key, {
+			...makeScanDomainResult(domain), timestamp: new Date(measuredAt).toISOString(),
+			scoringModelVersion: SCORING_MODEL_VERSION, scoringConfigHash: matches ? hash : 'old',
+		});
+		try {
+			const res = await sendRequest(makeReq({ domains: [domain] }), customEnv);
+			expect(await res.json()).toMatchObject({ completed: 1 });
+			const row = tenantCalls.find(c => c.sql.startsWith('INSERT INTO scans'))!.binds;
+			expect(JSON.parse(row[7] as string)).toMatchObject({ scoringConfigHash: hash, scoringModelVersion: SCORING_MODEL_VERSION });
+			expect(row[2]).toBeGreaterThan(measuredAt);
+			expect(JSON.parse(row[7] as string).observedFingerprint).toMatch(/^[a-f0-9]{32}$/);
+		} finally {
+			await cacheDelete(key);
+		}
+	});
 
 	it('returns 200 with a cycle summary when given an explicit domains list', async () => {
 		const { mockTxtRecords } = await import('../helpers/dns-mock');

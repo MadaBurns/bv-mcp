@@ -39,17 +39,27 @@ const SOFT_FAIL: Zone = {
 };
 
 let zone: Zone;
+let page: 'missing-header' | 'refused' | 'fixed' | undefined;
 /** The one `name TYPE` whose lookup fails. */
 let failing: string | null;
 /** SERVFAIL reaches a check as an empty answer with an error code; `throw` as a rejected query. */
 let failure: 'servfail' | 'throw';
 
 beforeEach(() => {
+	page = undefined;
 	failing = null;
 	failure = 'servfail';
-	globalThis.fetch = (async (input: RequestInfo | URL) => {
+	globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 		const url = new URL(input instanceof Request ? input.url : String(input));
 		const name = url.searchParams.get('name')?.toLowerCase().replace(/\.$/, '');
+		if (!name && page && url.origin === 'https://example.com') {
+			if (url.pathname === '/') return new Response(null, { status: 301, headers: { location: 'https://example.com/home' } });
+			if (url.pathname === '/home') {
+				if (init?.method === 'HEAD' || page === 'refused') return new Response(null, { status: 403 });
+				return new Response('page', { headers: page === 'fixed' ? { 'x-content-type-options': 'nosniff' } : {} });
+			}
+			return new Response('OK');
+		}
 		if (!name) throw new TypeError('no web server');
 		const type = url.searchParams.get('type') ?? 'A';
 		const key = `${name} ${type}`;
@@ -66,10 +76,17 @@ beforeEach(() => {
 });
 afterEach(() => restore());
 
-async function storedScan(): Promise<TenantScanSnapshot> {
+async function storedScan(indexFailed = false): Promise<TenantScanSnapshot> {
 	const { scanDomain } = await import('../../../src/tools/scan-domain');
 	const { parseTenantScanSnapshot, toTenantScanSnapshot } = await import('../../../src/tenants/scan-snapshot');
 	const result = await scanDomain(DOMAIN, undefined, { forceRefresh: true });
+	if (indexFailed) {
+		// The local scan has no certificate index binding. Simulate its failure note before storage.
+		const takeover = result.checks.find((check) => check.category === 'subdomain_takeover')!;
+		takeover.findings.push({
+			category: 'subdomain_takeover', severity: 'info', title: 'Index unavailable', detail: '', metadata: { ctIndexFallback: 'failed' },
+		});
+	}
 	const stored = parseTenantScanSnapshot(JSON.stringify(toTenantScanSnapshot(result)));
 	expect(stored?.score, 'an ungraded scan is never compared').not.toBeNull();
 	return stored!;
@@ -179,6 +196,40 @@ describe('a failed lookup against unchanged DNS', () => {
 		const changed = await storedScan();
 		expect(changed.unmeasured).toContain('mx');
 		expect(await changes(changed, [good])).toContain('gained dmarc No DMARC record found');
+	});
+
+	it('defers only unread selector, certificate index and refused redirect findings until verified', async () => {
+		const selector = 'google._domainkey.example.com TXT';
+		const mail = { ...SOFT_FAIL, 'default._domainkey.example.com TXT': ['"v=DKIM1; k=ed25519; p=' + 'A'.repeat(43) + '="'] };
+		zone = {
+			...mail,
+			[selector]: ['"v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA' + 'A'.repeat(100) + '"'],
+			'www.example.com CNAME': ['gone-site.azurewebsites.net.'],
+		};
+		page = 'missing-header';
+		const measured = await storedScan();
+		zone = { ...mail, 'example.com TXT': ['"v=spf1 +all"'] };
+		failing = selector;
+		page = 'refused';
+		const partial = await storedScan(true);
+		expect(partial.unmeasured).toEqual(expect.arrayContaining(['dkim:google', 'subdomain_takeover', 'http_security']));
+		const losses = [
+			'lost dkim Malformed DKIM key: google',
+			'lost subdomain_takeover Dangling CNAME: www.example.com → gone-site.azurewebsites.net',
+			'lost http_security No X-Content-Type-Options',
+		];
+		expect(await changes(partial, [measured], true)).toEqual(expect.arrayContaining(losses));
+		const reported = await changes(partial, [measured]);
+		expect(reported).toContain('gained spf Permissive SPF: +all');
+		for (const loss of losses) expect(reported).not.toContain(loss);
+
+		page = 'fixed';
+		failing = null;
+		const fixed = await storedScan();
+		expect(await changes(fixed, [measured])).toEqual(expect.arrayContaining(losses));
+		const recovered = await changes(fixed, [partial, measured]);
+		expect(recovered).toEqual(expect.arrayContaining(losses));
+		expect(recovered).not.toContain('gained spf Permissive SPF: +all');
 	});
 
 	it('reports a dangling alias once when the sweep cannot look up its name, or another one, in some weeks', async () => {
