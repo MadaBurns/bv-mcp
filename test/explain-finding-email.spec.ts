@@ -60,6 +60,22 @@ describe('explain_finding on the findings the email checks emit', () => {
 		expect(result.severity).toBe(severity);
 	});
 
+	it.each([
+		['an include', ['v=spf1 include:o.test -all'], 'SPF_TARGET_ALLOWS_ANY', /remove the include or redirect.*owner of the target/i],
+		['a redirect', ['v=spf1 redirect=o.test'], 'SPF_TARGET_ALLOWS_ANY', /remove the include or redirect.*owner of the target/i],
+		['a direct +all', ['v=spf1 +all'], 'SPF_PERMISSIVE_ALL', /^Replace "\+all"/],
+	])('advises on the record at fault when %s lets anyone send', async (_label, own, signature, advice) => {
+		const { checkSPF } = await import('@blackveil/dns-checks');
+		const { explainFinding } = await import('../src/tools/explain-finding');
+		const zone: Record<string, string[]> = { 'a.test': own, 'o.test': ['v=spf1 +all'] };
+		const finding = (await checkSPF('a.test', async (name) => zone[name] ?? [])).findings.find((f) => f.severity === 'critical')!;
+		const result = explainFinding('SPF', finding.severity, finding.detail);
+		expect(result.matchedSignature).toBe(signature);
+		expect(result.severity).toBe('critical');
+		expect(result.recommendation).toMatch(advice);
+		expect(explainFinding('SPF', finding.severity, `${finding.title}. ${finding.detail}`).matchedSignature).toBe(signature);
+	});
+
 	it('keeps the severity and asserts no presence when an email detail is unknown or absent', async () => {
 		const { explainFinding } = await import('../src/tools/explain-finding');
 		for (const checkType of ['RBL', 'MX_REPUTATION', 'TLSRPT', 'SPF']) {

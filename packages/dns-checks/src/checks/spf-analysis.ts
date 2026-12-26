@@ -60,13 +60,29 @@ export const MAX_RECURSION_DEPTH = 10;
 /** Maximum total DNS queries during recursive expansion. */
 export const MAX_RECURSIVE_QUERIES = 10;
 
+/** Terms that query DNS in one evaluation; one more is a PermError (RFC 7208 §4.6.4). */
+const SPF_LOOKUP_LIMIT = 10;
+
 export type SpfLookupAnalysis = {
 	count: number;
 	mechanisms: string[];
 };
 
 /** What the include/redirect walk read at one target name. */
-export type SpfTargetObservation = { status: 'record'; record: string } | { status: 'no-record' } | { status: 'unreadable' };
+export type SpfTargetObservation =
+	| { status: 'record'; record: string; /** More than one SPF record: a PermError (RFC 7208 §4.5). */ multiple?: true }
+	| { status: 'no-record' }
+	| { status: 'unreadable' };
+
+/**
+ * What a TXT answer says about SPF at one name. Every element of `txtRecords` is one whole record.
+ * One that does not begin with the version is not SPF, a leading space included (RFC 7208 §4.5).
+ */
+export function observeSpfRecord(txtRecords: string[]): SpfTargetObservation {
+	const [record, ...others] = txtRecords.filter((txt) => /^v=spf1(\s|$)/i.test(txt));
+	if (record === undefined) return { status: 'no-record' };
+	return { status: 'record', record, ...(others.length > 0 ? { multiple: true } : {}) };
+}
 
 export type RecursiveState = {
 	/** Filled by the walk with what each queried target answered. */
@@ -205,15 +221,7 @@ export async function countRecursiveLookups(
 
 		try {
 			const { records: txtRecords, rcode } = await queryWithRcode(queryDNS, targetDomain, 'TXT', timeout ?? 5000);
-			const published = txtRecords.find((record) => /^v=spf1(\s|$)/i.test(record.trim()));
-			state.targets?.set(
-				targetDomain,
-				isInconclusiveRcode(rcode)
-					? { status: 'unreadable' }
-					: published === undefined
-						? { status: 'no-record' }
-						: { status: 'record', record: published },
-			);
+			state.targets?.set(targetDomain, isInconclusiveRcode(rcode) ? { status: 'unreadable' } : observeSpfRecord(txtRecords));
 			const nestedSpf = txtRecords.find((record) => record.toLowerCase().startsWith('v=spf1'));
 
 			if (nestedSpf) {
@@ -299,10 +307,10 @@ export function isNoSendPolicy(spf: string): boolean {
 	return !hasAuthorizing;
 }
 
-/** `ip4` address: four decimal octets. */
+/** `ip4` address: four decimal octets without leading zeros. */
 function isIp4Address(address: string): boolean {
 	const octets = address.split('.');
-	return octets.length === 4 && octets.every((octet) => /^\d{1,3}$/.test(octet) && Number(octet) <= 255);
+	return octets.length === 4 && octets.every((octet) => /^(0|[1-9]\d{0,2})$/.test(octet) && Number(octet) <= 255);
 }
 
 /** `ip6` address, parsed by the URL standard's IPv6 parser. */
@@ -316,19 +324,34 @@ function isIp6Address(address: string): boolean {
 	}
 }
 
-/** One term against the RFC 7208 §12 grammar. Terms carrying macros are not judged. */
-function isValidSpfTerm(term: string): boolean {
-	if (term.includes('%')) return true;
+/** A well-formed macro (§7.1). */
+const SPF_MACRO = /%(?:\{[slodiphcrtv]\d*r?[-.+,/_=]*\}|[%_-])/gi;
+
+/** `domain-spec`, with each macro already replaced by a space: ends in a macro, or in a dot and a last label that is not all digits. */
+function isSpfDomainSpec(spec: string): boolean {
+	if (spec.endsWith(' ')) return true;
+	const label = spec.replace(/\.$/, '').match(/\.([a-z0-9-]+)$/i)?.[1];
+	return label !== undefined && !/^-|-$|^\d+$/.test(label);
+}
+
+/** One term against the RFC 7208 §12 grammar. */
+function isValidSpfTerm(rawTerm: string): boolean {
+	// Every term is visible ASCII.
+	if (/[^\x21-\x7e]/.test(rawTerm)) return false;
+	// A term holds no space, so a space can stand for a macro. A `%` left over is malformed.
+	const term = rawTerm.replace(SPF_MACRO, ' ');
+	if (term.includes('%')) return false;
 	// A modifier takes no qualifier; unknown modifiers are allowed (§6).
 	const modifier = term.match(/^([a-z][a-z0-9_.-]*)=(.*)$/i);
-	if (modifier) return !/^(redirect|exp)$/i.test(modifier[1]) || modifier[2] !== '';
+	if (modifier) return !/^(redirect|exp)$/i.test(modifier[1]) || isSpfDomainSpec(modifier[2]);
 
 	const mechanism = term.replace(/^[+?~-]/, '');
-	if (/^all$/i.test(mechanism)) return true;
-	if (/^(include|exists):.+$/i.test(mechanism)) return true;
-	if (/^ptr(:.+)?$/i.test(mechanism)) return true;
-	if (/^(a|mx)(:[^/]+)?(\/(\d|[12]\d|3[0-2]))?(\/\/(\d|[1-9]\d|1[01]\d|12[0-8]))?$/i.test(mechanism)) return true;
-	const ip = mechanism.match(/^ip([46]):([^/]+)(?:\/(\d{1,3}))?$/i);
+	if (/^(all|ptr)$/i.test(mechanism)) return true;
+	const named = mechanism.match(/^(?:include|exists|ptr):(.+)$/i);
+	if (named) return isSpfDomainSpec(named[1]);
+	const host = mechanism.match(/^(?:a|mx)(?::([^/]+))?(\/(\d|[12]\d|3[0-2]))?(\/\/(\d|[1-9]\d|1[01]\d|12[0-8]))?$/i);
+	if (host) return host[1] === undefined || isSpfDomainSpec(host[1]);
+	const ip = mechanism.match(/^ip([46]):([^/]+)(?:\/(0|[1-9]\d{0,2}))?$/i);
 	if (!ip) return false;
 	const [, family, address, prefix] = ip;
 	if (prefix !== undefined && Number(prefix) > (family === '4' ? 32 : 128)) return false;
@@ -338,11 +361,12 @@ function isValidSpfTerm(term: string): boolean {
 /** Terms that make a receiver return PermError: malformed, unknown, or a repeated `redirect=`/`exp=`. */
 export function findSpfSyntaxErrors(spfRecord: string): string[] {
 	const seenModifiers = new Set<string>();
+	// Only a space separates terms (§12). `\s` and `trim()` would also drop a tab or a no-break space.
 	return spfRecord
-		.trim()
-		.split(/\s+/)
-		.slice(1)
+		.replace(/^\s*v=spf1/i, '')
+		.split(' ')
 		.filter((term) => {
+			if (term === '') return false;
 			const name = term.match(/^(redirect|exp)=/i)?.[1].toLowerCase();
 			if (name !== undefined) {
 				if (seenModifiers.has(name)) return true;
@@ -369,14 +393,87 @@ export function unreadableSpfTargets(targets: Map<string, SpfTargetObservation>)
 }
 
 /**
+ * What a record answers for a server it does not list. `via` names the include and redirect
+ * targets that lead to the `+all`, nearest first. `unknown` means a lookup that was not answered
+ * could decide the result. `not-asked` means the walk stopped before a name the evaluation needs.
+ */
+type UnlistedSenderResult = { result: 'pass'; via: string[] } | { result: 'no-pass' | 'permerror' | 'unknown' | 'not-asked' };
+
+/** The result at one name, from what the lookup walk observed there. */
+function evaluateTarget(target: string, targets: Map<string, SpfTargetObservation>, lookups: { used: number }): UnlistedSenderResult {
+	// A macro target is expanded per message, so the literal name says nothing.
+	if (target.includes('%')) return { result: 'unknown' };
+	const observed = targets.get(target);
+	if (observed === undefined) return { result: 'not-asked' };
+	if (observed.status === 'unreadable') return { result: 'unknown' };
+	if (observed.status === 'no-record' || observed.multiple) return { result: 'permerror' };
+	const nested = evaluateUnlistedSender(observed.record, targets, lookups);
+	return nested.result === 'pass' ? { result: 'pass', via: [target, ...nested.via] } : nested;
+}
+
+/**
+ * Evaluate a record as RFC 7208 does for a server that no address term lists: the first
+ * `all`, or include whose target passes, decides, and `redirect=` applies only when none did.
+ * Asks nothing: it reads what the lookup walk already observed. A loop ends at the lookup limit.
+ */
+function evaluateUnlistedSender(
+	spfRecord: string,
+	targets: Map<string, SpfTargetObservation>,
+	lookups: { used: number },
+): UnlistedSenderResult {
+	if (findSpfSyntaxErrors(spfRecord).length > 0) return { result: 'permerror' };
+
+	const isRedirect = (term: string) => /^redirect=/i.test(term);
+	const terms = withoutIgnoredRedirect(spfRecord).split(/\s+/);
+	let unread = false;
+	for (const term of [...terms.filter((t) => !isRedirect(t)), ...terms.filter(isRedirect)]) {
+		const passes = !/^[?~-]/.test(term);
+		if (/^[+?~-]?all$/i.test(term)) {
+			if (passes) return { result: 'pass', via: [] };
+			break;
+		}
+		if (analyzeSpfLookupBudget(term).count > 0 && ++lookups.used > SPF_LOOKUP_LIMIT) return { result: 'permerror' };
+
+		const { includes, redirect } = extractLookupDomains(term);
+		const target = redirect ?? includes[0];
+		if (target === undefined) continue;
+		const nested = evaluateTarget(target, targets, lookups);
+		if (nested.result === 'permerror' || nested.result === 'not-asked') return nested;
+		if (nested.result === 'pass') {
+			if (passes) return nested;
+			break;
+		}
+		if (nested.result === 'unknown') {
+			// A working rule behind a plain include either passes or is stepped over, so a later
+			// pass still holds. One with a qualifier could refuse the server first.
+			if (!passes) return nested;
+			unread = true;
+		}
+	}
+	return { result: unread ? 'unknown' : 'no-pass' };
+}
+
+/**
+ * The names from `domain` to the record whose `+all` lets every server pass SPF for it, or
+ * `undefined` when nothing shows that every server does. `[domain]` alone means its own record.
+ * `observed` holds what each name answered, `domain` included, keyed in lower case.
+ */
+export function findOpenSpfPath(domain: string, observed: Map<string, SpfTargetObservation>): string[] | undefined {
+	const evaluated = evaluateTarget(domain.toLowerCase(), observed, { used: 0 });
+	return evaluated.result === 'pass' ? evaluated.via : undefined;
+}
+
+/**
  * Syntax errors, unusable include/redirect targets and a redirect that lands on a permissive
  * record. Reads only what the lookup walk already observed; a target the walk never queried
- * (query budget) is not judged.
+ * (query budget) is not judged. `openReported` says the permissive record already has its own
+ * finding, so it is not named again.
  */
 export function findSpfDefects(
 	spfRecord: string,
 	targets: Map<string, SpfTargetObservation>,
 	metadata: Record<string, unknown>,
+	openReported: boolean,
 ): Finding[] {
 	const findings: Finding[] = [];
 
@@ -423,6 +520,8 @@ export function findSpfDefects(
 			);
 		}
 	}
+
+	if (openReported) return findings;
 
 	// Follow the apex record's own redirect chain to the record that decides the result.
 	const followed = new Set<string>();

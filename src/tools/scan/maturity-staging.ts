@@ -21,7 +21,7 @@ import type { CheckResult, Finding } from '../../lib/scoring';
 import type { DomainProfile } from '../../lib/scoring';
 import { nistScoreToGrade } from '../../lib/scoring';
 import { isCompletedCheck } from '../../lib/ungraded-display';
-import { declaredMissingControl, dmarcPolicyTag } from '@blackveil/dns-checks/scoring';
+import { declaredMissingControl, dmarcPolicyTag, spfAllowsAnySender, spfAllQualifier } from '@blackveil/dns-checks/scoring';
 // `passed` means "did not penalize", NOT "the control exists" (CLAUDE.md). The
 // three signals below (DNSSEC, CAA, MTA-STS) each have a graded-not-zeroed
 // absence path — an unsigned zone, no CAA, or no MTA-STS all still score
@@ -237,14 +237,21 @@ export function capMaturityStage(maturity: MaturityStage, score: number, profile
 
 /**
  * How the measured SPF record treats an unlisted sender when it refuses none, directly or through
- * `redirect=`. `pass` (`+all`) lets anyone send, and so satisfies an aligned DMARC check. `neutral`
+ * an include or `redirect=`. `pass` (`+all`) lets anyone send, and so satisfies an aligned DMARC check. `neutral`
  * (`?all`) states no opinion: it refuses nobody, but DMARC still fails the message.
  */
 function spfOpenness(check: CheckResult | undefined): 'pass' | 'neutral' | null {
 	if (!measured(check)) return null;
-	const open = check!.findings.find((f: Finding) => /^(Permissive SPF|SPF redirect target allows any sender)/i.test(f.title));
-	if (!open) return null;
-	return open.title.endsWith('?all') ? 'neutral' : 'pass';
+	// The domain's own `+all` earns no credit either, even where an error keeps receivers from reaching it.
+	if (spfAllowsAnySender(check!) || spfAllQualifier(check!) === '+all') return 'pass';
+	return check!.findings.some((f: Finding) => /^(Permissive SPF|SPF redirect target allows any sender)/i.test(f.title)) ? 'neutral' : null;
+}
+
+/** The step that closes an open SPF record. Its own `all` is not the fault when an include or redirect is what passes everyone. */
+function closeSpfStep(check: CheckResult | undefined): string {
+	return spfOpenness(check) === 'pass' && spfAllQualifier(check!) !== '+all'
+		? 'remove the SPF include or redirect that lets any server send, and end the record with -all'
+		: 'replace the permissive SPF "all" term with -all';
 }
 
 /** The site sends HTTPS visitors back to plain HTTP. */
@@ -415,13 +422,15 @@ function computeWebOnlyLadder(byCategory: Map<string, CheckResult>): MaturitySta
 	// fully spoofable) and COLLIDED with the mail ladder's Stage 4 "Hardened", so a
 	// spoofable web-only domain displayed the same word as a protected mail domain.
 	if (hasSsl && (hasDnssec || hasHsts || hasAntiSpoof)) {
-		const spfStep = spfOpen ? 'replace the permissive SPF "all" term with -all' : hasSpfRecord || spfUnmeasured ? '' : 'publish SPF (-all)';
+		const spfStep = spfOpen ? closeSpfStep(spfCheck) : hasSpfRecord || spfUnmeasured ? '' : 'publish SPF (-all)';
 		const dmarcStep = hasDmarcReject || dmarcUnmeasured ? '' : hasDmarcRecord ? 'move DMARC to p=reject' : 'publish DMARC (p=reject)';
 		const spoofSteps = [spfStep, dmarcStep].filter(Boolean).join(' and ');
 		const hardening = hardeningAdvice([dnssecControl, hstsControl]);
 		const thenHardening = hardening ? `, then ${hardening.charAt(0).toLowerCase()}${hardening.slice(1)}` : '';
 		// With `+all` the answer is known, whatever DMARC says.
-		const unmeasured = [policyUnmeasured && spfUnmeasured ? 'SPF' : '', policyUnmeasured && dmarcUnmeasured ? 'DMARC' : ''].filter(Boolean).join(' and ');
+		const unmeasured = [policyUnmeasured && spfUnmeasured ? 'SPF' : '', policyUnmeasured && dmarcUnmeasured ? 'DMARC' : '']
+			.filter(Boolean)
+			.join(' and ');
 		return {
 			stage: 2,
 			label: WEB_ONLY_LADDER_LABELS[2],
@@ -674,11 +683,12 @@ export function computeMaturityStage(checks: CheckResult[], profile?: DomainProf
 
 	// Stage 0 — Unprotected. Reachable only when SPF/DMARC were measured.
 	if (openSpf) {
+		const step = closeSpfStep(spfCheck);
 		return {
 			stage: 0,
 			label: MAIL_LADDER_LABELS[0],
 			description: 'The SPF record allows any server to send email as this domain, so it earns no credit.',
-			nextStep: `Replace the permissive SPF "all" term with -all${hasDmarc ? '' : ' and publish a DMARC record'}.`,
+			nextStep: `${step.charAt(0).toUpperCase()}${step.slice(1)}${hasDmarc ? '' : ' and publish a DMARC record'}.`,
 		};
 	}
 	if (hasSpf || hasDmarc) {
