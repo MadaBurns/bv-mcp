@@ -67,7 +67,7 @@ describe('Phase 6 Fingerprint Pre-flight Integration', () => {
 		const now = Date.now();
 		vi.spyOn(Date, 'now').mockReturnValue(now);
 		vi.mocked(handleToolsCall).mockImplementation(async (_call, _kv, options) => {
-			emitScanCapture(options, 'example.com');
+			emitScanCapture(options, 'example.com', { measuredAt: now - 10_000 });
 			return { isError: false, content: [] };
 		});
 		const e = env as TestEnv;
@@ -78,7 +78,7 @@ describe('Phase 6 Fingerprint Pre-flight Integration', () => {
 			findings: [{ category: 'spf', severity: 'low', title: 'spf_soft', detail: '~all' }],
 			scoringModelVersion: SCORING_MODEL_VERSION,
 			scoringConfigHash: computeScoringConfigHash(parseScoringConfigCached(typeof e.SCORING_CONFIG === 'string' ? e.SCORING_CONFIG : undefined)),
-			refusedLookups: 0,
+			refusedLookups: 0, observedFingerprint: 'a'.repeat(32),
 		};
 		const measuredAt = now - hours * 3600000;
 		const registry = makeMockD1({
@@ -88,7 +88,7 @@ describe('Phase 6 Fingerprint Pre-flight Integration', () => {
 			['SELECT result_json, scan_at FROM scans WHERE domain = ? ORDER BY scan_at DESC LIMIT 1']: [
 				{ result_json: JSON.stringify(lastScanResult), scan_at: measuredAt }
 			],
-			['SELECT fingerprint FROM domains WHERE domain = ?']: [{ fingerprint: 'match' }]
+			['SELECT fingerprint FROM domains WHERE domain = ?']: [{ fingerprint: 'a'.repeat(32) }]
 		});
 
 		e.TENANT_REGISTRY_DB = registry.db;
@@ -97,7 +97,7 @@ describe('Phase 6 Fingerprint Pre-flight Integration', () => {
 		const fpSpy = vi.spyOn(dnsFingerprint, 'computeFingerprint').mockResolvedValue({
 			kind: 'ok',
 			domain: 'example.com',
-			fingerprint: 'match',
+			fingerprint: 'a'.repeat(32),
 			capturedAt: Date.now(),
 			records: {}
 		} as unknown as Awaited<ReturnType<typeof dnsFingerprint.computeFingerprint>>);
@@ -133,7 +133,7 @@ describe('Phase 6 Fingerprint Pre-flight Integration', () => {
 		} else {
 			expect(handleToolsCall).toHaveBeenCalledOnce();
 			expect(vi.mocked(handleToolsCall).mock.calls[0]?.[2]).toMatchObject({ forceRefresh: true });
-			expect(inserts[0]!.binds[2]).toBe(now);
+			expect(inserts[0]!.binds[2]).toBe(now - 10_000);
 		}
 	});
 });

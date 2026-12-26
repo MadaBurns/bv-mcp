@@ -21,6 +21,7 @@ import type { CheckResult, Finding } from '../../src/lib/scoring';
 import type { ScanDomainResult } from '../../src/tools/scan-domain';
 
 export interface ScanCaptureOptions {
+	measuredAt?: number;
 	score?: number;
 	grade?: string;
 	maturityStage?: number;
@@ -78,7 +79,7 @@ export function makeScanDomainResult(domain: string, opts: ScanCaptureOptions = 
 		},
 		context: { profile: 'mail_enabled', signals: [], weights: {} as never, detectedProvider: null },
 		cached: false,
-		timestamp: '2026-06-02T00:00:00.000Z',
+		timestamp: new Date(opts.measuredAt ?? Date.now()).toISOString(),
 		scoringNote: null,
 		adaptiveWeightDeltas: null,
 		interactionEffects: [],
@@ -90,6 +91,6 @@ export function makeScanDomainResult(domain: string, opts: ScanCaptureOptions = 
  * the way the real `scan_domain` case does.
  */
 export function emitScanCapture(runtimeOptions: unknown, domain: string, opts: ScanCaptureOptions = {}): void {
-	const ro = runtimeOptions as { scanResultCapture?: (r: ScanDomainResult) => void } | undefined;
-	ro?.scanResultCapture?.(makeScanDomainResult(domain, opts));
+	const ro = runtimeOptions as { tenantMeasurement?: { now: () => number }; scanResultCapture?: (r: ScanDomainResult) => void } | undefined;
+	ro?.scanResultCapture?.(makeScanDomainResult(domain, { measuredAt: ro.tenantMeasurement?.now(), ...opts }));
 }

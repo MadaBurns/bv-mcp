@@ -271,12 +271,12 @@ describe('handleTenantWeeklyRescan', () => {
 		expect(cycleInserts).toHaveLength(2);
 	});
 
-	it('b. skips queue.send when stored fingerprint matches the freshly computed one', async () => {
+	it.each([false, true])('distinguishes valid empty DNS from DMARC failure (SERVFAIL %s)', async (failed) => {
 		const { handleTenantWeeklyRescan } = await import('../../src/tenants/scheduled-handlers');
 		const { computeFingerprint } = await import('../../src/tenants/dns-fingerprint');
 
 		const dnsQuery = makeDnsQuery({});
-		const fp = await computeFingerprint('skip.com', { dnsQuery });
+		const fp = await computeFingerprint('skip.example.com', { dnsQuery });
 		if (fp.kind !== 'ok') throw new Error('fixture: fingerprint must be ok');
 
 		const registry = makeMockD1({
@@ -286,7 +286,7 @@ describe('handleTenantWeeklyRescan', () => {
 			rowsBySql: {
 				[DUE_DOMAINS_SQL]: [
 					{
-						domain: 'skip.com',
+						domain: 'skip.example.com',
 						// Recent scan so the stale-rescan bypass doesn't fire.
 						last_scanned_at: 9_999_999_900_000,
 						watch_interval_hours: 168,
@@ -306,14 +306,19 @@ describe('handleTenantWeeklyRescan', () => {
 		await handleTenantWeeklyRescan(customEnv, makeCtx(), {
 			now: () => 9_999_999_999_999,
 			newCycleId: () => 'cycle-test',
-			dnsQuery,
+			dnsQuery: async (name, type) => {
+				const response = await dnsQuery(name, type);
+				return failed && name.startsWith('_dmarc.') ? { ...response, Status: 2 } : response;
+			},
 		});
 
 		expect(queue.sends).toHaveLength(0);
-		expect(registry.calls.filter((c) => callMatches(c.sql, INSERT_CYCLE_SQL))).toHaveLength(0);
+		const inserts = registry.calls.filter((c) => callMatches(c.sql, INSERT_CYCLE_SQL));
+		expect(inserts).toHaveLength(failed ? 1 : 0);
+		if (failed) expect(inserts[0]!.binds.slice(4, 6)).toEqual([1, 1]);
 		// Rotate inspected domains without changing their committed fingerprint.
 		expect(tenant.calls.filter((c) => callMatches(c.sql, UPDATE_FINGERPRINT_SQL))).toHaveLength(0);
-		expect(tenant.calls.some((c) => c.sql.includes('SET fingerprint_at = ?'))).toBe(true);
+		expect(tenant.calls.some((c) => c.sql.includes('SET fingerprint_at = ?'))).toBe(!failed);
 	});
 
 	it.each(['insert', 'send'])('keeps DNS changes due after failed %s and forces the next scan', async (failure) => {

@@ -370,7 +370,7 @@ function toFindingRow(row: FindingRowDb): FindingRow {
 async function readComparedFindings(
 	tenantDb: TenantDbHandle,
 	cycle: PendingCycleRow,
-): Promise<{ current: FindingRow[]; baseline: FindingRow[] }> {
+): Promise<{ current: FindingRow[]; baseline: FindingRow[]; modelChanges: number; configChanges: number }> {
 	const [currentRows, baselineRows, unmeasuredRows] = await Promise.all([
 		tenantDb.prepare(FINDINGS_FOR_CYCLE_SQL).bind(cycle.id).all<FindingRowDb>(),
 		tenantDb.prepare(BASELINE_FINDINGS_SQL).bind(cycle.started_at, cycle.id).all<FindingRowDb>(),
@@ -386,15 +386,6 @@ async function readComparedFindings(
 		if (row.model_changed) modelChanges++;
 		if (row.config_changed) configChanges++;
 	}
-	if (modelChanges || configChanges) {
-		logEvent({
-			timestamp: new Date().toISOString(),
-			category: 'tenant.scheduled',
-			severity: 'info',
-			details: { message: 'tenant_alert_scoring_change', cycleId: cycle.id, modelChanges, configChanges },
-		});
-	}
-
 	const compared = new Map<string, { current: StoredScan; earlier: StoredScan[] }>();
 	/** Per domain that still needs an older scan, the id of the oldest one read. */
 	let open = new Map<string, string>();
@@ -422,7 +413,7 @@ async function readComparedFindings(
 	}
 
 	const sides = [...compared.values()].map(({ current, earlier }) => comparableFindings(current, earlier));
-	return { current: sides.flatMap((side) => side.current), baseline: sides.flatMap((side) => side.baseline) };
+	return { modelChanges, configChanges, current: sides.flatMap((side) => side.current), baseline: sides.flatMap((side) => side.baseline) };
 }
 
 /**
@@ -572,7 +563,9 @@ async function rescanTenant(
 
 	for (const row of dueDomains) {
 		try {
-			const fp = await computeFingerprint(row.domain, { dnsQuery: deps.dnsQuery, now: deps.now });
+			const fp = await computeFingerprint(row.domain, {
+				dnsQuery: deps.dnsQuery, now: deps.now, requireComplete: true, dnsOptions: { skipEdgeCache: true },
+			});
 			if (fp.kind === 'error') {
 				erroredCount += 1;
 				continue;
@@ -1030,7 +1023,7 @@ async function processCycleAlert(
 		return;
 	}
 
-	let findings: { current: FindingRow[]; baseline: FindingRow[] };
+	let findings: Awaited<ReturnType<typeof readComparedFindings>>;
 	try {
 		findings = await readComparedFindings(tenantDb, cycle);
 	} catch (err) {
@@ -1063,14 +1056,20 @@ async function processCycleAlert(
 		webhookUrl: webhookUrl || 'https://placeholder.invalid/',
 	});
 
-	if (payload.totals.deltas === 0) {
-		await stamp('no_diff');
-		return;
+	// Only the winning sweep owns the transition event and any delivery.
+	const noDiff = payload.totals.deltas === 0;
+	if (!(await stamp(noDiff ? 'no_diff' : ALERT_OUTCOME_SENDING))) return;
+	const { modelChanges, configChanges } = findings;
+	if (modelChanges || configChanges) {
+		logEvent({
+			timestamp: new Date().toISOString(),
+			category: 'tenant.scheduled',
+			severity: 'info',
+			details: { message: 'tenant_alert_scoring_change', cycleId: cycle.id, modelChanges, configChanges },
+		});
 	}
 
-	// Claim before delivering: overlapping sweeps can both reach this point for
-	// one cycle, and only the sweep whose guarded stamp changed the row may send.
-	if (!(await stamp(ALERT_OUTCOME_SENDING))) return;
+	if (noDiff) return;
 	const result = await deps.send(payload, { ALERT_WEBHOOK_URL: webhookUrl }, { bvWeb: env.BV_WEB });
 	await stamp(result.delivered ? 'sent' : 'webhook_failed', true);
 }

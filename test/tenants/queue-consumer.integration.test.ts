@@ -222,16 +222,18 @@ describe('processScanMessage', () => {
 		};
 		handleToolsCallMock.mockImplementation(async (_call, _kv, options) => {
 			(options as { scanResultCapture: (r: unknown) => void }).scanResultCapture({
-				...makeScanDomainResult(validMsg.domain), scoringConfigHash: configHash,
+				...makeScanDomainResult(validMsg.domain, { measuredAt: 4500 }), scoringConfigHash: configHash,
 			});
 			return { content: [] };
 		});
 		const msg = { ...validMsg, force_refresh: true, fingerprint: fp.fingerprint, fingerprint_at: 1 };
 		expect(await processScanMessage(msg, 1, customEnv, { ...makeCtx(), now: () => 5000, dnsQuery })).toBe('ack');
-		const result_json = tenantCalls.find((c) => c.sql === SCANS_INSERT_SQL)!.binds[7] as string;
+		const insert = tenantCalls.find((c) => c.sql === SCANS_INSERT_SQL)!.binds;
+		expect(insert[2]).toBe(4500);
+		const result_json = insert[7] as string;
 		const matching = state === 'matching';
 		expect(JSON.parse(result_json)).toMatchObject({ score: 80, observedFingerprint: matching ? fp.fingerprint : null });
-		expect(!!reusableScan({ result_json, scan_at: 5000 }, 5001, configHash)).toBe(matching);
+		expect(!!reusableScan({ result_json, scan_at: 4500 }, 5001, configHash)).toBe(matching);
 		expect(tenantCalls.some((c) => c.sql.startsWith(STAMP_PREFIX))).toBe(matching);
 	});
 
@@ -253,23 +255,23 @@ describe('processScanMessage', () => {
 		[-1, false, 'match', false],
 		[1, true, 'match', false],
 		[1, false, 'different', false],
-		[1, false, 'match', false, 'uncommitted'],
+		[1, false, 'match', false, 'b'.repeat(32)],
 	] as const)('age %ih, forced %s, fingerprint %s, reuses %s', async (hours, force_refresh, fingerprint, reuse, observedFingerprint?: string) => {
 		const now = Date.now();
 		const scan_at = now - hours * 3600000;
 		const findings = [{ category: 'spf', severity: 'low', title: 'spf_soft', detail: '~all' }];
 		const prior = {
-			score: 74, grade: 'C+', maturityStage: 3, findings, refusedLookups: 0, observedFingerprint,
+			score: 74, grade: 'C+', maturityStage: 3, findings, refusedLookups: 0, observedFingerprint: observedFingerprint ?? 'a'.repeat(32),
 			scoringModelVersion: SCORING_MODEL_VERSION,
 			scoringConfigHash: computeScoringConfigHash(parseScoringConfigCached(undefined)),
 		};
 		const tenant = makeMockD1({ rowsBySql: {
 			'SELECT result_json, scan_at FROM scans WHERE domain = ? ORDER BY scan_at DESC LIMIT 1': [{ result_json: JSON.stringify(prior), scan_at }],
-			'SELECT fingerprint FROM domains WHERE domain = ?': [{ fingerprint: 'match' }],
+			'SELECT fingerprint FROM domains WHERE domain = ?': [{ fingerprint: 'a'.repeat(32) }],
 		} });
 		const batch = vi.spyOn(tenant.db, 'batch');
 		vi.spyOn(dnsFingerprint, 'computeFingerprint').mockResolvedValue({
-			kind: 'ok', fingerprint,
+			kind: 'ok', fingerprint: fingerprint === 'match' ? 'a'.repeat(32) : 'b'.repeat(32),
 		} as Awaited<ReturnType<typeof dnsFingerprint.computeFingerprint>>);
 		handleToolsCallMock.mockImplementation(async (_call, _kv, options) => {
 			emitScanCapture(options, validMsg.domain);

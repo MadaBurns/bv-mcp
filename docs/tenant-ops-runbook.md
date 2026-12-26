@@ -189,6 +189,15 @@ fail-soft. Common checks:
 | Webhook failures repeat | Receiver outage | Fix receiver, then re-trigger deliberately. |
 | Duplicate cycle/domain rows | Schema drift | Verify the unique index migration. |
 
+### Scheduled scan rollout
+
+Deploy the queue consumer before the scheduled producer, or update both atomically.
+The new consumer accepts legacy messages. Older strict consumers reject scheduled
+messages carrying `force_refresh`, `fingerprint` and `fingerprint_at` and can acknowledge
+them as malformed without scanning the domain. Before rolling back the consumer,
+stop the new producer and drain outstanding messages, including delayed retries,
+with the compatible consumer.
+
 ### Dead-Letter Queue Setup
 
 `bv-scanner-queue` has no dead-letter queue by default. A message that
@@ -427,11 +436,14 @@ Recommended handling:
   troubleshooting table above rather than the row's null score.
 
 Older snapshots remain readable for history. Reuse requires a graded snapshot
-with the current scoring model and configuration hash, zero recorded refusals
-and a matching DNS fingerprint. Expect extra fresh scans as older snapshots
-are replaced. For scheduled observations the consumer checks DNS again after
-a fresh graded scan without refusals. A failed or mismatched check leaves
-the observation unverified and prevents reuse.
+less than 24 hours old with the current scoring model and configuration hash,
+zero recorded refusals and a verified fingerprint matching both the saved domain
+and current DNS. Expect extra fresh scans as older snapshots are replaced.
+
+Tenant scans derive the fingerprint from the DNS answers used by that scan.
+The scheduled consumer compares it with the observation sent by the producer.
+Missing, inconclusive or mismatched answers prevent promotion and reuse.
+Shared scan cache entries lack this binding, so tenant scans bypass them.
 
 ## Cost Governance
 

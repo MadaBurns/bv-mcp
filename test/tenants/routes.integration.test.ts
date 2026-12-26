@@ -17,7 +17,7 @@
  */
 
 import { env, createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { parseScoringConfigCached } from '../../src/lib/scoring-config';
 import { SCORING_MODEL_VERSION, computeScoringConfigHash } from '../../src/lib/scoring-version';
 import { makeScanDomainResult } from '../helpers/scan-capture';
@@ -256,7 +256,48 @@ describe('POST /internal/tenants/scan', () => {
 		});
 	}
 
-	it.each([true, false])('keeps the original KV measurement only for matching config (%s)', async (matches) => {
+	it('binds a scheduled scan to its own uncached DNS, without joining an older SPF check', async () => {
+		const { computeFingerprint } = await import('../../src/tenants/dns-fingerprint');
+		const { processScanMessage } = await import('../../src/tenants/queue-consumer');
+		const { createDohResponse } = await import('../helpers/dns-mock');
+		const { runDedupedCheck } = await import('../../src/tools/scan/check-retry');
+		const { customEnv, tenantCalls } = buildEnvWithTenant();
+		const domain = 'fresh.example.com';
+		const txt: string[] = [];
+		vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+			const params = new URL(String(input)).searchParams;
+			const data = init?.cf?.cacheEverything ? 'v=spf1 +all' : 'v=spf1 -all';
+			const apexTxt = params.get('name') === domain && params.get('type') === 'TXT';
+			if (apexTxt) txt.push(data);
+			return createDohResponse([{ name: domain, type: 16 }], [{ name: domain, type: 16, TTL: 60, data }]);
+		});
+		let release!: () => void;
+		const pending = new Promise<void>((resolve) => { release = resolve; });
+		const older = runDedupedCheck(domain, 'spf', () => pending, true);
+		try {
+			const fp = await computeFingerprint(domain, { dnsOptions: { skipEdgeCache: true }, requireComplete: true });
+			if (fp.kind !== 'ok') throw new Error('fixture fingerprint');
+			expect(txt.splice(0)).toEqual(['v=spf1 -all']);
+			const msg = {
+				cycle_id: 'fresh', sub_tenant_id: TEST_TENANT_ID, domain, force_refresh: true,
+				fingerprint: fp.fingerprint, fingerprint_at: 100,
+			};
+			const ctx = { waitUntil: (_p: Promise<unknown>) => undefined, now: () => 200 };
+			expect(await processScanMessage(msg, 1, customEnv as never, ctx)).toBe('ack');
+			expect(txt).toEqual(['v=spf1 -all']);
+			const row = tenantCalls.find(c => c.sql.startsWith('INSERT INTO scans'))!.binds;
+			expect(row[2]).toBe(200);
+			expect(JSON.parse(row[7] as string).observedFingerprint).toBe(fp.fingerprint);
+			expect(tenantCalls.some(c => c.sql.startsWith('UPDATE domains') && c.binds.includes(fp.fingerprint))).toBe(true);
+		} finally {
+			release();
+			await older;
+			vi.unstubAllGlobals();
+			await cacheDelete(resolveScanCacheKey(domain));
+		}
+	});
+
+	it.each([true, false])('bypasses unbound KV even with matching config (%s)', async (matches) => {
 		const { mockTxtRecords } = await import('../helpers/dns-mock');
 		mockTxtRecords(['v=spf1 -all']);
 		const { customEnv, tenantCalls } = buildEnvWithTenant();
@@ -273,8 +314,8 @@ describe('POST /internal/tenants/scan', () => {
 			expect(await res.json()).toMatchObject({ completed: 1 });
 			const row = tenantCalls.find(c => c.sql.startsWith('INSERT INTO scans'))!.binds;
 			expect(JSON.parse(row[7] as string)).toMatchObject({ scoringConfigHash: hash, scoringModelVersion: SCORING_MODEL_VERSION });
-			if (matches) expect(row[2]).toBe(measuredAt);
-			else expect(row[2]).toBeGreaterThan(measuredAt);
+			expect(row[2]).toBeGreaterThan(measuredAt);
+			expect(JSON.parse(row[7] as string).observedFingerprint).toMatch(/^[a-f0-9]{32}$/);
 		} finally {
 			await cacheDelete(key);
 		}

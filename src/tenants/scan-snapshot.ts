@@ -44,7 +44,7 @@ export interface TenantScanSnapshot {
 	scoringModelVersion?: string;
 	scoringConfigHash?: string;
 	refusedLookups?: number;
-	/** Confirmed scheduled DNS, or null when the observation could not be verified. */
+	/** Confirmed DNS for this measurement, or null when the observation could not be verified. */
 	observedFingerprint?: string | null;
 	score: number | null;
 	grade: string | null;

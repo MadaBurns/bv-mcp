@@ -9,6 +9,8 @@ import { synchronizeCycleProgress } from '../../src/tenants/cycle-progress';
 import { resetTenantResolverCache, resolveTenantUncached } from '../../src/tenants/tenant-resolver';
 import type { TenantCycleAlert } from '../../src/schemas/tenant-alerts';
 import type { DnsQueryFn } from '../../src/tenants/dns-fingerprint';
+import { dnsQueryCacheKey } from '../../src/lib/dns-transport';
+import type { ToolRuntimeOptions } from '../../src/handlers/tool-types';
 import { emitScanCapture, makeScanDomainResult } from '../helpers/scan-capture';
 import { computeScoringConfigHash } from '../../src/lib/scoring-version';
 import { parseScoringConfigCached } from '../../src/lib/scoring-config';
@@ -223,10 +225,10 @@ describe('Tenant cycle lifecycle against real D1', () => {
 		}
 
 		/** Run the alert sweep for week `n` and return what was sent, as `delta category title`. */
-		async function alertFor(n: number): Promise<string[]> {
+		async function alertFor(n: number, overlap = false): Promise<string[]> {
 			await cycle(`cycle-${n}`, n * 1000, 1);
 			const sent: string[] = [];
-			await handleTenantCycleAlerts(environment(), ctx, {
+			const sweep = () => handleTenantCycleAlerts(environment(), ctx, {
 				now: () => n * 1000 + 500,
 				sendAlert: async (payload) => {
 					expect(payload.totals.deltas).toBe(payload.highlights.length);
@@ -234,6 +236,7 @@ describe('Tenant cycle lifecycle against real D1', () => {
 					return { delivered: true };
 				},
 			});
+			await Promise.all(overlap ? [sweep(), sweep()] : [sweep()]);
 			const row = await registry.prepare('SELECT alert_outcome FROM tenant_cycles WHERE id = ?').bind(`cycle-${n}`).first();
 			expect(row).toEqual({ alert_outcome: sent.length > 0 ? 'sent' : 'no_diff' });
 			return sent;
@@ -249,8 +252,8 @@ describe('Tenant cycle lifecycle against real D1', () => {
 			const logs = vi.spyOn(console, 'log');
 			try {
 				expect(await alertFor(2)).toEqual([]);
-				expect(await alertFor(3)).toEqual([]);
-				expect(await alertFor(4)).toEqual(['gained dmarc DMARC policy set to none']);
+				expect(await alertFor(3, true)).toEqual([]);
+				expect(await alertFor(4, true)).toEqual(['gained dmarc DMARC policy set to none']);
 				const shifts = logs.mock.calls.map(([line]) => String(line)).filter((line) => line.includes('tenant_alert_scoring_change'));
 				expect(shifts.map((line) => JSON.parse(line).details)).toEqual([
 					{ message: 'tenant_alert_scoring_change', cycleId: 'cycle-3', modelChanges: 1, configChanges: 0 },
@@ -1047,20 +1050,45 @@ describe('The scan answer agrees with the cycle report, against real D1', () => 
 	const DOMAIN = 'a.example.com';
 	const finding = { category: 'spf', severity: 'high', title: 'No SPF record found', detail: 'synthetic' } as Finding;
 	let pending: Promise<unknown>[];
+	let spf: string | null;
+	let dmarcFailure: boolean;
+	let measuredAt: number | undefined;
+	function answer(name: string, type: string) {
+		return {
+			Status: dmarcFailure && name === '_dmarc.' + DOMAIN ? 2 : 0,
+			TC: false, RD: true, RA: true, AD: false, CD: false, Question: [],
+			Answer: name === DOMAIN && type === 'TXT' && spf ? [{ name, type: 16, TTL: 60, data: spf }] : [],
+		};
+	}
 
 	beforeEach(async () => {
 		resetTenantResolverCache();
 		pending = [];
+		spf = null;
+		dmarcFailure = false;
+		measuredAt = undefined;
 		handleToolsCallMock.mockReset();
 		handleToolsCallMock.mockImplementation(async (call: { arguments: { domain: string } }, _kv: unknown, runtimeOptions: unknown) => {
-			(runtimeOptions as { scanResultCapture: (r: unknown) => void }).scanResultCapture({
-				...makeScanDomainResult(call.arguments.domain, { score: 81, grade: 'B+', findings: [finding] }),
+			const options = runtimeOptions as ToolRuntimeOptions;
+			const domain = call.arguments.domain;
+			for (const type of ['TXT', 'MX', 'NS', 'CAA'] as const) {
+				const cache = options.tenantMeasurement?.queryCache;
+				cache?.set(dnsQueryCacheKey(domain, type, type === 'CAA'), Promise.resolve(answer(domain, type)));
+				const dmarc = '_dmarc.' + domain;
+				if (type === 'TXT') cache?.set(dnsQueryCacheKey(dmarc, type), Promise.resolve(answer(dmarc, type)));
+			}
+			options.scanResultCapture!({
+				...makeScanDomainResult(domain, {
+					score: 81, grade: 'B+', findings: spf ? [] : [finding], measuredAt: measuredAt ?? options.tenantMeasurement?.now(),
+				}),
 				scoringConfigHash: computeScoringConfigHash(parseScoringConfigCached(undefined)),
 			});
 			return { isError: false, content: [{ type: 'text', text: 'ok' }] };
 		});
-		// The fingerprint reads DNS through fetch: every lookup answers "no records".
-		vi.stubGlobal('fetch', async () => Response.json({ Status: 0, TC: false, RD: true, RA: true, AD: false, CD: false, Question: [], Answer: [] }));
+		vi.stubGlobal('fetch', async (input: string) => {
+			const params = new URL(input).searchParams;
+			return Response.json(answer(params.get('name')!, params.get('type')!));
+		});
 		await tenant.prepare('INSERT INTO domains (domain, source, added_at) VALUES (?, ?, ?)').bind(DOMAIN, 'seed', 1).run();
 	});
 	afterEach(() => {
@@ -1089,6 +1117,66 @@ describe('The scan answer agrees with the cycle report, against real D1', () => 
 		return { status: report.status, domains: (report.body.summary as { domains: number } | undefined)?.domains };
 	}
 	const rows = async (sql: string) => (await tenant.prepare(sql).all()).results;
+
+	it.each([true, false])('never replays B after DNS goes A → B → A (queued middle scan %s)', async (queuedMiddle) => {
+		const { computeFingerprint } = await import('../../src/tenants/dns-fingerprint');
+		const { processScanMessage } = await import('../../src/tenants/queue-consumer');
+		const prior = await computeFingerprint(DOMAIN);
+		if (prior.kind !== 'ok') throw new Error('fixture fingerprint');
+		await tenant.prepare('UPDATE domains SET fingerprint = ?').bind(prior.fingerprint).run();
+		const run = async (id: string, queued: boolean) => {
+			if (queued) {
+				await cycle(id, Date.now(), 1);
+				const message = { cycle_id: id, sub_tenant_id: 'tenant-1', domain: DOMAIN };
+				expect(await processScanMessage(message, 1, environment() as never, ctx)).toBe('ack');
+			} else {
+				expect((await scanCycle(id)).body).toMatchObject({ completed: 1 });
+			}
+		};
+		await run('a1', false);
+		spf = 'v=spf1 -all';
+		await run('b', queuedMiddle);
+		expect(await tenant.prepare('SELECT fingerprint FROM domains').first('fingerprint')).toBe(prior.fingerprint);
+		spf = null;
+		await run('a2', !queuedMiddle);
+		await run('a3', queuedMiddle);
+		expect(handleToolsCallMock).toHaveBeenCalledTimes(3);
+		expect(await rows('SELECT cycle_id, finding_count FROM scans ORDER BY cycle_id')).toEqual([
+			{ cycle_id: 'a1', finding_count: 1 }, { cycle_id: 'a2', finding_count: 1 },
+			{ cycle_id: 'a3', finding_count: 1 }, { cycle_id: 'b', finding_count: 0 },
+		]);
+	});
+
+	it('rescans for an unknown DMARC answer even when the previous observation was empty', async () => {
+		const { computeFingerprint } = await import('../../src/tenants/dns-fingerprint');
+		const prior = await computeFingerprint(DOMAIN);
+		if (prior.kind !== 'ok') throw new Error('fixture fingerprint');
+		await tenant.prepare('UPDATE domains SET fingerprint = ?').bind(prior.fingerprint).run();
+		await scanCycle('empty');
+		await scanCycle('empty-reused');
+		expect(handleToolsCallMock).toHaveBeenCalledTimes(1);
+		dmarcFailure = true;
+		await scanCycle('unknown');
+		expect(handleToolsCallMock).toHaveBeenCalledTimes(2);
+		const result = await tenant.prepare("SELECT result_json FROM scans WHERE cycle_id = 'unknown'").first<string>('result_json');
+		expect(JSON.parse(result!).observedFingerprint).toBeNull();
+	});
+
+	it('a save delayed beyond 24 hours cannot renew a fresh scan when a queue cycle follows', async () => {
+		const { computeFingerprint } = await import('../../src/tenants/dns-fingerprint');
+		const { processScanMessage } = await import('../../src/tenants/queue-consumer');
+		const prior = await computeFingerprint(DOMAIN);
+		if (prior.kind !== 'ok') throw new Error('fixture fingerprint');
+		await tenant.prepare('UPDATE domains SET fingerprint = ?').bind(prior.fingerprint).run();
+		measuredAt = Date.now() - 86_400_001;
+		expect((await scanCycle('delayed')).body).toMatchObject({ completed: 1 });
+		expect(await tenant.prepare('SELECT scan_at FROM scans').first('scan_at')).toBe(measuredAt);
+		measuredAt = undefined;
+		await cycle('next', Date.now(), 1);
+		const message = { cycle_id: 'next', sub_tenant_id: 'tenant-1', domain: DOMAIN };
+		expect(await processScanMessage(message, 1, environment() as never, ctx)).toBe('ack');
+		expect(handleToolsCallMock).toHaveBeenCalledTimes(2);
+	});
 
 	it('puts a second same-day scan with unchanged DNS in its own report, under the time it was measured', async () => {
 		const { computeFingerprint } = await import('../../src/tenants/dns-fingerprint');

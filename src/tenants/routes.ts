@@ -50,7 +50,7 @@ import type { AuditEvent } from '../schemas/audit';
 import type { CheckResult } from '../lib/scoring';
 import { cycleHoldsScan, persistScan, repairPartialScanIfNeeded } from './queue-consumer';
 import { computeScoringConfigHash } from '../lib/scoring-version';
-import { acceptCachedMeasurement, scanPreflight } from './scan-reuse';
+import { measuredFingerprint, scanPreflight, scanTimestamp } from './scan-reuse';
 import { toTenantScanSnapshot, type TenantScanSnapshot } from './scan-snapshot';
 import { readBoundedText } from '../lib/request-body';
 import type { QuotaCoordinator } from '../lib/quota-coordinator';
@@ -836,36 +836,43 @@ tenantRoutes.post('/scan', async (c) => {
 						return { domain, result: { isError: false }, captured: null, measuredAt: null, alreadySaved: true };
 					}
 
-					const { measurement, forceRefresh } = await scanPreflight(tenantDb, domain, Date.now, configHash, body.force_refresh);
+					const measurement = await scanPreflight(tenantDb, domain, Date.now, configHash, body.force_refresh);
 					if (measurement) {
 						return { domain, result: { isError: false }, captured: measurement.snapshot, measuredAt: measurement.measuredAt, alreadySaved: false };
 					}
 
+					const tenantMeasurement = { now: Date.now, queryCache: new Map() };
+					let cached = false;
 					let measuredAt: number | null = null;
 					let captured: TenantScanSnapshot | null = null;
 					let refusedLookups = 0;
 					const result = await handleToolsCall({ name: 'scan_domain', arguments: { domain } }, c.env.SCAN_CACHE, {
 						...runtimeBase,
-						forceRefresh,
-						acceptCachedScan: (r) => acceptCachedMeasurement(r, Date.now(), configHash),
+						forceRefresh: true,
+						tenantMeasurement,
 						// scan_domain is an orchestrator and never invokes `resultCapture`
 						// (a single-CheckResult hook). Using that hook here left `captured`
 						// null on every scan, so every persisted row carried null
 						// score/grade/result_json and no findings rows.
 						scanResultCapture: (r) => {
 							captured = toTenantScanSnapshot(r);
-							if (r.cached) measuredAt = Date.parse(r.timestamp);
+							measuredAt = scanTimestamp(r);
+							cached = r.cached;
 							refusedLookups = r.refusedLookups ?? 0;
 						},
 					});
 					// DNS lookups the resolver refused can move the grade. The scan counts as failed and is
 					// not saved; the caller can scan the domain again under the same cycle id.
 					const failed = result.isError || refusedLookups > 0;
+					const snapshot = captured as TenantScanSnapshot | null;
+					if (!failed && !cached && snapshot?.grade && snapshot.score !== null) {
+						snapshot.observedFingerprint = await measuredFingerprint(domain, tenantMeasurement);
+					}
 					return {
 						domain,
 						result: { isError: failed },
-						captured: captured as TenantScanSnapshot | null,
-						measuredAt,
+						captured: snapshot,
+						measuredAt: measuredAt ?? Date.now(),
 						alreadySaved: false,
 					};
 				}),

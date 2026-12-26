@@ -133,14 +133,18 @@ describe('unmeasured checks in the stored scan copy', () => {
 });
 
 describe('tenant scan reuse', () => {
-	const snapshot = toTenantScanSnapshot({ ...makeScanDomainResult('example.com'), scoringConfigHash: 'abc' });
+	const snapshot = {
+		...toTenantScanSnapshot({ ...makeScanDomainResult('example.com'), scoringConfigHash: 'abc' }),
+		observedFingerprint: 'a'.repeat(32),
+	};
 	it('round-trips provenance and permits a measurement made just now', () => {
 		expect(snapshot).toMatchObject({ scoringModelVersion: SCORING_MODEL_VERSION, scoringConfigHash: 'abc', refusedLookups: 0 });
 		expect(reusableScan({ result_json: JSON.stringify(snapshot), scan_at: 7 }, 7, 'abc')).toEqual({ snapshot, measuredAt: 7 });
 	});
 	it.each([
 		{ score: null }, { grade: null }, { scoringModelVersion: undefined }, { scoringConfigHash: undefined },
-		{ observedFingerprint: null }, { refusedLookups: undefined }, { scoringModelVersion: 'old' }, { scoringConfigHash: 'other' }, { refusedLookups: 3 },
+		{ observedFingerprint: null }, { observedFingerprint: undefined }, { observedFingerprint: 'invalid' },
+		{ refusedLookups: undefined }, { scoringModelVersion: 'old' }, { scoringConfigHash: 'other' }, { refusedLookups: 3 },
 	])('reads but does not replay %o', (override) => {
 		const result_json = JSON.stringify({ ...snapshot, ...override });
 		expect(parseTenantScanSnapshot(result_json)).toEqual(JSON.parse(result_json));

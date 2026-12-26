@@ -35,8 +35,8 @@ import { resolveTenant, type ResolverEnv, type TenantDbHandle, type TenantPrepar
 import { certificateIndexOptions, type CertificateIndexEnv } from '../worker/runtime-config';
 import { resolveAccumulatorShardModeFromEnv } from '../lib/profile-accumulator';
 import { computeScoringConfigHash } from '../lib/scoring-version';
-import { computeFingerprint, type DnsQueryFn } from './dns-fingerprint';
-import { acceptCachedMeasurement, scanPreflight } from './scan-reuse';
+import type { DnsQueryFn } from './dns-fingerprint';
+import { measuredFingerprint, scanPreflight, scanTimestamp } from './scan-reuse';
 import { toTenantScanSnapshot, type TenantScanSnapshot } from './scan-snapshot';
 import { logError, sanitizeString } from '../lib/log';
 import type { Finding } from '../lib/scoring';
@@ -194,29 +194,6 @@ export type ScanQueueConsumerEnv = ResolverEnv & CertificateIndexEnv & {
 	BV_DOH_ENDPOINT?: string;
 	BV_DOH_TOKEN?: string;
 };
-
-// DNS may have changed during delivery or retry. Recheck after measurement,
-// spending at most two seconds of the remaining queue budget. Failure only
-// withholds promotion and reuse, never the scan itself.
-async function verifyObservation(
-	domain: string,
-	expected: string,
-	deadline: number,
-	dnsQuery?: DnsQueryFn,
-): Promise<string | null> {
-	const ms = Math.min(2000, deadline - Date.now());
-	if (ms <= 0) return null;
-	try {
-		const result = await withTimeout(computeFingerprint(domain, {
-			dnsQuery,
-			requireComplete: true,
-			dnsOptions: { retries: 0, skipEdgeCache: true, signal: AbortSignal.timeout(ms) },
-		}), ms);
-		return result.kind === 'ok' && result.fingerprint === expected ? expected : null;
-	} catch {
-		return null;
-	}
-}
 
 /** Generate a per-row id (scans, findings). */
 function newRowId(): string {
@@ -587,8 +564,10 @@ export async function processScanMessage(
 		webPostureEnabled: false,
 	};
 	const configHash = computeScoringConfigHash(runtimeOptions.scoringConfig);
-	const { measurement, forceRefresh } = await scanPreflight(tenantDb, parsed.domain, clock, configHash, parsed.force_refresh);
+	const measurement = await scanPreflight(tenantDb, parsed.domain, clock, configHash, parsed.force_refresh);
 	let measuredAt = measurement?.measuredAt;
+	let cached = !!measurement;
+	const tenantMeasurement = { now: clock, queryCache: new Map() };
 	const deadline = Date.now() + QUEUE_MESSAGE_TIMEOUT_MS;
 	let captured: TenantScanSnapshot | null = measurement?.snapshot ?? null;
 	try {
@@ -600,8 +579,8 @@ export async function processScanMessage(
 					env.SCAN_CACHE,
 					{
 						...runtimeOptions,
-						forceRefresh,
-						acceptCachedScan: (r) => acceptCachedMeasurement(r, clock(), configHash),
+						forceRefresh: true,
+						tenantMeasurement,
 						// scan_domain is an orchestrator and never invokes `resultCapture`
 						// (a single-CheckResult hook). Using that hook here left `captured`
 						// null on every scan, so every persisted row carried null
@@ -609,7 +588,8 @@ export async function processScanMessage(
 						// pre-flight above could never find a payload to reuse.
 						scanResultCapture: (r) => {
 							captured = toTenantScanSnapshot(r);
-							if (r.cached) measuredAt = Date.parse(r.timestamp);
+							measuredAt = scanTimestamp(r);
+							cached = r.cached;
 							refusedLookups = r.refusedLookups ?? 0;
 						},
 					},
@@ -635,11 +615,12 @@ export async function processScanMessage(
 	try {
 		const snapshot = captured as TenantScanSnapshot | null;
 		const scanAt = measuredAt ?? clock();
-		if (parsed.fingerprint && snapshot) {
-			const fresh = measuredAt === undefined && snapshot.score !== null && snapshot.grade && snapshot.refusedLookups === 0;
-			snapshot.observedFingerprint = fresh
-				? await verifyObservation(parsed.domain, parsed.fingerprint, deadline, ctx.dnsQuery)
+		if (!measurement && snapshot) {
+			const fresh = !cached && snapshot.score !== null && snapshot.grade && snapshot.refusedLookups === 0;
+			const observed = fresh
+				? await measuredFingerprint(parsed.domain, tenantMeasurement, ctx.dnsQuery, Math.min(2000, deadline - Date.now()))
 				: null;
+			snapshot.observedFingerprint = parsed.fingerprint && observed !== parsed.fingerprint ? null : observed;
 		}
 		await persistScan(tenantDb, parsed, snapshot, () => scanAt);
 	} catch (err) {

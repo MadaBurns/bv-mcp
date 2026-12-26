@@ -347,7 +347,10 @@ describe('Chaos F: cron overlap and idempotency', () => {
 				// ...but the guard admitted only the first: one cycle row, one send per due domain.
 				expect(registry.cycles.map((c) => c.id)).toEqual(['cycle-1']);
 				expect(queueSends).toHaveLength(due.length);
-				expect(queueSends).toEqual(due.map((row) => ({ cycle_id: 'cycle-1', sub_tenant_id: TENANT_A, domain: row.domain })));
+				expect(queueSends).toEqual(due.map((row) => ({
+					cycle_id: 'cycle-1', sub_tenant_id: TENANT_A, domain: row.domain,
+					force_refresh: true, fingerprint: expect.stringMatching(/^[a-f0-9]{32}$/), fingerprint_at: T0,
+				})));
 				const skipped = logSpy.mock.calls
 					.map((call) => {
 						try {
