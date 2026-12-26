@@ -18,6 +18,11 @@
 
 import { env, createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { parseScoringConfigCached } from '../../src/lib/scoring-config';
+import { SCORING_MODEL_VERSION, computeScoringConfigHash } from '../../src/lib/scoring-version';
+import { makeScanDomainResult } from '../helpers/scan-capture';
+import { cacheSet, cacheDelete } from '../../src/lib/cache';
+import { resolveScanCacheKey } from '../../src/tools/scan-domain';
 import worker from '../../src';
 import { resetTenantResolverCache } from '../../src/tenants/tenant-resolver';
 import { MAX_INTERNAL_BATCH_BODY_BYTES, MAX_TENANT_PORTFOLIO_BODY_BYTES } from '../../src/lib/config';
@@ -250,6 +255,30 @@ describe('POST /internal/tenants/scan', () => {
 			body: JSON.stringify(body),
 		});
 	}
+
+	it.each([true, false])('keeps the original KV measurement only for matching config (%s)', async (matches) => {
+		const { mockTxtRecords } = await import('../helpers/dns-mock');
+		mockTxtRecords(['v=spf1 -all']);
+		const { customEnv, tenantCalls } = buildEnvWithTenant();
+		const domain = 'cached.example.com';
+		const key = resolveScanCacheKey(domain);
+		const measuredAt = Date.now() - 60000;
+		const hash = computeScoringConfigHash(parseScoringConfigCached(customEnv.SCORING_CONFIG));
+		await cacheSet(key, {
+			...makeScanDomainResult(domain), timestamp: new Date(measuredAt).toISOString(),
+			scoringModelVersion: SCORING_MODEL_VERSION, scoringConfigHash: matches ? hash : 'old',
+		});
+		try {
+			const res = await sendRequest(makeReq({ domains: [domain] }), customEnv);
+			expect(await res.json()).toMatchObject({ completed: 1 });
+			const row = tenantCalls.find(c => c.sql.startsWith('INSERT INTO scans'))!.binds;
+			expect(JSON.parse(row[7] as string)).toMatchObject({ scoringConfigHash: hash, scoringModelVersion: SCORING_MODEL_VERSION });
+			if (matches) expect(row[2]).toBe(measuredAt);
+			else expect(row[2]).toBeGreaterThan(measuredAt);
+		} finally {
+			await cacheDelete(key);
+		}
+	});
 
 	it('returns 200 with a cycle summary when given an explicit domains list', async () => {
 		const { mockTxtRecords } = await import('../helpers/dns-mock');

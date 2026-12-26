@@ -16,6 +16,8 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { SCORING_MODEL_VERSION } from '../../src/lib/scoring-version';
+import { reusableScan } from '../../src/tenants/scan-reuse';
 import { parseTenantScanSnapshot, toTenantScanSnapshot } from '../../src/tenants/scan-snapshot';
 import type { ScanDomainResult } from '../../src/tools/scan-domain';
 import { makeScanDomainResult } from '../helpers/scan-capture';
@@ -51,6 +53,8 @@ describe('toTenantScanSnapshot maturityStage', () => {
 			maturityStage: null,
 			findings: [],
 			unmeasured: [],
+			refusedLookups: 0,
+			scoringModelVersion: SCORING_MODEL_VERSION,
 		});
 	});
 
@@ -82,6 +86,8 @@ describe('toTenantScanSnapshot maturityStage', () => {
 			maturityStage: 0,
 			findings: [],
 			unmeasured: [],
+			refusedLookups: 0,
+			scoringModelVersion: SCORING_MODEL_VERSION,
 		});
 	});
 });
@@ -123,5 +129,21 @@ describe('unmeasured checks in the stored scan copy', () => {
 		const parsed = parseTenantScanSnapshot(JSON.stringify(older));
 		expect(parsed).toEqual(older);
 		expect(parsed).not.toHaveProperty('unmeasured');
+	});
+});
+
+describe('tenant scan reuse', () => {
+	const snapshot = toTenantScanSnapshot({ ...makeScanDomainResult('example.com'), scoringConfigHash: 'abc' });
+	it('round-trips provenance and permits a measurement made just now', () => {
+		expect(snapshot).toMatchObject({ scoringModelVersion: SCORING_MODEL_VERSION, scoringConfigHash: 'abc', refusedLookups: 0 });
+		expect(reusableScan({ result_json: JSON.stringify(snapshot), scan_at: 7 }, 7, 'abc')).toEqual({ snapshot, measuredAt: 7 });
+	});
+	it.each([
+		{ score: null }, { grade: null }, { scoringModelVersion: undefined }, { scoringConfigHash: undefined },
+		{ refusedLookups: undefined }, { scoringModelVersion: 'old' }, { scoringConfigHash: 'other' }, { refusedLookups: 3 },
+	])('reads but does not replay %o', (override) => {
+		const result_json = JSON.stringify({ ...snapshot, ...override });
+		expect(parseTenantScanSnapshot(result_json)).toEqual(JSON.parse(result_json));
+		expect(reusableScan({ result_json, scan_at: 7 }, 8, 'abc')).toBeNull();
 	});
 });

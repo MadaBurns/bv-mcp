@@ -18,6 +18,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { env, createExecutionContext } from 'cloudflare:test';
 import { resetTenantResolverCache } from '../../src/tenants/tenant-resolver';
+import * as dnsFingerprint from '../../src/tenants/dns-fingerprint';
+import { parseScoringConfigCached } from '../../src/lib/scoring-config';
+import { SCORING_MODEL_VERSION, computeScoringConfigHash } from '../../src/lib/scoring-version';
 import { emitScanCapture, makeScanDomainResult } from '../helpers/scan-capture';
 
 // Hoisted mock state so vi.mock factory can read it.
@@ -199,6 +202,52 @@ describe('processScanMessage', () => {
 		sub_tenant_id: TEST_TENANT_ID,
 		domain: 'example.com',
 	};
+
+	it.each([
+		[23, false, 'match', true],
+		[24, false, 'match', false],
+		[25, false, 'match', false],
+		[-1, false, 'match', false],
+		[1, true, 'match', false],
+		[1, false, 'different', false],
+	] as const)('age %ih, forced %s, fingerprint %s, reuses %s', async (hours, force_refresh, fingerprint, reuse) => {
+		const now = Date.now();
+		const scan_at = now - hours * 3600000;
+		const findings = [{ category: 'spf', severity: 'low', title: 'spf_soft', detail: '~all' }];
+		const prior = {
+			score: 74, grade: 'C+', maturityStage: 3, findings, refusedLookups: 0,
+			scoringModelVersion: SCORING_MODEL_VERSION,
+			scoringConfigHash: computeScoringConfigHash(parseScoringConfigCached(undefined)),
+		};
+		const tenant = makeMockD1({ rowsBySql: {
+			'SELECT result_json, scan_at FROM scans WHERE domain = ? ORDER BY scan_at DESC LIMIT 1': [{ result_json: JSON.stringify(prior), scan_at }],
+			'SELECT fingerprint FROM domains WHERE domain = ?': [{ fingerprint: 'match' }],
+		} });
+		const batch = vi.spyOn(tenant.db, 'batch');
+		vi.spyOn(dnsFingerprint, 'computeFingerprint').mockResolvedValue({
+			kind: 'ok', fingerprint,
+		} as Awaited<ReturnType<typeof dnsFingerprint.computeFingerprint>>);
+		handleToolsCallMock.mockImplementation(async (_call, _kv, options) => {
+			emitScanCapture(options, validMsg.domain);
+			return { content: [] };
+		});
+		const { customEnv } = buildEnv({ [TEST_TENANT_BINDING]: tenant.db, SCORING_CONFIG: undefined });
+		const { processScanMessage } = await import('../../src/tenants/queue-consumer');
+		expect(await processScanMessage({ ...validMsg, force_refresh }, 1, customEnv, { ...makeCtx(), now: () => now })).toBe('ack');
+		expect(batch).toHaveBeenCalledOnce();
+		const inserts = tenant.calls.filter((c) => c.sql === SCANS_INSERT_SQL);
+		expect(inserts).toHaveLength(1);
+		expect(inserts[0]!.binds[8]).toBe(validMsg.cycle_id);
+		expect(inserts[0]!.binds[2]).toBe(reuse ? scan_at : now);
+		expect(tenant.calls.find((c) => c.sql === MARK_DOMAIN_SCANNED_SQL)?.binds[0]).toBe(reuse ? scan_at : now);
+		if (reuse) {
+			expect(handleToolsCallMock).not.toHaveBeenCalled();
+			expect(tenant.calls.find((c) => c.sql === FINDINGS_INSERT_SQL)?.binds.slice(3, 7)).toEqual(['spf', 'low', 'spf_soft', '~all']);
+		} else {
+			expect(handleToolsCallMock).toHaveBeenCalledOnce();
+			expect(handleToolsCallMock.mock.calls[0]?.[2]).toMatchObject({ forceRefresh: true });
+		}
+	});
 
 	it('returns ack on the happy path and writes 1 scan row + a single batched findings INSERT', async () => {
 		handleToolsCallMock.mockImplementation(async (_call, _kv, runtimeOptions) => {
@@ -785,6 +834,7 @@ describe('a scan with DNS lookups still refused', () => {
 			expect(inserts).toHaveLength(1);
 			expect(inserts[0]!.binds.slice(3, 5)).toEqual([90, 'A']);
 		}
+		expect(JSON.parse(refused.writes.find((c) => c.sql === SCANS_INSERT_SQL)!.binds[7] as string).refusedLookups).toBe(3);
 		expect(refused.writes.map((c) => c.sql)).toEqual(unrefused.writes.map((c) => c.sql));
 	});
 });

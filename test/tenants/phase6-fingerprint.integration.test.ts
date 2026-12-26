@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: BUSL-1.1
 import { env, createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { parseScoringConfigCached } from '../../src/lib/scoring-config';
+import { SCORING_MODEL_VERSION, computeScoringConfigHash } from '../../src/lib/scoring-version';
+import { emitScanCapture } from '../helpers/scan-capture';
 import worker from '../../src';
 import { resetTenantResolverCache } from '../../src/tenants/tenant-resolver';
 import * as dnsFingerprint from '../../src/tenants/dns-fingerprint';
@@ -57,15 +60,27 @@ describe('Phase 6 Fingerprint Pre-flight Integration', () => {
 	beforeEach(() => {
 		resetTenantResolverCache();
 		vi.restoreAllMocks();
+		vi.clearAllMocks();
 	});
 
-	it('should skip full scan when fingerprint matches and last scan is recent', async () => {
+	it.each([23, 24, 25, -1])('checks direct scan age at %ih', async (hours) => {
+		const now = Date.now();
+		vi.spyOn(Date, 'now').mockReturnValue(now);
+		vi.mocked(handleToolsCall).mockImplementation(async (_call, _kv, options) => {
+			emitScanCapture(options, 'example.com');
+			return { isError: false, content: [] };
+		});
 		const e = env as TestEnv;
 		e.BV_MCP_TENANT_KEY = TEST_INTERNAL_KEY;
 		e.REQUIRE_INTERNAL_AUTH = 'true';
 
-		const lastScanResult = { score: 95, grade: 'A+', maturityStage: 3, findings: [] };
-		const measuredAt = Date.now() - 1000;
+		const lastScanResult = { score: 95, grade: 'A+', maturityStage: 3,
+			findings: [{ category: 'spf', severity: 'low', title: 'spf_soft', detail: '~all' }],
+			scoringModelVersion: SCORING_MODEL_VERSION,
+			scoringConfigHash: computeScoringConfigHash(parseScoringConfigCached(e.SCORING_CONFIG)),
+			refusedLookups: 0,
+		};
+		const measuredAt = now - hours * 3600000;
 		const registry = makeMockD1({
 			[REGISTRY_LOOKUP_SQL]: [{ id: TEST_TENANT_ID, super_tenant_id: 'super-tenant-1', d1_db_id: 'fake-d1-uuid', active: 1 }],
 		});
@@ -81,7 +96,7 @@ describe('Phase 6 Fingerprint Pre-flight Integration', () => {
 
 		const fpSpy = vi.spyOn(dnsFingerprint, 'computeFingerprint').mockResolvedValue({
 			kind: 'ok',
-			domain: 'test.com',
+			domain: 'example.com',
 			fingerprint: 'match',
 			capturedAt: Date.now(),
 			records: {}
@@ -95,7 +110,7 @@ describe('Phase 6 Fingerprint Pre-flight Integration', () => {
 				'X-Tenant-Scope': TEST_TENANT_ID,
 				'Content-Type': 'application/json',
 			},
-			body: JSON.stringify({ domains: ['test.com'] }),
+			body: JSON.stringify({ domains: ['example.com'] }),
 		});
 
 		const ctx = createExecutionContext();
@@ -103,17 +118,23 @@ describe('Phase 6 Fingerprint Pre-flight Integration', () => {
 		await waitOnExecutionContext(ctx);
 
 		expect(res.status).toBe(200);
-		const body = await res.json() as { completed: number };
+		const body = await res.json() as { completed: number; cycle_id: string };
 		expect(body.completed).toBe(1);
-		
-		// Full scan should NOT be called
-		expect(handleToolsCall).not.toHaveBeenCalled();
-		expect(fpSpy).toHaveBeenCalled();
-		
-		// The reused scan is saved for this cycle, so the report holds what `completed` counts,
-		// under the time it was measured.
-		const persistenceCall = tenant.calls.find(c => c.sql.includes('INSERT INTO scans'));
-		expect(persistenceCall?.binds.slice(1, 5)).toEqual(['test.com', measuredAt, 95, 'A+']);
+
+		const inserts = tenant.calls.filter(c => c.sql.includes('INSERT INTO scans'));
+		expect(inserts).toHaveLength(1);
+		expect(inserts[0]!.binds[8]).toBe(body.cycle_id);
+		if (hours === 23) {
+			expect(handleToolsCall).not.toHaveBeenCalled();
+			expect(fpSpy).toHaveBeenCalled();
+			expect(inserts[0]!.binds.slice(1, 5)).toEqual(['example.com', measuredAt, 95, 'A+']);
+			expect(tenant.calls.find(c => c.sql.startsWith('UPDATE domains SET last_scanned_at'))?.binds[0]).toBe(measuredAt);
+			expect(tenant.calls.find(c => c.sql.startsWith('INSERT INTO findings'))?.binds.slice(3, 7)).toEqual(['spf', 'low', 'spf_soft', '~all']);
+		} else {
+			expect(handleToolsCall).toHaveBeenCalledOnce();
+			expect(vi.mocked(handleToolsCall).mock.calls[0]?.[2]).toMatchObject({ forceRefresh: true });
+			expect(inserts[0]!.binds[2]).toBe(now);
+		}
 	});
 
 	it('should perform full scan when force_refresh is true', async () => {
@@ -139,7 +160,7 @@ describe('Phase 6 Fingerprint Pre-flight Integration', () => {
 				'X-Tenant-Scope': TEST_TENANT_ID,
 				'Content-Type': 'application/json',
 			},
-			body: JSON.stringify({ domains: ['test.com'], force_refresh: true }),
+			body: JSON.stringify({ domains: ['example.com'], force_refresh: true }),
 		});
 
 		const ctx = createExecutionContext();

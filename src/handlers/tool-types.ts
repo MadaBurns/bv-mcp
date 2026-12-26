@@ -91,6 +91,9 @@ export interface ToolRuntimeOptions {
 	 * `resultCapture` silently never fires for scan_domain.
 	 */
 	scanResultCapture?: (result: import('../tools/scan-domain').ScanDomainResult) => void;
+	forceRefresh?: boolean;
+	/** Optional stricter cache policy for callers persisting measurements. */
+	acceptCachedScan?: (result: import('../tools/scan-domain').ScanDomainResult) => boolean;
 	/** Override cache TTL in seconds for scan results. Threaded to scanDomain. */
 	cacheTtlSeconds?: number;
 	/** Scan-level wall-clock budget in milliseconds. Threaded to scanDomain. */

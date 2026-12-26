@@ -22,6 +22,7 @@
  */
 
 import type { Finding } from '@blackveil/dns-checks/scoring';
+import { SCORING_MODEL_VERSION } from '../lib/scoring-version';
 import { unreadParts } from '../lib/partly-measured';
 import { isCompletedCheck } from '../lib/ungraded-display';
 import type { ScanDomainResult } from '../tools/scan-domain';
@@ -39,6 +40,10 @@ import type { ScanDomainResult } from '../tools/scan-domain';
  * always been nullable, so no migration is involved.
  */
 export interface TenantScanSnapshot {
+	/** Absent on old rows, which remain readable but cannot be reused. */
+	scoringModelVersion?: string;
+	scoringConfigHash?: string;
+	refusedLookups?: number;
 	score: number | null;
 	grade: string | null;
 	maturityStage: number | null;
@@ -83,6 +88,9 @@ function unmeasuredEntries(check: ScanDomainResult['checks'][number]): string[] 
  */
 export function toTenantScanSnapshot(result: ScanDomainResult): TenantScanSnapshot {
 	return {
+		scoringModelVersion: result.cached ? result.scoringModelVersion : SCORING_MODEL_VERSION,
+		scoringConfigHash: result.scoringConfigHash,
+		refusedLookups: result.refusedLookups ?? 0,
 		score: result.score.overall,
 		grade: result.score.grade,
 		// An INDETERMINATE stage (#574 — a load-bearing check was never measured) is a
@@ -125,8 +133,7 @@ export function parseTenantScanSnapshot(json: string | null | undefined): Tenant
 	const candidate = parsed as Partial<TenantScanSnapshot>;
 	// Recognition is by KEY PRESENCE, not by value type. `score`/`grade` are
 	// legitimately `null` on an ungraded scan, so a type-only guard would reject a
-	// perfectly valid ungraded snapshot and force a needless full rescan of a
-	// domain whose fingerprint is unchanged. Requiring the keys still rejects
+	// valid historical snapshot. Reuse has stricter criteria. Requiring the keys still rejects
 	// everything this guard exists to reject: a DLQ `{ error }` row (neither key),
 	// and a stray `CheckResult` row (`{ category, score, findings }` — has `score`
 	// but no `grade`).
@@ -134,6 +141,9 @@ export function parseTenantScanSnapshot(json: string | null | undefined): Tenant
 	const hasGrade = 'grade' in candidate && (typeof candidate.grade === 'string' || candidate.grade === null);
 	if (!hasScore || !hasGrade) return null;
 	return {
+		...(typeof candidate.scoringModelVersion === 'string' && { scoringModelVersion: candidate.scoringModelVersion }),
+		...(typeof candidate.scoringConfigHash === 'string' && { scoringConfigHash: candidate.scoringConfigHash }),
+		...(typeof candidate.refusedLookups === 'number' && { refusedLookups: candidate.refusedLookups }),
 		score: typeof candidate.score === 'number' ? candidate.score : null,
 		grade: typeof candidate.grade === 'string' ? candidate.grade : null,
 		maturityStage: typeof candidate.maturityStage === 'number' ? candidate.maturityStage : null,

@@ -63,6 +63,8 @@ export interface ScanDomainResult {
 	 * cache entries written before this field existed.
 	 */
 	scoringConfigHash?: string;
+	/** Original scoring policy, absent on older cached scans. */
+	scoringModelVersion?: string;
 	/**
 	 * NON-SCORING web posture section (US-16 T10): web content, CSP quality, HSTS preload, HTTP
 	 * redirect chain, security.txt and certificate posture. Kept OUT of `checks`, so nothing here
@@ -91,4 +93,6 @@ export interface ScanDomainOptions extends ScanRuntimeOptions {
 	 * handler sets it, because every other caller discards the section (SQ-487).
 	 */
 	webPosture?: boolean;
+	/** Optional stricter cache policy for callers persisting measurements. */
+	acceptCachedScan?: (result: ScanDomainResult) => boolean;
 }

@@ -34,7 +34,9 @@ import { synchronizeCycleProgressIfDue } from './cycle-progress';
 import { resolveTenant, type ResolverEnv, type TenantDbHandle, type TenantPreparedStatement } from './tenant-resolver';
 import { certificateIndexOptions, type CertificateIndexEnv } from '../worker/runtime-config';
 import { resolveAccumulatorShardModeFromEnv } from '../lib/profile-accumulator';
-import { parseTenantScanSnapshot, toTenantScanSnapshot, type TenantScanSnapshot } from './scan-snapshot';
+import { computeScoringConfigHash } from '../lib/scoring-version';
+import { acceptCachedMeasurement, scanPreflight } from './scan-reuse';
+import { toTenantScanSnapshot, type TenantScanSnapshot } from './scan-snapshot';
 import { logError, sanitizeString } from '../lib/log';
 import type { Finding } from '../lib/scoring';
 
@@ -531,47 +533,12 @@ export async function processScanMessage(
 		...certificateIndexOptions(env),
 		// The saved snapshot holds no web posture section, so a queued scan does not run it.
 		webPostureEnabled: false,
-		forceRefresh: parsed.force_refresh,
 	};
-
-	let captured: TenantScanSnapshot | null = null;
+	const configHash = computeScoringConfigHash(runtimeOptions.scoringConfig);
+	const { measurement, forceRefresh } = await scanPreflight(tenantDb, parsed.domain, clock, configHash, parsed.force_refresh);
+	let measuredAt = measurement?.measuredAt;
+	let captured: TenantScanSnapshot | null = measurement?.snapshot ?? null;
 	try {
-		// Phase 6: Fingerprint pre-flight
-		if (!parsed.force_refresh) {
-			try {
-				const lastScan = await tenantDb
-					.prepare('SELECT result_json, scan_at FROM scans WHERE domain = ? ORDER BY scan_at DESC LIMIT 1')
-					.bind(parsed.domain)
-					.first<{ result_json: string; scan_at: number }>();
-
-				if (lastScan && lastScan.result_json) {
-					const domainRow = await tenantDb
-						.prepare('SELECT fingerprint FROM domains WHERE domain = ?')
-						.bind(parsed.domain)
-						.first<{ fingerprint: string | null }>();
-
-					const now = clock();
-					const oneDayMs = 24 * 3600 * 1000;
-					const isRecent = now - lastScan.scan_at < oneDayMs;
-
-					if (isRecent) {
-						const { computeFingerprint, fingerprintsDiffer } = await import('./dns-fingerprint');
-						const fp = await computeFingerprint(parsed.domain);
-						if (fp.kind === 'ok' && !fingerprintsDiffer(fp.fingerprint, domainRow?.fingerprint ?? null)) {
-							// Successfully skipped full scan.
-							// Note: We don't re-persist the scan row for the new cycle_id here
-							// to keep the cycle consistent with the skip logic.
-							// But wait, the cycle alert sweep needs a scan row for THIS cycle_id
-							// to find the findings. So we DO need to persist it.
-							captured = parseTenantScanSnapshot(lastScan.result_json);
-						}
-					}
-				}
-			} catch {
-				// Fingerprint pre-flight is best-effort.
-			}
-		}
-
 		if (!captured) {
 			let refusedLookups = 0;
 			const result = await withTimeout(
@@ -580,6 +547,8 @@ export async function processScanMessage(
 					env.SCAN_CACHE,
 					{
 						...runtimeOptions,
+						forceRefresh,
+						acceptCachedScan: (r) => acceptCachedMeasurement(r, clock(), configHash),
 						// scan_domain is an orchestrator and never invokes `resultCapture`
 						// (a single-CheckResult hook). Using that hook here left `captured`
 						// null on every scan, so every persisted row carried null
@@ -587,6 +556,7 @@ export async function processScanMessage(
 						// pre-flight above could never find a payload to reuse.
 						scanResultCapture: (r) => {
 							captured = toTenantScanSnapshot(r);
+							if (r.cached) measuredAt = Date.parse(r.timestamp);
 							refusedLookups = r.refusedLookups ?? 0;
 						},
 					},
@@ -611,7 +581,7 @@ export async function processScanMessage(
 
 	try {
 		const snapshot = captured as TenantScanSnapshot | null;
-		await persistScan(tenantDb, parsed, snapshot, clock);
+		await persistScan(tenantDb, parsed, snapshot, () => measuredAt ?? clock());
 	} catch (err) {
 		// Persistence failure is transient (D1 contention, throttling). Retry.
 		// SQ-179: the prior `catch {}` discarded the thrown error entirely, so a

@@ -32,7 +32,7 @@ import {
 	type AdaptiveWeightsResponse,
 	type ScanTelemetry,
 } from '../lib/adaptive-weights';
-import { computeScoringConfigHash } from '../lib/scoring-version';
+import { computeScoringConfigHash, SCORING_MODEL_VERSION } from '../lib/scoring-version';
 import { TLS_PROBE_KEY_SEGMENT, buildScanCacheKey, cacheGet, cacheSet } from '../lib/cache';
 import type { DohPrimaryFailureTally, QueryDnsOptions } from '../lib/dns-types';
 import { queryDns } from '../lib/dns';
@@ -160,7 +160,7 @@ export async function scanDomain(domain: string, kv?: KVNamespace, runtimeOption
 		if (runtimeOptions?.signal?.aborted) throw runtimeOptions.signal.reason ?? new Error('scan_aborted');
 		// A scan_domain call does not replay an entry another tool cached without the web posture
 		// section; it rescans (re-running the checks) and re-caches with the section.
-		if (cached && canReplayCachedScan(cached, runtimeOptions)) {
+		if (cached && canReplayCachedScan(cached, runtimeOptions) && (runtimeOptions?.acceptCachedScan?.(cached) ?? true)) {
 			// Deliberately NOT re-stamped with the current hash: a cached result's score
 			// was computed under the config in force when it was written, so it must keep
 			// carrying THAT fingerprint. `?? scoringConfigHash` only covers cache entries
@@ -777,7 +777,11 @@ export async function scanDomain(domain: string, kv?: KVNamespace, runtimeOption
 	// non-scoring web posture section is attached here too, so it is cached with the result.
 	// SQ-487: the scored result is ready now and waits at most WEB_POSTURE_GRACE_MS for it; a check
 	// still running reads as not assessed ("deadline") and finishes under waitUntil.
-	result = await attachWebPosture({ ...result, scoringConfigHash, ...refusedLookupsField() }, webPostureRun, runtimeOptions?.waitUntil);
+	result = await attachWebPosture(
+		{ ...result, scoringConfigHash, scoringModelVersion: SCORING_MODEL_VERSION, ...refusedLookupsField() },
+		webPostureRun,
+		runtimeOptions?.waitUntil,
+	);
 
 	// Cache the result (use configurable TTL if provided) — but ONLY when it is a real,
 	// gradeable measurement. An ungraded result (score.overall === null, arising from
