@@ -32,6 +32,7 @@
 import { Hono } from 'hono';
 import { z, ZodError } from 'zod';
 import { logError, logEvent } from './lib/log';
+import { SERVER_VERSION } from './lib/server-version';
 import { tenantRoutes } from './tenants/routes';
 import { ctSourceOptions, type CtSourceEnv } from './worker/runtime-config';
 import { parseWebPostureEnabled } from './tools/scan/web-posture';
@@ -188,6 +189,8 @@ type InternalEnv = Partial<Record<McpSecurityCriticalSecretKey, string | undefin
 	BV_MCP_WATCH_CLEANUP_KEY?: string;
 	/** DMARC ingest capability for the SPF inventory fallback. */
 	BV_MCP_DMARC_ENRICHMENT_KEY?: string;
+	/** Single-domain read capability: the exact checks in ASSESS_TOOLS, over /tools/call only. */
+	BV_MCP_ASSESS_KEY?: string;
 	/** Dedicated M365 read capability; referenced here only to reject secret reuse. */
 	BV_MCP_M365_KEY?: string;
 	/** Outbound Brand Drift capability; comparison-only on inbound internal doors. */
@@ -253,7 +256,7 @@ type InternalEnv = Partial<Record<McpSecurityCriticalSecretKey, string | undefin
 	ENFORCE_CONTRACT_FLAG_GATE?: string;
 };
 
-type InternalPrincipal = 'web' | 'tenant' | 'tenant-tool' | 'watch-cleanup' | 'dmarc-enrichment' | 'network';
+type InternalPrincipal = 'web' | 'tenant' | 'tenant-tool' | 'watch-cleanup' | 'dmarc-enrichment' | 'assess' | 'network';
 type InternalAppEnv = { Bindings: InternalEnv; Variables: { internalPrincipal: InternalPrincipal } };
 
 /** Printable, non-whitespace HTTP token bounded before it reaches strong state. */
@@ -284,6 +287,26 @@ const TENANT_DELEGATED_TOOLS: ReadonlySet<string> = new Set([
 	'delete_brand_audit_watch',
 ]);
 
+/**
+ * The only tools the assess capability may call: one public check of one named domain each.
+ * No scan, batch, discovery or `*_start` tool, and not `check_authoritative_dns_infra`,
+ * which can try a zone transfer for an internal caller.
+ */
+const ASSESS_TOOLS: ReadonlySet<string> = new Set([
+	'check_spf',
+	'check_dmarc',
+	'check_dkim',
+	'check_dnssec',
+	'check_ssl',
+	'check_mta_sts',
+	'check_ns',
+	'check_caa',
+	'check_bimi',
+	'check_tlsrpt',
+	'check_http_security',
+	'check_dane',
+]);
+
 const WATCH_CLEANUP_TOOLS: ReadonlySet<string> = new Set(['list_brand_audit_watches', 'delete_brand_audit_watch']);
 
 /**
@@ -311,6 +334,7 @@ const INTERNAL_TOOL_AUTHORITY: Record<InternalPrincipal, { capabilityAuthenticat
 	'tenant-tool': { capabilityAuthenticated: true, fullAuthority: false },
 	'watch-cleanup': { capabilityAuthenticated: true, fullAuthority: false },
 	'dmarc-enrichment': { capabilityAuthenticated: true, fullAuthority: false },
+	assess: { capabilityAuthenticated: true, fullAuthority: false },
 };
 
 /**
@@ -576,7 +600,17 @@ internalRoutes.use('*', async (c, next) => {
 	return next();
 });
 
-type OptionalDedicatedCapability = 'BV_MCP_TOOL_DELEGATION_KEY' | 'BV_MCP_WATCH_CLEANUP_KEY' | 'BV_MCP_DMARC_ENRICHMENT_KEY';
+type OptionalDedicatedCapability =
+	| 'BV_MCP_TOOL_DELEGATION_KEY'
+	| 'BV_MCP_WATCH_CLEANUP_KEY'
+	| 'BV_MCP_DMARC_ENRICHMENT_KEY'
+	| 'BV_MCP_ASSESS_KEY';
+
+/** Capabilities accepted by `/tools/call` alone, with the principal each one becomes. */
+const CALL_ONLY_CAPABILITIES = [
+	{ name: 'BV_MCP_DMARC_ENRICHMENT_KEY', principal: 'dmarc-enrichment' },
+	{ name: 'BV_MCP_ASSESS_KEY', principal: 'assess' },
+] as const satisfies ReadonlyArray<{ name: OptionalDedicatedCapability; principal: InternalPrincipal }>;
 
 /**
  * Optional dedicated capabilities of the lenient gate. A defined-but-invalid one (empty,
@@ -584,7 +618,9 @@ type OptionalDedicatedCapability = 'BV_MCP_TOOL_DELEGATION_KEY' | 'BV_MCP_WATCH_
  * 503 callers presenting a valid primary credential.
  */
 const isOptionalDedicatedCapability = (name: string): name is OptionalDedicatedCapability =>
-	name === 'BV_MCP_TOOL_DELEGATION_KEY' || name === 'BV_MCP_WATCH_CLEANUP_KEY' || name === 'BV_MCP_DMARC_ENRICHMENT_KEY';
+	name === 'BV_MCP_TOOL_DELEGATION_KEY' ||
+	name === 'BV_MCP_WATCH_CLEANUP_KEY' ||
+	CALL_ONLY_CAPABILITIES.some((one) => one.name === name);
 
 const warnedOptionalCapabilities = new Set<OptionalDedicatedCapability>();
 
@@ -644,13 +680,14 @@ const internalLenientAuthGate = (
 	return async (c, next) => {
 		const header = c.req.header('authorization');
 		if (c.env.REQUIRE_INTERNAL_AUTH === 'false') {
-			// An explicitly presented DMARC capability retains its scope during a network-only migration.
-			const dmarcKey = dedicatedCapability(c.env, 'BV_MCP_DMARC_ENRICHMENT_KEY');
-			if (dmarcKey && (await isAuthorizedRequest(header, dmarcKey))) {
-				if (!acceptedKeys.includes('BV_MCP_DMARC_ENRICHMENT_KEY')) {
+			// An explicitly presented call-only capability retains its scope during a network-only migration.
+			for (const { name, principal } of CALL_ONLY_CAPABILITIES) {
+				const key = dedicatedCapability(c.env, name);
+				if (!key || !(await isAuthorizedRequest(header, key))) continue;
+				if (!acceptedKeys.includes(name)) {
 					return c.json({ error: 'unauthorized' }, 401, { 'Cache-Control': 'no-store' });
 				}
-				c.set('internalPrincipal', 'dmarc-enrichment');
+				c.set('internalPrincipal', principal);
 				return next();
 			}
 			// Explicitly opted out — rely on the network guard (cf-connecting-ip) alone.
@@ -692,9 +729,7 @@ const internalLenientAuthGate = (
 				? 'tenant-tool'
 				: matchedNames.includes('BV_MCP_WATCH_CLEANUP_KEY')
 					? 'watch-cleanup'
-					: matchedNames.includes('BV_MCP_DMARC_ENRICHMENT_KEY')
-						? 'dmarc-enrichment'
-						: 'web';
+					: (CALL_ONLY_CAPABILITIES.find((one) => matchedNames.includes(one.name))?.principal ?? 'web');
 		c.set('internalPrincipal', principal);
 		return next();
 	};
@@ -702,7 +737,7 @@ const internalLenientAuthGate = (
 const webOnlyGate = internalLenientAuthGate(['BV_WEB_INTERNAL_KEY']);
 const webAndTenantToolGate = internalLenientAuthGate(['BV_MCP_TOOL_DELEGATION_KEY', 'BV_MCP_WATCH_CLEANUP_KEY', 'BV_WEB_INTERNAL_KEY']);
 const toolCallGate = internalLenientAuthGate([
-	'BV_MCP_DMARC_ENRICHMENT_KEY',
+	...CALL_ONLY_CAPABILITIES.map((one) => one.name),
 	'BV_MCP_TOOL_DELEGATION_KEY',
 	'BV_MCP_WATCH_CLEANUP_KEY',
 	'BV_WEB_INTERNAL_KEY',
@@ -723,7 +758,7 @@ const tenantOnlyGate: import('hono').MiddlewareHandler<InternalAppEnv> = async (
 	return next();
 };
 
-// `/tools/call` alone also accepts the DMARC enrichment capability; every other `/tools/*` path does not.
+// `/tools/call` alone also accepts the call-only capabilities; every other `/tools/*` path does not.
 // One registration, not two: Hono runs EVERY matching middleware in registration order, so a
 // narrow `.use('/tools/call', …)` plus a broad `.use('/tools/*', …)` would run both on
 // /tools/call and the broader gate would then reject a valid DMARC bearer. Full mount path:
@@ -782,6 +817,9 @@ internalRoutes.post('/tools/call', async (c) => {
 	const principal = c.get('internalPrincipal');
 	if (principal === 'dmarc-enrichment' && normalizedToolName !== 'resolve_spf_chain') {
 		return c.json({ error: 'dmarc_enrichment_tool_not_allowed' }, 403, { 'Cache-Control': 'no-store' });
+	}
+	if (principal === 'assess' && !ASSESS_TOOLS.has(normalizedToolName)) {
+		return c.json({ error: 'assess_tool_not_allowed' }, 403, { 'Cache-Control': 'no-store' });
 	}
 	if (principal === 'tenant-tool' && !TENANT_DELEGATED_TOOLS.has(normalizedToolName)) {
 		return c.json({ error: 'tenant_tool_not_allowed' }, 403, { 'Cache-Control': 'no-store' });
@@ -923,7 +961,12 @@ internalRoutes.post('/tools/call', async (c) => {
 	// If structured format was requested and a CheckResult was captured (TOOL_REGISTRY
 	// CheckResult tools), return the raw CheckResult instead of MCP-framed text.
 	if (wantStructured && capturedResult !== null) {
-		return c.json({ result: capturedResult, isError: result.isError ?? false });
+		return c.json({
+			result: capturedResult,
+			isError: result.isError ?? false,
+			// This caller is also told which release answered.
+			...(principal === 'assess' ? { release: SERVER_VERSION } : {}),
+		});
 	}
 	// Custom-shape tools (e.g. prioritize_portfolio_leads, map_registrar_products, scan_domain) don't
 	// produce a CheckResult but DO set structuredContent. Surface that report under the

@@ -21,6 +21,16 @@ Some SPF scores can fall (scoring model 2.16.0, dns-checks 2.20.0). A domain who
 - **`resolve_spf_chain` reports open records by the same rule as `check_spf`.** An include that lets anyone send is a new critical `open_include` issue. A redirect that does is `open_redirect`, now critical instead of low. A redirect to `?all` stays low. When a chain passes ten lookups, `resolve_spf_chain` can miss an open record that `check_spf` reports. It still raises nothing for a domain's own `+all`.
 - `explain_finding` says to remove the include or redirect, or have the target's owner fix it, when that is what lets anyone send.
 
+### Removed
+
+- An unused setup field in `smithery.yaml`. The manifest now lists the plain server address.
+
+## [3.139.0] - 2026-12-26
+
+### Added
+
+- An optional `BV_MCP_ASSESS_KEY` opens twelve single-domain checks on `/internal/tools/call` and nothing else. Unset or shorter than 32 bytes, it opens nothing. It must be a new value: if it equals any other secret, the whole Worker answers 503 until that is fixed. A structured answer to this caller also names the server release. No change to public tools, scores or grades.
+
 ## [3.138.0] - 2026-12-24
 
 Some DKIM scores can change (scoring model 2.14.0, dns-checks 2.18.0). DKIM scores lower for a domain whose only RSA key is complete, in the usual encoding with exponent 65537, and of 1816 to 2047 or 656 to 1023 bits, when there is no other DKIM finding and every lookup is answered. With several keys, or with a cut-off or oversized key, the score can fall, rise or stay the same.
