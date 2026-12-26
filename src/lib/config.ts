@@ -1275,7 +1275,8 @@ export const OAUTH_CLIENT_TTL_SECONDS = 60 * 60 * 24 * 365; // 1 year, refreshed
 /** A DCR client record is rewritten (fresh TTL) on a token exchange only when its last write is older than this, so normal logins add no KV write. */
 export const OAUTH_CLIENT_REFRESH_AFTER_SECONDS = 60 * 60 * 24 * 30;
 // Access tokens are bearer credentials: keep the replay window short. The
-// server does not issue refresh tokens, so clients re-run PKCE after expiry.
+// server issues refresh tokens only for a sign-in its owner chose to keep
+// (ENABLE_KEPT_SIGN_IN); every other client re-runs PKCE after expiry.
 export const OAUTH_JWT_TTL_SECONDS = 60 * 60; // 1 hour
 export const OAUTH_JWT_CLOCK_SKEW_SECONDS = 30;
 export const OAUTH_CONSENT_RATE_LIMIT = 5;

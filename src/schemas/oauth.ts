@@ -32,6 +32,9 @@ export const PaidOAuthEntitlementResponseSchema = z.object({
 });
 export type PaidOAuthEntitlementResponse = z.infer<typeof PaidOAuthEntitlementResponseSchema>;
 
+/** bv-web's reference to a sign-in its owner chose to keep (see src/oauth/kept-sign-in.ts). */
+export const KeptSignInRefSchema = z.object({ handle: z.string().regex(/^[0-9a-f]{32}$/) });
+
 export const InternalOAuthGrantRequestSchema = z
 	.object({
 		clientId: z.string().min(1).max(512),
@@ -41,6 +44,7 @@ export const InternalOAuthGrantRequestSchema = z
 		codeChallenge: z.string().min(43).max(128),
 		codeChallengeMethod: z.literal('S256'),
 		entitlement: PaidOAuthEntitlementResponseSchema,
+		keptSignIn: KeptSignInRefSchema.optional(),
 	})
 	.passthrough();
 export type InternalOAuthGrantRequest = z.infer<typeof InternalOAuthGrantRequestSchema>;
@@ -82,6 +86,15 @@ export const TokenRequestSchema = z
 	})
 	.passthrough();
 export type TokenRequest = z.infer<typeof TokenRequestSchema>;
+
+/** RFC 6749 §6 renewal of a kept sign-in. Any `scope` sent is ignored: a renewal never changes it. */
+export const RenewalTokenRequestSchema = z
+	.object({
+		grant_type: z.literal('refresh_token'),
+		refresh_token: z.string().min(1).max(256),
+		client_id: z.string().min(1).max(512),
+	})
+	.passthrough();
 
 /**
  * RFC 7523 §2.1 jwt-bearer token request carrying an Identity Assertion JWT Authorization
@@ -126,6 +139,7 @@ export const CodeRecordSchema = z
 		stripeSubscriptionId: StripeIdSchema.optional(),
 		subscriptionStatus: ActiveStripeSubscriptionStatusSchema.optional(),
 		entitlementExpiresAt: z.number().int().positive().optional(),
+		keptSignIn: KeptSignInRefSchema.optional(),
 	})
 	.superRefine((rec, ctx) => {
 		const hasCustomerIdentity = rec.subject !== undefined || rec.tier !== undefined;

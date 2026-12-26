@@ -8,6 +8,7 @@ import {
 	OAUTH_SCOPES_SUPPORTED,
 	OAUTH_TOKEN_AUTH_METHODS_SUPPORTED,
 } from '../lib/config';
+import { RENEWAL_GRANT_TYPE, RENEWAL_SCOPE } from './kept-sign-in';
 
 /**
  * Resolve the canonical OAuth issuer URL. When `envIssuer` is provided it wins (trailing
@@ -40,16 +41,19 @@ export function resolveIssuerStrict(requestUrl: string, configured: string | und
 	return issuer;
 }
 
-/** Build RFC 8414 OAuth 2.0 Authorization Server Metadata for the given issuer. */
-export function buildAuthorizationServerMetadata(issuer: string): Record<string, unknown> {
+/**
+ * Build RFC 8414 OAuth 2.0 Authorization Server Metadata for the given issuer. Claude asks to keep
+ * a sign-in only when `offline_access` is listed HERE; the protected-resource metadata never lists it.
+ */
+export function buildAuthorizationServerMetadata(issuer: string, renewable = false): Record<string, unknown> {
 	return {
 		issuer,
 		authorization_endpoint: `${issuer}/oauth/authorize`,
 		token_endpoint: `${issuer}/oauth/token`,
 		registration_endpoint: `${issuer}/oauth/register`,
-		scopes_supported: [...OAUTH_SCOPES_SUPPORTED],
+		scopes_supported: [...OAUTH_SCOPES_SUPPORTED, ...(renewable ? [RENEWAL_SCOPE] : [])],
 		response_types_supported: [...OAUTH_RESPONSE_TYPES_SUPPORTED],
-		grant_types_supported: [...OAUTH_GRANT_TYPES_SUPPORTED],
+		grant_types_supported: [...OAUTH_GRANT_TYPES_SUPPORTED, ...(renewable ? [RENEWAL_GRANT_TYPE] : [])],
 		// Enterprise Managed Auth: an IdP checks for this profile before it issues an ID-JAG for us.
 		authorization_grant_profiles_supported: [...OAUTH_GRANT_PROFILES_SUPPORTED],
 		token_endpoint_auth_methods_supported: [...OAUTH_TOKEN_AUTH_METHODS_SUPPORTED],

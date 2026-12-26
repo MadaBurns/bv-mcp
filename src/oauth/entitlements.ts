@@ -82,6 +82,7 @@ export function buildCodeRecordFromEntitlement(params: {
 	codeChallenge: string;
 	scope?: string;
 	entitlement: PaidOAuthEntitlementResponse;
+	keptSignIn?: { handle: string };
 }): CodeRecord {
 	if (!isAllowedOAuthRedirectUri(params.redirectUri)) {
 		throw new Error('OAuth redirect URI is not allowed');
@@ -100,5 +101,6 @@ export function buildCodeRecordFromEntitlement(params: {
 		...(params.entitlement.stripeSubscriptionId ? { stripeSubscriptionId: params.entitlement.stripeSubscriptionId } : {}),
 		subscriptionStatus: params.entitlement.subscriptionStatus,
 		...(params.entitlement.entitlementExpiresAt ? { entitlementExpiresAt: params.entitlement.entitlementExpiresAt } : {}),
+		...(params.keptSignIn ? { keptSignIn: params.keptSignIn } : {}),
 	});
 }
