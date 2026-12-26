@@ -816,11 +816,11 @@ estimate assumed (single-tick extrapolation, **unverified**), so check the real 
 **Daily automatic check.** The main Worker's daily cron (`0 8 * * *`, `handleDailyDigest`) reads yesterday's (UTC) row of the ledger
 through `BV_CERTSTREAM` (the read-only `GET /ops/ledger?days=N` route, N from 1 to 14, which answers the admin caller and the `bv-mcp`
 caller only; the main Worker's key slot holds the `bv-mcp` read key, and every other read caller is refused) and sends one alert when
-`r2_class_a` is above 250,000 or `d1_rows` is above 1,700,000 for that day. The ledger's own `d1_rows` count is lower than what D1
-bills. The alert names the day, both numbers and both ceilings. It only alerts: it never sets the kill switch, and it sends nothing when
+`r2_class_a` is above 250,000 or `d1_rows` is above 1,700,000 for that day. Equality does not trigger an alert. The alert names the day, both numbers and both ceilings. It only alerts: it never sets the kill switch, and it sends nothing when
 the binding or token is absent or the sidecar does not answer 200 (a non-200 answer is logged as `ct_index_ledger_unavailable`). When the ledger has
-no row for yesterday it sends nothing and logs `ct_index_ledger_day_missing`; it never alerts on an older day. The ceilings are about twice the steady level
-read in December 2026; move them when that level changes (`CT_INDEX_R2_CLASS_A_DAILY_CEILING`, `CT_INDEX_D1_ROWS_DAILY_CEILING` in `src/scheduled.ts`).
+no row for yesterday it sends nothing and logs `ct_index_ledger_day_missing`; it never alerts on an older day. On 2026-12-25 UTC the ledger recorded 119,453 R2 Class A writes and
+1,152,946 D1 rows. The ceilings are about 2.09 and 1.47 times those counts, respectively. Track queue operations separately.
+Adjust the ceilings when the baseline changes (`CT_INDEX_R2_CLASS_A_DAILY_CEILING`, `CT_INDEX_D1_ROWS_DAILY_CEILING` in `src/scheduled.ts`).
 
 Daily, for the first week and weekly after:
 

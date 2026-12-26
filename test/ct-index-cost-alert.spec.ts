@@ -93,6 +93,14 @@ describe('daily CT index cost check', () => {
 		expect(sent[0]).toContain('1800000');
 	});
 
+	it('stays silent when both ledger counts equal their ceilings', async () => {
+		const alerts = installFetch();
+		const { fetcher, calls } = binding(ledger(ledgerDay(YESTERDAY, 250_000, 1_700_000)));
+		await runDigest({ BV_CERTSTREAM: fetcher });
+		expect(calls).toHaveLength(1);
+		expect(alerts()).toHaveLength(0);
+	});
+
 	it('stays silent at the steady level', async () => {
 		const alerts = installFetch();
 		const { fetcher } = binding(ledger(ledgerDay(YESTERDAY, 122_498, 832_246)));
