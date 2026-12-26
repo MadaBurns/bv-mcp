@@ -95,6 +95,7 @@ import { queryAnalyticsEngine } from './lib/analytics-engine';
 import { buildCodeRecordFromEntitlement } from './oauth/entitlements';
 import { redirectUriMatches, resolveClient } from './oauth/cimd';
 import { resolveIssuer } from './oauth/discovery';
+import { keptSignInEnabled } from './oauth/kept-sign-in';
 import { resolveAccumulatorShardModeFromEnv } from './lib/profile-accumulator';
 import { readBoundedText } from './lib/request-body';
 import {
@@ -175,6 +176,8 @@ type InternalEnv = Partial<Record<McpSecurityCriticalSecretKey, string | undefin
 	 * the mint key and reaches EMA only through /internal/oauth/ema-self-serve, so it can never approve.
 	 */
 	BV_MCP_EMA_ADMIN_KEY?: string;
+	/** Kept sign-ins (src/oauth/kept-sign-in.ts). Only exactly 'true' turns them on. */
+	ENABLE_KEPT_SIGN_IN?: string;
 	/** Canonical public OAuth issuer; required by the paid internal grant handoff. */
 	OAUTH_ISSUER?: string;
 	/** Dedicated credential for tenant orchestration; never accepted by tool or OAuth routes. */
@@ -1063,6 +1066,7 @@ internalRoutes.post('/oauth/grants', async (c) => {
 			codeChallenge: body.codeChallenge,
 			...(body.scope ? { scope: body.scope } : {}),
 			entitlement: body.entitlement,
+			...(body.keptSignIn && keptSignInEnabled(c.env) ? { keptSignIn: body.keptSignIn } : {}),
 		}),
 		kvEnvelopeKey,
 	);
