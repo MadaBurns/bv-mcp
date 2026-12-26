@@ -1,6 +1,6 @@
 {
 	"name": "blackveil-dns",
-	"version": "3.138.0",
+	"version": "3.139.0",
 	"description": "BlackVeil Security MCP server and CLI for DNS and email security checks in Claude, Cursor, VS Code and other MCP clients. Source-available (BUSL-1.1).",
 	"keywords": [
 		"blackveil",
