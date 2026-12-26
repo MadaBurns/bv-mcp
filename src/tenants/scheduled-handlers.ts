@@ -548,7 +548,7 @@ async function rescanTenant(
 
 	const cycleId = deps.newCycleId();
 	let queuedCount = 0;
-	let erroredCount = 0;
+	const failedInspections: string[] = [];
 	const selectedDomains: (ScanQueueMessage & { fingerprint_at: number })[] = [];
 
 	// Rotate even ungraded domains through the capped due list (SQ-533).
@@ -567,7 +567,7 @@ async function rescanTenant(
 				dnsQuery: deps.dnsQuery, now: deps.now, requireComplete: true, dnsOptions: { skipEdgeCache: true },
 			});
 			if (fp.kind === 'error') {
-				erroredCount += 1;
+				failedInspections.push(row.domain);
 				continue;
 			}
 
@@ -590,7 +590,7 @@ async function rescanTenant(
 				fingerprint_at: fp.capturedAt,
 			});
 		} catch (err) {
-			erroredCount += 1;
+			failedInspections.push(row.domain);
 			logError(err instanceof Error ? err : String(err), {
 				severity: 'warn',
 				category: 'tenant.scheduled',
@@ -603,6 +603,7 @@ async function rescanTenant(
 		}
 	}
 
+	let erroredCount = failedInspections.length;
 	const expectedTotal = selectedDomains.length + erroredCount;
 	if (expectedTotal === 0) return;
 
@@ -652,6 +653,10 @@ async function rescanTenant(
 		});
 		return;
 	}
+
+	// Only the winning cycle rotates failed inspections. Persistent DNS failures
+	// would otherwise occupy the entire capped due list on every tick.
+	for (const domain of failedInspections) await touchInspection(domain, tNow);
 
 	// The complete expected count and fingerprint errors must exist before any
 	// consumer can run. A failed insert above publishes no work.

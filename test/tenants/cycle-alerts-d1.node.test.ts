@@ -793,6 +793,28 @@ describe('Tenant weekly rescan coverage against real D1 (SQ-496)', () => {
 		expect(new Set([...first, ...second]).size).toBe(600);
 	}, 120_000);
 
+	it('rotates 600 domains when the first 500 repeatedly return SERVFAIL only for DMARC', async () => {
+		const domains = Array.from({ length: 600 }, (_, i) => `d${String(i).padStart(3, '0')}.example.com`);
+		await seedDomains(domains);
+		const saved = 'a'.repeat(32);
+		await tenant.prepare('UPDATE domains SET fingerprint = ?').bind(saved).run();
+		const broken = new Set(domains.slice(0, 500).map((name) => '_dmarc.' + name));
+		const healthy = dns('v=spf1 -all');
+		const partial: DnsQueryFn = async (name, type) => {
+			const result = await healthy(name, type);
+			return broken.has(name) ? { ...result, Status: 2, Answer: [] } : result;
+		};
+		const now = Date.now();
+		const counts = (at: number) => registry.prepare('SELECT expected_total, errored_total FROM tenant_cycles WHERE started_at = ?')
+			.bind(at).first();
+		expect(await weeklyTick(now, partial)).toEqual([]);
+		expect(await counts(now)).toEqual({ expected_total: 500, errored_total: 500 });
+		expect(await weeklyTick(now + WEEK_MS, partial)).toEqual(domains.slice(500));
+		expect(await counts(now + WEEK_MS)).toEqual({ expected_total: 500, errored_total: 400 });
+		expect(await tenant.prepare('SELECT COUNT(*) FROM domains WHERE fingerprint = ? AND fingerprint_at >= ? AND last_scanned_at IS NULL')
+			.bind(saved, now).first('COUNT(*)')).toBe(500);
+	}, 120_000);
+
 	it('does not re-enqueue a domain scanned yesterday, nor one past its interval whose fingerprint is unchanged', async () => {
 		await seedDomains(['steady.example.com']);
 		const tick1 = Date.now();

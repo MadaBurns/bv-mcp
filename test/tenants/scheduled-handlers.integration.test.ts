@@ -318,7 +318,8 @@ describe('handleTenantWeeklyRescan', () => {
 		if (failed) expect(inserts[0]!.binds.slice(4, 6)).toEqual([1, 1]);
 		// Rotate inspected domains without changing their committed fingerprint.
 		expect(tenant.calls.filter((c) => callMatches(c.sql, UPDATE_FINGERPRINT_SQL))).toHaveLength(0);
-		expect(tenant.calls.some((c) => c.sql.includes('SET fingerprint_at = ?'))).toBe(!failed);
+		const touches = tenant.calls.filter((c) => c.sql.includes('SET fingerprint_at = ?'));
+		expect(touches.map((c) => c.binds)).toEqual([[9_999_999_999_999, 'skip.example.com', 9_999_999_999_999]]);
 	});
 
 	it.each(['insert', 'send'])('keeps DNS changes due after failed %s and forces the next scan', async (failure) => {
