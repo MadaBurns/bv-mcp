@@ -322,3 +322,35 @@ describe('npm-publish.yml (OIDC trusted publishing)', () => {
 		expect(blockBody(lines, dryRunIdx, 6).map((l) => l.trim())).toContain('default: true');
 	});
 });
+
+// Registry signing must stay separate from release builds and npm publication.
+describe('mcp-registry-publish.yml', () => {
+	const workflow = workflowByName('mcp-registry-publish.yml');
+	const [verify, publish] = workflow.split('\n  publish:\n');
+
+	it('requires manual dispatch on main and a protected production job', () => {
+		const triggers = workflow.split('\non:\n')[1]!.split('\npermissions:')[0]!.match(/^  [\w-]+:/gm);
+		expect(triggers).toEqual(['  workflow_dispatch:']);
+		expect(topLevelPermissions(workflow)).toEqual({ contents: 'read' });
+		expect(verify).toContain("github.ref == 'refs/heads/main'");
+		expect(verify).toContain('.immutable == true');
+		expect(verify).toContain('npm run check:release-integrity:publish');
+		expect(verify).not.toContain('secrets.');
+		expect(publish).toMatch(/^    needs: verify$/m);
+		expect(publish).toMatch(/^    environment: production$/m);
+	});
+
+	it('signs only the verified manifest without running repository code on the signing runner', () => {
+		expect(publish).toContain('needs.verify.outputs.commit');
+		expect(publish).toContain('contents/server.json?ref=$COMMIT');
+		expect(publish).not.toMatch(/actions\/checkout|npm (ci|install|publish|run)|workflow_dispatch|repository_dispatch/);
+		expect(publish).toContain('sha256sum -c -');
+		expect(publish).toContain('serverInfo.version == $v');
+		expect(publish).toContain('registry.npmjs.org/blackveil-dns/$VERSION');
+		expect(publish).toContain('--private-key-file "$key"');
+		expect(publish).not.toContain('--private-key ');
+		expect(publish).toContain('if: always()');
+		expect(publish).toContain('./mcp-publisher logout');
+		expect(publish).toContain('for ref in "$VERSION" latest');
+	});
+});

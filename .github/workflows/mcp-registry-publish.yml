@@ -1,0 +1,132 @@
+name: Publish MCP Registry listing
+run-name: Publish MCP Registry listing for v${{ inputs.version }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Released server version (X.Y.Z) already serving traffic and available on npm
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mcp-registry-publish
+  cancel-in-progress: false
+
+env:
+  VERSION: ${{ inputs.version }}
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
+    steps:
+      - name: Require an immutable, published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$VERSION" |
+            jq -se 'length == 1 and (.[0] | .immutable == true and .draft == false and .prerelease == false)'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/v${{ inputs.version }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+          package-manager-cache: false
+      - name: Verify the tagged build and publication integrity
+        id: source
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor HEAD "$GITHUB_SHA"
+          npm ci --ignore-scripts
+          npm run build
+          npm run check:release-integrity:publish
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: verify
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      # No checkout or package scripts on the signing runner.
+      - name: Fetch only the manifest from the verified commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.verify.outputs.commit }}
+        run: |
+          set -euo pipefail
+          [[ "$COMMIT" =~ ^[a-f0-9]{40}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/contents/server.json?ref=$COMMIT" \
+            -H 'Accept: application/vnd.github.raw+json' > server.json
+          jq -se --arg v "$VERSION" '
+            length == 1 and (.[0] |
+            .name == "com.blackveilsecurity/dns" and .version == $v and
+            .packages == [{registryType:"npm", identifier:"blackveil-dns", version:$v, transport:{type:"stdio"}}] and
+            .remotes == [{type:"streamable-http", url:"https://dns-mcp.blackveilsecurity.com/mcp"}])
+          ' server.json
+      - name: Verify the pinned publisher and validate the listing
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 https://github.com/modelcontextprotocol/registry/releases/download/v1.8.43/mcp-publisher_linux_amd64.tar.gz -o publisher.tgz
+          echo 'e648d3fb336d7d80e3a4b3e4cdf34fd3af0aeec7c97f5e3d31ef38ef5f59b4e1  publisher.tgz' | sha256sum -c -
+          tar -xzf publisher.tgz mcp-publisher
+          ./mcp-publisher validate
+      - name: Recheck production and npm after approval
+        run: |
+          set -euo pipefail
+          curl -fsS --retry 2 --max-time 30 "https://registry.npmjs.org/blackveil-dns/$VERSION" |
+            jq -se --arg v "$VERSION" 'length == 1 and .[0].name == "blackveil-dns" and .[0].version == $v'
+          curl -fsS --retry 2 --max-time 30 https://dns-mcp.blackveilsecurity.com/mcp \
+            -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+            -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"registry-publish","version":"1"}}}' > response
+          # The server accepts Streamable HTTP with either JSON or SSE responses.
+          if grep -q '^data:' response; then
+            sed -n 's/^data: *//p' response > init.json
+          else
+            cp response init.json
+          fi
+          jq -se --arg v "$VERSION" 'length == 1 and .[0].result.serverInfo.version == $v' init.json
+      - name: Authenticate the DNS namespace
+        env:
+          MCP_PUBLISHER_KEY: ${{ secrets.MCP_PUBLISHER_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf %s "${MCP_PUBLISHER_KEY:?Missing MCP_PUBLISHER_KEY}" > "$key"
+          unset MCP_PUBLISHER_KEY
+          ./mcp-publisher login dns --domain blackveilsecurity.com --private-key-file "$key"
+      - name: Publish the verified listing
+        run: ./mcp-publisher publish --skip-existing
+      - name: Clear publisher credentials
+        if: always()
+        run: if test -x ./mcp-publisher; then ./mcp-publisher logout; fi
+      - name: Verify the active version and latest listing
+        run: |
+          set -euo pipefail
+          for ref in "$VERSION" latest; do
+            for attempt in {1..12}; do
+              if curl -fsS --max-time 15 "https://registry.modelcontextprotocol.io/v0/servers/com.blackveilsecurity%2Fdns/versions/$ref?cb=$(date +%s)" |
+                jq -se --slurpfile expected server.json '
+                  length == 1 and .[0].server == $expected[0] and
+                  (.[0]._meta["io.modelcontextprotocol.registry/official"] | .status == "active" and .isLatest == true)
+                '; then
+                break
+              fi
+              if [ "$attempt" = 12 ]; then exit 1; fi
+              sleep 10
+            done
+          done
