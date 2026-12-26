@@ -73,22 +73,29 @@ describe('daily CT index cost check', () => {
 		expect(sent).toHaveLength(1);
 		expect(sent[0]).toContain(YESTERDAY);
 		expect(sent[0]).toContain('700000');
-		expect(sent[0]).toContain('600000');
-		expect(sent[0]).toContain('2500000');
+		expect(sent[0]).toContain('250000');
+		expect(sent[0]).toContain('1700000');
+	});
+
+	it('alerts at the level the December 2026 rise reached (403,366 R2 writes a day)', async () => {
+		const alerts = installFetch();
+		const { fetcher } = binding(ledger(ledgerDay(YESTERDAY, 403_366, 500_000)));
+		await runDigest({ BV_CERTSTREAM: fetcher });
+		expect(alerts()).toHaveLength(1);
 	});
 
 	it("alerts when yesterday's ledger D1 rows pass the ceiling", async () => {
 		const alerts = installFetch();
-		const { fetcher } = binding(ledger(ledgerDay(YESTERDAY, 100_000, 2_600_000)));
+		const { fetcher } = binding(ledger(ledgerDay(YESTERDAY, 100_000, 1_800_000)));
 		await runDigest({ BV_CERTSTREAM: fetcher });
 		const sent = alerts();
 		expect(sent).toHaveLength(1);
-		expect(sent[0]).toContain('2600000');
+		expect(sent[0]).toContain('1800000');
 	});
 
-	it('stays silent under both ceilings', async () => {
+	it('stays silent at the steady level', async () => {
 		const alerts = installFetch();
-		const { fetcher } = binding(ledger(ledgerDay(YESTERDAY, 100_000, 500_000)));
+		const { fetcher } = binding(ledger(ledgerDay(YESTERDAY, 122_498, 832_246)));
 		await runDigest({ BV_CERTSTREAM: fetcher });
 		expect(alerts()).toHaveLength(0);
 	});
