@@ -8,11 +8,21 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.140.0] - 2026-12-26
+
 Some HTTP security scores can change (scoring model 2.15.0, dns-checks 2.19.0). A site that redirects and then refuses the scanner is no longer scored on its refusal page.
 
 Some SPF scores can fall (scoring model 2.16.0, dns-checks 2.20.0). A domain whose SPF record includes or redirects to a record that lets every server send now gets the critical finding that its own `+all` would get.
 
+### Added
+
+- Workspace owners can opt into renewable sign-ins for up to 30 days. Each renewal checks the user, role and plan and rotates the renewal code. Access tokens still last one hour. Kept sign-in is off by default, so discovery and sign-in stay unchanged unless enabled.
+
 ### Fixed
+
+- Tenant scans keep their original measurement time across cycles. Reuse requires a matching DNS observation, the current scoring policy and a graded result without refused lookups from the last 24 hours. Older snapshots can cause an extra scan.
+- Scheduled scans keep the previous DNS fingerprint until a successful matching scan is saved. Repeated lookup failures no longer hold up the rest of a large portfolio.
+- Portfolio alerts distinguish unread checks from resolved findings. Operators can see scoring policy changes separately in the cycle log.
 
 - **`check_http_security` does not grade a refusal page.** When a site redirects and the page it leads to refuses the request, the result is not assessed. Before, a refusal page with strict headers passed and one without them was reported as missing every header.
 - A site that answers only HEAD requests with 403 or 405 after a redirect is now graded on its real page.
@@ -22,6 +32,8 @@ Some SPF scores can fall (scoring model 2.16.0, dns-checks 2.20.0). A domain who
 - `explain_finding` says to remove the include or redirect, or have the target's owner fix it, when that is what lets anyone send.
 
 ### Changed
+
+- The bundled dns-checks 2.21.0 parity cases cover indirect SPF findings and malformed targets. The scoring model remains 2.16.0.
 
 - The daily alert on the certificate index's writes fires at a lower level, so a slow rise like December's is reported.
 
