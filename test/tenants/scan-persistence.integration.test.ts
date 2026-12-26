@@ -41,6 +41,7 @@ const SCANS_INSERT_SQL =
 
 /** Bind positions of the `scans` INSERT above. */
 const DOMAIN_BIND = 1;
+const SCAN_AT_BIND = 2;
 const SCORE_BIND = 3;
 const GRADE_BIND = 4;
 const FINDING_COUNT_BIND = 6;
@@ -180,7 +181,16 @@ function expectRealScoreRow(binds: unknown[]) {
 describe('tenant scan persistence (real handleToolsCall)', () => {
 	it.each(['sync', 'queue'])('threads force_refresh past the %s fingerprint check into certificate reads', async (route) => {
 		mockScannableDomain();
-		const { customEnv, indexFetch } = buildEnv();
+		const { computeFingerprint } = await import('../../src/tenants/dns-fingerprint');
+		const fp = await computeFingerprint(TEST_DOMAIN, { requireComplete: true });
+		if (fp.kind !== 'ok') throw new Error('fixture fingerprint');
+		// This domain has a committed hash but no scan yet. Feed the actual
+		// INSERT back to preflight for each subsequent cycle.
+		const previous: { scan_at: number; result_json: string }[] = [];
+		const { customEnv, tenantCalls, indexFetch } = buildEnv({
+			'SELECT fingerprint FROM domains WHERE domain = ?': [{ fingerprint: fp.fingerprint }],
+			'SELECT result_json, scan_at FROM scans WHERE domain = ? ORDER BY scan_at DESC LIMIT 1': previous,
+		});
 		const { processScanMessage } = await import('../../src/tenants/queue-consumer');
 		const worker = (await import('../../src')).default;
 		for (const [i, forceRefresh] of [false, false, true].entries()) {
@@ -207,8 +217,21 @@ describe('tenant scan persistence (real handleToolsCall)', () => {
 				expect((await worker.fetch(req, customEnv, ctx)).status).toBe(200);
 			}
 			await waitOnExecutionContext(ctx);
-			if (i === 1) expect(indexFetch).not.toHaveBeenCalled();
-			else expectIndexRead(indexFetch);
+			const scans = tenantCalls.filter((call) => call.sql === SCANS_INSERT_SQL);
+			expect(scans).toHaveLength(i + 1);
+			const { binds } = scans[i]!;
+			expectRealScoreRow(binds);
+			const row = { scan_at: binds[SCAN_AT_BIND] as number, result_json: binds[RESULT_JSON_BIND] as string };
+			const snapshot = JSON.parse(row.result_json);
+			expect(snapshot.observedFingerprint).toBe(fp.fingerprint);
+			if (i === 1) {
+				expect(indexFetch).not.toHaveBeenCalled();
+				expect(row.scan_at).toBe(previous[0]!.scan_at);
+				expect(snapshot).toEqual(JSON.parse(previous[0]!.result_json));
+			} else {
+				expectIndexRead(indexFetch);
+			}
+			previous[0] = row;
 			indexFetch.mockClear();
 		}
 	});
