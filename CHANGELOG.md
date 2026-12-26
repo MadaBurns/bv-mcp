@@ -8,6 +8,10 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+### Removed
+
+- An unused setup field in `smithery.yaml`. The manifest now lists the plain server address.
+
 ## [3.139.0] - 2026-12-26
 
 ### Added
