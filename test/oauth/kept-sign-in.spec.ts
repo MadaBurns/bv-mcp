@@ -277,7 +277,7 @@ describe('renewal', () => {
 
 	it('is retryable when the binding is missing', async () => {
 		const code = firstRenewalCode(HANDLE, 1).code;
-		expect((await renew('client', code, { ...onEnv, BV_WEB: undefined })).status).toBe(503);
+		expect((await renew('client', code, { ...onEnv, BV_WEB: undefined } as unknown as TestEnv)).status).toBe(503);
 	});
 });
 
