@@ -223,12 +223,22 @@ const BASELINE_FINDINGS_SQL = `
 // unreadable copy: such a scan is compared as if every check had completed.
 const unmeasuredSql = (scan: string) => `CASE WHEN json_valid(${scan}.result_json) THEN ${scan}.result_json -> '$.unmeasured' END`;
 
+// Report only transitions between known policies. Missing or invalid legacy fields
+// cannot establish a change. Keep the details out of the customer finding diff.
+const policyChangedSql = (field: 'scoringModelVersion' | 'scoringConfigHash') => `CASE
+	WHEN json_valid(current.result_json) AND json_valid(earlier.result_json) THEN
+		json_type(current.result_json, '$.${field}') = 'text' AND json_type(earlier.result_json, '$.${field}') = 'text'
+		AND NULLIF(current.result_json ->> '$.${field}', '') <> NULLIF(earlier.result_json ->> '$.${field}', '')
+	END`;
+
 // Both compared scans of each domain. A separate statement so the JSON is parsed once
 // per scan, not once per finding. Same rows and bind order as BASELINE_FINDINGS_SQL.
 const UNMEASURED_CHECKS_SQL = `
 	SELECT current.domain, earlier.id AS baseline_id,
 	       ${unmeasuredSql('current')} AS current_unmeasured,
-	       ${unmeasuredSql('earlier')} AS baseline_unmeasured
+	       ${unmeasuredSql('earlier')} AS baseline_unmeasured,
+	       ${policyChangedSql('scoringModelVersion')} AS model_changed,
+	       ${policyChangedSql('scoringConfigHash')} AS config_changed
 	FROM scans current
 	LEFT JOIN scans earlier ON earlier.id = (${LATEST_PRIOR_SCAN_ID_SQL})
 	WHERE current.cycle_id = ? AND current.score IS NOT NULL
@@ -304,6 +314,8 @@ interface UnmeasuredChecksRowDb {
 	baseline_id: string | null;
 	current_unmeasured: string | null;
 	baseline_unmeasured: string | null;
+	model_changed: number | null;
+	config_changed: number | null;
 }
 
 interface OlderScanRowDb {
@@ -367,6 +379,21 @@ async function readComparedFindings(
 	const currentFindings = groupByDomain(currentRows.results);
 	const baselineFindings = groupByDomain(baselineRows.results);
 	const lists = new Map((unmeasuredRows.results ?? []).map((row) => [row.domain, row]));
+
+	let modelChanges = 0;
+	let configChanges = 0;
+	for (const row of lists.values()) {
+		if (row.model_changed) modelChanges++;
+		if (row.config_changed) configChanges++;
+	}
+	if (modelChanges || configChanges) {
+		logEvent({
+			timestamp: new Date().toISOString(),
+			category: 'tenant.scheduled',
+			severity: 'info',
+			details: { message: 'tenant_alert_scoring_change', cycleId: cycle.id, modelChanges, configChanges },
+		});
+	}
 
 	const compared = new Map<string, { current: StoredScan; earlier: StoredScan[] }>();
 	/** Per domain that still needs an older scan, the id of the oldest one read. */

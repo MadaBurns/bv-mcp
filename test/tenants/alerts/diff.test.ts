@@ -9,6 +9,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
+import { comparableFindings } from '../../../src/tenants/alerts/unmeasured';
 import { computeCycleDiff, _MAX_HIGHLIGHTS, type FindingRow } from '../../../src/tenants/alerts/diff';
 import type { ComputeCycleDiffOptions } from '../../../src/tenants/alerts/diff';
 
@@ -28,6 +29,27 @@ function row(domain: string, category: string, severity: FindingRow['severity'],
 }
 
 describe('computeCycleDiff', () => {
+	it('keeps a new sighting in a partial sweep and resolves previous findings only after a complete check', () => {
+		const domain = 'example.com';
+		const prior = [
+			row(domain, 'dkim', 'high', 'Malformed DKIM key: google'),
+			row(domain, 'subdomain_takeover', 'high', 'Dangling CNAME: old.example.com'),
+			row(domain, 'http_security', 'low', 'No X-Content-Type-Options'),
+		];
+		const newFinding = row(domain, 'subdomain_takeover', 'high', 'Dangling CNAME: new.example.com');
+		const before = { findings: prior, unmeasured: new Set<string>() };
+		const compare = (unmeasured: string[]) => {
+			const sides = comparableFindings({ findings: [newFinding], unmeasured: new Set(unmeasured) }, [before]);
+			return computeCycleDiff(sides.current, sides.baseline, baseOpts).highlights;
+		};
+		expect(compare(['dkim:google', 'subdomain_takeover', 'http_security'])).toEqual([
+			expect.objectContaining({ title: newFinding.title, delta: 'gained' }),
+		]);
+		const complete = compare([]);
+		expect(complete).toHaveLength(4);
+		for (const finding of prior) expect(complete).toContainEqual(expect.objectContaining({ title: finding.title, delta: 'lost' }));
+	});
+
 	it('empty current + empty baseline → 0 deltas', () => {
 		const out = computeCycleDiff([], [], baseOpts);
 		expect(out.totals.deltas).toBe(0);

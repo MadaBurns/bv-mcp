@@ -76,12 +76,12 @@ describe('internal door bearer gate', () => {
 		expect(await response.json()).toEqual({ error: 'internal_auth_not_configured' });
 	});
 
-	it('fails closed before dispatch when the web key and another capability are equal', async () => {
+	it.each(['BV_MCP_TENANT_KEY', 'BV_MCP_ASSESS_KEY'])('fails closed before dispatch when the web key equals %s', async (key) => {
 		const response = await send(
 			'POST',
 			'/internal/tools/call',
 			WEB_KEY,
-			{ BV_WEB_INTERNAL_KEY: WEB_KEY, BV_MCP_TENANT_KEY: WEB_KEY },
+			{ BV_WEB_INTERNAL_KEY: WEB_KEY, [key]: WEB_KEY },
 			scan,
 		);
 		expect(response.status).toBe(503);

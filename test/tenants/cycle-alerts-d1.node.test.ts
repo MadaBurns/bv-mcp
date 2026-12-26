@@ -239,6 +239,29 @@ describe('Tenant cycle lifecycle against real D1', () => {
 			return sent;
 		}
 
+		it('records known policy changes separately from measured findings', async () => {
+			const policy = (scoringModelVersion: string, scoringConfigHash: string) =>
+				JSON.stringify({ score: 70, grade: 'C', scoringModelVersion, scoringConfigHash });
+			await week(1, [spf]);
+			await week(2, [spf], [], policy('v1', 'first'));
+			await week(3, [spf], [], policy('v2', 'first'));
+			await week(4, [spf, dmarc[0]], [], policy('v2', 'second'));
+			const logs = vi.spyOn(console, 'log');
+			try {
+				expect(await alertFor(2)).toEqual([]);
+				expect(await alertFor(3)).toEqual([]);
+				expect(await alertFor(4)).toEqual(['gained dmarc DMARC policy set to none']);
+				const shifts = logs.mock.calls.map(([line]) => String(line)).filter((line) => line.includes('tenant_alert_scoring_change'));
+				expect(shifts.map((line) => JSON.parse(line).details)).toEqual([
+					{ message: 'tenant_alert_scoring_change', cycleId: 'cycle-3', modelChanges: 1, configChanges: 0 },
+					{ message: 'tenant_alert_scoring_change', cycleId: 'cycle-4', modelChanges: 0, configChanges: 1 },
+				]);
+				expect(shifts.join('')).not.toContain('a.example.com');
+			} finally {
+				logs.mockRestore();
+			}
+		});
+
 		it('sends nothing over four weeks of unchanged DNS when the DMARC lookup fails in week 3', async () => {
 			await week(1, [spf, ...dmarc], []);
 			await week(2, [spf, ...dmarc], []);
