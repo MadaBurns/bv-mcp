@@ -3,6 +3,7 @@ import type { Context } from 'hono';
 import type { AppEnv } from '../index';
 import {
 	JwtBearerTokenRequestSchema,
+	RenewalTokenRequestSchema,
 	TokenRequestSchema,
 	type CodeRecord,
 	type JwtBearerTokenRequest,
@@ -21,6 +22,20 @@ import { signJwt, newJti, constantTimeEqual } from './jwt';
 import { AssertionVerifyError, getJwksCached, JwksFetchError, sha256Hex, verifyJwsWithJwks, type JsonWebKeySet } from './jwks';
 import { isCimdClientId, resolveClient } from './cimd';
 import { EMA_SUBJECT_PREFIX, getEmaTenantByIssuer, isTenantActive, normalizeIssuer, tenantEpoch, type EmaRegistry } from './ema-tenants';
+import {
+	checkKeptSignIn,
+	firstRenewalCode,
+	grantedScope,
+	keptSignInEnabled,
+	KeptSignInUnavailableError,
+	nextRenewalCode,
+	parseRenewalCode,
+	RENEWAL_GRANT_TYPE,
+	RENEWAL_SCOPE,
+	renewKeptSignIn,
+	startKeptSignIn,
+	type RenewalCode,
+} from './kept-sign-in';
 import {
 	isAllowedOAuthRedirectUri,
 	MAX_REQUEST_BODY_BYTES,
@@ -153,7 +168,9 @@ export async function verifyPkce(verifier: string, challenge: string): Promise<b
  * anything that is not a TokenEndpointError is a bug and propagates to the app error handler.
  */
 function tokenErrorResponse(c: Context<AppEnv>, error: unknown, headers: Record<string, string> = {}): Response {
-	if (error instanceof StrongStateUnavailableError) return c.json(AUTH_STATE_UNAVAILABLE_BODY, 503, NO_STORE);
+	if (error instanceof StrongStateUnavailableError || error instanceof KeptSignInUnavailableError) {
+		return c.json(AUTH_STATE_UNAVAILABLE_BODY, 503, NO_STORE);
+	}
 	if (!(error instanceof TokenEndpointError)) throw error;
 	return c.json({ error: error.code, error_description: error.message }, error.status, headers);
 }
@@ -209,8 +226,10 @@ export interface MintAccessTokenOptions {
 	 * Claim the credential after all authorization reads succeed and before signing.
 	 * A transient read failure leaves the original grant available for retry.
 	 * A throw is rendered like any other mint failure (TokenEndpointError or the shared 503).
+	 * Receives the subject's current token version. A claim that returns a renewal code has it
+	 * sent as `refresh_token`; `scope`, when returned, replaces the one above.
 	 */
-	claimGrant: () => Promise<void>;
+	claimGrant: (tokenVersion: number) => Promise<{ renewalCode?: string; scope?: string } | void>;
 }
 
 /**
@@ -239,7 +258,7 @@ export async function mintAccessToken(
 			throw new TokenEndpointError('invalid_grant', 'Entitlement changed. Authorize again.');
 		}
 		accessTokenTtlSeconds(opts.entitlementExpiresAt, Math.floor(Date.now() / 1000));
-		await opts.claimGrant();
+		const claimed = (await opts.claimGrant(ver)) ?? {};
 		// A slow claim must neither extend the entitlement nor mint after it lapses.
 		const now = Math.floor(Date.now() / 1000);
 		const ttlSeconds = accessTokenTtlSeconds(opts.entitlementExpiresAt, now);
@@ -256,7 +275,9 @@ export async function mintAccessToken(
 			{ secret, ttlSeconds, now, issuer, audience: `${issuer}/mcp` },
 		);
 		const resource = opts.echoResource ? { resource: `${issuer}/mcp` } : {};
-		return c.json({ access_token: token, token_type: 'Bearer', expires_in: ttlSeconds, scope: opts.scope, ...resource }, 200, {
+		const renewal = claimed.renewalCode ? { refresh_token: claimed.renewalCode } : {};
+		const scope = claimed.scope ?? opts.scope;
+		return c.json({ access_token: token, token_type: 'Bearer', expires_in: ttlSeconds, scope, ...resource, ...renewal }, 200, {
 			'Cache-Control': 'no-store',
 			Pragma: 'no-cache',
 		});
@@ -319,6 +340,79 @@ async function codeBindingError(record: CodeRecord, request: TokenRequest): Prom
 	if (!(await verifyPkce(request.code_verifier, record.code_challenge))) return 'PKCE verification failed';
 }
 
+// ─── Kept sign-ins (ENABLE_KEPT_SIGN_IN; see kept-sign-in.ts) ───────────────
+
+/**
+ * What a just-claimed authorization code earns beyond its one-hour token. A sign-in the owner did
+ * not keep earns nothing. Neither does one bv-web refuses or cannot start: the person still gets
+ * the hour they approved, and signs in again after it.
+ */
+async function startRenewal(
+	c: Context<AppEnv>,
+	record: CodeRecord,
+	tokenVersion: number,
+): Promise<{ renewalCode?: string; scope?: string }> {
+	if (!keptSignInEnabled(c.env)) return {};
+	const first = record.keptSignIn && firstRenewalCode(record.keptSignIn.handle, tokenVersion);
+	const started = first !== undefined && (await tryStart(c, first, record.client_id));
+	return { scope: grantedScope(record.scope, started), ...(started ? { renewalCode: first.code } : {}) };
+}
+
+async function tryStart(c: Context<AppEnv>, first: RenewalCode, clientId: string): Promise<boolean> {
+	try {
+		return await startKeptSignIn(c.env, first, clientId);
+	} catch (error) {
+		if (!(error instanceof KeptSignInUnavailableError)) throw error;
+		logEvent({
+			timestamp: new Date().toISOString(),
+			severity: 'warn',
+			category: 'oauth',
+			result: 'kept_sign_in_not_started',
+			error: error.message,
+		});
+		return false;
+	}
+}
+
+/** One description for every refused renewal, so the text never says which check failed. */
+const RENEWAL_REFUSED = 'Sign-in ended. Authorize again.';
+
+/**
+ * RFC 6749 §6 renewal of a kept sign-in, rotating the code each time. bv-web is asked twice: `check`
+ * supplies the current entitlement without spending the code, so a failed state read here leaves it
+ * usable, and `renew` spends it as the last fallible step before signing. A refusal is
+ * `invalid_grant`; an outage is the retryable 503.
+ */
+async function handleRenewalGrant(c: Context<AppEnv>, body: Record<string, string>): Promise<Response> {
+	const env = c.env;
+	const parsed = RenewalTokenRequestSchema.safeParse(body);
+	if (!parsed.success) return c.json({ error: 'invalid_request', error_description: 'Request body failed validation' }, 400);
+	try {
+		const signingSecret = requireSigningSecret(env.OAUTH_SIGNING_SECRET);
+		const clientId = parsed.data.client_id;
+		const current = parseRenewalCode(parsed.data.refresh_token);
+		const entitlement = current && (await checkKeptSignIn(env, current, clientId));
+		if (!entitlement) throw new TokenEndpointError('invalid_grant', RENEWAL_REFUSED);
+		return await mintAccessToken(c, env, {
+			subject: entitlement.subject,
+			tier: entitlement.tier,
+			clientId,
+			entitlementGeneration: entitlement.entitlementGeneration,
+			entitlementExpiresAt: entitlement.entitlementExpiresAt,
+			scope: `mcp ${RENEWAL_SCOPE}`,
+			claimGrant: async (tokenVersion) => {
+				// The subject was revoked after this code was issued.
+				if (current.version !== tokenVersion) throw new TokenEndpointError('invalid_grant', RENEWAL_REFUSED);
+				const next = await nextRenewalCode(current, signingSecret);
+				if (!(await renewKeptSignIn(env, current, next, clientId))) throw new TokenEndpointError('invalid_grant', RENEWAL_REFUSED);
+				return { renewalCode: next.code };
+			},
+		});
+	} catch (error) {
+		return tokenErrorResponse(c, error);
+	}
+}
+
 /**
  * RFC 6749 §4.1.3 + RFC 7636 token endpoint, plus the RFC 7523 jwt-bearer grant for
  * Enterprise Managed Auth (see handleJwtBearerGrant). The authorization_code flow:
@@ -353,6 +447,7 @@ export async function handleToken(c: Context<AppEnv>): Promise<Response> {
 	if (body.grant_type === OAUTH_JWT_BEARER_GRANT_TYPE) {
 		return handleJwtBearerGrant(c, body, kv, kvEnvelopeKey, ip);
 	}
+	if (body.grant_type === RENEWAL_GRANT_TYPE && keptSignInEnabled(env)) return handleRenewalGrant(c, body);
 	if (body.grant_type !== 'authorization_code') {
 		return c.json({ error: 'unsupported_grant_type', error_description: 'Unsupported grant_type' }, 400);
 	}
@@ -386,7 +481,10 @@ export async function handleToken(c: Context<AppEnv>): Promise<Response> {
 			entitlementGeneration: record.entitlementGeneration,
 			entitlementExpiresAt: record.entitlementExpiresAt,
 			scope: record.scope ?? 'mcp',
-			claimGrant,
+			claimGrant: async (tokenVersion) => {
+				await claimGrant();
+				return startRenewal(c, record, tokenVersion);
+			},
 		});
 		// Only the successful redemption refreshes a DCR registration. CIMD uses a separate cache.
 		if (response.ok && !isCimdClientId(parsed.client_id)) await refreshClientTtl(kv, parsed.client_id, kvEnvelopeKey);

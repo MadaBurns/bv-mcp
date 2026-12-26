@@ -393,6 +393,8 @@ When enabled, the server implements RFC 6749 authorization-code grant with PKCE 
 3. `POST /oauth/token` with `grant_type=authorization_code`, `code`, `redirect_uri`, `client_id`, `code_verifier` → receive `access_token` (JWT).
 4. Call `/mcp` with `Authorization: Bearer <access_token>`.
 
+Sign-ins do not renew by default. When the operator sets `ENABLE_KEPT_SIGN_IN=true`, and the bv-web side is on too, a workspace owner can choose to keep a Claude sign-in for 30 days. The token response then carries a `refresh_token`. Exchange it with `grant_type=refresh_token`, `refresh_token` and `client_id` for a new one-hour token and a new `refresh_token`. Each one works once: using a spent one ends the sign-in. Every renewal checks the person, their role and the plan again.
+
 **Claude Team and Enterprise admins**: your organization can connect this server through your identity provider (Enterprise Managed Auth, `jwt-bearer` grant) so members never see a sign-in window. Dashboard setup, values to enter in Okta and Claude, and troubleshooting: [enterprise-managed-auth.md](enterprise-managed-auth.md).
 
 #### Recovering legacy Brand Audit ownership after OAuth rotation

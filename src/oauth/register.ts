@@ -3,6 +3,7 @@ import type { Context } from 'hono';
 import type { AppEnv } from '../index';
 import { RegisterRequestSchema } from '../schemas/oauth';
 import { isAllowedOAuthRedirectUri, OAUTH_KV_PREFIX } from '../lib/config';
+import { keptSignInEnabled, RENEWAL_GRANT_TYPE } from './kept-sign-in';
 import { putClient, StrongStateUnavailableError } from './storage';
 import { clientRateKey } from '../lib/client-ip';
 import { parseEnvelopeKey } from '../lib/kv-envelope';
@@ -196,7 +197,7 @@ export async function handleRegister(c: Context<AppEnv>): Promise<Response> {
 			client_id_issued_at: rec.client_id_issued_at,
 			redirect_uris: rec.redirect_uris,
 			token_endpoint_auth_method: 'none',
-			grant_types: ['authorization_code'],
+			grant_types: ['authorization_code', ...(keptSignInEnabled(c.env) ? [RENEWAL_GRANT_TYPE] : [])],
 			response_types: ['code'],
 		},
 		201,

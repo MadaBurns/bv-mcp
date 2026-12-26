@@ -103,6 +103,7 @@ import { closeLegacyStream, enqueueLegacyMessage, hasActiveLegacyStream, openLeg
 import { clientRateKey, resolveClientIpFromRequestHeaders } from './lib/client-ip';
 import { internalRoutes } from './internal';
 import { buildAuthorizationServerMetadata, buildProtectedResourceMetadata, resolveIssuer } from './oauth/discovery';
+import { keptSignInEnabled } from './oauth/kept-sign-in';
 import { handleRegister } from './oauth/register';
 import { handleAuthorizeGet, handleAuthorizePost } from './oauth/authorize';
 import { AUTH_STATE_UNAVAILABLE_BODY, handleToken } from './oauth/token';
@@ -250,6 +251,8 @@ type BvMcpEnv = Env & {
 	REJECT_QUERY_API_KEY?: string;
 	ENABLE_OAUTH?: string;
 	ENABLE_OWNER_OAUTH?: string;
+	/** Kept sign-ins (src/oauth/kept-sign-in.ts). Only exactly 'true' turns them on. */
+	ENABLE_KEPT_SIGN_IN?: string;
 	BV_WEB_OAUTH_CONSENT_URL?: string;
 	OAUTH_ISSUER?: string;
 	OAUTH_SIGNING_SECRET?: string;
@@ -1446,7 +1449,7 @@ function oauthGuarded<T>(c: Context<AppEnv>, ready: () => T | Response): T | Res
 }
 
 app.on('GET', ['/.well-known/oauth-authorization-server', '/.well-known/oauth-authorization-server/*'], (c) =>
-	oauthGuarded(c, () => c.json(buildAuthorizationServerMetadata(resolveIssuer(c.req.url, c.env.OAUTH_ISSUER)))),
+	oauthGuarded(c, () => c.json(buildAuthorizationServerMetadata(resolveIssuer(c.req.url, c.env.OAUTH_ISSUER), keptSignInEnabled(c.env)))),
 );
 app.on('GET', ['/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/*'], (c) =>
 	oauthGuarded(c, () => c.json(buildProtectedResourceMetadata(resolveIssuer(c.req.url, c.env.OAUTH_ISSUER)))),
