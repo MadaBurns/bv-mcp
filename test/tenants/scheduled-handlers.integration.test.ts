@@ -311,8 +311,45 @@ describe('handleTenantWeeklyRescan', () => {
 
 		expect(queue.sends).toHaveLength(0);
 		expect(registry.calls.filter((c) => callMatches(c.sql, INSERT_CYCLE_SQL))).toHaveLength(0);
-		// Cache refresh always runs, even on a no-op skip.
-		expect(tenant.calls.filter((c) => callMatches(c.sql, UPDATE_FINGERPRINT_SQL))).toHaveLength(1);
+		// Rotate inspected domains without changing their committed fingerprint.
+		expect(tenant.calls.filter((c) => callMatches(c.sql, UPDATE_FINGERPRINT_SQL))).toHaveLength(0);
+		expect(tenant.calls.some((c) => c.sql.includes('SET fingerprint_at = ?'))).toBe(true);
+	});
+
+	it.each(['insert', 'send'])('keeps DNS changes due after failed %s and forces the next scan', async (failure) => {
+		const { handleTenantWeeklyRescan } = await import('../../src/tenants/scheduled-handlers');
+		const domain = 'changed.example.com';
+		const now = Date.now();
+		const dnsQuery = makeDnsQuery({ txt: { [domain]: ['v=spf1 -all'] } });
+		const { computeFingerprint } = await import('../../src/tenants/dns-fingerprint');
+		const current = await computeFingerprint(domain, { dnsQuery });
+		if (current.kind !== 'ok') throw new Error('fixture fingerprint');
+		const prior = 'a'.repeat(32);
+		expect(current.fingerprint).not.toBe(prior);
+		const row = { domain, last_scanned_at: now - 168 * 3600000, watch_interval_hours: 168, fingerprint: prior };
+		const tenant = makeMockD1({ rowsBySql: { [DUE_DOMAINS_SQL]: [row] } });
+		const failures = new Set(failure === 'insert' ? [INSERT_CYCLE_SQL] : []);
+		const registry = makeMockD1({
+			rowsBySql: { [ACTIVE_TENANTS_SQL]: [{ id: TENANT_A, super_tenant_id: SUPER }] },
+			throwOnSql: failures,
+		});
+		const queue = makeMockQueue();
+		if (failure === 'send') vi.spyOn(queue, 'send').mockRejectedValueOnce(new Error('send failed'));
+		const tick = (at: number) => handleTenantWeeklyRescan(
+			{ ...env, TENANT_REGISTRY_DB: registry.db, BV_SCANNER_QUEUE: queue, [TENANT_A_BINDING]: tenant.db } as TenantScheduledEnv,
+			makeCtx(), { now: () => at, dnsQuery, newCycleId: () => 'cycle-' + at },
+		);
+		await tick(now);
+		expect(queue.sends).toHaveLength(0);
+		expect(registry.calls.some((c) => callMatches(c.sql, INSERT_CYCLE_SQL))).toBe(true);
+		expect(tenant.calls.some((c) => callMatches(c.sql, UPDATE_FINGERPRINT_SQL))).toBe(false);
+		failures.clear();
+		await tick(now + 7 * 3600000);
+		expect(queue.sends).toHaveLength(1);
+		expect(queue.sends[0]?.msg).toMatchObject({
+			domain, force_refresh: true, fingerprint: current.fingerprint, fingerprint_at: expect.any(Number),
+		});
+		expect(tenant.calls.some((c) => callMatches(c.sql, UPDATE_FINGERPRINT_SQL))).toBe(false);
 	});
 
 	it('c. domain not yet due is filtered by SQL — no fingerprint computed, no enqueue', async () => {

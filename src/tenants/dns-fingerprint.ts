@@ -67,6 +67,7 @@ export type DnsFingerprintResult =
 
 /** Options for `computeFingerprint`. */
 export interface ComputeFingerprintOptions {
+	now?: () => number;
 	/** Override the underlying DNS query implementation (used for testing). Defaults to `queryDns`. */
 	dnsQuery?: DnsQueryFn;
 	/** Forwarded to each `dnsQuery` call. */
@@ -292,7 +293,7 @@ export async function computeFingerprint(
 		kind: 'ok',
 		domain: lower,
 		fingerprint,
-		capturedAt: Date.now(),
+		capturedAt: (options.now ?? Date.now)(),
 		records,
 	};
 }

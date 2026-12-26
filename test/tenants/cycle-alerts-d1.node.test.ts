@@ -10,6 +10,8 @@ import { resetTenantResolverCache, resolveTenantUncached } from '../../src/tenan
 import type { TenantCycleAlert } from '../../src/schemas/tenant-alerts';
 import type { DnsQueryFn } from '../../src/tenants/dns-fingerprint';
 import { emitScanCapture, makeScanDomainResult } from '../helpers/scan-capture';
+import { computeScoringConfigHash } from '../../src/lib/scoring-version';
+import { parseScoringConfigCached } from '../../src/lib/scoring-config';
 import type { Finding } from '../../src/lib/scoring';
 
 // SQ-496: the weekly-rescan coverage cases drive the REAL queue consumer, so only
@@ -875,6 +877,73 @@ describe('Tenant weekly rescan coverage against real D1 (SQ-496)', () => {
 			expect(await domainRow('never.example.com')).toEqual({ last_scanned_at: null, last_score: null, last_grade: null });
 		}, 60_000);
 
+		it('leaves both the stamp and fingerprint intact on a failed final fallback write', async () => {
+			const { persistScan } = await import('../../src/tenants/queue-consumer');
+			const { db } = await resolveTenantUncached(environment(), 'tenant-1');
+			const fallback = { ...db, backend: 'rest' as const };
+			const domain = 'fallback.example.com';
+			await seedDomains([domain]);
+			await tenant.prepare('UPDATE domains SET fingerprint = ?').bind('a'.repeat(32)).run();
+			const message = { cycle_id: 'failed', sub_tenant_id: 'tenant-1', domain, force_refresh: true, fingerprint: 'b'.repeat(32), fingerprint_at: T0 };
+			const snapshot = { score: 81, grade: 'B+', maturityStage: 2, refusedLookups: 0, findings: [] };
+			const read = () => tenant.prepare('SELECT fingerprint, last_scanned_at FROM domains').first();
+			await tenant.exec("CREATE TRIGGER fail_hash BEFORE UPDATE OF fingerprint ON domains BEGIN SELECT RAISE(ABORT, 'failed'); END");
+			await persistScan(fallback, message, snapshot, () => T0 + 1);
+			expect(await read()).toEqual({ fingerprint: 'a'.repeat(32), last_scanned_at: null });
+			const result = await tenant.prepare('SELECT result_json FROM scans').first<string>('result_json');
+			expect(JSON.parse(result!)).toMatchObject({ observedFingerprint: message.fingerprint });
+			await tenant.exec('DROP TRIGGER fail_hash');
+			await persistScan(fallback, { ...message, cycle_id: 'ok' }, snapshot, () => T0 + 2);
+			expect(await read()).toEqual({ fingerprint: message.fingerprint, last_scanned_at: T0 + 2 });
+		});
+
+		it('does not fence off a pending observation on a duplicate cron tick', async () => {
+			const domain = 'duplicate.example.com';
+			await seedDomains([domain]);
+			const messages: unknown[] = [];
+			const env = { ...environment(), BV_SCANNER_QUEUE: { send: async (message: unknown) => messages.push(message) } };
+			for (const at of [T0, T0 + 1000]) {
+				await handleTenantWeeklyRescan(env, ctx, { now: () => at, dnsQuery: dns('v=spf1 -all') });
+			}
+			expect(messages).toHaveLength(1);
+			const { processScanMessage } = await import('../../src/tenants/queue-consumer');
+			expect(await processScanMessage(messages[0], 1, env as never, { ...ctx, now: () => T0 + 2000 })).toBe('ack');
+			expect(await tenant.prepare('SELECT fingerprint FROM domains').first('fingerprint')).toMatch(/^[a-f0-9]{32}$/);
+		});
+
+		it('publishes only successful fresh observations and rejects stale, tied and duplicate deliveries', async () => {
+			const { processScanMessage, MAX_ATTEMPTS } = await import('../../src/tenants/queue-consumer');
+			const domain = 'changed.example.com';
+			const a = 'a'.repeat(32);
+			const b = 'b'.repeat(32);
+			await seedDomains([domain]);
+			await tenant.prepare('UPDATE domains SET fingerprint = ?, fingerprint_at = ?, last_scanned_at = ?').bind(a, T0, T0 - DAY_MS).run();
+			const saved = () => tenant.prepare('SELECT fingerprint FROM domains WHERE domain = ?').bind(domain).first('fingerprint');
+			const consume = (id: string, fingerprint: string, at: number, attempt = 1) =>
+				processScanMessage({ cycle_id: id, sub_tenant_id: 'tenant-1', domain, force_refresh: true, fingerprint, fingerprint_at: at },
+					attempt, environment() as never, { ...ctx, now: () => T0 + 5000 + handleToolsCallMock.mock.calls.length });
+			for (const id of ['current', 'older', 'tie', 'refused']) await cycle(id, T0, 1);
+			handleToolsCallMock.mockResolvedValueOnce({ isError: true, content: [] });
+			expect(await consume('current', b, T0)).toBe('retry');
+			expect(await saved()).toBe(a);
+			expect(await consume('current', b, T0, 2)).toBe('ack');
+			expect(handleToolsCallMock.mock.calls[1]?.[2]).toMatchObject({ forceRefresh: true });
+			expect(await saved()).toBe(b);
+			expect(await consume('current', a, T0 + DAY_MS)).toBe('ack');
+			expect(handleToolsCallMock).toHaveBeenCalledTimes(2);
+			expect(await consume('older', a, T0 - 1)).toBe('ack');
+			expect(await consume('tie', a, T0)).toBe('ack');
+			expect(await consume('tie', a, T0)).toBe('ack');
+			expect((await domainRow(domain))?.last_scanned_at).toBe(T0 + 5002);
+			expect(await saved()).toBe(b);
+			handleToolsCallMock.mockImplementationOnce(async (_call, _kv, options) => {
+				(options as { scanResultCapture: (r: unknown) => void }).scanResultCapture({ ...makeScanDomainResult(domain), refusedLookups: 1 });
+				return { isError: false, content: [] };
+			});
+			expect(await consume('refused', a, T0 + 5004, MAX_ATTEMPTS)).toBe('ack');
+			expect(await saved()).toBe(b);
+		});
+
 		it('saves nothing when the stamp UPDATE fails, and the retry saves the whole scan once', async () => {
 			await seedDomains(['restamp.example.com']);
 			await cycle('cycle-restamp', T0, 1);
@@ -933,7 +1002,10 @@ describe('The scan answer agrees with the cycle report, against real D1', () => 
 		pending = [];
 		handleToolsCallMock.mockReset();
 		handleToolsCallMock.mockImplementation(async (call: { arguments: { domain: string } }, _kv: unknown, runtimeOptions: unknown) => {
-			emitScanCapture(runtimeOptions as never, call.arguments.domain, { score: 81, grade: 'B+', findings: [finding] });
+			(runtimeOptions as { scanResultCapture: (r: unknown) => void }).scanResultCapture({
+				...makeScanDomainResult(call.arguments.domain, { score: 81, grade: 'B+', findings: [finding] }),
+				scoringConfigHash: computeScoringConfigHash(parseScoringConfigCached(undefined)),
+			});
 			return { isError: false, content: [{ type: 'text', text: 'ok' }] };
 		});
 		// The fingerprint reads DNS through fetch: every lookup answers "no records".

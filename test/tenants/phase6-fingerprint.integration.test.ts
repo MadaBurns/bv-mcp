@@ -63,7 +63,7 @@ describe('Phase 6 Fingerprint Pre-flight Integration', () => {
 		vi.clearAllMocks();
 	});
 
-	it.each([23, 24, 25, -1])('checks direct scan age at %ih', async (hours) => {
+	it.each([[23, false], [23, true], [24, false], [25, false], [-1, false]] as const)('checks direct scan age at %ih, forced %s', async (hours, force_refresh) => {
 		const now = Date.now();
 		vi.spyOn(Date, 'now').mockReturnValue(now);
 		vi.mocked(handleToolsCall).mockImplementation(async (_call, _kv, options) => {
@@ -77,7 +77,7 @@ describe('Phase 6 Fingerprint Pre-flight Integration', () => {
 		const lastScanResult = { score: 95, grade: 'A+', maturityStage: 3,
 			findings: [{ category: 'spf', severity: 'low', title: 'spf_soft', detail: '~all' }],
 			scoringModelVersion: SCORING_MODEL_VERSION,
-			scoringConfigHash: computeScoringConfigHash(parseScoringConfigCached(e.SCORING_CONFIG)),
+			scoringConfigHash: computeScoringConfigHash(parseScoringConfigCached(typeof e.SCORING_CONFIG === 'string' ? e.SCORING_CONFIG : undefined)),
 			refusedLookups: 0,
 		};
 		const measuredAt = now - hours * 3600000;
@@ -110,7 +110,7 @@ describe('Phase 6 Fingerprint Pre-flight Integration', () => {
 				'X-Tenant-Scope': TEST_TENANT_ID,
 				'Content-Type': 'application/json',
 			},
-			body: JSON.stringify({ domains: ['example.com'] }),
+			body: JSON.stringify({ domains: ['example.com'], force_refresh }),
 		});
 
 		const ctx = createExecutionContext();
@@ -124,7 +124,7 @@ describe('Phase 6 Fingerprint Pre-flight Integration', () => {
 		const inserts = tenant.calls.filter(c => c.sql.includes('INSERT INTO scans'));
 		expect(inserts).toHaveLength(1);
 		expect(inserts[0]!.binds[8]).toBe(body.cycle_id);
-		if (hours === 23) {
+		if (hours === 23 && !force_refresh) {
 			expect(handleToolsCall).not.toHaveBeenCalled();
 			expect(fpSpy).toHaveBeenCalled();
 			expect(inserts[0]!.binds.slice(1, 5)).toEqual(['example.com', measuredAt, 95, 'A+']);
@@ -135,39 +135,5 @@ describe('Phase 6 Fingerprint Pre-flight Integration', () => {
 			expect(vi.mocked(handleToolsCall).mock.calls[0]?.[2]).toMatchObject({ forceRefresh: true });
 			expect(inserts[0]!.binds[2]).toBe(now);
 		}
-	});
-
-	it('should perform full scan when force_refresh is true', async () => {
-		const e = env as TestEnv;
-		e.BV_MCP_TENANT_KEY = TEST_INTERNAL_KEY;
-		e.REQUIRE_INTERNAL_AUTH = 'true';
-
-		const registry = makeMockD1({
-			[REGISTRY_LOOKUP_SQL]: [{ id: TEST_TENANT_ID, super_tenant_id: 'super-tenant-1', d1_db_id: 'fake-d1-uuid', active: 1 }],
-		});
-		const tenant = makeMockD1();
-
-		e.TENANT_REGISTRY_DB = registry.db;
-		e[TEST_TENANT_BINDING] = tenant.db;
-
-		vi.mocked(handleToolsCall).mockResolvedValue({ isError: false, result: {} } as unknown as Awaited<ReturnType<typeof handleToolsCall>>);
-
-		const req = new Request('https://api.blackveil.local/internal/tenants/scan', {
-			method: 'POST',
-			headers: {
-				'Authorization': `Bearer ${TEST_INTERNAL_KEY}`,
-				'X-Tenant': TEST_TENANT_ID,
-				'X-Tenant-Scope': TEST_TENANT_ID,
-				'Content-Type': 'application/json',
-			},
-			body: JSON.stringify({ domains: ['example.com'], force_refresh: true }),
-		});
-
-		const ctx = createExecutionContext();
-		const res = await worker.fetch(req, e, ctx);
-		await waitOnExecutionContext(ctx);
-
-		expect(res.status).toBe(200);
-		expect(handleToolsCall).toHaveBeenCalled();
 	});
 });

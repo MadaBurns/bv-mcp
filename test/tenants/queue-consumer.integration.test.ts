@@ -203,6 +203,17 @@ describe('processScanMessage', () => {
 		domain: 'example.com',
 	};
 
+	it('accepts legacy messages and only accepts a complete, forced DNS observation', async () => {
+		const { ScanQueueMessageSchema } = await import('../../src/schemas/tenant-internal');
+		const observed = { ...validMsg, fingerprint: 'b'.repeat(32), fingerprint_at: 123, force_refresh: true };
+		expect(ScanQueueMessageSchema.safeParse(validMsg).success).toBe(true);
+		expect(ScanQueueMessageSchema.safeParse(observed).success).toBe(true);
+		for (const invalid of [
+			{ fingerprint: undefined }, { fingerprint_at: undefined }, { force_refresh: false }, { force_refresh: undefined },
+			{ fingerprint: 'g'.repeat(32) }, { fingerprint: 'a' }, { fingerprint_at: -1 }, { fingerprint_at: 1.5 },
+		]) expect(ScanQueueMessageSchema.safeParse({ ...observed, ...invalid }).success).toBe(false);
+	});
+
 	it.each([
 		[23, false, 'match', true],
 		[24, false, 'match', false],
@@ -210,12 +221,13 @@ describe('processScanMessage', () => {
 		[-1, false, 'match', false],
 		[1, true, 'match', false],
 		[1, false, 'different', false],
-	] as const)('age %ih, forced %s, fingerprint %s, reuses %s', async (hours, force_refresh, fingerprint, reuse) => {
+		[1, false, 'match', false, 'uncommitted'],
+	] as const)('age %ih, forced %s, fingerprint %s, reuses %s', async (hours, force_refresh, fingerprint, reuse, observedFingerprint?: string) => {
 		const now = Date.now();
 		const scan_at = now - hours * 3600000;
 		const findings = [{ category: 'spf', severity: 'low', title: 'spf_soft', detail: '~all' }];
 		const prior = {
-			score: 74, grade: 'C+', maturityStage: 3, findings, refusedLookups: 0,
+			score: 74, grade: 'C+', maturityStage: 3, findings, refusedLookups: 0, observedFingerprint,
 			scoringModelVersion: SCORING_MODEL_VERSION,
 			scoringConfigHash: computeScoringConfigHash(parseScoringConfigCached(undefined)),
 		};

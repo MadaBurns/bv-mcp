@@ -98,8 +98,8 @@ const DUE_DOMAINS_SQL = `
 	ORDER BY max(COALESCE(last_scanned_at, 0), COALESCE(fingerprint_at, 0)), domain
 	LIMIT ?
 `;
-const UPDATE_FINGERPRINT_SQL =
-	'UPDATE domains SET fingerprint = ?, fingerprint_at = ? WHERE domain = ?';
+const TOUCH_INSPECTION_SQL =
+	'UPDATE domains SET fingerprint_at = ? WHERE domain = ? AND (fingerprint_at IS NULL OR fingerprint_at < ?)';
 /**
  * Cloudflare can deliver the weekly `0 2 * * SUN` event twice or let a slow tick
  * overlap the next invocation. A tenant cycle that started this recently belongs
@@ -531,11 +531,21 @@ async function rescanTenant(
 	const cycleId = deps.newCycleId();
 	let queuedCount = 0;
 	let erroredCount = 0;
-	const selectedDomains: string[] = [];
+	const selectedDomains: (ScanQueueMessage & { fingerprint_at: number })[] = [];
+
+	// Rotate even ungraded domains through the capped due list (SQ-533).
+	// Only a completed scan may publish the observed hash.
+	async function touchInspection(domain: string, at: number) {
+		try {
+			await tenantDb.prepare(TOUCH_INSPECTION_SQL).bind(at, domain, at).run();
+		} catch {
+			// Best-effort rotation. Never suppress a due scan on a failed touch.
+		}
+	}
 
 	for (const row of dueDomains) {
 		try {
-			const fp = await computeFingerprint(row.domain, { dnsQuery: deps.dnsQuery });
+			const fp = await computeFingerprint(row.domain, { dnsQuery: deps.dnsQuery, now: deps.now });
 			if (fp.kind === 'error') {
 				erroredCount += 1;
 				continue;
@@ -546,17 +556,19 @@ async function rescanTenant(
 
 			const shouldEnqueue = row.last_scanned_at === null || fingerprintsDiffer(fp.fingerprint, row.fingerprint) || stale;
 
-			// Always refresh the cached fingerprint so silent drift is captured even
-			// when we skip the scan.
-			try {
-				await tenantDb.prepare(UPDATE_FINGERPRINT_SQL).bind(fp.fingerprint, fp.capturedAt, row.domain).run();
-			} catch {
-				// Best-effort cache refresh — don't surface as cycle error.
+			if (!shouldEnqueue) {
+				await touchInspection(row.domain, fp.capturedAt);
+				continue;
 			}
 
-			if (!shouldEnqueue) continue;
-
-			selectedDomains.push(row.domain);
+			selectedDomains.push({
+				cycle_id: cycleId,
+				sub_tenant_id: tenant.id,
+				domain: row.domain,
+				force_refresh: true,
+				fingerprint: fp.fingerprint,
+				fingerprint_at: fp.capturedAt,
+			});
 		} catch (err) {
 			erroredCount += 1;
 			logError(err instanceof Error ? err : String(err), {
@@ -625,9 +637,12 @@ async function rescanTenant(
 	// consumer can run. A failed insert above publishes no work.
 	let sendErrors = 0;
 	const sendLoopStartedAt = Date.now();
-	for (const domain of selectedDomains) {
+	for (const message of selectedDomains) {
+		// Only the winning dispatch can touch queued work. Otherwise a duplicate
+		// tick would invalidate an observation that is still in flight.
+		await touchInspection(message.domain, message.fingerprint_at);
 		try {
-			await env.BV_SCANNER_QUEUE!.send({ cycle_id: cycleId, sub_tenant_id: tenant.id, domain }, { contentType: 'json' });
+			await env.BV_SCANNER_QUEUE!.send(message, { contentType: 'json' });
 			queuedCount += 1;
 		} catch (err) {
 			sendErrors += 1;

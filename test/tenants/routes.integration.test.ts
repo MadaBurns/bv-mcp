@@ -263,7 +263,7 @@ describe('POST /internal/tenants/scan', () => {
 		const domain = 'cached.example.com';
 		const key = resolveScanCacheKey(domain);
 		const measuredAt = Date.now() - 60000;
-		const hash = computeScoringConfigHash(parseScoringConfigCached(customEnv.SCORING_CONFIG));
+		const hash = computeScoringConfigHash(parseScoringConfigCached(typeof customEnv.SCORING_CONFIG === 'string' ? customEnv.SCORING_CONFIG : undefined));
 		await cacheSet(key, {
 			...makeScanDomainResult(domain), timestamp: new Date(measuredAt).toISOString(),
 			scoringModelVersion: SCORING_MODEL_VERSION, scoringConfigHash: matches ? hash : 'old',

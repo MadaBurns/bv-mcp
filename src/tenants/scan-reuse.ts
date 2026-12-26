@@ -57,6 +57,10 @@ export async function scanPreflight(
 		const measurement = reusableScan(row, clock(), configHash);
 		if (measurement) {
 			const saved = await db.prepare('SELECT fingerprint FROM domains WHERE domain = ?').bind(domain).first<{ fingerprint: string | null }>();
+			// A late delivery or failed fallback stamp can leave the newest scan
+			// associated with a different observation from the domain's.
+			const observed = measurement.snapshot.observedFingerprint;
+			if (observed !== undefined && observed !== saved?.fingerprint) return { forceRefresh: true };
 			const fp = await computeFingerprint(domain);
 			if (fp.kind === 'ok' && !fingerprintsDiffer(fp.fingerprint, saved?.fingerprint ?? null)) {
 				return { measurement, forceRefresh: false };
