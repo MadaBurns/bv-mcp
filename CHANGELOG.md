@@ -12,7 +12,7 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ### Added
 
-- An optional `BV_MCP_ASSESS_KEY` opens twelve single-domain checks on `/internal/tools/call` and nothing else. Unset, weak or reused, it opens nothing. A structured answer to this caller also names the server release. No change to public tools, scores or grades.
+- An optional `BV_MCP_ASSESS_KEY` opens twelve single-domain checks on `/internal/tools/call` and nothing else. Unset or shorter than 32 bytes, it opens nothing. It must be a new value: if it equals any other secret, the whole Worker answers 503 until that is fixed. A structured answer to this caller also names the server release. No change to public tools, scores or grades.
 
 ## [3.138.0] - 2026-12-24
 

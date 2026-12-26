@@ -36,6 +36,8 @@ Prerequisites:
    256-bit value on bv-mcp and `bv-dmarc-worker` for the single-call SPF fallback.
    `BV_MCP_ASSESS_KEY` is optional. It opens twelve single-domain checks on
    `/internal/tools/call` and nothing else. Unset, or shorter than 32 bytes, it opens nothing.
+   Generate a new value. If it equals any other secret, the whole Worker answers 503 and its
+   scheduled and queued work stops.
    `ALERT_WEBHOOK_URL` (#1073, §8) is required —
    `scripts/inject-private-config.cjs` fails the deploy closed unless
    `wrangler secret list` shows it provisioned.
