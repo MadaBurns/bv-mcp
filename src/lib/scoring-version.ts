@@ -988,8 +988,24 @@
  *   60, and 1536 and 2047 bits stay at 85. When the wildcard lookups fail, DKIM can be scored where it
  *   was not assessed, because the key now raises a finding. Population impact is UNMEASURED against the
  *   corpus. No scoring weights, severity penalties, thresholds or profile rules changed.
+ * - 2.15.0 — HTTP security does not grade a refusal page reached through a redirect (dns-checks
+ *   2.19.0). SCORE-BEARING for affected sites. When a site redirected and the page it led to refused
+ *   HEAD, that page's own headers were graded: a strict refusal page passed, and a bare one scored 45
+ *   with missing-header findings. If GET is refused there too, the category is now not assessed and
+ *   excluded. The GET retry also keeps using GET through redirects, so a site that refuses only HEAD
+ *   is graded on its real page, and one whose redirected GET fails to load is not assessed.
+ *   Measured 2026-12-25 with dns-checks 2.11.0 from one home network: 33 of 139 graded results, out
+ *   of 174 well-known sites, came from a refusal page. Overall score impact is UNMEASURED. No scoring
+ *   weights, severity penalties, thresholds or profile rules changed.
+ * - 2.16.0 — SPF that lets every server send through an include or redirect is reported like a direct
+ *   `+all` (dns-checks 2.20.0). SCORE-BEARING for affected domains, downward only. An include or
+ *   redirect that RFC 7208 evaluation takes to a `+all` raises the critical "Permissive SPF: +all"
+ *   finding. Before, an include raised nothing and a redirect a low finding with no penalty, so both
+ *   scored 100; each now scores 60 when there is no other finding. A failed lookup raises no such
+ *   finding by itself, and no lookup was added. Population impact is UNMEASURED. No scoring weights,
+ *   severity penalties, thresholds or profile rules changed.
  */
-export const SCORING_MODEL_VERSION = '2.14.0';
+export const SCORING_MODEL_VERSION = '2.16.0';
 
 /** Marker returned for an unset / default (un-overridden) scoring config. */
 const DEFAULT_CONFIG_MARKER = 'default';

@@ -17,6 +17,7 @@ export {
 	findingsIndicateMissingControl,
 	findingsIndicatePartialEnforcement,
 	spfAllQualifier,
+	spfAllowsAnySender,
 	mtaStsPolicyMode,
 	dmarcPolicyTag,
 	dmarcSubdomainPolicy,

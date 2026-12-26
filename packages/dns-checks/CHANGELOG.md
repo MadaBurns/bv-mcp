@@ -4,6 +4,40 @@ All notable changes to `@blackveil/dns-checks` are documented here. The format i
 
 ## [Unreleased]
 
+## [2.20.0]
+
+This is scoring model 2.16.0.
+
+### Added
+
+- The critical "Permissive SPF: +all" finding carries `metadata.allowsAnySender: true`, when every server passes SPF, through the domain's own `+all` or bare `all` or through an include or redirect. `?all`, which shares the title prefix and severity, does not carry it. Neither does a `+all` that receivers do not reach, such as one beside a second SPF record, a syntax error or an include without SPF; that finding stays critical. `spfAllowsAnySender(result)` is exported to read it. The result's `metadata.spfAll` is still the term the domain publishes itself.
+- `findOpenSpfPath` and `observeSpfRecord`, the rule behind that finding, are exported for callers that read the records themselves.
+
+### Fixed
+
+- `checkSPF` reports a `critical` "Permissive SPF: +all" finding when an `include:` or `redirect=` leads to a record that lets every server send, at any depth it reads. It carries the same metadata as the finding for a domain's own `+all`, and its detail names the records on the way. Before, an include raised nothing and scored 100, and a redirect raised a `low` finding and scored 100. Without other findings, each now scores 60, as a direct `+all` does.
+- The low "SPF redirect target allows any sender: +all" finding is no longer added beside it. The `?all` form of that finding is unchanged.
+- An include or redirect target whose record starts with a space counts as having no SPF, as RFC 7208 says.
+- The low "SPF syntax error" finding, which changes no score, now also covers a domain that does not end in a dot and a name (`a:192.0.2.1`, `include:mailhost`), a malformed macro, an unknown mechanism that holds a macro, an `ip4:` or `ip6:` term with a macro, a leading zero in an `ip4:` octet or in an `ip4:` or `ip6:` prefix length, and a character outside visible ASCII, such as a tab or a no-break space between terms. `findSpfSyntaxErrors` returns these terms too.
+
+The reading follows RFC 7208. An include with `-`, `~` or `?` in front, a redirect beside an `all`, and anything after a matching `all` let nobody in. The same holds where a receiver would return PermError first: a syntax error, two SPF records at one name, an include or redirect target without SPF, or an eleventh lookup. A lookup that was not answered raises no such finding by itself. When a plain include could not be read and a later include or redirect was read and lets every server send, the finding is still raised, because a working rule at the unread name could only let a server in or be stepped over, unless its own lookups pass the limit of ten. When the unread include has `-`, `~` or `?` in front, it is not raised, because that include could refuse the server first. No lookup was added.
+
+Limits: an include whose name holds a macro is stepped over like one that could not be read. An `ip4:0.0.0.0/0` inside an included record is not covered. The limit on lookups that return nothing is not modelled for `a`, `mx` and `exists`. An open include is missed when the names read before it use up the ten lookups, even where a receiver would stop reading those names sooner; the "Too many DNS lookups" finding still appears.
+
+The affected population has not been measured.
+
+## [2.19.0]
+
+This is scoring model 2.15.0.
+
+### Fixed
+
+- `checkHTTPSecurity` is not assessed (`checkStatus: 'error'`) when a site redirects and the page it leads to refuses both HEAD and GET. Before, the refusal page's own headers were graded: a strict one passed, and a bare one scored 45 with missing-header findings.
+- After HEAD is refused with 403 or 405, the GET retry keeps using GET through redirects. Before, it went back to HEAD, so a site that refuses only HEAD was refused again and its real page was never read. If a GET after a redirect then fails to load, the check is not assessed and `partial`.
+- The bodies of GET retries are always released.
+
+Scores can move. An affected site that refuses GET too no longer has an `http_security` result. In one run on 25 December 2026 from a single home network, 33 of the 139 results that dns-checks 2.11.0 graded, out of 174 well-known sites, came from a refusal page. The affected share of other domains, or from other networks, has not been measured.
+
 ## [2.18.0]
 
 This is scoring model 2.14.0. It brings the DKIM key-size change of dns-checks 2.12.1 (scoring model 2.7.1) to the current package. The code that handles failed lookups is that of dns-checks 2.17.0. A score given below for one key is for a domain with that key only and no other finding.

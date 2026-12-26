@@ -165,7 +165,8 @@ export { parseCaaParameters, MAX_CAA_ISSUERS, MAX_CAA_TOKEN_LENGTH, TRUNCATION_M
 export type { CaaParameters } from './checks/caa-analysis';
 
 // SPF record helpers. Not in the `./checks` barrel, where every `check*` export is a whole check.
-export { checkBroadIpRanges, findSpfSyntaxErrors } from './checks/spf-analysis';
+export { checkBroadIpRanges, findOpenSpfPath, findSpfSyntaxErrors, observeSpfRecord } from './checks/spf-analysis';
+export type { SpfTargetObservation } from './checks/spf-analysis';
 
 // The names every default takeover sweep covers, so a caller can tell which of them were read.
 export { KNOWN_SUBDOMAINS } from './checks/subdomain-takeover-analysis';

@@ -137,7 +137,8 @@ function deriveSpfPosture(result: CheckResult): SpfPosture {
 	// No record, or several (RFC 7208 §4.5: receivers PermError on >1 and apply no
 	// SPF at all) — either way there is no usable sender policy.
 	if (hasFindingTitled(result, 'No SPF record found') || hasFindingTitled(result, 'Multiple SPF records')) return 'unusable';
-	// `Permissive SPF: +all` / `Permissive SPF: ?all` — every sender authorized.
+	// `Permissive SPF: +all` (the domain's own, or through an include or redirect) lets every sender
+	// pass; `Permissive SPF: ?all` refuses none.
 	if (hasFindingTitled(result, 'Permissive SPF:')) return 'permissive';
 	if (hasFindingTitled(result, 'SPF soft fail')) return 'soft_fail';
 	if (hasFindingTitled(result, "No 'all' mechanism")) return 'no_all';
