@@ -116,6 +116,113 @@ describe('checkHTTPSecurity — a never-completed probe is inconclusive, not a m
 		expect(result.findings.some((f) => f.metadata?.missingControl === true)).toBe(false);
 	});
 
+	describe('a redirect that ends in a refusal', () => {
+		const STRICT_HEADERS = {
+			'content-security-policy': "default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+			'x-frame-options': 'DENY',
+			'x-content-type-options': 'nosniff',
+			'referrer-policy': 'no-referrer',
+			'permissions-policy': 'camera=()',
+		};
+		/** The apex redirects to /home; `home` answers there, by request method. */
+		const redirectsHome =
+			(home: (method: string) => Response): FetchFunction =>
+			async (url, init) =>
+				url === 'https://example.com/home'
+					? home(init?.method ?? 'GET')
+					: new Response(null, { status: 301, headers: { location: 'https://example.com/home' } });
+
+		it.each([
+			['403 with strict headers', 403, STRICT_HEADERS],
+			['403 with no headers', 403, {}],
+			['405 with strict headers', 405, STRICT_HEADERS],
+			['405 with no headers', 405, {}],
+		])('%s is not assessed, so the refusal page is never graded', async (_label, status, headers) => {
+			const result = await checkHTTPSecurity(
+				'example.com',
+				redirectsHome(() => new Response(null, { status, headers })),
+			);
+			expect(result.checkStatus).toBe('error');
+			expect(result.score).toBe(0);
+			expect(result.passed).toBe(false);
+			expect(result.findings).toHaveLength(1);
+			expect(result.findings[0].title).toBe('HTTP check blocked by security appliance');
+			expect(result.findings[0].detail).toContain(`HTTP ${status}`);
+			expect(result.findings[0].metadata).toMatchObject({ inconclusive: true });
+			expect(result.findings[0].metadata?.missingControl).toBeUndefined();
+		});
+
+		it.each([401, 404, 429])('is not assessed when the GET retry ends in HTTP %s', async (status) => {
+			const result = await checkHTTPSecurity(
+				'example.com',
+				redirectsHome((method) => new Response(null, { status: method === 'HEAD' ? 403 : status, headers: STRICT_HEADERS })),
+			);
+			expect(result.checkStatus).toBe('error');
+			expect(result.score).toBe(0);
+			expect(result.findings[0].title).toBe('HTTP request rejected');
+			expect(result.findings[0].metadata).toMatchObject({ inconclusive: true });
+		});
+
+		it.each([403, 405])('grades the real page when only HEAD is refused there with %s', async (headStatus) => {
+			const result = await checkHTTPSecurity(
+				'example.com',
+				redirectsHome((method) =>
+					method === 'HEAD' ? new Response(null, { status: headStatus }) : new Response('page', { status: 200, headers: STRICT_HEADERS }),
+				),
+			);
+			expect(result.checkStatus).toBeUndefined();
+			expect(result.passed).toBe(true);
+			expect(result.findings.some((f) => f.title === 'No Content-Security-Policy')).toBe(false);
+		});
+
+		it.each([
+			['strict headers', STRICT_HEADERS],
+			['no headers', {}],
+		])('is not assessed when HEAD is refused and the GET hop then fails, on a redirect with %s', async (_label, headers) => {
+			const result = await checkHTTPSecurity('example.com', async (url, init) => {
+				if (url !== 'https://example.com/home') {
+					return new Response(null, { status: 301, headers: { ...headers, location: 'https://example.com/home' } });
+				}
+				if (init?.method === 'HEAD') return new Response(null, { status: 403 });
+				throw new Error('connection reset');
+			});
+			expect(result.checkStatus).toBe('error');
+			expect(result.score).toBe(0);
+			expect(result.passed).toBe(false);
+			expect(result.partial).toBe(true);
+			expect(result.findings).toHaveLength(1);
+			expect(result.findings[0].title).toBe('HTTPS connection failed');
+			expect(result.findings[0].metadata).toMatchObject({ inconclusive: true });
+			expect(result.findings[0].metadata?.missingControl).toBeUndefined();
+		});
+	});
+
+	describe('every GET body is released', () => {
+		/** Refuses HEAD, answers each GET with a tracked body, and counts the bodies left open. */
+		const openBodiesAfter = async (answer: (url: string) => ResponseInit): Promise<number> => {
+			let open = 0;
+			await checkHTTPSecurity('example.com', async (url, init) => {
+				if (init?.method === 'HEAD') return new Response(null, { status: 403 });
+				open++;
+				const body = new ReadableStream({
+					cancel() {
+						open--;
+					},
+				});
+				return new Response(body, answer(url));
+			});
+			return open;
+		};
+
+		it.each([
+			['the GET is refused too', () => ({ status: 403 })],
+			['the page loads', () => ({ status: 200 })],
+			['the redirects never end', () => ({ status: 301, headers: { location: 'https://example.com/again' } })],
+		])('when %s', async (_label, answer) => {
+			expect(await openBodiesAfter(answer)).toBe(0);
+		});
+	});
+
 	it('the robots.txt skip is NOT zeroed — a voluntary abstention, not a failed probe', async () => {
 		const result = await checkHTTPSecurity('example.com', async () => {
 			throw new RobotsDisallowedError('disallowed');
