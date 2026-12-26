@@ -15,6 +15,16 @@ Some HTTP security scores can change (scoring model 2.15.0, dns-checks 2.19.0). 
 - **`check_http_security` does not grade a refusal page.** When a site redirects and the page it leads to refuses the request, the result is not assessed. Before, a refusal page with strict headers passed and one without them was reported as missing every header.
 - A site that answers only HEAD requests with 403 or 405 after a redirect is now graded on its real page.
 
+### Removed
+
+- An unused setup field in `smithery.yaml`. The manifest now lists the plain server address.
+
+## [3.139.0] - 2026-12-26
+
+### Added
+
+- An optional `BV_MCP_ASSESS_KEY` opens twelve single-domain checks on `/internal/tools/call` and nothing else. Unset or shorter than 32 bytes, it opens nothing. It must be a new value: if it equals any other secret, the whole Worker answers 503 until that is fixed. A structured answer to this caller also names the server release. No change to public tools, scores or grades.
+
 ## [3.138.0] - 2026-12-24
 
 Some DKIM scores can change (scoring model 2.14.0, dns-checks 2.18.0). DKIM scores lower for a domain whose only RSA key is complete, in the usual encoding with exponent 65537, and of 1816 to 2047 or 656 to 1023 bits, when there is no other DKIM finding and every lookup is answered. With several keys, or with a cut-off or oversized key, the score can fall, rise or stay the same.
