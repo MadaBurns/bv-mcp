@@ -44,8 +44,8 @@ export interface TenantScanSnapshot {
 	scoringModelVersion?: string;
 	scoringConfigHash?: string;
 	refusedLookups?: number;
-	/** DNS observed before this scheduled scan, even if publishing its stamp failed. */
-	observedFingerprint?: string;
+	/** Confirmed scheduled DNS, or null when the observation could not be verified. */
+	observedFingerprint?: string | null;
 	score: number | null;
 	grade: string | null;
 	maturityStage: number | null;
@@ -145,7 +145,9 @@ export function parseTenantScanSnapshot(json: string | null | undefined): Tenant
 	return {
 		...(typeof candidate.scoringModelVersion === 'string' && { scoringModelVersion: candidate.scoringModelVersion }),
 		...(typeof candidate.scoringConfigHash === 'string' && { scoringConfigHash: candidate.scoringConfigHash }),
-		...(typeof candidate.observedFingerprint === 'string' && { observedFingerprint: candidate.observedFingerprint }),
+		...('observedFingerprint' in candidate && {
+			observedFingerprint: typeof candidate.observedFingerprint === 'string' ? candidate.observedFingerprint : null,
+		}),
 		...(typeof candidate.refusedLookups === 'number' && { refusedLookups: candidate.refusedLookups }),
 		score: typeof candidate.score === 'number' ? candidate.score : null,
 		grade: typeof candidate.grade === 'string' ? candidate.grade : null,

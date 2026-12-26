@@ -729,7 +729,7 @@ describe('Tenant weekly rescan coverage against real D1 (SQ-496)', () => {
 				BV_SCANNER_QUEUE: {
 					send: async (message) => {
 						enqueued.push(message.domain);
-						expect(await processScanMessage(message, 1, env as never, { ...ctx, now: () => now + stampLagMs })).toBe('ack');
+						expect(await processScanMessage(message, 1, env as never, { ...ctx, dnsQuery, now: () => now + stampLagMs })).toBe('ack');
 					},
 				},
 			},
@@ -885,7 +885,7 @@ describe('Tenant weekly rescan coverage against real D1 (SQ-496)', () => {
 			await seedDomains([domain]);
 			await tenant.prepare('UPDATE domains SET fingerprint = ?').bind('a'.repeat(32)).run();
 			const message = { cycle_id: 'failed', sub_tenant_id: 'tenant-1', domain, force_refresh: true, fingerprint: 'b'.repeat(32), fingerprint_at: T0 };
-			const snapshot = { score: 81, grade: 'B+', maturityStage: 2, refusedLookups: 0, findings: [] };
+			const snapshot = { score: 81, grade: 'B+', maturityStage: 2, refusedLookups: 0, findings: [], observedFingerprint: message.fingerprint };
 			const read = () => tenant.prepare('SELECT fingerprint, last_scanned_at FROM domains').first();
 			await tenant.exec("CREATE TRIGGER fail_hash BEFORE UPDATE OF fingerprint ON domains BEGIN SELECT RAISE(ABORT, 'failed'); END");
 			await persistScan(fallback, message, snapshot, () => T0 + 1);
@@ -907,21 +907,49 @@ describe('Tenant weekly rescan coverage against real D1 (SQ-496)', () => {
 			}
 			expect(messages).toHaveLength(1);
 			const { processScanMessage } = await import('../../src/tenants/queue-consumer');
-			expect(await processScanMessage(messages[0], 1, env as never, { ...ctx, now: () => T0 + 2000 })).toBe('ack');
+			expect(await processScanMessage(messages[0], 1, env as never, { ...ctx, dnsQuery: dns('v=spf1 -all'), now: () => T0 + 2000 })).toBe('ack');
 			expect(await tenant.prepare('SELECT fingerprint FROM domains').first('fingerprint')).toMatch(/^[a-f0-9]{32}$/);
+		});
+
+		it('keeps the last successful fingerprint when DNS changes before delivery and saves the cycle once', async () => {
+			const domain = 'delayed.example.com';
+			await seedDomains([domain]);
+			expect(await weeklyTick(T0, dns('v=spf1 -all'))).toEqual([domain]);
+			const saved = () => tenant.prepare('SELECT fingerprint, last_scanned_at FROM domains').first();
+			const original = await saved();
+			const messages: unknown[] = [];
+			const env = { ...environment(), BV_SCANNER_QUEUE: { send: async (message: unknown) => messages.push(message) } };
+			await handleTenantWeeklyRescan(env, ctx, { now: () => T0 + WEEK_MS, dnsQuery: dns('v=spf1 ~all') });
+			expect(messages).toHaveLength(1);
+			const { processScanMessage } = await import('../../src/tenants/queue-consumer');
+			for (const attempt of [1, 2]) {
+				expect(await processScanMessage(messages[0], attempt, env as never, {
+					...ctx, now: () => T0 + WEEK_MS + 3000, dnsQuery: dns('v=spf1 -all'),
+				})).toBe('ack');
+			}
+			expect(await saved()).toEqual(original);
+			expect(await tenant.prepare('SELECT COUNT(*) AS n FROM scans').first('n')).toBe(2);
+			const latest = await tenant.prepare('SELECT result_json FROM scans ORDER BY scan_at DESC LIMIT 1').first<string>('result_json');
+			expect(JSON.parse(latest!)).toMatchObject({ score: 81, observedFingerprint: null });
 		});
 
 		it('publishes only successful fresh observations and rejects stale, tied and duplicate deliveries', async () => {
 			const { processScanMessage, MAX_ATTEMPTS } = await import('../../src/tenants/queue-consumer');
 			const domain = 'changed.example.com';
-			const a = 'a'.repeat(32);
-			const b = 'b'.repeat(32);
+			const { computeFingerprint } = await import('../../src/tenants/dns-fingerprint');
+			const current = dns('v=spf1 -all');
+			const prior = dns('v=spf1 ~all');
+			const first = await computeFingerprint(domain, { dnsQuery: prior });
+			const second = await computeFingerprint(domain, { dnsQuery: current });
+			if (first.kind !== 'ok' || second.kind !== 'ok') throw new Error('fixture fingerprint');
+			const a = first.fingerprint;
+			const b = second.fingerprint;
 			await seedDomains([domain]);
 			await tenant.prepare('UPDATE domains SET fingerprint = ?, fingerprint_at = ?, last_scanned_at = ?').bind(a, T0, T0 - DAY_MS).run();
 			const saved = () => tenant.prepare('SELECT fingerprint FROM domains WHERE domain = ?').bind(domain).first('fingerprint');
 			const consume = (id: string, fingerprint: string, at: number, attempt = 1) =>
 				processScanMessage({ cycle_id: id, sub_tenant_id: 'tenant-1', domain, force_refresh: true, fingerprint, fingerprint_at: at },
-					attempt, environment() as never, { ...ctx, now: () => T0 + 5000 + handleToolsCallMock.mock.calls.length });
+					attempt, environment() as never, { ...ctx, dnsQuery: fingerprint === b ? current : prior, now: () => T0 + 5000 + handleToolsCallMock.mock.calls.length });
 			for (const id of ['current', 'older', 'tie', 'refused']) await cycle(id, T0, 1);
 			handleToolsCallMock.mockResolvedValueOnce({ isError: true, content: [] });
 			expect(await consume('current', b, T0)).toBe('retry');

@@ -68,6 +68,8 @@ export type DnsFingerprintResult =
 /** Options for `computeFingerprint`. */
 export interface ComputeFingerprintOptions {
 	now?: () => number;
+	/** Publishing a scan requires definitive answers for every fingerprint input. */
+	requireComplete?: boolean;
 	/** Override the underlying DNS query implementation (used for testing). Defaults to `queryDns`. */
 	dnsQuery?: DnsQueryFn;
 	/** Forwarded to each `dnsQuery` call. */
@@ -263,7 +265,10 @@ export async function computeFingerprint(
 
 	const allFailed =
 		!queries.spf.ok && !queries.dmarc.ok && !queries.mx.ok && !queries.ns.ok && !queries.caa.ok;
-	if (allFailed) {
+	const incomplete = options.requireComplete && Object.values(queries).some(
+		(q) => !q.ok || q.response.TC || (q.response.Status !== 0 && q.response.Status !== 3),
+	);
+	if (allFailed || incomplete) {
 		return { kind: 'error', domain: lower, reason: 'dns_failure' };
 	}
 

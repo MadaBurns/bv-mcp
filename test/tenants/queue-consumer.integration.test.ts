@@ -203,6 +203,38 @@ describe('processScanMessage', () => {
 		domain: 'example.com',
 	};
 
+	it.each(['matching', 'changed', 'failed', 'partial', 'servfail'])('checks scheduled DNS after a delay (%s)', async (state) => {
+		const { processScanMessage } = await import('../../src/tenants/queue-consumer');
+		const { reusableScan } = await import('../../src/tenants/scan-reuse');
+		const { customEnv, tenantCalls } = buildEnv({ SCORING_CONFIG: undefined });
+		const configHash = computeScoringConfigHash(parseScoringConfigCached(undefined));
+		const dns: dnsFingerprint.DnsQueryFn = async (name) => ({
+			Status: 0, TC: false, RD: true, RA: true, AD: false, CD: false, Question: [],
+			Answer: [{ name, type: 16, TTL: 60, data: '"v=spf1 -all"' }],
+		});
+		const fp = await dnsFingerprint.computeFingerprint(validMsg.domain, { dnsQuery: dns });
+		if (fp.kind !== 'ok') throw new Error('fixture fingerprint');
+		const dnsQuery: dnsFingerprint.DnsQueryFn = async (domain, type) => {
+			if (state === 'failed' || (state === 'partial' && type === 'MX')) throw new Error('lookup failed');
+			const result = await dns(domain, type);
+			if (state === 'servfail' && type === 'MX') return { ...result, Status: 2 };
+			return state === 'changed' ? { ...result, Answer: [] } : result;
+		};
+		handleToolsCallMock.mockImplementation(async (_call, _kv, options) => {
+			(options as { scanResultCapture: (r: unknown) => void }).scanResultCapture({
+				...makeScanDomainResult(validMsg.domain), scoringConfigHash: configHash,
+			});
+			return { content: [] };
+		});
+		const msg = { ...validMsg, force_refresh: true, fingerprint: fp.fingerprint, fingerprint_at: 1 };
+		expect(await processScanMessage(msg, 1, customEnv, { ...makeCtx(), now: () => 5000, dnsQuery })).toBe('ack');
+		const result_json = tenantCalls.find((c) => c.sql === SCANS_INSERT_SQL)!.binds[7] as string;
+		const matching = state === 'matching';
+		expect(JSON.parse(result_json)).toMatchObject({ score: 80, observedFingerprint: matching ? fp.fingerprint : null });
+		expect(!!reusableScan({ result_json, scan_at: 5000 }, 5001, configHash)).toBe(matching);
+		expect(tenantCalls.some((c) => c.sql.startsWith(STAMP_PREFIX))).toBe(matching);
+	});
+
 	it('accepts legacy messages and only accepts a complete, forced DNS observation', async () => {
 		const { ScanQueueMessageSchema } = await import('../../src/schemas/tenant-internal');
 		const observed = { ...validMsg, fingerprint: 'b'.repeat(32), fingerprint_at: 123, force_refresh: true };

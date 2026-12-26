@@ -22,6 +22,7 @@ export function reusableScan(row: ScanRow, now: number, configHash: string): Mea
 		snapshot.score === null ||
 		!snapshot.grade ||
 		snapshot.refusedLookups !== 0 ||
+		snapshot.observedFingerprint === null ||
 		snapshot.scoringModelVersion !== SCORING_MODEL_VERSION ||
 		snapshot.scoringConfigHash !== configHash
 	) return null;

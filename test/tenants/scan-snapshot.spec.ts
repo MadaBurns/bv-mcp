@@ -140,7 +140,7 @@ describe('tenant scan reuse', () => {
 	});
 	it.each([
 		{ score: null }, { grade: null }, { scoringModelVersion: undefined }, { scoringConfigHash: undefined },
-		{ refusedLookups: undefined }, { scoringModelVersion: 'old' }, { scoringConfigHash: 'other' }, { refusedLookups: 3 },
+		{ observedFingerprint: null }, { refusedLookups: undefined }, { scoringModelVersion: 'old' }, { scoringConfigHash: 'other' }, { refusedLookups: 3 },
 	])('reads but does not replay %o', (override) => {
 		const result_json = JSON.stringify({ ...snapshot, ...override });
 		expect(parseTenantScanSnapshot(result_json)).toEqual(JSON.parse(result_json));
