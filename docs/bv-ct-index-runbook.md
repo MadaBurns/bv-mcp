@@ -617,8 +617,13 @@ The first trial that met its entry gate ran on 2026-12-18 at `02:31` UTC against
 queue was empty before and after. At the peak there were 252 T0 runs and 4,917 T1 runs. Caller controls passed
 (matching caller 200, other caller 401, no credentials 401). The result was **28 of 28 HTTP 200, p95 1098.98 ms**
 (median 289.95 ms, maximum 1205.08 ms, the first `amazonaws.com` request). This passes the unchanged gate at that
-hour. It was early in the UTC day, when T1 holds the fewest runs; a trial late in the UTC day, the hour of the failed
-`22:31` measurement, is still required before the latency acceptance is treated as settled.
+hour. It was early in the UTC day, when T1 holds the fewest runs, so a trial in the hour of the failed `22:31`
+measurement was still required.
+
+That trial ran the same day at `22:31` UTC. The `22:17` plan applied all 155 unique jobs with no failed invocation, the
+compact queue was empty, and the caller controls passed. There were 166 T0 runs and 3,563 T1 runs before it. The result was
+**28 of 28 HTTP 200, p95 972.91 ms** (maximum 1032.18 ms). Both hours pass the unchanged gate, so the latency acceptance is
+settled. In production, all 1,086 `/enumerate` requests in the seven days to 2026-12-26 answered 200.
 
 The retained-baseline #1147 measurement failed: **2 of 28 requests returned 503 and p95 was 1573.98 ms**. Keep that
 failure with the evidence. The phase/coalescing candidate also failed its peak gate (2/28 HTTP 503, p95 1594.84 ms) and
@@ -811,11 +816,11 @@ estimate assumed (single-tick extrapolation, **unverified**), so check the real 
 **Daily automatic check.** The main Worker's daily cron (`0 8 * * *`, `handleDailyDigest`) reads yesterday's (UTC) row of the ledger
 through `BV_CERTSTREAM` (the read-only `GET /ops/ledger?days=N` route, N from 1 to 14, which answers the admin caller and the `bv-mcp`
 caller only; the main Worker's key slot holds the `bv-mcp` read key, and every other read caller is refused) and sends one alert when
-`r2_class_a` is above 600,000 or `d1_rows` is above 2,500,000 for that day. The ledger's own `d1_rows` count is lower than what D1
+`r2_class_a` is above 250,000 or `d1_rows` is above 1,700,000 for that day. The ledger's own `d1_rows` count is lower than what D1
 bills. The alert names the day, both numbers and both ceilings. It only alerts: it never sets the kill switch, and it sends nothing when
 the binding or token is absent or the sidecar does not answer 200 (a non-200 answer is logged as `ct_index_ledger_unavailable`). When the ledger has
-no row for yesterday it sends nothing and logs `ct_index_ledger_day_missing`; it never alerts on an older day. Lower the ceilings to about twice the new steady level after the
-post-deploy reading (`CT_INDEX_R2_CLASS_A_DAILY_CEILING`, `CT_INDEX_D1_ROWS_DAILY_CEILING` in `src/scheduled.ts`).
+no row for yesterday it sends nothing and logs `ct_index_ledger_day_missing`; it never alerts on an older day. The ceilings are about twice the steady level
+read in December 2026; move them when that level changes (`CT_INDEX_R2_CLASS_A_DAILY_CEILING`, `CT_INDEX_D1_ROWS_DAILY_CEILING` in `src/scheduled.ts`).
 
 Daily, for the first week and weekly after:
 

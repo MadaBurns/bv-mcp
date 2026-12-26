@@ -21,6 +21,10 @@ Some SPF scores can fall (scoring model 2.16.0, dns-checks 2.20.0). A domain who
 - **`resolve_spf_chain` reports open records by the same rule as `check_spf`.** An include that lets anyone send is a new critical `open_include` issue. A redirect that does is `open_redirect`, now critical instead of low. A redirect to `?all` stays low. When a chain passes ten lookups, `resolve_spf_chain` can miss an open record that `check_spf` reports. It still raises nothing for a domain's own `+all`.
 - `explain_finding` says to remove the include or redirect, or have the target's owner fix it, when that is what lets anyone send.
 
+### Changed
+
+- The daily alert on the certificate index's writes fires at a lower level, so a slow rise like December's is reported.
+
 ### Removed
 
 - An unused setup field in `smithery.yaml`. The manifest now lists the plain server address.
