@@ -21,6 +21,7 @@ const EVERY_KEY = {
 	BV_MCP_TOOL_DELEGATION_KEY: 'tool-delegation-key-fixture-0123456789abc',
 	BV_MCP_WATCH_CLEANUP_KEY: 'watch-cleanup-key-fixture-0123456789abcdef',
 	BV_MCP_DMARC_ENRICHMENT_KEY: 'dmarc-enrichment-key-fixture-0123456789ab',
+	BV_MCP_ASSESS_KEY: 'assess-key-fixture-0123456789abcdefghijkl',
 	BV_MCP_OAUTH_MINT_KEY: 'oauth-mint-key-fixture-0123456789abcdefgh',
 	BV_MCP_OAUTH_REVOKE_KEY: 'oauth-revoke-key-fixture-0123456789abcdef',
 	BV_MCP_EMA_ADMIN_KEY: 'ema-admin-key-fixture-0123456789abcdefghi',
