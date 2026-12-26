@@ -316,7 +316,7 @@ The failure mode this guards against is not the two scales coexisting; it is two
 
 ## Scoring Profiles
 
-`computeScanScore()` accepts an optional `DomainContext` that adapts weights based on detected domain purpose. Six profiles exist:
+Pass a `DomainContext` to `computeScanScore()` to select weights for the domain’s purpose. Omitting the context is [deprecated (#1640)](https://github.com/MadaBurns/bv-mcp/issues/1640). The legacy call remains supported until the next major release. Six profiles exist:
 
 | Profile                   | When Detected                              | Key Differences                                                                                   |
 | ------------------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------- |
