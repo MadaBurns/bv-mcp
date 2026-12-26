@@ -120,7 +120,12 @@ describe('scan_domain HTTP redirect with a refused HEAD', () => {
 		function web(url: string, method: string) {
 			if (url === home) {
 				methods.push(method);
-				return new Response(null, { status: method === 'HEAD' ? 403 : status });
+				if (method === 'GET' && status === 200) {
+					return new Response('page', {
+						headers: { 'content-security-policy': "default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'" },
+					});
+				}
+				return new Response(null, { status: 403 });
 			}
 			if (url.replace(/\/$/, '') === 'https://example.com') return new Response(null, { status: 301, headers: { location: home } });
 			return httpResponse('OK');
@@ -144,7 +149,9 @@ describe('scan_domain HTTP redirect with a refused HEAD', () => {
 			expect(actual.findings.some((finding) => finding.metadata?.missingControl)).toBe(false);
 		} else {
 			expect(actual.verdict).toBe('findings');
-			expect(actual.findings.map((finding) => finding.title)).toContain('No Content-Security-Policy');
+			const titles = actual.findings.map((finding) => finding.title);
+			expect(titles).not.toContain('No Content-Security-Policy');
+			expect(titles).toContain('No X-Content-Type-Options');
 			expect(scan.score.categoryScores.http_security).toBe(expected.score);
 		}
 	});
