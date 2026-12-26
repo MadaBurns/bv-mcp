@@ -8,7 +8,7 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
-## [3.139.0] - 2026-12-25
+## [3.139.0] - 2026-12-26
 
 ### Added
 
