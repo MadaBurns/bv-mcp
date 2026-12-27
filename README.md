@@ -438,7 +438,7 @@ The first command emits verified JSON. The second creates a printable offline br
 
 **Native notifications and on-call handoffs**
 
-Apply platform migration 0157 after 0156. Configure the same dedicated random 32-byte base64 `INCIDENT_CHANNEL_KEY` secret on the app and ops Workers. The optional `INCIDENT_CHANNEL_KEY_PRIOR` permits reads during rotation. Reconnect and verify destinations under the new key before retiring the old one. Keep credentials out of exported policies.
+Apply platform migration 0158 after 0157. Configure the same dedicated random 32-byte base64 `INCIDENT_CHANNEL_KEY` secret on the app and ops Workers. The optional `INCIDENT_CHANNEL_KEY_PRIOR` permits reads during rotation. Reconnect and verify destinations under the new key before retiring the old one. Keep credentials out of exported policies.
 
 1. Open Incident response → Notification channels. Managers connect the workspace Slack app with its bot token and signing secret, or Twilio with the account SID, auth token and Messaging Service SID. Replacing a provider clears its destinations. Use the displayed HTTPS callback for Slack interactivity and the Twilio Messaging Service incoming POST webhook.
 2. Each responder registers their own Slack member ID, private Teams workflow URL or consenting mobile number in international format and enters the verification code within ten minutes. The Teams workflow uses the incoming Teams webhook trigger with Anyone authentication and posts the received Adaptive Card to a private chat. Use a two-way Twilio sender. Treat workflow URLs as secrets.
@@ -447,7 +447,7 @@ Apply platform migration 0157 after 0156. Configure the same dedicated random 32
 
 The five-minute sweep skips unavailable or previously tried responders. The management deadline remains in force. A provider accepting a message does not acknowledge an incident. Check the queue when delivery is uncertain. Simulate routing with `blackveil response-policy simulate policy.json` before go-live. Simulation assumes the listed members are eligible and performs no sends.
 
-After applying platform migrations 0155 and 0156 in order, verified owners and admins can open Settings → General → Incident response settings or select Response settings in the incident queue. Start with the small-team or weekly-rotation preset, review the routing preview and publish. Each new incident retains its original policy. Existing incidents and workspaces without a custom policy keep their previous behaviour. Check the availability of named approvers before changing membership.
+After applying platform migrations 0156 and 0157 in order, verified owners and admins can open Settings → General → Incident response settings or select Response settings in the incident queue. Start with the small-team or weekly-rotation preset, review the routing preview and publish. Each new incident retains its original policy. Existing incidents and workspaces without a custom policy keep their previous behaviour. Check the availability of named approvers before changing membership.
 
 Choose a priority order or a Monday 00:00 UTC rotation of up to ten responders. Critical alerts always qualify. High alerts are optional and have separate deadlines. Select management recipients, reminder intervals, email and signed webhook delivery for assignment, approval and overdue events. Webhooks require a subscribed endpoint for `incident` events or all events. The in-app queue remains available. Custom instructions cover five stages across three playbooks. Recovery can require two distinct managers, exclude the restorer and require an evidence reference. References are recorded as text.
 
@@ -463,7 +463,7 @@ Import the draft on the Start step. The workspace checks current roles and webho
 
 **Default workflow**
 
-Open Alerts → Incident response. Platform migration 0155 turns newly admitted, unsuppressed critical tenant alerts into incidents. The first eligible owner by ID takes responsibility, falling back to an admin. Managers can assign another verified workspace member. If nobody qualifies the incident stays unassigned. The queue polls every 15 seconds while visible and pauses during edits.
+Open Alerts → Incident response. Platform migration 0156 turns newly admitted, unsuppressed critical tenant alerts into incidents. The first eligible owner by ID takes responsibility, falling back to an admin. Managers can assign another verified workspace member. If nobody qualifies the incident stays unassigned. The queue polls every 15 seconds while visible and pauses during edits.
 
 Each step has its own target from entry. Acknowledge within 15 minutes, contain within an hour, record restoration within four hours, verify within 24 hours and review within seven days. Managers attest recovery and record impact, cause, lessons, a preventive action, owner and due date. Failed checks return to containment. The response timeline records attestations and evidence references. It does not execute changes or test services.
 
