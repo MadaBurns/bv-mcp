@@ -404,6 +404,23 @@ blackveil vault remediation monthly.json --require m365,remediation --through 20
 
 This offline report lists signed corrective observations, deadlines, evidence IDs and next steps. Exit 4 includes missing corrective evidence or unresolved controls. A verified proof describes the attached observation. Confirm acknowledgement and final closure against the workspace calendar. External shares omit action owners. The collector reads connected records and does not change Microsoft settings, create tickets or modify source approvals.
 
+#### Approval-based Microsoft fixes
+
+In Trends → Evidence vault → Change approvals, the acknowledged assignee proposes a change. An independent verified workspace manager has one hour to review the organisation, exact policy, impact and optional ticket request. The web Worker supports two commercial Microsoft 365 controls. It can disable default user tenant creation and restrict anonymous SharePoint sharing to authenticated external sharing. Each request starts from the matching failing setting. No user-supplied Graph path, tenant or patch is accepted.
+
+This feature is disabled without a separate web Worker secret `CONTROL_FIX_GRAPH`. Provision a JSON array of objects with `workspace` (BlackVeil workspace ID), `org` (connected Microsoft tenant UUID), `client` (dedicated application UUID) and `secret` (application credential). Keep the value in secret storage. Grant only the required Graph application permissions with administrator consent. See [authorization policy](https://learn.microsoft.com/en-us/graph/api/authorizationpolicy-update?view=graph-rest-1.0) for `Policy.ReadWrite.Authorization` and [SharePoint settings](https://learn.microsoft.com/en-us/graph/api/sharepointsettings-update?view=graph-rest-1.0) for `SharePointTenantSettings.ReadWrite.All`. Validate the selected policy in a test organisation first. Existing read-only scan credentials stay separate.
+
+Approval reserves one write and checks the setting again. The Worker sends If-Match when the provider supplies an ETag. Without a version tag the comparison and write are separate operations. A failed or ambiguous response triggers readback. Rechecking never repeats the patch. While the action remains open, a manager can request restoration within 24 hours of approval. A second manager must confirm within one hour and before the 24-hour limit. Restoration reopens the original exposure and stops on changed values or conflicting available versions.
+
+Optional ConnectWise or HaloPSA sync creates a correlated ticket at approval and reads back the linked ticket and provider status ID when available. Rechecks are read-only. Reconcile unconfirmed delivery in the PSA before intervening. BlackVeil does not automatically close external tickets. Daily collection checks the setting and ticket again while the assignment remains active. Resolution requires a later clear Microsoft scan and independently verified proof.
+
+```sh
+blackveil vault change change.json
+blackveil vault change change.json --pack evidence.json
+```
+
+Download the private signed receipt as a manager. The first command checks signature, approvals and recorded readback using the trusted vault key. The second also requires a matching reviewed observation from the same workspace, action, control and owner in the supplied internal volume. Exit 4 means the requested checks are incomplete, including pending rollback or an unconfirmed ticket. Receipts describe a point in time and cannot authenticate the current live setting.
+
 #### Scanner and signer setup
 
 Run `node scripts/vault-scanner.mjs` as an isolated unprivileged service with a maintained ClamAV installation, updated virus databases and a dedicated randomly generated `VAULT_SCAN_TOKEN` of at least 32 characters. It listens on loopback port 8789 by default. Place it behind a private HTTPS proxy that limits request size, disables body and credential logging, and forwards POST requests to `/scan`. Configure the web Worker with that exact HTTPS endpoint as `VAULT_SCAN_URL` and the matching token as a secret. The scanner accepts one file at a time. Retry quarantined uploads after outages or busy responses.

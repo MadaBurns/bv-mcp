@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 
 import { z } from 'zod';
-import { verifyPack, decodeFile, statusOf, controlReadiness,correctiveActions, type EvidencePack } from './vault-format';
+import { changeSchema, changeBytes, type Change } from './change-format';
+import { verifyPack, decodeFile, hashBytes, statusOf, controlReadiness, correctiveActions, type EvidencePack } from './vault-format';
 import { renderBrief } from './brief';
 import { renderMonthlyReview, type ReviewSnapshot } from './monthly-review';
 import { reminderAgenda, calendarFile, calendarSchema } from './renewals';
@@ -58,6 +59,7 @@ Usage:
   blackveil evidence verify <evidence.json> [--format human|json]
   blackveil vault verify <pack.json> [additional volumes...] [--sha256 <single volume manifest digest>]
   blackveil vault scan <pack.json> [additional volumes...]
+  blackveil vault change <receipt.json> [--pack <signed-evidence.json>]
   blackveil vault controls <pack.json> [additional volumes...] [--through YYYY-MM-DD] [--require m365,psa,remediation]
   blackveil vault remediation <pack.json> [additional volumes...] [--through YYYY-MM-DD] [--require m365,psa,remediation]
   blackveil vault extract <pack.json> <evidence ID> --out <file.bin> [--sha256 <manifest digest>]
@@ -678,8 +680,63 @@ async function loadPack(deps: CliDependencies, path: string, expected?: string):
 	}
 }
 
+async function verifyChange(parsed: ParsedArgs, deps: CliDependencies, path: string): Promise<CliExitCode> {
+	assertOptions(parsed, ['--pack'], []);
+	const key = deps.env?.BLACKVEIL_VAULT_PUBLIC_KEY;
+	if (!key || !path || parsed.positionals.length !== 2)
+		throw new CliUsageError('Supply one change receipt and set BLACKVEIL_VAULT_PUBLIC_KEY.');
+	const raw = await parseJsonFile(deps.io, path);
+	let change: Change;
+	try {
+		const receipt = z.strictObject({ change: changeSchema, keyId: z.string(), signature: z.string().length(88) }).parse(raw);
+		change = receipt.change;
+		const der = decodeFile(key.trim());
+		const pub = await crypto.subtle.importKey('spki', der, 'Ed25519', false, ['verify']);
+		if (
+			(await hashBytes(der)) !== receipt.keyId ||
+			!(await crypto.subtle.verify('Ed25519', pub, decodeFile(receipt.signature), changeBytes(change)))
+		)
+			throw new Error();
+	} catch {
+		throw new CliVerificationError('Invalid approval, policy or change signature.');
+	}
+	const now = (deps.now ?? (() => new Date()))().getTime();
+	const applied =
+		change.state === 'verified' &&
+		!!change.approved &&
+		!!change.checkedAt &&
+		change.checkedAt <= now &&
+		!!change.verifiedAt &&
+		change.verifiedAt <= change.checkedAt &&
+		(!change.restoreRequested || change.restoreRequested.at + 3600000 < now);
+	const file = parsed.values.get('--pack');
+	let evidence: string | null = null;
+	if (file) {
+		const { manifest, files } = await loadPack(deps, file);
+		if (manifest.tenantId !== change.workspace || manifest.disclosure)
+			throw new CliVerificationError('Expected an internal pack from the same workspace.');
+		const action = correctiveActions(manifest.records, new Set(files.map((f) => f.id)), now, new Date(now).toISOString().slice(0, 10)).find(
+			(a) => a.id === change.task,
+		);
+		if (
+			applied &&
+			change.approved &&
+			action?.verified &&
+			action.source === 'm365' &&
+			action.code === change.policy &&
+			action.failedAt >= change.approved.at &&
+			action.observedAt > change.approved.at &&
+			action.owner === change.requested.by
+		)
+			evidence = action.record;
+	}
+	await emit(deps.io, parsed, JSON.stringify({ signature: 'verified', change, applied, evidence }, null, 2));
+	return applied && (!file || !!evidence) && ['linked', 'none'].includes(change.ticket) ? 0 : 4;
+}
+
 const runVault: CommandHandler = async (parsed, _rest, deps) => {
 	const [mode, path, id] = parsed.positionals;
+	if (mode === 'change') return verifyChange(parsed, deps, path ?? '');
 	const readiness = mode === 'controls' || mode === 'remediation';
 	assertOptions(parsed, mode === 'extract' ? ['--sha256', '--out'] : readiness ? ['--sha256','--through','--require'] : ['--sha256'], []);
 	if (!path || (mode !== 'verify' && mode !== 'scan' && mode !== 'extract' && !readiness) || (mode === 'extract' && parsed.positionals.length !== 3))

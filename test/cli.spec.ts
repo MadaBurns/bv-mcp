@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { combineBatchExitCodes, runCli, type CliIo } from '../src/cli/command';
 import { createEvidenceSnapshot } from '../src/cli/evidence';
+import { changeBytes, type Change } from '../src/cli/change-format';
 import { hashBytes, manifestDigest, signingBytes, type EvidencePack } from '../src/cli/vault-format';
 
 const timestamp = '2026-09-05T00:00:00.000Z';
@@ -101,11 +102,82 @@ describe('monthly business security review', () => {
 		const pair = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']) as CryptoKeyPair;
 		const publicKey = new Uint8Array(await crypto.subtle.exportKey('spki', pair.publicKey) as ArrayBuffer);
 		const env = { BLACKVEIL_VAULT_PUBLIC_KEY: btoa(String.fromCharCode(...publicKey)) };
+		const change: Change = {
+			version: 'blackveil-change/v1',
+			id: crypto.randomUUID(),
+			workspace: 'demo',
+			task: 'fix/' + id.slice(3),
+			org: crypto.randomUUID(),
+			client: crypto.randomUUID(),
+			policy: 'tenant-create-allowed',
+			field: 'defaultUserRolePermissions.allowedToCreateTenants',
+			before: 'true',
+			after: 'false',
+			requested: { by: 'owner', at: at - 100 },
+			approved: { by: 'manager', at: at - 50 },
+			declined: null,
+			restoreRequested: null,
+			restoreApproved: null,
+			state: 'verified',
+			checkedAt: at,
+			verifiedAt: at,
+			ticket: 'none',
+			ticketId: null,
+			provider: null,
+			destination: null,
+		};
+		const receipt = async (c: Change) => ({
+			change: c,
+			keyId: await hashBytes(publicKey),
+			signature: btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.sign('Ed25519', pair.privateKey, changeBytes(c))))),
+		});
+		const good = await receipt(change);
+		const results = harness({
+			valid: JSON.stringify(good),
+			tampered: JSON.stringify({ ...good, change: { ...change, workspace: 'other' } }),
+			uncertain: JSON.stringify(await receipt({ ...change, state: 'uncertain' })),
+		});
+		for (const [name, code] of [
+			['valid', 0],
+			['tampered', 1],
+			['uncertain', 4],
+		] as const)
+			expect(await runCli(['vault', 'change', name], { ...results, env, now })).toBe(code);
 		const sign = async (value: string) => ({
-			algorithm: 'Ed25519', keyId: await hashBytes(publicKey),
+			algorithm: 'Ed25519',
+			keyId: await hashBytes(publicKey),
 			value: btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.sign('Ed25519', pair.privateKey, signingBytes(value))))),
 		});
 		const pack = { manifest, digest, signature: await sign(digest), files: [{ id, base64: btoa('proof') }] };
+		const changeProof = async (owner: string) => {
+			const m: EvidencePack['manifest'] = {
+				...manifest,
+				records: [
+					{
+						...manifest.records[0]!,
+						control: {
+							source: 'm365',
+							checked: 1,
+							failed: 0,
+							unknown: 0,
+							issues: [],
+							observedAt: at,
+							actions: [
+								{ id: id.slice(3), owner, code: change.policy, failedAt: at - 50, observedAt: at, due: '2026-10-01', result: 'clear' },
+							],
+						},
+					},
+				],
+			};
+			const hash = await manifestDigest(m);
+			return JSON.stringify({ ...pack, manifest: m, digest: hash, signature: await sign(hash) });
+		};
+		const linked = harness({ receipt: JSON.stringify(good), match: await changeProof('owner'), other: await changeProof('different') });
+		for (const [name, code] of [
+			['match', 0],
+			['other', 4],
+		] as const)
+			expect(await runCli(['vault', 'change', 'receipt', '--pack', name], { ...linked, now, env })).toBe(code);
 		const h = harness({ pack: JSON.stringify(pack), bad: JSON.stringify({ ...pack, files: [{ id, base64: btoa('other') }] }),
 			current: await baselineEvidence() });
 		const deps = { ...h, now, env };
