@@ -13,6 +13,7 @@ import { constants, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { doorEnvironment, runThroughDoor, startDoorServer } from '../../scripts/operator-door.mjs';
+import { bash } from '../helpers/bash';
 
 const echo = vi.fn(
 	async (url: string, init: { headers: Record<string, string> }) =>
@@ -20,6 +21,19 @@ const echo = vi.fn(
 );
 
 const dirs: string[] = [];
+// On Windows child.kill() terminates unconditionally. Model a console event
+// in each attached process so that its actual signal listeners get to run.
+const windows = process.platform === 'win32';
+function consoleEvent(marker: string, signal: string) {
+	if (!windows) return '';
+	return `
+		const watchInterrupt = setInterval(() => {
+			if (!process.getBuiltinModule('node:fs').existsSync(${JSON.stringify(marker)})) return;
+			clearInterval(watchInterrupt);
+			process.emit('${signal}', '${signal}');
+		}, 25);
+	`;
+}
 afterEach(() => {
 	echo.mockClear();
 	for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
@@ -107,6 +121,7 @@ describe('running a command through the door', () => {
 		'stops the command and its children on %s',
 		async (signal) => {
 			const pids = join(scratch(), 'pids');
+			const marker = pids + '.interrupt';
 			// The command starts a child of its own, and both ignore the polite signals.
 			const command = `
 			process.on('SIGINT', () => {}); process.on('SIGTERM', () => {});
@@ -114,6 +129,7 @@ describe('running a command through the door', () => {
 			setTimeout(() => require('node:fs').writeFileSync(${JSON.stringify(pids)}, process.pid + ' ' + child.pid), 300);
 			setInterval(() => {}, 1000);`;
 			const helper = `
+			${consoleEvent(marker, signal)}
 			import { runThroughDoor } from ${JSON.stringify(new URL('../../scripts/operator-door.mjs', import.meta.url).href)};
 			const connect = async () => ({ fetch: async () => new Response(''), dispose: async () => {} });
 			process.exit(await runThroughDoor([process.execPath, '-e', ${JSON.stringify(command)}], { connect }));`;
@@ -121,7 +137,8 @@ describe('running a command through the door', () => {
 			const exited = new Promise<number | null>((resolve) => running.once('exit', (code) => resolve(code)));
 			const started = await vi.waitFor(() => readFileSync(pids, 'utf8').split(' ').map(Number), { timeout: 15_000, interval: 100 });
 
-			running.kill(signal);
+			if (windows) writeFileSync(marker, '');
+			else running.kill(signal);
 
 			expect(await exited).toBe(signal === 'SIGINT' ? 130 : 143);
 			await vi.waitFor(() => expect(started.filter(alive)).toEqual([]), { timeout: 5000 });
@@ -134,13 +151,16 @@ describe('running a command through the door', () => {
 		async (signal) => {
 			const dir = scratch();
 			const file = (name: string) => JSON.stringify(join(dir, name));
+			const marker = join(dir, 'interrupt');
 			const command = `
+			${consoleEvent(marker, signal)}
 			const { writeFileSync } = require('node:fs');
 			process.on('${signal}', () => setTimeout(() => { writeFileSync(${file('saved')}, 'yes'); process.exit(0); }, 300));
 			writeFileSync(${file('ready')}, 'yes');
 			setInterval(() => {}, 1000);`;
 			// Like wrangler, this stand-in installs a handler that exits the helper at once.
 			const helper = `
+			${consoleEvent(marker, signal)}
 			import { writeFileSync } from 'node:fs';
 			import { runThroughDoor } from ${JSON.stringify(new URL('../../scripts/operator-door.mjs', import.meta.url).href)};
 			const connect = async () => {
@@ -152,7 +172,8 @@ describe('running a command through the door', () => {
 			const exited = new Promise<number | null>((resolve) => running.once('exit', (code) => resolve(code)));
 			await vi.waitFor(() => readFileSync(join(dir, 'ready'), 'utf8'), { timeout: 15_000, interval: 50 });
 
-			running.kill(signal);
+			if (windows) writeFileSync(marker, '');
+			else running.kill(signal);
 
 			expect(await exited).toBe(128 + constants.signals[signal]);
 			expect(readFileSync(join(dir, 'saved'), 'utf8')).toBe('yes');
@@ -192,7 +213,7 @@ describe('operator scripts', () => {
 		expect(verify).toBeDefined();
 		writeFileSync(join(dir, 'door.mjs'), door);
 		writeFileSync(join(dir, 'verify.sh'), 'echo "plain check $*"');
-		const run = spawnSync('bash', ['-uc', `${verify}\nverify 1.2.3 --before-publish`], {
+		const run = spawnSync(bash, ['-uc', `${verify}\nverify 1.2.3 --before-publish`], {
 			env: { ...process.env, DOOR: join(dir, 'door.mjs'), VERIFY: join(dir, 'verify.sh') },
 			encoding: 'utf8',
 		});

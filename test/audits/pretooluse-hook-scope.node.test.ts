@@ -24,11 +24,13 @@ import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { bash } from '../helpers/bash';
 
 const HOOK_PATH = join(process.cwd(), '.claude/hooks/block-force-push.sh');
 
 function runHook(payload: unknown): { status: number; stderr: string } {
-	const result = spawnSync(HOOK_PATH, [], {
+	const windows = process.platform === 'win32';
+	const result = spawnSync(windows ? bash : HOOK_PATH, windows ? [HOOK_PATH] : [], {
 		input: JSON.stringify(payload),
 		encoding: 'utf8',
 	});
@@ -39,7 +41,7 @@ describe('Claude Code PreToolUse Bash hook: block-force-push.sh', () => {
 	it('exists and is executable', () => {
 		expect(existsSync(HOOK_PATH)).toBe(true);
 		// Smoke test: empty stdin should not crash. Exit 0 (no command => allow).
-		const result = spawnSync(HOOK_PATH, [], { input: '{}', encoding: 'utf8' });
+		const result = runHook({});
 		expect(result.status).toBe(0);
 	});
 

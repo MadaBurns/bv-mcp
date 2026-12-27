@@ -15,7 +15,7 @@
  *
  * --local binds to a Worker running under `wrangler dev` on this machine instead of production.
  */
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { mkdtemp, writeFile } from 'node:fs/promises';
@@ -133,15 +133,28 @@ async function connectDoor({ local }) {
 }
 
 /**
- * Run `command` in its own process group and resolve to its exit code. An interrupt is passed to
- * the whole group, which has five seconds to finish; nothing in the group outlives this process. A
+ * Run `command` and resolve to its exit code. On interrupt, give the POSIX process group or
+ * Windows console command five seconds to finish before forcing the remaining tree to stop. A
  * Ctrl-C typed in a terminal also ends wrangler's proxy, so requests sent after it may fail.
  */
 function runCommand([file, ...args], env) {
 	return new Promise((resolve) => {
-		const child = spawn(file, args, { env, stdio: 'inherit', detached: true });
+		const windows = process.platform === 'win32';
+		// Windows delivers console interrupts to attached processes together. A
+		// detached command would miss Ctrl-C and negative process IDs don't work.
+		const child = spawn(file, args, { env, stdio: 'inherit', detached: !windows });
 		const signalGroup = (signal) => {
 			if (!child.pid) return;
+			if (windows) {
+				if (signal !== 'SIGKILL' || child.exitCode !== null || child.signalCode !== null) return;
+				const result = spawnSync(join(process.env.SystemRoot, 'System32/taskkill.exe'), ['/PID', String(child.pid), '/T', '/F'], {
+					stdio: 'ignore',
+					windowsHide: true,
+					timeout: 5000,
+				});
+				if (result.status !== 0) child.kill('SIGKILL');
+				return;
+			}
 			try {
 				process.kill(-child.pid, signal);
 			} catch {
