@@ -93,6 +93,7 @@ it('creates portable response policies and simulates customised routing without 
 	expect(JSON.parse(h.writes.get('policy.json')!)).toEqual(defaults());
 	const p = defaults();
 	p.team = ['first', 'backup'];
+	p.slack = p.sms = p.teams = true;
 	p.rotation = 'weekly';
 	p.critical.acknowledge = 7;
 	p.guides.identity.contain = 'Contact the duty lead';
@@ -102,7 +103,7 @@ it('creates portable response policies and simulates customised routing without 
 		await runCli(['response-policy', 'simulate', 'good', 'credential_breach'], { ...deps, now: () => new Date('2027-01-04T00:00:00Z') }),
 	).toBe(0);
 	expect(JSON.parse(deps.stdout.at(-1)!)).toMatchObject({
-		critical: { ackBy: '2027-01-04T00:07:00.000Z' },
+		critical: { ackBy: '2027-01-04T00:07:00.000Z', channels: ['in-app','email','slack','teams','sms'],unanswered:[{afterMinutes:5}] },
 		high: { admitted: false },
 		playbook: { contain: 'Contact the duty lead' },
 	});

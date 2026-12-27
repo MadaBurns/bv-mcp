@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BUSL-1.1
+import { rosterAt } from './response-policy';
 import { z } from 'zod';
 import { baseline, category, responsePolicy, steps, type Policy } from './response-policy';
 export const stages = ['acknowledge', 'contain', 'restore', 'verify', 'review', 'closed'] as const;
@@ -44,6 +45,16 @@ export const incidentSchema = z.strictObject({
 	policy: responsePolicy.optional(),
 });
 export type Incident = z.infer<typeof incidentSchema>;
+export function handoff(r: Incident) {
+	const p = r.policy;
+	if (!p?.handoffMinutes || r.stage !== 'acknowledge' || !r.responder) return null;
+	const assignments = r.history.filter((e) => e.action === 'assign');
+	const tried = new Set([r.responder, ...assignments.flatMap((e) => [e.previous, e.owner])]);
+	const order = rosterAt(p, r.opened);
+	const offset = order.indexOf(r.responder) + 1;
+	const remaining = [...order.slice(offset), ...order.slice(0, offset)].filter((id) => !tried.has(id));
+	return remaining.length ? { at: (assignments.at(-1)?.at ?? r.opened) + p.handoffMinutes * 60000, remaining } : null;
+}
 export const snapshotSchema = z.strictObject({ version: z.literal(1), at: time, incident: incidentSchema });
 export function incidentBytes(s: z.infer<typeof snapshotSchema>) {
 	return new TextEncoder().encode('blackveil-incident/v1\n' + JSON.stringify(snapshotSchema.parse(s)));

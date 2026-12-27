@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 import { z } from 'zod';
+export const nativeChannels = ['slack', 'teams', 'sms'] as const;
+export const channelNames = { slack: 'Slack', teams: 'Microsoft Teams', sms: 'SMS' };
+export type Channel = (typeof nativeChannels)[number];
 export const steps = ['acknowledge', 'contain', 'restore', 'verify', 'review'] as const;
 export const categories = ['identity', 'email', 'service'] as const;
 export const categoryNames = { identity: 'Identity compromise', email: 'Email and impersonation', service: 'Service disruption' };
@@ -38,6 +41,10 @@ export const responsePolicy = z
 		repeatMinutes: z.number().int().min(15).max(10080),
 		email: z.boolean(),
 		webhook: z.boolean(),
+		slack: z.boolean().optional(),
+		teams: z.boolean().optional(),
+		sms: z.boolean().optional(),
+		handoffMinutes: z.union([z.literal(0), z.number().int().min(5).max(1440)]).optional(),
 		notifyAssignment: z.boolean(),
 		notifyApproval: z.boolean(),
 		notifyOverdue: z.boolean(),
@@ -66,6 +73,10 @@ export function defaults(): Policy {
 		repeatMinutes: 1440,
 		email: true,
 		webhook: false,
+		slack: false,
+		teams: false,
+		sms: false,
+		handoffMinutes: 5,
 		notifyAssignment: true,
 		notifyApproval: true,
 		notifyOverdue: true,
@@ -89,7 +100,13 @@ export function simulate(p: Policy, at: number, severity: 'critical' | 'high') {
 		targets: p[severity],
 		escalateTo: p.escalateTo,
 		repeatMinutes: p.repeatMinutes,
-		channels: ['in-app', ...(p.email ? ['email'] : []), ...(p.webhook ? ['webhook'] : [])],
+		channels: ['in-app', ...(p.email ? ['email'] : []), ...(p.webhook ? ['webhook'] : []), ...nativeChannels.filter((c) => p[c])],
+		unanswered:
+			p.handoffMinutes && (severity === 'critical' || p.includeHigh)
+				? rosterAt(p, at)
+						.slice(1)
+						.map((recipient, index) => ({ recipient, afterMinutes: (index + 1) * p.handoffMinutes! }))
+				: [],
 		required: p.required,
 		independent: p.independent,
 		evidence: p.evidence,

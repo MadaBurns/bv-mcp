@@ -5,7 +5,7 @@ import { changeSchema, changeBytes, type Change } from './change-format';
 import { verifyPack, decodeFile, hashBytes, statusOf, controlReadiness, correctiveActions, type EvidencePack } from './vault-format';
 import { renderBrief } from './brief';
 import { renderOperations } from './operations';
-import { incidentBytes, labels, playbook, responseMetrics, snapshotSchema, stages } from './incident-format';
+import { handoff, incidentBytes, labels, playbook, responseMetrics, snapshotSchema, stages } from './incident-format';
 import { defaults,responsePolicy,simulate } from './response-policy';
 import { operationsBytes,operationsSchema,type Operations } from './operations-format';
 import { renderMonthlyReview, type ReviewSnapshot } from './monthly-review';
@@ -764,7 +764,7 @@ const runResponsePolicy: CommandHandler = async (parsed, _rest, deps) => {
 	}
 	const p = parsedPolicy.data;
 	const at = (deps.now ?? (() => new Date()))().getTime();
-	const output = { valid: true, workspaceChecks: 'Publishing checks active members, manager permissions and webhook availability.' };
+	const output = { valid: true, workspaceChecks: 'Publishing checks active members, manager permissions, verified destinations and webhook availability.' };
 	await emit(
 		deps.io,
 		parsed,
@@ -777,7 +777,8 @@ const runResponsePolicy: CommandHandler = async (parsed, _rest, deps) => {
 						type,
 						critical: simulate(p, at, 'critical'),
 						high: simulate(p, at, 'high'),
-						notifications: { assignment: p.notifyAssignment, approval: p.notifyApproval, overdue: p.notifyOverdue },
+						notifications: { assignment: p.notifyAssignment, approval: p.notifyApproval, overdue: p.notifyOverdue,
+							acknowledge: [p.slack && 'Slack button', p.teams && 'Teams signed-in confirmation', p.sms && 'SMS reply ACK followed by the alert code'].filter(Boolean) },
 						playbook: playbook(type, p),
 					},
 			null,
@@ -812,6 +813,7 @@ const runIncidents: CommandHandler = async (parsed, _rest, deps) => {
 		throw new CliVerificationError('Invalid incident handoff, time or signature.');
 	}
 	const r = snapshot.incident;
+	const next = handoff(r);
 	const guide = playbook(r.eventType,r.policy),
 		metrics = responseMetrics(r);
 	const overdue = r.due !== null && now >= r.due;
@@ -825,6 +827,7 @@ const runIncidents: CommandHandler = async (parsed, _rest, deps) => {
 		'Recovery approvals required '+(r.policy?.required??1)+(r.policy?.independent?' · independent':'')+(r.policy?.evidence?' · evidence reference required':''),
 		r.eventType + ' · opened ' + iso(r.opened),
 		'Responder ' + (r.responder ?? 'UNASSIGNED'),
+		next ? 'Next on call if unanswered · ' + next.remaining[0] + ' · ' + iso(next.at) : '',
 		labels[r.stage] + (r.due ? ' · due ' + iso(r.due) : ''),
 		overdue ? 'OVERDUE at verification time' : '',
 		stale ? 'STALE · refresh in the workspace' : '',
@@ -845,7 +848,7 @@ const runIncidents: CommandHandler = async (parsed, _rest, deps) => {
 	await emit(
 		deps.io,
 		parsed,
-		out ? lines.join('\n') : JSON.stringify({ signature: 'verified', overdue, stale, metrics, guide, snapshot }, null, 2),
+		out ? lines.join('\n') : JSON.stringify({ signature: 'verified', overdue, stale, metrics, guide, next, snapshot }, null, 2),
 	);
 	return r.stage === 'closed' && r.history.at(-1)?.action === 'review' ? 0 : 4;
 };

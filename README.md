@@ -436,6 +436,17 @@ The first command emits verified JSON. The second creates a printable offline br
 
 #### Incident response
 
+**Native notifications and on-call handoffs**
+
+Apply platform migration 0157 after 0156. Configure the same dedicated random 32-byte base64 `INCIDENT_CHANNEL_KEY` secret on the app and ops Workers. The optional `INCIDENT_CHANNEL_KEY_PRIOR` permits reads during rotation. Reconnect and verify destinations under the new key before retiring the old one. Keep credentials out of exported policies.
+
+1. Open Incident response → Notification channels. Managers connect the workspace Slack app with its bot token and signing secret, or Twilio with the account SID, auth token and Messaging Service SID. Replacing a provider clears its destinations. Use the displayed HTTPS callback for Slack interactivity and the Twilio Messaging Service incoming POST webhook.
+2. Each responder registers their own Slack member ID, private Teams workflow URL or consenting mobile number in international format and enters the verification code within ten minutes. The Teams workflow uses the incoming Teams webhook trigger with Anyone authentication and posts the received Adaptive Card to a private chat. Use a two-way Twilio sender. Treat workflow URLs as secrets.
+3. In Response settings → Notifications enable the verified channels and assignment notices. Under Response team order the responders. Under Escalation set unanswered minutes, then publish. New policies propose five minutes. Zero disables handoffs. Earlier policies without this field keep their existing behaviour.
+4. Accept from the Slack button, the signed-in Teams confirmation or an SMS reply containing ACK and the alert code. Provider actions are tied to the verified identity and current assignment. They expire after 24 hours. Only the current responder can acknowledge. A link preview never takes responsibility.
+
+The five-minute sweep skips unavailable or previously tried responders. The management deadline remains in force. A provider accepting a message does not acknowledge an incident. Check the queue when delivery is uncertain. Simulate routing with `blackveil response-policy simulate policy.json` before go-live. Simulation assumes the listed members are eligible and performs no sends.
+
 After applying platform migrations 0155 and 0156 in order, verified owners and admins can open Settings → General → Incident response settings or select Response settings in the incident queue. Start with the small-team or weekly-rotation preset, review the routing preview and publish. Each new incident retains its original policy. Existing incidents and workspaces without a custom policy keep their previous behaviour. Check the availability of named approvers before changing membership.
 
 Choose a priority order or a Monday 00:00 UTC rotation of up to ten responders. Critical alerts always qualify. High alerts are optional and have separate deadlines. Select management recipients, reminder intervals, email and signed webhook delivery for assignment, approval and overdue events. Webhooks require a subscribed endpoint for `incident` events or all events. The in-app queue remains available. Custom instructions cover five stages across three playbooks. Recovery can require two distinct managers, exclude the restorer and require an evidence reference. References are recorded as text.
