@@ -85,6 +85,31 @@ async function baselineEvidence(overrides: Record<string, unknown> = {}): Promis
 describe('monthly business security review', () => {
 	const args = ['evidence', 'review', '2026-09', '--out', 'review.html'];
 	const now = () => new Date('2026-10-01T00:00:00Z');
+	it('reads the private feed only on request, escalates yesterday and never prints its secret', async () => {
+		const url = 'https://www.blackveilsecurity.com/renewals/demo/' + 'a'.repeat(48) + '/calendar.ics';
+		const h = harness({ current: await baselineEvidence() });
+		const events = ['2026-09-30', '2026-10-01', null].map((due, i) => ({
+			id: String(i), kind: 'remediation', due, owner: '', title: 'Item ' + i,
+		}));
+		let calls = 0;
+		const fetchFn = (async (_url, init) => {
+			calls++;
+			expect(init?.redirect).toBe('error');
+			expect(init?.headers).toEqual({ Accept: 'application/vnd.blackveil.renewals+json' });
+			return Response.json({ version: 'blackveil-renewals/v1', events });
+		}) as typeof fetch;
+		const deps = { ...h, now, env: { BLACKVEIL_RENEWALS_URL: url }, fetchFn };
+		const command = ['renewals', 'reminders', '--live'];
+		expect(await runCli([...command, '--file', 'current'], deps)).toBe(2);
+		expect(await runCli(command, { ...deps, env: { BLACKVEIL_RENEWALS_URL: url + '?redirect=1' } })).toBe(2);
+		expect(calls).toBe(0);
+		expect(await runCli(command, deps)).toBe(0);
+		expect(JSON.parse(h.stdout.join('')).managementEscalations).toEqual(['0']);
+		expect(await runCli([...args, 'current', '--live'], deps)).toBe(0);
+		expect(h.writes.get('review.html')).toContain('management review · 1');
+		expect(await runCli(command, { ...deps, fetchFn: async () => { throw new Error(url); } })).toBe(3);
+		expect([...h.stdout, ...h.stderr, ...h.writes.values()].join('')).not.toContain(url);
+	});
 	it('exports folded alarms and renders current deadlines privately without fetching', async () => {
 		const title = '<Policy>,NZ\r\nBEGIN:VEVENT' + 'ā'.repeat(65);
 		const item = { id: 'p', title, owner: 'Finance', kind: 'insurance', due: '2026-10-31' };

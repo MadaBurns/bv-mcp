@@ -128,13 +128,16 @@ function domainReview(domain: string, records: ReviewSnapshot[], month: string, 
 }
 
 /** Input is verified scan evidence from the requested and immediately preceding UTC months. */
-type Calendar = { events: Deadline[]; now: number };
-function renewalSection({ events, now }: Calendar) {
-	const rows = agenda(events, now).map(
+type Calendar = { events: Deadline[]; now: number; live?: boolean };
+function renewalSection({ events, now, live }: Calendar) {
+	const items = agenda(events, now);
+	const escalations = items.filter((item) => item.days !== null && item.days < 0).length;
+	const rows = items.map(
 		(item) =>
-			`<tr><td>${item.due ?? 'Unscheduled'}<br>${item.label}</td><td>${kinds[item.kind]}</td><td>${escapeText(item.title)}</td><td>${escapeText(item.owner || 'Unassigned')}</td></tr>`,
+			`<tr><td>${item.due ?? 'Unscheduled'}<br>${item.label}</td><td>${kinds[item.kind]}</td><td>${escapeText(item.title)}</td><td>${live ? 'Private' : escapeText(item.owner || 'Unassigned')}</td></tr>`,
 	);
 	return `<section><h2>Renewal calendar</h2><p>Supplied open work as of ${new Date(now).toISOString().slice(0, 10)} UTC. Confirm changes in the workspace before signing.</p>
+<p>Overdue items requiring management review · ${escalations}. ${live ? 'The live subscription hides names and assignments.' : ''}</p>
 <table><thead><tr><th>Due</th><th>Type</th><th>Work</th><th>Owner</th></tr></thead><tbody>${rows.join('')}</tbody></table></section>`;
 }
 export async function renderMonthlyReview(

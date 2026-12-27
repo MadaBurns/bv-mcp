@@ -55,12 +55,13 @@ Usage:
   blackveil evidence verify <evidence.json> [--format human|json]
   blackveil evidence brief <evidence.json> --out <brief.html> [--force]
   blackveil suppliers onboard --file <domains.txt> --out <suppliers.json> [--force]
-  blackveil renewals reminders --file <renewals.json> [--out <agenda.json>] [--force]
-  blackveil renewals export --file <renewals.json> --out <calendar.ics> [--force]
+  blackveil renewals reminders (--file <renewals.json> | --live) [--out <agenda.json>] [--force]
+  blackveil renewals export (--file <renewals.json> | --live) --out <calendar.ics> [--force]
   blackveil evidence review <YYYY-MM> <evidence.json>... --out <review.html> [--force]
-                            [--file <suppliers.json>] [--insurer aig-nz|chubb-nz] [--calendar <renewals.json>]
+                            [--file <suppliers.json>] [--insurer aig-nz|chubb-nz] [--calendar <renewals.json> | --live]
 
 Environment:
+  BLACKVEIL_RENEWALS_URL  Private workspace calendar subscription for --live only.
   BLACKVEIL_API_KEY   Optional bearer credential. API keys are never accepted on the command line.
   BLACKVEIL_MCP_URL   Optional MCP endpoint. HTTPS is required except for loopback development.
 
@@ -76,7 +77,7 @@ type ParsedArgs = {
 };
 
 const VALUE_OPTIONS = new Set(['--format', '--out', '--file', '--policy', '--fail-below', '--baseline', '--insurer', '--calendar']);
-const BOOLEAN_OPTIONS = new Set(['--force-refresh', '--force']);
+const BOOLEAN_OPTIONS = new Set(['--force-refresh', '--force', '--live']);
 
 function parseArgs(args: string[]): ParsedArgs {
 	const parsed: ParsedArgs = { positionals: [], values: new Map(), flags: new Set() };
@@ -619,13 +620,31 @@ async function readCalendar(io: CliIo, path: string) {
 	return result.data.events;
 }
 
+async function liveCalendar(deps: CliDependencies) {
+	const url = deps.env?.BLACKVEIL_RENEWALS_URL ?? '';
+	if (!/^https:\/\/www\.blackveilsecurity\.com\/renewals\/[-\w]{1,128}\/[a-f0-9]{48}\/calendar\.ics$/.test(url))
+		throw new CliUsageError('Set BLACKVEIL_RENEWALS_URL to the private subscription from Security trends.');
+	try {
+		const response = await (deps.fetchFn ?? fetch)(url, {
+			headers: { Accept: 'application/vnd.blackveil.renewals+json' },
+			redirect: 'error',
+			signal: AbortSignal.timeout(15000),
+		});
+		if (!response.ok || !response.headers.get('content-type')?.startsWith('application/json')) throw new Error();
+		return calendarSchema.parse(await response.json()).events;
+	} catch {
+		// Fetch diagnostics may include the URL, which is itself a credential.
+		throw new Error('Live calendar unavailable. Check connectivity and subscription status.');
+	}
+}
+
 const runRenewals: CommandHandler = async (parsed, _rest, deps) => {
-	assertOptions(parsed, ['--out', '--file'], ['--force']);
+	assertOptions(parsed, ['--out', '--file'], ['--force', '--live']);
 	const [mode] = parsed.positionals;
 	const path = parsed.values.get('--file');
-	if (!path || parsed.positionals.length !== 1 || (mode !== 'export' && mode !== 'reminders'))
-		throw new CliUsageError('Expected renewals reminders|export --file <renewals.json>');
-	const events = await readCalendar(deps.io, path);
+	if (Boolean(path) === parsed.flags.has('--live') || parsed.positionals.length !== 1 || (mode !== 'export' && mode !== 'reminders'))
+		throw new CliUsageError('Expected renewals reminders|export with either --file <renewals.json> or --live');
+	const events = path ? await readCalendar(deps.io, path) : await liveCalendar(deps);
 	const now = (deps.now ?? (() => new Date()))().getTime();
 	if (mode === 'export') {
 		if (!parsed.values.get('--out')?.toLowerCase().endsWith('.ics')) throw new CliUsageError('Expected --out <calendar.ics>');
@@ -634,13 +653,15 @@ const runRenewals: CommandHandler = async (parsed, _rest, deps) => {
 		await emit(deps.io, parsed, calendarFile(events, now).slice(0, -1));
 	} else {
 		const reminders = agenda(events, now).filter((item) => item.days === null || item.days <= 30);
-		await emit(deps.io, parsed, JSON.stringify({ asOf: new Date(now).toISOString().slice(0, 10), reminders }, null, 2));
+		const managementEscalations = reminders.filter((item) => item.days !== null && item.days < 0).map((item) => item.id);
+		await emit(deps.io, parsed, JSON.stringify({ asOf: new Date(now).toISOString().slice(0, 10), reminders, managementEscalations }, null, 2));
 	}
 	return 0;
 };
 
 async function runMonthlyReview(parsed: ParsedArgs, deps: CliDependencies): Promise<CliExitCode> {
-	assertOptions(parsed, ['--out', '--file', '--insurer', '--calendar'], ['--force']);
+	assertOptions(parsed, ['--out', '--file', '--insurer', '--calendar'], ['--force', '--live']);
+	if (parsed.values.has('--calendar') && parsed.flags.has('--live')) throw new CliUsageError('Choose --calendar or --live');
 	const insurer = parsed.values.get('--insurer');
 	if (insurer !== undefined && insurer !== 'aig-nz' && insurer !== 'chubb-nz') throw new CliUsageError('Use --insurer aig-nz or chubb-nz');
 	const file = parsed.values.get('--file');
@@ -669,7 +690,8 @@ async function runMonthlyReview(parsed: ParsedArgs, deps: CliDependencies): Prom
 		records.push({ scan, digest: evidence.integrity.digest, origin: evidence.source.endpointOrigin });
 	}
 	const path = parsed.values.get('--calendar');
-	const calendar = path ? { events: await readCalendar(deps.io, path), now: now.getTime() } : undefined;
+	const events = path ? await readCalendar(deps.io, path) : parsed.flags.has('--live') ? await liveCalendar(deps) : undefined;
+	const calendar = events ? { events, now: now.getTime(), live: parsed.flags.has('--live') } : undefined;
 	const report = await renderMonthlyReview(month, records, roster?.data.suppliers, insurer, calendar);
 	await emit(deps.io, parsed, report.html);
 	return report.incomplete ? 4 : 0;

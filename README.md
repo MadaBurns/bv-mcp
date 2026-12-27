@@ -339,6 +339,18 @@ blackveil evidence review 2026-11 november.json --calendar renewals.json --out m
 
 Run the first command daily against a fresh export for overdue, undated and next 30 days of work in JSON. Calendar imports include display alarms 30, 7 and 1 day before each dated event. Calendar clients may ignore alerts. Replace old imports when work changes. The offline commands never send email or approve reviews.
 
+### Subscribe and escalate overdue work
+
+In **Security trends → Renewal calendar**, a verified workspace manager can create one private subscription URL. Subscribe by URL in a calendar app, or store the URL as the secret environment variable `BLACKVEIL_RENEWALS_URL` for the CLI. It expires after one year. Rotating or revoking it stops future reads. Anyone with the link can see dates, categories and opaque item references. Calendar apps set their own refresh schedule.
+
+```bash
+blackveil renewals reminders --live
+blackveil renewals export --live --out calendar.ics
+blackveil evidence review 2026-11 november.json --live --out monthly.html
+```
+
+Each live invocation fetches current data once. The reminders JSON lists overdue IDs under `managementEscalations`. Enable daily emails separately in the workspace. The enabling manager gets reminders for undated work and deadlines within 30 days. Starting the first UTC day after a missed deadline, verified workspace owners and admins receive a single daily escalation instead. The CLI never sends mail.
+
 ### Prepare a supplier register and insurance questions
 
 Create a text file with one supplier per line. The name and category are optional.
