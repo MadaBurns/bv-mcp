@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 
 import { z } from 'zod';
+import { verifyPack, decodeFile, statusOf, type EvidencePack } from './vault-format';
 import { renderBrief } from './brief';
 import { renderMonthlyReview, type ReviewSnapshot } from './monthly-review';
 import { reminderAgenda, calendarFile, calendarSchema } from './renewals';
@@ -23,6 +24,7 @@ export type CliExitCode = 0 | 1 | 2 | 3 | 4;
 export type CliOutputFormat = 'human' | 'json' | 'ndjson' | 'evidence';
 
 export interface CliIo {
+	writePrivateFile?(path: string, bytes: Uint8Array): Promise<void>;
 	readTextFile(path: string): Promise<string>;
 	writeTextFile(path: string, content: string, overwrite: boolean): Promise<void>;
 	stdout(text: string): void;
@@ -53,11 +55,14 @@ Usage:
   blackveil drift save <domain> --out <file> [--force-refresh] [--force]
   blackveil drift compare <domain> --baseline <evidence.json> [--format human|json|ndjson|evidence]
   blackveil evidence verify <evidence.json> [--format human|json]
+  blackveil vault verify <pack.json> [additional volumes...] [--sha256 <single volume manifest digest>]
+  blackveil vault extract <pack.json> <evidence ID> --out <file.bin> [--sha256 <manifest digest>]
   blackveil evidence brief <evidence.json> --out <brief.html> [--force]
   blackveil suppliers onboard --file <domains.txt> --out <suppliers.json> [--force]
   blackveil renewals reminders (--file <renewals.json> | --live) [--out <agenda.json>] [--force]
   blackveil renewals export (--file <renewals.json> | --live) --out <calendar.ics> [--force]
   blackveil evidence review <YYYY-MM> <evidence.json>... --out <review.html> [--force]
+                            [--pack <monthly-pack.json>]
                             [--file <suppliers.json>] [--insurer aig-nz|chubb-nz] [--calendar <renewals.json> | --live]
 
 Environment:
@@ -76,7 +81,7 @@ type ParsedArgs = {
 	flags: Set<string>;
 };
 
-const VALUE_OPTIONS = new Set(['--format', '--out', '--file', '--policy', '--fail-below', '--baseline', '--insurer', '--calendar']);
+const VALUE_OPTIONS = new Set(['--format', '--out', '--file', '--policy', '--fail-below', '--baseline', '--insurer', '--calendar', '--pack', '--sha256']);
 const BOOLEAN_OPTIONS = new Set(['--force-refresh', '--force', '--live']);
 
 function parseArgs(args: string[]): ParsedArgs {
@@ -657,8 +662,61 @@ const runRenewals: CommandHandler = async (parsed, _rest, deps) => {
 	return 0;
 };
 
+async function loadPack(io: CliIo, path: string, expected?: string): Promise<EvidencePack> {
+	const input = await parseJsonFile(io, path);
+	try {
+		return await verifyPack(input, expected);
+	} catch {
+		throw new CliVerificationError('Evidence pack failed scope, manifest or attachment verification.');
+	}
+}
+
+const runVault: CommandHandler = async (parsed, _rest, deps) => {
+	const [mode, path, id] = parsed.positionals;
+	assertOptions(parsed, mode === 'extract' ? ['--sha256', '--out'] : ['--sha256'], []);
+	if (!path || (mode !== 'verify' && mode !== 'extract') || (mode === 'extract' && parsed.positionals.length !== 3))
+		throw new CliUsageError('Expected vault verify <pack> or vault extract <pack> <ID> --out <file.bin>');
+	const expected = parsed.values.get('--sha256');
+	if (mode === 'verify' && expected && parsed.positionals.length > 2)
+		throw new CliUsageError('Check each pinned volume separately');
+	const { manifest, digest, files } = await loadPack(deps.io, path, expected);
+	const now = (deps.now ?? (() => new Date()))().getTime();
+	if (mode === 'extract') {
+		const out = parsed.values.get('--out');
+		const file = files.find((f) => f.id === id);
+		if (!out?.endsWith('.bin') || !deps.io.writePrivateFile) throw new CliUsageError('Choose a new .bin output file');
+		if (!file) throw new CliUsageError('Attachment unavailable in this volume');
+		const item = manifest.records.find((r) => r.id === id);
+		if (!item || statusOf(item, now) !== 'verified') throw new CliVerificationError('Evidence is no longer current');
+		await deps.io.writePrivateFile(out, decodeFile(file.base64));
+		deps.io.stderr('Extracted verified bytes. Inspect the file safely before opening.\n');
+		return 0;
+	}
+	const volumes = new Map([[manifest.volume, digest]]);
+	const included = new Set(files.map((file) => file.id));
+	const scope = (m: EvidencePack['manifest']) => JSON.stringify({ ...m, generatedAt: 0, volume: 0 });
+	for (const extra of parsed.positionals.slice(2)) {
+		const part = await loadPack(deps.io, extra);
+		if (volumes.has(part.manifest.volume) || scope(part.manifest) !== scope(manifest))
+			throw new CliVerificationError('Duplicate volume or inconsistent evidence scope');
+		volumes.set(part.manifest.volume, part.digest);
+		for (const file of part.files) {
+			if (included.has(file.id)) throw new CliVerificationError('Repeated evidence across volumes');
+			included.add(file.id);
+		}
+	}
+	const records = manifest.records.map((r) => ({
+		id: r.id, sha256: r.sha256, status: statusOf(r, now), expires: r.expires, included: included.has(r.id),
+	}));
+	await emit(deps.io, parsed, JSON.stringify({
+		integrity: 'matched', pinned: !!expected, digest, month: manifest.month, subjectId: manifest.subjectId,
+		volume: manifest.volume, volumes: manifest.volumes, checkedVolumes: Object.fromEntries(volumes), records,
+	}, null, 2));
+	return volumes.size !== manifest.volumes || records.some((r) => r.status !== 'verified' || !r.included) ? 4 : 0;
+};
+
 async function runMonthlyReview(parsed: ParsedArgs, deps: CliDependencies): Promise<CliExitCode> {
-	assertOptions(parsed, ['--out', '--file', '--insurer', '--calendar'], ['--force', '--live']);
+	assertOptions(parsed, ['--out', '--file', '--insurer', '--calendar', '--pack'], ['--force', '--live']);
 	if (parsed.values.has('--calendar') && parsed.flags.has('--live')) throw new CliUsageError('Choose --calendar or --live');
 	const insurer = parsed.values.get('--insurer');
 	if (insurer !== undefined && insurer !== 'aig-nz' && insurer !== 'chubb-nz') throw new CliUsageError('Use --insurer aig-nz or chubb-nz');
@@ -690,7 +748,11 @@ async function runMonthlyReview(parsed: ParsedArgs, deps: CliDependencies): Prom
 	const path = parsed.values.get('--calendar');
 	const source = path ? await readCalendar(deps.io, path) : parsed.flags.has('--live') ? await liveCalendar(deps) : undefined;
 	const calendar = source ? { ...source, now: now.getTime(), live: parsed.flags.has('--live') } : undefined;
-	const report = await renderMonthlyReview(month, records, roster?.data.suppliers, insurer, calendar);
+	const packPath = parsed.values.get('--pack');
+	const pack = packPath ? await loadPack(deps.io, packPath) : undefined;
+	if (pack && (pack.manifest.month !== month || pack.manifest.subjectId !== null))
+		throw new CliUsageError('Expected a monthly evidence pack for the requested review period');
+	const report = await renderMonthlyReview(month, records, roster?.data.suppliers, insurer, calendar, pack, now.getTime());
 	await emit(deps.io, parsed, report.html);
 	return report.incomplete ? 4 : 0;
 }
@@ -726,6 +788,7 @@ const COMMAND_HANDLERS: ReadonlyMap<string, CommandHandler> = new Map<string, Co
 	['drift', (_parsed, rest, deps) => runDrift(rest, deps)],
 	['evidence', (_parsed, rest, deps) => runEvidence(rest, deps)],
 	['renewals', runRenewals],
+	['vault', runVault],
 	['suppliers',runSuppliers],
 ]);
 

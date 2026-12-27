@@ -6,6 +6,7 @@ import type { ScanResult } from './schemas';
 import type { Supplier } from './supplier-roster';
 import { insurerForms, supplierChecklist, type Insurer } from './insurer-forms';
 import { agenda, kinds, reminderAgenda, type Deadline } from './renewals';
+import { statusOf, type EvidencePack } from './vault-format';
 import { forReview, type Accountability } from './accountability';
 
 // Static code only. Neither questionnaire answers nor scan content is interpolated into JavaScript.
@@ -157,12 +158,22 @@ function renewalSection({ events, now, live, accountability }: Calendar) {
 <p>Items requiring management review · ${escalations}. ${live ? 'The live subscription hides assignments and uses default thresholds.' : ''}</p>
 <table><thead><tr><th>Due</th><th>Type</th><th>Work</th><th>Owner</th></tr></thead><tbody>${rows.join('')}</tbody></table></section>`;
 }
+function packSection({ manifest, digest, files }: EvidencePack, now: number) {
+	const rows = manifest.records.map(
+		(r) =>
+			`<tr><td>${escapeText(r.label)}<br>${escapeText(r.subject?.title ?? 'Monthly review')}<br>${r.id}</td><td>${statusOf(r, now)}<br>Valid through ${r.expires}</td><td>${escapeText(r.submittedBy)}<br>${r.decision ? 'Reviewed by ' + escapeText(r.decision.by) : 'Awaiting review'}</td><td>${files.some((f) => f.id === r.id) ? 'Checked' : 'Outside this volume'}</td></tr>`,
+	);
+	return `<section><h2>Evidence vault</h2><p>Volume ${manifest.volume} of ${manifest.volumes} · ${files.length} attachment checks passed. Files remain in the private pack. Checksums alone cannot establish authorship.</p>
+ <p>Manifest SHA-256 · <code>${digest}</code></p><table><thead><tr><th>Record</th><th>Current status</th><th>Submission and review</th><th>Attachment</th></tr></thead><tbody>${rows.join('')}</tbody></table></section>`;
+}
 export async function renderMonthlyReview(
 	month: string,
 	records: ReviewSnapshot[],
 	suppliers: Supplier[] = [],
 	insurer?: Insurer,
 	calendar?: Calendar,
+	pack?: EvidencePack,
+	now = Date.now(),
 ) {
 	const groups = new Map<string, ReviewSnapshot[]>();
 	const roster = new Map(suppliers.map((supplier) => [supplier.primaryDomain, supplier]));
@@ -199,11 +210,16 @@ export async function renderMonthlyReview(
 		A sample describes the time of observation. It cannot establish continuous coverage or insurance eligibility.
 		Keep the original files with the review. Digests identify snapshots but cannot prove who created them.</footer>
 		${calendar ? renewalSection(calendar) : ''}
+		${pack ? packSection(pack, now) : ''}
 		${calendar?.accountability ? taskSection(calendar.accountability, month) : ''}
 		${insurer ? questionnaire(insurer) : ''}
 		${domains.map((domain) => domain.page).join('')}
 		<script>${saveCopy}</script>`,
 		scriptHash,
 	);
-	return { html, incomplete: pending > 0 };
+	return {
+		html,
+		incomplete:
+			pending > 0 || (!!pack && (pack.manifest.volumes > 1 || pack.manifest.records.some((r) => statusOf(r, now) !== 'verified'))),
+	};
 }

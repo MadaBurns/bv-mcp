@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { combineBatchExitCodes, runCli, type CliIo } from '../src/cli/command';
 import { createEvidenceSnapshot } from '../src/cli/evidence';
+import { hashBytes, manifestDigest, type EvidencePack } from '../src/cli/vault-format';
 
 const timestamp = '2026-09-05T00:00:00.000Z';
 
@@ -85,6 +86,51 @@ async function baselineEvidence(overrides: Record<string, unknown> = {}): Promis
 describe('monthly business security review', () => {
 	const args = ['evidence', 'review', '2026-09', '--out', 'review.html'];
 	const now = () => new Date('2026-10-01T00:00:00Z');
+	it('checks private evidence volumes before extracting or rendering records', async () => {
+		const id = 'EV-12345678-0000-4444-8000-000000000001';
+		const bytes = new TextEncoder().encode('proof');
+		const at = Date.UTC(2026, 8, 30);
+		const manifest: EvidencePack['manifest'] = {
+			version: 'blackveil-vault/v1', tenantId: 'demo', month: '2026-09', subjectId: null, generatedAt: at,
+			generatedBy: 'manager', volume: 1, volumes: 1, review: null,
+			records: [{ id, label: '<Private>', month: '2026-09', subject: null, format: 'txt', size: bytes.length,
+				sha256: await hashBytes(bytes), submittedAt: at, submittedBy: 'owner', expires: '2026-10-01',
+				decision: { by: 'manager', at, result: 'verified', note: 'Inspected' } }],
+		};
+		const digest = await manifestDigest(manifest);
+		const pack = { manifest, digest, files: [{ id, base64: btoa('proof') }] };
+		const h = harness({ pack: JSON.stringify(pack), bad: JSON.stringify({ ...pack, files: [{ id, base64: btoa('other') }] }),
+			current: await baselineEvidence() });
+		const deps = { ...h, now };
+		expect(await runCli(['vault', 'verify', 'pack', '--sha256', digest], deps)).toBe(0);
+		expect(await runCli(['vault', 'verify', 'pack', 'pack'], deps)).toBe(1);
+		const multiple = { ...manifest, volumes: 2, records: Array.from({ length: 5 }, (_, i) => ({
+			...manifest.records[0]!, id: id.slice(0, -1) + i,
+		})) };
+		const part = async (volume: number) => {
+			const m = { ...multiple, volume };
+			return JSON.stringify({ manifest: m, digest: await manifestDigest(m),
+				files: m.records.slice((volume - 1) * 4, volume * 4).map((r) => ({ id: r.id, base64: btoa('proof') })) });
+		};
+		const volumes = harness({ a: await part(1), b: await part(2) });
+		expect(await runCli(['vault', 'verify', 'a'], { ...volumes, now })).toBe(4);
+		expect(await runCli(['vault', 'verify', 'b', 'a'], { ...volumes, now })).toBe(0);
+		expect(await runCli(['vault', 'verify', 'pack', '--sha256', '0'.repeat(64)], deps)).toBe(1);
+		expect(await runCli(['vault', 'verify', 'bad'], deps)).toBe(1);
+		const later = { ...deps, now: () => new Date('2026-10-02T00:00:00Z') };
+		expect(await runCli(['vault', 'verify', 'pack'], later)).toBe(4);
+		let extracted = '';
+		h.io.writePrivateFile = async (_path, content) => { extracted = new TextDecoder().decode(content); };
+		const extract = ['vault', 'extract', 'pack', id, '--out', 'evidence.bin'];
+		expect(await runCli(extract, later)).toBe(1);
+		expect(extracted).toBe('');
+		expect(await runCli(extract, deps)).toBe(0);
+		expect(extracted).toBe('proof');
+		expect(await runCli([...args, 'current', '--pack', 'pack'], deps)).toBe(0);
+		expect(h.writes.get('review.html')).toContain('&lt;Private&gt;');
+		expect(h.writes.get('review.html')).not.toContain(btoa('proof'));
+		expect(h.calls).toHaveLength(0);
+	});
 	it('applies acknowledgement deadlines and renders only the requested month of evidence', async () => {
 		const event = { id: 'item', title: '<Renewal>', kind: 'insurance', due: '2026-11-10', owner: 'Finance' };
 		const task = { ...event, assignee: 'member', assignedBy: 'admin', assignedAt: Date.UTC(2026, 7, 1),

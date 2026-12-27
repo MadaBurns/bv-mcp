@@ -10,6 +10,9 @@ export async function runBlackveilCli(argv = process.argv.slice(2)): Promise<num
 	return runCli(argv, {
 		env: process.env,
 		io: {
+			writePrivateFile: async (path, bytes) => {
+				await writeFile(path, bytes, { flag: 'wx', mode: 0o600 });
+			},
 			readTextFile: (path) => readFile(path, 'utf8'),
 			writeTextFile: async (path, content, overwrite) => {
 				await writeFile(path, content, { encoding: 'utf8', flag: overwrite ? 'w' : 'wx' });

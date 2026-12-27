@@ -359,6 +359,22 @@ Enable daily delivery separately. Managers can set reminder lead time (0–90 da
 
 Use the manager’s private **Export for CLI** file with `renewals reminders --file renewals.json` for personal assignments and policy-aware `managementEscalations`. Pass the same file to `evidence review` with `--calendar renewals.json` for open assignments at export and outcomes in the requested UTC month. Keep both files private. Evidence IDs point to records held elsewhere and do not establish independent verification.
 
+### Inspect a private evidence pack
+
+Under **Security trends → Evidence vault**, managers can upload monthly records and assignees can upload files for their own insurance or supplier tasks. Use a redacted PDF, PNG or UTF-8 text file up to 2 MiB. An independent manager must inspect it and record a decision. Use the verified evidence ID when completing the matching task.
+
+Export a monthly pack or a pack for one renewal or reassessment. Each JSON volume lists the scoped records, expiry dates, decisions and hashes. It includes up to four verified attachments encoded in base64. Store the files privately. Download every volume. Pending, rejected and expired records appear as gaps.
+
+```bash
+blackveil vault verify pack.json
+blackveil vault verify volume-1.json volume-2.json
+blackveil vault verify pack.json --sha256 "$EXPECTED_MANIFEST_DIGEST"
+blackveil vault extract pack.json "$EVIDENCE_ID" --out attachment.bin
+blackveil evidence review 2026-11 november.json --pack monthly-pack.json --out review.html
+```
+
+Verification runs offline. Exit 1 indicates an integrity failure. Exit 4 flags gaps, expiry or a partial set of volumes. Extraction requires a current record and a new output path. Inspect untrusted bytes safely. Monthly HTML contains metadata only. Obtain the expected manifest digest separately from a trusted exporter. Checksums alone cannot authenticate the exporter or establish that a file is safe to open.
+
 ### Prepare a supplier register and insurance questions
 
 Create a text file with one supplier per line. The name and category are optional.
