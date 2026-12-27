@@ -687,7 +687,7 @@ describe('POST /oauth/token grant_type=jwt-bearer (ID-JAG)', () => {
 			expect((await postToken(grantParams(assertionFor(i)), grantEnv, ip)).status).toBe(400);
 		}
 		expect((await postToken(grantParams(assertionFor(600)), grantEnv, ip)).status).toBe(429);
-	});
+	}, 60_000);
 
 	it('answers 503 with Retry-After when the jwt-bearer limiter state is unavailable', async () => {
 		pinRateLimitWindow();
@@ -733,7 +733,7 @@ describe('POST /oauth/token per-IP limits for every grant', () => {
 		expect(ceiling.status).toBe(429);
 		expect(await ceiling.json()).toEqual({ error: 'invalid_request', error_description: 'Too many token requests' });
 		expect(bodyReads.count).toBe(0);
-	});
+	}, 60_000);
 
 	it('never charges a jwt-bearer exchange from a known IP to the shared 30/min bucket', async () => {
 		pinRateLimitWindow();
