@@ -39,9 +39,22 @@ interface Page {
 }
 
 /** The rows of one run inside the scan range, every block in range read in order. */
-async function* eagerRun(env: TestEnv, run: { r2_key: string; block_index: ArrayBuffer }, lo: string, hi: string, after: string | null) {
+async function* eagerRun(
+	env: TestEnv,
+	run: { r2_key: string; block_index: ArrayBuffer },
+	lo: string,
+	hi: string,
+	after: string | null,
+	blocks: Map<string, RunRow[]>,
+) {
 	for (const entry of blocksFor(parseBlockIndex(run.block_index), after ?? lo, hi)) {
-		for (const row of await decodeBlock(await readRange(env.INDEX, run.r2_key, entry.offset, entry.length))) {
+		const key = `${run.r2_key}:${entry.offset}:${entry.length}`;
+		let rows = blocks.get(key);
+		if (!rows) {
+			rows = await decodeBlock(await readRange(env.INDEX, run.r2_key, entry.offset, entry.length));
+			blocks.set(key, rows);
+		}
+		for (const row of rows) {
 			if (after === null ? row.key < lo : row.key <= after) continue;
 			if (row.key > hi) return;
 			yield row;
@@ -50,14 +63,14 @@ async function* eagerRun(env: TestEnv, run: { r2_key: string; block_index: Array
 }
 
 /** The reader before SQ-402: every overlapping run is opened and merged with `mergeSortedRuns`. */
-async function eagerScan(env: TestEnv, domain: string, limit: number, cursor: string | null): Promise<Page> {
+async function eagerScan(env: TestEnv, domain: string, limit: number, cursor: string | null, blocks = new Map<string, RunRow[]>()): Promise<Page> {
 	const { lo, hi } = rangeFor(domain);
 	const after = cursor === null ? null : keyOf(cursor);
 	const { sql, params } = catalogQuery({ lo, hi, after, limit, siblings: false, now: NOW });
 	const { results } = await env.CURSORS.prepare(sql)
 		.bind(...params)
 		.all<{ r2_key: string; key_lo: string; block_index: ArrayBuffer }>();
-	const inputs = results.filter((run) => !run.key_lo.startsWith(SIBLING_PREFIX)).map((run) => eagerRun(env, run, lo, hi, after));
+	const inputs = results.filter((run) => !run.key_lo.startsWith(SIBLING_PREFIX)).map((run) => eagerRun(env, run, lo, hi, after, blocks));
 	const names: RunRow[] = [];
 	for await (const row of mergeSortedRuns(inputs, NOW)) {
 		if (names.length === limit) return { names, cursor: cursorOf(names.at(-1)!.key) };
@@ -69,11 +82,13 @@ async function eagerScan(env: TestEnv, domain: string, limit: number, cursor: st
 /** Pages the lazy and the eager reader in lockstep, asserting every page is the same; returns the lazy rows. */
 async function expectSamePages(env: TestEnv, domain: string, limit: number): Promise<RunRow[]> {
 	const reader = createReader(env, () => NOW_MS);
+	// Only the reference reader reuses immutable fixture blocks across pages of this scan.
+	const blocks = new Map<string, RunRow[]>();
 	const rows: RunRow[] = [];
 	let cursor: string | null = null;
 	do {
 		const lazy = await reader.scan(domain, { limit, cursor });
-		const eager = await eagerScan(env, domain, limit, cursor);
+		const eager = await eagerScan(env, domain, limit, cursor, blocks);
 		expect({ names: lazy.names, cursor: lazy.cursor }).toEqual(eager);
 		expect(lazy.truncated).toBe(eager.cursor !== null);
 		rows.push(...lazy.names);

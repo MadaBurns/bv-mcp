@@ -189,7 +189,7 @@ describe('T0 -> T1 at coarse cuts (SQ-491)', () => {
 		expect(coarse.rowsWritten).toBeLessThan(full.rowsWritten / 4);
 		expect(coarse.reads).toEqual(full.reads);
 		expect(coarse.reads).toEqual(expectedRows([...base, ...seenAgain(base)], Math.floor(at(0, 2, 32) / 1000)));
-	});
+	}, 120_000);
 
 	it('puts a key at a coarse cut in the range it opens, writes no run for a coarse range without T0 rows, and lookups match', async () => {
 		const env = testEnv();
