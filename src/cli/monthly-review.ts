@@ -5,7 +5,8 @@ import { actionRows, escapeText, reportDocument } from './brief';
 import type { ScanResult } from './schemas';
 import type { Supplier } from './supplier-roster';
 import { insurerForms, supplierChecklist, type Insurer } from './insurer-forms';
-import { agenda, kinds, type Deadline } from './renewals';
+import { agenda, kinds, reminderAgenda, type Deadline } from './renewals';
+import { forReview, type Accountability } from './accountability';
 
 // Static code only. Neither questionnaire answers nor scan content is interpolated into JavaScript.
 const saveCopy = `document.querySelector('#save').addEventListener('click', () => {
@@ -128,16 +129,32 @@ function domainReview(domain: string, records: ReviewSnapshot[], month: string, 
 }
 
 /** Input is verified scan evidence from the requested and immediately preceding UTC months. */
-type Calendar = { events: Deadline[]; now: number; live?: boolean };
-function renewalSection({ events, now, live }: Calendar) {
+type Calendar = { events: Deadline[]; now: number; live?: boolean; accountability?: Accountability | undefined };
+function taskSection(data: Accountability, month: string) {
+	const { policy, tasks } = forReview(data, month);
+	const stamp = (at: number) => new Date(at).toISOString().slice(0, 16).replace('T', ' ');
+	const rows = tasks.map((t) => {
+		const outcome =
+			t.completedAt !== null
+				? `${t.kind === 'remediation' ? 'Evidence submitted' : 'Completed'} ${stamp(t.completedAt)}<br>${escapeText(t.evidence ?? '')}`
+				: t.endedAt !== null
+					? 'Ended ' + stamp(t.endedAt)
+					: 'Open';
+		return `<tr><td>${escapeText(t.title)}<br>${t.due ?? 'Undated'}</td><td>${escapeText(t.assignee)}<br>Assigned by ${escapeText(t.assignedBy)} · ${stamp(t.assignedAt)}</td><td>${t.ackAt === null ? 'None recorded' : stamp(t.ackAt)}</td><td>${outcome}</td></tr>`;
+	});
+	return `<section><h2>Task accountability</h2><p>Open assignments at export and outcomes in ${month} UTC. Reminders start ${policy.leadDays} days ahead. Escalate after ${policy.overdueDays} days overdue or ${policy.ackDays} days without acknowledgement.</p>
+ <p>Evidence references are assignee records. Confirm remediation in the register. Original scan digests do not cover this export.</p>
+ <table><thead><tr><th>Task</th><th>Assignment</th><th>Acknowledgement</th><th>Outcome and evidence</th></tr></thead><tbody>${rows.join('')}</tbody></table></section>`;
+}
+function renewalSection({ events, now, live, accountability }: Calendar) {
 	const items = agenda(events, now);
-	const escalations = items.filter((item) => item.days !== null && item.days < 0).length;
+	const escalations = reminderAgenda(events, now, accountability).managementEscalations.length;
 	const rows = items.map(
 		(item) =>
 			`<tr><td>${item.due ?? 'Unscheduled'}<br>${item.label}</td><td>${kinds[item.kind]}</td><td>${escapeText(item.title)}</td><td>${live ? 'Private' : escapeText(item.owner || 'Unassigned')}</td></tr>`,
 	);
 	return `<section><h2>Renewal calendar</h2><p>Supplied open work as of ${new Date(now).toISOString().slice(0, 10)} UTC. Confirm changes in the workspace before signing.</p>
-<p>Overdue items requiring management review · ${escalations}. ${live ? 'The live subscription hides names and assignments.' : ''}</p>
+<p>Items requiring management review · ${escalations}. ${live ? 'The live subscription hides assignments and uses default thresholds.' : ''}</p>
 <table><thead><tr><th>Due</th><th>Type</th><th>Work</th><th>Owner</th></tr></thead><tbody>${rows.join('')}</tbody></table></section>`;
 }
 export async function renderMonthlyReview(
@@ -182,6 +199,7 @@ export async function renderMonthlyReview(
 		A sample describes the time of observation. It cannot establish continuous coverage or insurance eligibility.
 		Keep the original files with the review. Digests identify snapshots but cannot prove who created them.</footer>
 		${calendar ? renewalSection(calendar) : ''}
+		${calendar?.accountability ? taskSection(calendar.accountability, month) : ''}
 		${insurer ? questionnaire(insurer) : ''}
 		${domains.map((domain) => domain.page).join('')}
 		<script>${saveCopy}</script>`,

@@ -3,7 +3,7 @@
 import { z } from 'zod';
 import { renderBrief } from './brief';
 import { renderMonthlyReview, type ReviewSnapshot } from './monthly-review';
-import { agenda, calendarFile, calendarSchema } from './renewals';
+import { reminderAgenda, calendarFile, calendarSchema } from './renewals';
 import { supplierRoster } from './supplier-roster';
 import { driftBaselineFromScan } from '../lib/drift-baseline';
 import { createEvidenceSnapshot, verifyEvidenceSnapshot, type EvidenceSnapshot } from './evidence';
@@ -617,7 +617,7 @@ async function runSuppliers(parsed: ParsedArgs, _rest: string[], deps: CliDepend
 async function readCalendar(io: CliIo, path: string) {
 	const result = calendarSchema.safeParse(await parseJsonFile(io, path));
 	if (!result.success) throw new CliUsageError('Invalid renewal calendar. Check version, unique IDs, owners and dates.');
-	return result.data.events;
+	return result.data;
 }
 
 async function liveCalendar(deps: CliDependencies) {
@@ -631,7 +631,7 @@ async function liveCalendar(deps: CliDependencies) {
 			signal: AbortSignal.timeout(15000),
 		});
 		if (!response.ok || !response.headers.get('content-type')?.startsWith('application/json')) throw new Error();
-		return calendarSchema.parse(await response.json()).events;
+		return { events: calendarSchema.parse(await response.json()).events, accountability: undefined };
 	} catch {
 		// Fetch diagnostics may include the URL, which is itself a credential.
 		throw new Error('Live calendar unavailable. Check connectivity and subscription status.');
@@ -644,7 +644,7 @@ const runRenewals: CommandHandler = async (parsed, _rest, deps) => {
 	const path = parsed.values.get('--file');
 	if (Boolean(path) === parsed.flags.has('--live') || parsed.positionals.length !== 1 || (mode !== 'export' && mode !== 'reminders'))
 		throw new CliUsageError('Expected renewals reminders|export with either --file <renewals.json> or --live');
-	const events = path ? await readCalendar(deps.io, path) : await liveCalendar(deps);
+	const { events, accountability } = path ? await readCalendar(deps.io, path) : await liveCalendar(deps);
 	const now = (deps.now ?? (() => new Date()))().getTime();
 	if (mode === 'export') {
 		if (!parsed.values.get('--out')?.toLowerCase().endsWith('.ics')) throw new CliUsageError('Expected --out <calendar.ics>');
@@ -652,9 +652,7 @@ const runRenewals: CommandHandler = async (parsed, _rest, deps) => {
 		// emit supplies the final LF.
 		await emit(deps.io, parsed, calendarFile(events, now).slice(0, -1));
 	} else {
-		const reminders = agenda(events, now).filter((item) => item.days === null || item.days <= 30);
-		const managementEscalations = reminders.filter((item) => item.days !== null && item.days < 0).map((item) => item.id);
-		await emit(deps.io, parsed, JSON.stringify({ asOf: new Date(now).toISOString().slice(0, 10), reminders, managementEscalations }, null, 2));
+		await emit(deps.io, parsed, JSON.stringify(reminderAgenda(events, now, accountability), null, 2));
 	}
 	return 0;
 };
@@ -690,8 +688,8 @@ async function runMonthlyReview(parsed: ParsedArgs, deps: CliDependencies): Prom
 		records.push({ scan, digest: evidence.integrity.digest, origin: evidence.source.endpointOrigin });
 	}
 	const path = parsed.values.get('--calendar');
-	const events = path ? await readCalendar(deps.io, path) : parsed.flags.has('--live') ? await liveCalendar(deps) : undefined;
-	const calendar = events ? { events, now: now.getTime(), live: parsed.flags.has('--live') } : undefined;
+	const source = path ? await readCalendar(deps.io, path) : parsed.flags.has('--live') ? await liveCalendar(deps) : undefined;
+	const calendar = source ? { ...source, now: now.getTime(), live: parsed.flags.has('--live') } : undefined;
 	const report = await renderMonthlyReview(month, records, roster?.data.suppliers, insurer, calendar);
 	await emit(deps.io, parsed, report.html);
 	return report.incomplete ? 4 : 0;

@@ -349,7 +349,15 @@ blackveil renewals export --live --out calendar.ics
 blackveil evidence review 2026-11 november.json --live --out monthly.html
 ```
 
-Each live invocation fetches current data once. The reminders JSON lists overdue IDs under `managementEscalations`. Enable daily emails separately in the workspace. The enabling manager gets reminders for undated work and deadlines within 30 days. Starting the first UTC day after a missed deadline, verified workspace owners and admins receive a single daily escalation instead. The CLI never sends mail.
+Each live invocation fetches current dates once. Subscriptions omit identities, evidence and private policy settings, so live CLI reminders use the default 30-day window and first overdue day. The CLI never sends mail.
+
+### Assign work and review completion
+
+Managers can assign each calendar item to a verified workspace member. Only that person can acknowledge it and record a redacted evidence ID such as `TICKET-123`. Completing a renewal or supplier reassessment closes its calendar entry. Remediation evidence still requires verification in the register. Only managers can sign reviews.
+
+Enable daily delivery separately. Managers can set reminder lead time (0–90 days), overdue escalation (1–30 days) and acknowledgement time (1–30 days). The defaults are 30, 1 and 3 days respectively. Unacknowledged assignments enter reminders immediately. Missed acknowledgements and overdue thresholds trigger management escalation.
+
+Use the manager’s private **Export for CLI** file with `renewals reminders --file renewals.json` for personal assignments and policy-aware `managementEscalations`. Pass the same file to `evidence review` with `--calendar renewals.json` for open assignments at export and outcomes in the requested UTC month. Keep both files private. Evidence IDs point to records held elsewhere and do not establish independent verification.
 
 ### Prepare a supplier register and insurance questions
 

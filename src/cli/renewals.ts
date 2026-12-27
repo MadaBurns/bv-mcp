@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 
 import { z } from 'zod';
+import { accountabilitySchema, taskSignal, emptyAccountability, type Accountability } from './accountability';
 
 export const kinds = {
 	insurance: 'Insurance renewal',
@@ -66,6 +67,7 @@ export function calendarFile(events: Deadline[], now: number) {
 
 export const calendarSchema = z
 	.object({
+		accountability: accountabilitySchema.optional(),
 		version: z.literal('blackveil-renewals/v1'),
 		events: z
 			.array(
@@ -80,3 +82,16 @@ export const calendarSchema = z
 			.max(5000),
 	})
 	.refine(({ events }) => new Set(events.map((item) => item.id)).size === events.length);
+
+export function reminderAgenda(events: Deadline[], now: number, record: Accountability = emptyAccountability()) {
+	const active = new Map(record.tasks.filter((t) => t.endedAt === null).map((t) => [t.id, t]));
+	const managementEscalations: string[] = [];
+	const reminders = agenda(events, now).flatMap((item) => {
+		const task = active.get(item.id);
+		const signal = taskSignal(item.days, task, record.policy, now);
+		if (signal.escalate) managementEscalations.push(item.id);
+		if (!signal.remind) return [];
+		return [{ ...item, ...(task ? { assignee: task.assignee, ackAt: task.ackAt, acknowledgementOverdue: signal.missed } : {}) }];
+	});
+	return { asOf: new Date(now).toISOString().slice(0, 10), reminders, managementEscalations };
+}

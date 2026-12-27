@@ -85,6 +85,24 @@ async function baselineEvidence(overrides: Record<string, unknown> = {}): Promis
 describe('monthly business security review', () => {
 	const args = ['evidence', 'review', '2026-09', '--out', 'review.html'];
 	const now = () => new Date('2026-10-01T00:00:00Z');
+	it('applies acknowledgement deadlines and renders only the requested month of evidence', async () => {
+		const event = { id: 'item', title: '<Renewal>', kind: 'insurance', due: '2026-11-10', owner: 'Finance' };
+		const task = { ...event, assignee: 'member', assignedBy: 'admin', assignedAt: Date.UTC(2026, 7, 1),
+			ackAt: null, completedAt: null, endedAt: null, evidence: null };
+		const receipt = (month: number) => ({ ...task, id: 'past-' + month, ackAt: task.assignedAt,
+			completedAt: Date.UTC(2026, month, 3), endedAt: Date.UTC(2026, month, 3), evidence: 'DOC-' + month });
+		const source = { version: 'blackveil-renewals/v1', events: [event], accountability: {
+			policy: { leadDays: 5, ackDays: 2, overdueDays: 4 }, tasks: [task, receipt(8), receipt(7)] } };
+		const h = harness({ file: JSON.stringify(source), current: await baselineEvidence() });
+		expect(await runCli(['renewals', 'reminders', '--file', 'file'], { ...h, now })).toBe(0);
+		expect(JSON.parse(h.stdout.join(''))).toMatchObject({ managementEscalations: ['item'],
+			reminders: [{ assignee: 'member', acknowledgementOverdue: true }] });
+		expect(await runCli([...args, 'current', '--calendar', 'file'], { ...h, now })).toBe(0);
+		const html = h.writes.get('review.html')!;
+		expect(html).toContain('DOC-8');
+		expect(html).not.toContain('DOC-7');
+		expect(html).toContain('&lt;Renewal&gt;');
+	});
 	it('reads the private feed only on request, escalates yesterday and never prints its secret', async () => {
 		const url = 'https://www.blackveilsecurity.com/renewals/demo/' + 'a'.repeat(48) + '/calendar.ics';
 		const h = harness({ current: await baselineEvidence() });
