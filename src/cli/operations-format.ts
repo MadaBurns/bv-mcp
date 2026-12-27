@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 import { z } from 'zod';
 const count = z.number().int().nonnegative();
+const timestamp = count.max(8_640_000_000_000_000); // JavaScript Date upper bound in milliseconds
 export const scenarioSchema = z.strictObject({
 	currency: z.enum(['NZD', 'AUD', 'USD', 'GBP', 'EUR']),
 	hourly: count.min(1).max(1000000000),
@@ -13,7 +14,7 @@ export const names = { m365: 'Microsoft 365', psa: 'Service desk', remediation: 
 export const operationsSchema = z.strictObject({
 	version: z.literal(1),
 	workspace: z.string().min(1).max(256),
-	at: count,
+	at: timestamp,
 	incidents: z.strictObject({ active: count, overdue: count, reviews: count, unassigned: count }).nullable().optional(),
 	controls: z
 		.array(
@@ -22,7 +23,7 @@ export const operationsSchema = z.strictObject({
 				checked: count,
 				failed: count,
 				unknown: count,
-				observed: count.nullable(),
+				observed: timestamp.nullable(),
 				current: z.boolean(),
 				proof: z.boolean(),
 				unresolved: count,
@@ -45,10 +46,10 @@ export const operationsSchema = z.strictObject({
 	work: z.strictObject({ open: count, overdue: count }).nullable(),
 	vendors: z.strictObject({ total: count, elevated: count, watch: count }).nullable(),
 	drafts: z
-		.array(z.strictObject({ name: z.enum(['AIG', 'Chubb']), answered: count, total: count, at: count }))
+		.array(z.strictObject({ name: z.enum(['AIG', 'Chubb']), answered: count, total: count, at: timestamp }))
 		.max(2)
 		.nullable(),
-	scenario: scenarioSchema.extend({ updated: count }).nullable(),
+	scenario: scenarioSchema.extend({ updated: timestamp }).nullable(),
 	review: z
 		.strictObject({
 			month: z.string().regex(/^[0-9]{4}-(0[1-9]|1[012])$/),
