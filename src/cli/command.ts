@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 
 import { z } from 'zod';
-import { verifyPack, decodeFile, statusOf, type EvidencePack } from './vault-format';
+import { verifyPack, decodeFile, statusOf, controlReadiness, type EvidencePack } from './vault-format';
 import { renderBrief } from './brief';
 import { renderMonthlyReview, type ReviewSnapshot } from './monthly-review';
 import { reminderAgenda, calendarFile, calendarSchema } from './renewals';
@@ -58,6 +58,7 @@ Usage:
   blackveil evidence verify <evidence.json> [--format human|json]
   blackveil vault verify <pack.json> [additional volumes...] [--sha256 <single volume manifest digest>]
   blackveil vault scan <pack.json> [additional volumes...]
+  blackveil vault controls <pack.json> [additional volumes...] [--through YYYY-MM-DD] [--require m365,psa,remediation]
   blackveil vault extract <pack.json> <evidence ID> --out <file.bin> [--sha256 <manifest digest>]
   blackveil evidence brief <evidence.json> --out <brief.html> [--force]
   blackveil suppliers onboard --file <domains.txt> --out <suppliers.json> [--force]
@@ -84,7 +85,7 @@ type ParsedArgs = {
 	flags: Set<string>;
 };
 
-const VALUE_OPTIONS = new Set(['--format', '--out', '--file', '--policy', '--fail-below', '--baseline', '--insurer', '--calendar', '--pack', '--sha256']);
+const VALUE_OPTIONS = new Set(['--format', '--out', '--file', '--policy', '--fail-below', '--baseline', '--insurer', '--calendar', '--pack', '--sha256', '--through','--require']);
 const BOOLEAN_OPTIONS = new Set(['--force-refresh', '--force', '--live']);
 
 function parseArgs(args: string[]): ParsedArgs {
@@ -678,9 +679,9 @@ async function loadPack(deps: CliDependencies, path: string, expected?: string):
 
 const runVault: CommandHandler = async (parsed, _rest, deps) => {
 	const [mode, path, id] = parsed.positionals;
-	assertOptions(parsed, mode === 'extract' ? ['--sha256', '--out'] : ['--sha256'], []);
-	if (!path || (mode !== 'verify' && mode !== 'scan' && mode !== 'extract') || (mode === 'extract' && parsed.positionals.length !== 3))
-		throw new CliUsageError('Expected vault verify <pack> or vault extract <pack> <ID> --out <file.bin>');
+	assertOptions(parsed, mode === 'extract' ? ['--sha256', '--out'] : mode === 'controls' ? ['--sha256','--through','--require'] : ['--sha256'], []);
+	if (!path || (mode !== 'verify' && mode !== 'scan' && mode !== 'extract' && mode !== 'controls') || (mode === 'extract' && parsed.positionals.length !== 3))
+		throw new CliUsageError('Expected vault verify, controls, scan or extract with a signed pack');
 	const expected = parsed.values.get('--sha256');
 	if (mode !== 'extract' && expected && parsed.positionals.length > 2)
 		throw new CliUsageError('Check each pinned volume separately');
@@ -721,15 +722,26 @@ const runVault: CommandHandler = async (parsed, _rest, deps) => {
 			included.add(file.id);
 		}
 	}
+	const today = new Date(now).toISOString().slice(0,10);
+	const through = parsed.values.get('--through') ?? today;
+	if(!/^\d{4}-\d\d-\d\d$/.test(through) || !Number.isFinite(Date.parse(through)) || new Date(through).toISOString().slice(0,10)!==through || through < today)
+		throw new CliUsageError('Use a current or future UTC date for --through');
+	const controls=controlReadiness(manifest.records,now,through);
+	const required = parsed.values.get('--require')?.split(',') ?? [];
+	if(required.some(s=>!['m365','psa','remediation'].includes(s)))throw new CliUsageError('Expected m365, psa or remediation in --require');
+	const missing=required.filter(s=>!controls.some(c=>c.source===s));
+	const controlsReady=!!controls.length && !missing.length && !expired && volumes.size===manifest.volumes && controls.every(c=>c.ready&&included.has(c.id));
 	const records = manifest.records.map((r) => ({
 		id: r.id, sha256: r.sha256, status: statusOf(r, now), expires: r.expires, included: included.has(r.id),
 	}));
 	await emit(deps.io, parsed, JSON.stringify({
 		signature: 'verified', keyId: signature?.keyId, audience: manifest.disclosure?.audience, expired,
 		locallyScanned: mode === 'scan' ? included.size : 0,
+		controls, controlsReady, through, missing,
 		integrity: 'matched', pinned: !!expected, digest, month: manifest.month, subjectId: manifest.subjectId,
 		volume: manifest.volume, volumes: manifest.volumes, checkedVolumes: Object.fromEntries(volumes), records,
 	}, null, 2));
+	if(mode==='controls') return controlsReady ? 0 : 4;
 	return expired || volumes.size !== manifest.volumes || records.some((r) => r.status !== 'verified' || !r.included) ? 4 : 0;
 };
 

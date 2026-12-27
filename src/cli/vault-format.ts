@@ -23,8 +23,19 @@ const decision = z.strictObject({
 	note: z.string().trim().min(1).max(300),
 	result: z.enum(['verified', 'rejected']),
 });
+export const controlSchema = z
+	.strictObject({
+		source: z.enum(['m365', 'psa', 'remediation']),
+		observedAt: timestamp,
+		checked: z.number().int().nonnegative(),
+		failed: z.number().int().nonnegative(),
+		unknown: z.number().int().nonnegative(),
+		issues: z.array(z.string().regex(/^[a-zA-Z0-9_.:-]{1,90}$/)).max(12),
+	})
+	.refine((c) => c.failed + c.unknown <= c.checked && c.checked > 0);
 export const recordSchema = vaultInput
 	.extend({
+		control: controlSchema.optional(),
 		id: reference,
 		format: z.enum(['pdf', 'png', 'txt']),
 		size: z.number().int().positive().max(fileLimit),
@@ -38,6 +49,29 @@ export const recordSchema = vaultInput
 		(r) => !r.decision || (r.decision.by !== r.submittedBy && r.decision.by !== r.subject?.assignedTo && r.decision.at >= r.submittedAt),
 	);
 export type VaultRecord = z.infer<typeof recordSchema>;
+/** Keep older findings in the signed history, but gate readiness on the latest capture per scope. */
+export function controlReadiness(records: VaultRecord[], now: number, through = new Date(now).toISOString().slice(0, 10)) {
+	const latest = new Map<string, VaultRecord>();
+	for (const r of records) {
+		if (!r.control) continue;
+		const key = JSON.stringify([r.control.source, r.subject?.id ?? null]);
+		const prior = latest.get(key);
+		if (!prior || prior.submittedAt < r.submittedAt) latest.set(key, r);
+	}
+	return [...latest.values()].map((r) => {
+		const c = r.control!;
+		const status = statusOf(r, now);
+		const ready =
+			status === 'verified' &&
+			!c.failed &&
+			!c.unknown &&
+			r.expires >= through &&
+			c.observedAt <= r.submittedAt &&
+			r.submittedAt <= now &&
+			Date.parse(through) <= c.observedAt + 30 * 86400000;
+		return { ...c, id: r.id, subjectId: r.subject?.id ?? null, expires: r.expires, status, ready };
+	});
+}
 export function statusOf(record: VaultRecord, now: number) {
 	if (record.scan?.result !== 'clean') return record.scan?.result ?? 'quarantined';
 	if (record.decision?.result === 'rejected') return 'rejected';

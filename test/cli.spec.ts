@@ -109,6 +109,24 @@ describe('monthly business security review', () => {
 		const h = harness({ pack: JSON.stringify(pack), bad: JSON.stringify({ ...pack, files: [{ id, base64: btoa('other') }] }),
 			current: await baselineEvidence() });
 		const deps = { ...h, now, env };
+		expect(await runCli(['vault','controls','pack'],deps)).toBe(4);
+		const collected = async (failed: number,unknown=0) => {
+			const m: EvidencePack['manifest'] = {...manifest,records:[{...manifest.records[0]!,expires:'2026-10-30',
+				control:{source:'m365',observedAt:at,failed,unknown,checked:2,issues:failed?['failed:test']:[]}}]};
+			const sum=await manifestDigest(m);
+			return {...harness({current:await baselineEvidence(),observed:JSON.stringify({...pack,manifest:m,digest:sum,signature:await sign(sum)})}),now,env};
+		};
+		const clean=await collected(0);
+		const controls=['vault','controls','observed','--require','m365'];
+		expect(await runCli([...controls,'--through','2026-10-30'],clean)).toBe(0);
+		expect(await runCli([...controls,'--through','2026-10-31'],clean)).toBe(4);
+		expect(await runCli([...controls,'--through','2026-02-30'],clean)).toBe(2);
+		expect(await runCli(['vault','controls','observed','--require','m365,psa'],clean)).toBe(4);
+		expect(await runCli(controls,await collected(0,1))).toBe(4);
+		const failed=await collected(1);
+		expect(await runCli(controls,failed)).toBe(4);
+		expect(await runCli([...args,'current','--pack','observed'],failed)).toBe(4);
+		expect(failed.writes.get('review.html')).toContain('1 failed');
 		expect(await runCli(['vault', 'verify', 'pack'], { ...deps, env: {} })).toBe(2);
 		expect(await runCli(['vault', 'scan', 'pack'], { ...deps, scanFile: async () => false })).toBe(1);
 		expect(await runCli(['vault', 'scan', 'pack'], { ...deps, scanFile: async () => true })).toBe(0);

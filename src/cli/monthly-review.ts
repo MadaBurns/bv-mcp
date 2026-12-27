@@ -6,7 +6,7 @@ import type { ScanResult } from './schemas';
 import type { Supplier } from './supplier-roster';
 import { insurerForms, supplierChecklist, type Insurer } from './insurer-forms';
 import { agenda, kinds, reminderAgenda, type Deadline } from './renewals';
-import { statusOf, type EvidencePack } from './vault-format';
+import { statusOf, controlReadiness, type EvidencePack } from './vault-format';
 import { forReview, type Accountability } from './accountability';
 
 // Static code only. Neither questionnaire answers nor scan content is interpolated into JavaScript.
@@ -163,7 +163,15 @@ function packSection({ manifest, digest, files }: EvidencePack, now: number) {
 		(r) =>
 			`<tr><td>${escapeText(r.label)}<br>${escapeText(r.subject?.title ?? 'Monthly review')}<br>${r.id}</td><td>${statusOf(r, now)}<br>Valid through ${r.expires}</td><td>${escapeText(r.submittedBy)}<br>${r.decision ? 'Reviewed by ' + escapeText(r.decision.by) : 'Awaiting review'}</td><td>${files.some((f) => f.id === r.id) ? 'Checked' : 'Outside this volume'}</td></tr>`,
 	);
+	const controls = controlReadiness(manifest.records, now);
+	const signals = controls
+		.map(
+			(c) =>
+				`<li>${c.source} · ${c.failed} failed · ${c.unknown} unknown of ${c.checked} checked · ${c.ready && files.some((f) => f.id === c.id) ? 'Current' : 'Needs attention'} · ${c.id}</li>`,
+		)
+		.join('');
 	return `<section><h2>Evidence vault</h2><p>Ed25519 signature verified · Volume ${manifest.volume} of ${manifest.volumes} · ${files.length} attachment checks passed. Files remain in the private pack.</p>
+ ${signals ? '<h3>Latest control observations</h3><ul>' + signals + '</ul>' : ''}
  <p>Manifest SHA-256 · <code>${digest}</code></p><table><thead><tr><th>Record</th><th>Current status</th><th>Submission and review</th><th>Attachment</th></tr></thead><tbody>${rows.join('')}</tbody></table></section>`;
 }
 export async function renderMonthlyReview(
@@ -220,6 +228,10 @@ export async function renderMonthlyReview(
 	return {
 		html,
 		incomplete:
-			pending > 0 || (!!pack && (pack.manifest.volumes > 1 || pack.manifest.records.some((r) => statusOf(r, now) !== 'verified'))),
+			pending > 0 ||
+			(!!pack &&
+				(pack.manifest.volumes > 1 ||
+					controlReadiness(pack.manifest.records, now).some((c) => !c.ready) ||
+					pack.manifest.records.some((r) => statusOf(r, now) !== 'verified'))),
 	};
 }

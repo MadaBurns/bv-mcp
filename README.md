@@ -380,6 +380,18 @@ Verification runs offline and checks the signature, manifest and each attachment
 
 Managers can issue a private external snapshot for auditors (monthly), insurers (one policy) or suppliers (one reassessment). Review the file labels and contents first. Snapshots omit internal notes and personal identifiers from the decision fields. Deliver the URL and random access code separately. Anyone with both can download until revoked or expired. Access ends after 1, 3 or 7 days or the earliest selected file expiry. Revocation cannot recall downloaded files.
 
+#### Continuous control evidence
+
+Workspace managers can schedule one daily collection per eligible source under Trends → Evidence vault. Select monthly evidence or an active insurance or supplier deadline, plus an optional audit date. Enable calendar reminders for manager alerts. The hourly worker reads existing connected Microsoft 365 scan results (up to seven days old), same-workspace PSA ticket delivery receipts or open remediation deadlines. It never initiates new Microsoft scans or changes tickets. Empty, stale and incomplete sources need review. The collector checks up to ten connected organisations and 500 observations per source.
+
+The vault captures a new 30-day snapshot on changed results, at month boundaries, seven days before expiry and within 14 days of the next deadline. Each capture consumes an entry in the 200-record vault and requires a clean malware scan and independent approval. Missing access, storage errors and quarantine remain visible. Stopping a schedule retains its history.
+
+```sh
+blackveil vault controls monthly.json --require m365,remediation --through 2027-01-31
+```
+
+Supply all signed volumes. The command checks the latest capture per source and obligation within this pack. Exit 4 flags missing requested sources, missing volumes, no controls, failures, unknowns, pending approval, expired sharing or evidence that will lapse by the requested UTC date. Omit `--through` to check today. The result describes signed observations only. It cannot detect a newer workspace event or predict future control performance. Use `vault verify` for integrity independently of the control outcome.
+
 #### Scanner and signer setup
 
 Run `node scripts/vault-scanner.mjs` as an isolated unprivileged service with a maintained ClamAV installation, updated virus databases and a dedicated randomly generated `VAULT_SCAN_TOKEN` of at least 32 characters. It listens on loopback port 8789 by default. Place it behind a private HTTPS proxy that limits request size, disables body and credential logging, and forwards POST requests to `/scan`. Configure the web Worker with that exact HTTPS endpoint as `VAULT_SCAN_URL` and the matching token as a secret. The scanner accepts one file at a time. Retry quarantined uploads after outages or busy responses.
