@@ -329,6 +329,18 @@ Use the first page to decide which domains need attention. Use the domain pages 
 
 ### Onboard suppliers and prepare for renewal
 
+In **Security trends → Renewal calendar**, schedule insurance renewals and supplier reassessments. Outstanding actions come from the remediation register. Saved monthly reviews need management approval by the seventh of the following month. Export the private agenda with **Export for CLI**.
+
+```bash
+blackveil renewals reminders --file renewals.json
+blackveil renewals export --file renewals.json --out renewals.ics
+blackveil evidence review 2026-11 november.json --calendar renewals.json --out monthly.html
+```
+
+Run the first command daily against a fresh export for overdue, undated and next 30 days of work in JSON. Calendar imports include display alarms 30, 7 and 1 day before each dated event. Calendar clients may ignore alerts. Replace old imports when work changes. The offline commands never send email or approve reviews.
+
+### Prepare a supplier register and insurance questions
+
 Create a text file with one supplier per line. The name and category are optional.
 
 ```text

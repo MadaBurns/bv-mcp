@@ -3,6 +3,7 @@
 import { z } from 'zod';
 import { renderBrief } from './brief';
 import { renderMonthlyReview, type ReviewSnapshot } from './monthly-review';
+import { agenda, calendarFile, calendarSchema } from './renewals';
 import { supplierRoster } from './supplier-roster';
 import { driftBaselineFromScan } from '../lib/drift-baseline';
 import { createEvidenceSnapshot, verifyEvidenceSnapshot, type EvidenceSnapshot } from './evidence';
@@ -54,8 +55,10 @@ Usage:
   blackveil evidence verify <evidence.json> [--format human|json]
   blackveil evidence brief <evidence.json> --out <brief.html> [--force]
   blackveil suppliers onboard --file <domains.txt> --out <suppliers.json> [--force]
+  blackveil renewals reminders --file <renewals.json> [--out <agenda.json>] [--force]
+  blackveil renewals export --file <renewals.json> --out <calendar.ics> [--force]
   blackveil evidence review <YYYY-MM> <evidence.json>... --out <review.html> [--force]
-                            [--file <suppliers.json>] [--insurer aig-nz|chubb-nz]
+                            [--file <suppliers.json>] [--insurer aig-nz|chubb-nz] [--calendar <renewals.json>]
 
 Environment:
   BLACKVEIL_API_KEY   Optional bearer credential. API keys are never accepted on the command line.
@@ -72,7 +75,7 @@ type ParsedArgs = {
 	flags: Set<string>;
 };
 
-const VALUE_OPTIONS = new Set(['--format', '--out', '--file', '--policy', '--fail-below', '--baseline','--insurer']);
+const VALUE_OPTIONS = new Set(['--format', '--out', '--file', '--policy', '--fail-below', '--baseline', '--insurer', '--calendar']);
 const BOOLEAN_OPTIONS = new Set(['--force-refresh', '--force']);
 
 function parseArgs(args: string[]): ParsedArgs {
@@ -610,8 +613,34 @@ async function runSuppliers(parsed: ParsedArgs, _rest: string[], deps: CliDepend
 	return 0;
 }
 
+async function readCalendar(io: CliIo, path: string) {
+	const result = calendarSchema.safeParse(await parseJsonFile(io, path));
+	if (!result.success) throw new CliUsageError('Invalid renewal calendar. Check version, unique IDs, owners and dates.');
+	return result.data.events;
+}
+
+const runRenewals: CommandHandler = async (parsed, _rest, deps) => {
+	assertOptions(parsed, ['--out', '--file'], ['--force']);
+	const [mode] = parsed.positionals;
+	const path = parsed.values.get('--file');
+	if (!path || parsed.positionals.length !== 1 || (mode !== 'export' && mode !== 'reminders'))
+		throw new CliUsageError('Expected renewals reminders|export --file <renewals.json>');
+	const events = await readCalendar(deps.io, path);
+	const now = (deps.now ?? (() => new Date()))().getTime();
+	if (mode === 'export') {
+		if (!parsed.values.get('--out')?.toLowerCase().endsWith('.ics')) throw new CliUsageError('Expected --out <calendar.ics>');
+		if (!events.some((item) => item.due)) throw new CliUsageError('No dated entries to export');
+		// emit supplies the final LF.
+		await emit(deps.io, parsed, calendarFile(events, now).slice(0, -1));
+	} else {
+		const reminders = agenda(events, now).filter((item) => item.days === null || item.days <= 30);
+		await emit(deps.io, parsed, JSON.stringify({ asOf: new Date(now).toISOString().slice(0, 10), reminders }, null, 2));
+	}
+	return 0;
+};
+
 async function runMonthlyReview(parsed: ParsedArgs, deps: CliDependencies): Promise<CliExitCode> {
-	assertOptions(parsed, ['--out', '--file', '--insurer'], ['--force']);
+	assertOptions(parsed, ['--out', '--file', '--insurer', '--calendar'], ['--force']);
 	const insurer = parsed.values.get('--insurer');
 	if (insurer !== undefined && insurer !== 'aig-nz' && insurer !== 'chubb-nz') throw new CliUsageError('Use --insurer aig-nz or chubb-nz');
 	const file = parsed.values.get('--file');
@@ -639,7 +668,9 @@ async function runMonthlyReview(parsed: ParsedArgs, deps: CliDependencies): Prom
 		observations.add(key);
 		records.push({ scan, digest: evidence.integrity.digest, origin: evidence.source.endpointOrigin });
 	}
-	const report = await renderMonthlyReview(month, records, roster?.data.suppliers, insurer);
+	const path = parsed.values.get('--calendar');
+	const calendar = path ? { events: await readCalendar(deps.io, path), now: now.getTime() } : undefined;
+	const report = await renderMonthlyReview(month, records, roster?.data.suppliers, insurer, calendar);
 	await emit(deps.io, parsed, report.html);
 	return report.incomplete ? 4 : 0;
 }
@@ -674,6 +705,7 @@ const COMMAND_HANDLERS: ReadonlyMap<string, CommandHandler> = new Map<string, Co
 	['policy', (parsed, _rest, deps) => runPolicy(parsed, deps)],
 	['drift', (_parsed, rest, deps) => runDrift(rest, deps)],
 	['evidence', (_parsed, rest, deps) => runEvidence(rest, deps)],
+	['renewals', runRenewals],
 	['suppliers',runSuppliers],
 ]);
 

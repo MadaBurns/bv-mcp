@@ -5,6 +5,7 @@ import { actionRows, escapeText, reportDocument } from './brief';
 import type { ScanResult } from './schemas';
 import type { Supplier } from './supplier-roster';
 import { insurerForms, supplierChecklist, type Insurer } from './insurer-forms';
+import { agenda, kinds, type Deadline } from './renewals';
 
 // Static code only. Neither questionnaire answers nor scan content is interpolated into JavaScript.
 const saveCopy = `document.querySelector('#save').addEventListener('click', () => {
@@ -127,7 +128,22 @@ function domainReview(domain: string, records: ReviewSnapshot[], month: string, 
 }
 
 /** Input is verified scan evidence from the requested and immediately preceding UTC months. */
-export async function renderMonthlyReview(month: string, records: ReviewSnapshot[], suppliers: Supplier[] = [], insurer?: Insurer) {
+type Calendar = { events: Deadline[]; now: number };
+function renewalSection({ events, now }: Calendar) {
+	const rows = agenda(events, now).map(
+		(item) =>
+			`<tr><td>${item.due ?? 'Unscheduled'}<br>${item.label}</td><td>${kinds[item.kind]}</td><td>${escapeText(item.title)}</td><td>${escapeText(item.owner || 'Unassigned')}</td></tr>`,
+	);
+	return `<section><h2>Renewal calendar</h2><p>Supplied open work as of ${new Date(now).toISOString().slice(0, 10)} UTC. Confirm changes in the workspace before signing.</p>
+<table><thead><tr><th>Due</th><th>Type</th><th>Work</th><th>Owner</th></tr></thead><tbody>${rows.join('')}</tbody></table></section>`;
+}
+export async function renderMonthlyReview(
+	month: string,
+	records: ReviewSnapshot[],
+	suppliers: Supplier[] = [],
+	insurer?: Insurer,
+	calendar?: Calendar,
+) {
 	const groups = new Map<string, ReviewSnapshot[]>();
 	const roster = new Map(suppliers.map((supplier) => [supplier.primaryDomain, supplier]));
 	for (const domain of roster.keys()) groups.set(domain, []);
@@ -162,6 +178,7 @@ export async function renderMonthlyReview(month: string, records: ReviewSnapshot
 		<footer>Only supplied domains appear here. Change compares the last supplied scan in each month.
 		A sample describes the time of observation. It cannot establish continuous coverage or insurance eligibility.
 		Keep the original files with the review. Digests identify snapshots but cannot prove who created them.</footer>
+		${calendar ? renewalSection(calendar) : ''}
 		${insurer ? questionnaire(insurer) : ''}
 		${domains.map((domain) => domain.page).join('')}
 		<script>${saveCopy}</script>`,

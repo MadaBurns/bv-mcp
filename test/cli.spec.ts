@@ -85,6 +85,25 @@ async function baselineEvidence(overrides: Record<string, unknown> = {}): Promis
 describe('monthly business security review', () => {
 	const args = ['evidence', 'review', '2026-09', '--out', 'review.html'];
 	const now = () => new Date('2026-10-01T00:00:00Z');
+	it('exports folded alarms and renders current deadlines privately without fetching', async () => {
+		const title = '<Policy>,NZ\r\nBEGIN:VEVENT' + 'ā'.repeat(65);
+		const item = { id: 'p', title, owner: 'Finance', kind: 'insurance', due: '2026-10-31' };
+		const events = [item, { ...item, id: 's', due: '2026-11-01' }, { ...item, id: 'w', due: null }];
+		const file = (rows: unknown[]) => JSON.stringify({ version: 'blackveil-renewals/v1', events: rows });
+		const h = harness({ calendar: file(events), bad: file([item, item]), current: await baselineEvidence() });
+		const deps = { ...h, now };
+		expect(await runCli(['renewals', 'reminders', '--file', 'bad'], deps)).toBe(2);
+		expect(await runCli(['renewals', 'reminders', '--file', 'calendar'], deps)).toBe(0);
+		expect(JSON.parse(h.stdout.join('')).reminders).toMatchObject([{ id: 'p', days: 30 }, { id: 'w', days: null }]);
+		expect(await runCli(['renewals', 'export', '--file', 'calendar', '--out', 'dates.ics'], deps)).toBe(0);
+		const lines = h.writes.get('dates.ics')!.split('\r\n');
+		expect(lines.filter((line) => line === 'BEGIN:VEVENT')).toHaveLength(2);
+		expect(lines.filter((line) => line === 'BEGIN:VALARM')).toHaveLength(6);
+		expect(lines.every((line) => new TextEncoder().encode(line).length <= 75)).toBe(true);
+		expect(await runCli([...args, 'current', '--calendar', 'calendar'], deps)).toBe(0);
+		expect(h.writes.get('review.html')).toContain('&lt;Policy&gt;');
+		expect(h.calls).toHaveLength(0);
+	});
 	const prior = () => baselineEvidence({ timestamp: '2026-08-31T23:59:59Z', score: 80 });
 
 	it('onboards distinct suppliers offline and flags those without evidence', async () => {
