@@ -4,7 +4,7 @@ import { exposure, names, priorities, type Operations } from './operations-forma
 
 export function renderOperations(s: Operations, stale: boolean) {
 	const { calendar: c, review: r, scenario: m, vendors: v, work: w } = s;
-	const utc = (at: number) => new Date(at).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+	const utc = (at: number) => new Date(at).toISOString().slice(0, -8).replace('T', ' ') + ' UTC';
 	const list = priorities(s);
 	const row = (left: string, right: string | number) => '<div class="row"><span>' + left + '</span><b>' + right + '</b></div>';
 	const missing = 'Unavailable';
@@ -25,7 +25,7 @@ export function renderOperations(s: Operations, stale: boolean) {
 					row(names[a.source], a.current ? 'Current at capture' : 'Stale or missing') +
 					`<i style="background:linear-gradient(to right,#55ddc7 ${clear * pct}%,#ff876d ${clear * pct}% ${(clear + a.failed) * pct}%,#ffd276 0)"></i>
 ${clear} clear · ${a.failed} failed · ${a.unknown} unknown · ${a.unresolved} unresolved
-<p><small>${a.observed ? utc(a.observed) : 'No observation'} · ${a.proof ? 'Verified proof' : 'Proof unconfirmed'}</small></p>`
+<p><small>${a.observed !== null ? utc(a.observed) : 'No observation'} · ${a.proof ? 'Verified proof' : 'Proof unconfirmed'}</small></p>`
 				);
 			})
 			.join('') || (s.controls ? 'No sources configured' : missing)
