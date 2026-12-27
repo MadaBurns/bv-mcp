@@ -2,6 +2,7 @@
 
 import { z } from 'zod';
 import { renderBrief } from './brief';
+import { renderMonthlyReview, type ReviewSnapshot } from './monthly-review';
 import { driftBaselineFromScan } from '../lib/drift-baseline';
 import { createEvidenceSnapshot, verifyEvidenceSnapshot, type EvidenceSnapshot } from './evidence';
 import { DEFAULT_MCP_ENDPOINT, McpClientError, McpHttpClient, type ListedTool, type ToolCallResult } from './mcp-http-client';
@@ -51,6 +52,7 @@ Usage:
   blackveil drift compare <domain> --baseline <evidence.json> [--format human|json|ndjson|evidence]
   blackveil evidence verify <evidence.json> [--format human|json]
   blackveil evidence brief <evidence.json> --out <brief.html> [--force]
+  blackveil evidence review <YYYY-MM> <evidence.json>... --out <review.html> [--force]
 
 Environment:
   BLACKVEIL_API_KEY   Optional bearer credential. API keys are never accepted on the command line.
@@ -580,8 +582,39 @@ async function runDrift(rest: string[], deps: CliDependencies): Promise<CliExitC
 	throw new CliUsageError('drift requires save or compare');
 }
 
+async function runMonthlyReview(parsed: ParsedArgs, deps: CliDependencies): Promise<CliExitCode> {
+	assertOptions(parsed, ['--out'], ['--force']);
+	const [month, ...paths] = parsed.positionals;
+	const out = parsed.values.get('--out');
+	if (!out || !/\.html?$/i.test(out)) throw new CliUsageError('Expected --out <review.html>');
+	const now = (deps.now ?? (() => new Date()))();
+	if (!month || !/^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(month) || month >= now.toISOString().slice(0, 7))
+		throw new CliUsageError('Review requires a completed UTC month (YYYY-MM)');
+	if (!paths.length || paths.length > 250) throw new CliUsageError('Supply 1 to 250 evidence files');
+	const prior = new Date(Date.parse(month + '-01T00:00:00Z') - 1).toISOString().slice(0, 7);
+	const records: ReviewSnapshot[] = [];
+	const observations = new Set<string>();
+	for (const path of paths) {
+		const evidence = await loadVerifiedEvidence(deps.io, path);
+		if (evidence.source.tool !== 'scan_domain') throw new CliUsageError('Review evidence must come from scan_domain');
+		const result = ScanResultSchema.safeParse(evidence.result);
+		if (!result.success) throw new CliUsageError('Invalid scan evidence');
+		const scan = result.data;
+		if (![month, prior].includes(scan.timestamp.slice(0, 7)))
+			throw new CliUsageError(`Expected scans from ${month} or ${prior}`);
+		const key = JSON.stringify([scan.domain.toLowerCase().replace(/\.$/, ''), Date.parse(scan.timestamp)]);
+		if (observations.has(key)) throw new CliUsageError('Duplicate domain and scan time');
+		observations.add(key);
+		records.push({ scan, digest: evidence.integrity.digest, origin: evidence.source.endpointOrigin });
+	}
+	const report = renderMonthlyReview(month, records);
+	await emit(deps.io, parsed, report.html);
+	return report.incomplete ? 4 : 0;
+}
+
 async function runEvidence(rest: string[], deps: CliDependencies): Promise<CliExitCode> {
 	const [subcommand, ...subcommandArgs] = rest;
+	if (subcommand === 'review') return runMonthlyReview(parseArgs(subcommandArgs), deps);
 	if (subcommand === 'brief') {
 		const parsed = parseArgs(subcommandArgs);
 		assertOptions(parsed, ['--out'], ['--force']);
@@ -596,7 +629,7 @@ async function runEvidence(rest: string[], deps: CliDependencies): Promise<CliEx
 		await emit(deps.io, parsed, brief.html);
 		return brief.incomplete ? 4 : 0;
 	}
-	if (subcommand !== 'verify') throw new CliUsageError('evidence requires verify or brief');
+	if (subcommand !== 'verify') throw new CliUsageError('evidence requires verify, brief or review');
 	return await runEvidenceVerify(parseArgs(subcommandArgs), deps);
 }
 

@@ -315,6 +315,18 @@ Open `brief.html` in a browser. Agree on an owner for each item, then rerun the 
 
 The second command works offline and checks the snapshot digest for changes. The digest cannot establish who created the file. Incomplete scans still produce a brief marked **Review pending** and return exit code `4`. A digest mismatch returns `1` without writing a brief.
 
+### Run a monthly business security review
+
+Keep dated evidence files for domains you are authorised to assess. A supplier can also provide a saved scan. Pass the files from a completed UTC calendar month and, optionally, the immediately preceding month to the offline review.
+
+```bash
+blackveil evidence review 2026-11 october.json november.json supplier-november.json --out review.html
+```
+
+The review groups up to 250 files by domain, counts distinct days sampled, and compares the latest supplied observations. It withholds changes when coverage, scoring versions, configuration or endpoint differ. Only supplied domains appear. Include earlier evidence to surface missing follow-ups. A missing current snapshot or incomplete current scan returns `4` and writes the report. Duplicate domain timestamps, dates outside the two months and integrity failures stop the export.
+
+Use the first page to decide which domains need attention. Use the domain pages to record owners, deadlines and rechecks. Retain the original evidence with the digest list for renewal or supplier reviews. Review the domain list and findings before sharing any portion externally.
+
 <details>
 <summary>Automation and exit codes</summary>
 

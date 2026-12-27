@@ -82,6 +82,61 @@ async function baselineEvidence(overrides: Record<string, unknown> = {}): Promis
 	);
 }
 
+describe('monthly business security review', () => {
+	const args = ['evidence', 'review', '2026-09', '--out', 'review.html'];
+	const now = () => new Date('2026-10-01T00:00:00Z');
+	const prior = () => baselineEvidence({ timestamp: '2026-08-31T23:59:59Z', score: 80 });
+
+	it('uses the last scan per month in either order and retains the evidence trail', async () => {
+		const old = await prior();
+		const h = harness({
+			old, current: await baselineEvidence({ categoryScores: { dnssec: 80 } }),
+			earlier: await baselineEvidence({ timestamp: '2026-09-01T00:00:00Z', score: 99 }),
+		});
+		expect(await runCli([...args, 'current', 'earlier', 'old'], { ...h, now })).toBe(0);
+		const html = h.writes.get('review.html')!;
+		expect(html).toContain('+12 points');
+		expect(html).toContain('DNSSEC 100 → 80');
+		expect(html).toContain('<label>Owner');
+		expect(html).toContain('2 days sampled');
+		expect(html).toContain(JSON.parse(old).integrity.digest);
+		expect(h.calls).toHaveLength(0);
+	});
+
+	it('keeps missing supplier evidence and later incomplete scans visible', async () => {
+		const h = harness({
+			old: await prior(), current: await baselineEvidence(),
+			supplier: await baselineEvidence({ domain: 'supplier.example.test', timestamp: '2026-08-10T00:00:00Z' }),
+			last: await baselineEvidence({ timestamp: '2026-09-30T00:00:00Z', checkStatuses: { dnssec: 'timeout' } }),
+		});
+		expect(await runCli([...args, 'old', 'supplier', 'current', 'last'], { ...h, now })).toBe(4);
+		const html = h.writes.get('review.html')!;
+		expect(html).toContain('Missing snapshot');
+		expect(html).toContain('Incomplete checks');
+		expect(html).toContain('supplier.example.test');
+		expect(html).not.toContain('+12 points');
+	});
+
+	it('does not imply improvement after scoring changes', async () => {
+		const h = harness({ old: await prior(), current: await baselineEvidence({ scoringConfigHash: 'changed' }) });
+		expect(await runCli([...args, 'old', 'current'], { ...h, now })).toBe(0);
+		expect(h.writes.get('review.html')).toContain('Scoring source changed');
+		expect(h.writes.get('review.html')).not.toContain('+12 points');
+	});
+
+	it('rejects ambiguous input, unverified history and unfinished months without writing', async () => {
+		const h = harness({
+			old: await prior(), bad: (await prior()).replace('example.com', 'example.test'),
+			outside: await baselineEvidence({ timestamp: '2026-07-31T00:00:00Z' }),
+		});
+		expect(await runCli([...args, 'old', 'old'], { ...h, now })).toBe(2);
+		expect(await runCli([...args, 'old', 'bad'], { ...h, now })).toBe(1);
+		expect(await runCli([...args, 'outside'], { ...h, now })).toBe(2);
+		expect(await runCli([...args, 'old'], { ...h, now: () => new Date(timestamp) })).toBe(2);
+		expect(h.writes.size).toBe(0);
+	});
+});
+
 describe('blackveil CLI', () => {
 	it('creates a printable offline brief with bounded, escaped assignments from verified evidence', async () => {
 		const findings = ['ssl', 'spf', 'spf', 'dmarc', 'dnssec'].map((category, i) => ({

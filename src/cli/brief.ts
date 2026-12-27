@@ -4,7 +4,7 @@ import { businessBrief } from '../lib/business-brief';
 import type { ScanResult } from './schemas';
 
 // A valid snapshot digest does not make DNS or file content trusted HTML.
-function escapeText(value: string): string {
+export function escapeText(value: string): string {
 	return value
 		.replace(/[\p{Cc}\p{Cf}]/gu, ' ')
 		.replaceAll('&', '&amp;')
@@ -12,10 +12,8 @@ function escapeText(value: string): string {
 		.replaceAll('>', '&gt;');
 }
 
-export function renderBrief(scan: ScanResult, digest: string) {
-	const brief = businessBrief(scan);
-	const domain = escapeText(scan.domain);
-	const rows = brief.actions
+export function actionRows(brief: ReturnType<typeof businessBrief>) {
+	return brief.actions
 		.map(
 			({ owner, action, title, category, severity }, index) => `
 		<li>
@@ -28,13 +26,15 @@ export function renderBrief(scan: ScanResult, digest: string) {
 		</li>`,
 		)
 		.join('');
-	const gaps = brief.gaps.map(escapeText).join(', ');
-	const html = `<!doctype html>
+}
+
+export function reportDocument(title: string, content: string) {
+	return `<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${domain} | BlackVeil business brief</title>
+<title>${escapeText(title)} | BlackVeil business brief</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;background:#eeefea;color:#162e30;font:16px/1.45 system-ui,sans-serif;overflow-wrap:anywhere}
@@ -52,11 +52,35 @@ p{margin:6px 0}
 aside{border-left:4px solid #126455;padding:12px 16px;background:#eff6f2;break-inside:avoid}
 footer{margin-top:24px;border-top:1px solid #bfcdc8;padding-top:12px}
 code{font-size:11px}
+article{margin:28px 0;border-top:2px solid #126455;padding-top:16px}
+article h2{font-size:26px}
+article li h2{font-size:18px}
+.record{display:flex;gap:12px;flex-wrap:wrap;margin-top:16px}
+.record label{flex:1 1 120px;font-weight:600;font-size:14px}
+.record label:first-child{flex:2 1 180px}
+.record input{display:block;width:100%;font:inherit;font-weight:400;color:inherit;background:transparent;border:0;border-bottom:1px solid #425956;padding:6px 0}
+a{color:#126455;text-underline-offset:3px}
+table{border-collapse:collapse;width:100%;text-align:left;margin:16px 0}
+th,td{border-bottom:1px solid #bfcdc8;padding:8px 4px;font-size:14px}
+@media(max-width:480px){th,td{font-size:12px}}
+@media print{article{break-before:page}article h2{break-after:avoid}}
 @media print{main{margin:0;padding:0}body{background:white;font-size:11pt}h1{font-size:28pt}li{padding:12px 0}}
 </style>
 <main>
+	${content}
+</main>
+</html>`;
+}
+
+export function renderBrief(scan: ScanResult, digest: string) {
+	const brief = businessBrief(scan);
+	const rows = actionRows(brief);
+	const gaps = brief.gaps.map(escapeText).join(', ');
+	const html = reportDocument(
+		scan.domain,
+		`
 	<header><span>BlackVeil</span><span>Domain security / Business brief</span></header>
-	<h1>${domain}</h1>
+	<h1>${escapeText(scan.domain)}</h1>
 	<div class="meta"><time>${escapeText(scan.timestamp)}</time>
 	<strong class="${brief.incomplete ? 'pending' : ''}">${scan.evidence.completed} of ${scan.evidence.attempted} checks complete &middot; ${brief.incomplete ? 'Review pending' : 'Grade ' + escapeText(scan.grade ?? '')}</strong></div>
 	${rows ? `<ol aria-label="Suggested assignments by severity">${rows}</ol>` : '<p>No priority items selected from completed checks.</p>'}
@@ -69,8 +93,7 @@ code{font-size:11px}
 		<p>Up to three priorities, one per control. See the original scan for all findings.
 		Domain checks cannot authenticate an invoice or payment request.</p>
 		<code>Snapshot SHA-256 &nbsp; ${escapeText(digest)}</code>
-	</footer>
-</main>
-</html>`;
+	</footer>`,
+	);
 	return { html, incomplete: brief.incomplete };
 }
