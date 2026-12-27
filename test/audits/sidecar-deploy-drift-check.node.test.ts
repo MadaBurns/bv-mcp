@@ -22,7 +22,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -384,7 +384,7 @@ describe('probeSidecar ignores test-only commits under a watched directory (3.11
 		const run = (args: string[], date: string) =>
 			execFileSync('git', args, { cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } });
 		const commit = (path: string, message: string, date: string) => {
-			execFileSync('mkdir', ['-p', dirname(join(repo, path))]);
+			mkdirSync(dirname(join(repo, path)), { recursive: true });
 			writeFileSync(join(repo, path), `${message}\n`);
 			run(['add', path], date);
 			run(['commit', '-q', '-m', message], date);
@@ -435,7 +435,7 @@ describe('probeSidecar ignores test-only commits under a watched directory (3.11
 });
 
 describe('isInvokedDirectly — argv guard resists a symlinked invocation path (#981 item 4)', () => {
-	const MODULE_URL = 'file:///repo/scripts/ci/sidecar-deploy-drift-check.ts';
+	const MODULE_URL = new URL('../../scripts/ci/sidecar-deploy-drift-check.ts', import.meta.url).href;
 	const REAL_PATH = fileURLToPath(MODULE_URL);
 
 	it('treats a symlinked argv[1] as the entrypoint once realpathed to the module path', () => {
