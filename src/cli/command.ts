@@ -5,6 +5,7 @@ import { changeSchema, changeBytes, type Change } from './change-format';
 import { verifyPack, decodeFile, hashBytes, statusOf, controlReadiness, correctiveActions, type EvidencePack } from './vault-format';
 import { renderBrief } from './brief';
 import { renderOperations } from './operations';
+import { incidentBytes, labels, playbook, responseMetrics, snapshotSchema, stages } from './incident-format';
 import { operationsBytes,operationsSchema,type Operations } from './operations-format';
 import { renderMonthlyReview, type ReviewSnapshot } from './monthly-review';
 import { reminderAgenda, calendarFile, calendarSchema } from './renewals';
@@ -62,6 +63,7 @@ Usage:
   blackveil vault verify <pack.json> [additional volumes...] [--sha256 <single volume manifest digest>]
   blackveil vault scan <pack.json> [additional volumes...]
   blackveil operations <snapshot.json> [--out <briefing.html>] [--force]
+  blackveil incidents <signed-handoff.json> [--out <response.txt>] [--force]
   blackveil vault change <receipt.json> [--pack <signed-evidence.json>]
   blackveil vault controls <pack.json> [additional volumes...] [--through YYYY-MM-DD] [--require m365,psa,remediation]
   blackveil vault remediation <pack.json> [additional volumes...] [--through YYYY-MM-DD] [--require m365,psa,remediation]
@@ -737,6 +739,67 @@ async function verifyChange(parsed: ParsedArgs, deps: CliDependencies, path: str
 	return applied && (!file || !!evidence) && ['linked', 'none'].includes(change.ticket) ? 0 : 4;
 }
 
+const runIncidents: CommandHandler = async (parsed, _rest, deps) => {
+	assertOptions(parsed, ['--out'], ['--force']);
+	const path = requiredSinglePosition(parsed, 'signed incident handoff');
+	const key = deps.env?.BLACKVEIL_VAULT_PUBLIC_KEY;
+	const out = parsed.values.get('--out');
+	if (!key || (out && !/\.txt$/i.test(out))) throw new CliUsageError('Set BLACKVEIL_VAULT_PUBLIC_KEY and use a text file for --out.');
+	const raw = await parseJsonFile(deps.io, path);
+	const now = (deps.now ?? (() => new Date()))().getTime();
+	let snapshot: z.infer<typeof snapshotSchema>;
+	try {
+		const receipt = z.strictObject({ snapshot: snapshotSchema, keyId: z.string(), signature: z.string().length(88) }).parse(raw);
+		snapshot = receipt.snapshot;
+		const der = decodeFile(key.trim());
+		const pub = await crypto.subtle.importKey('spki', der, 'Ed25519', false, ['verify']);
+		if (
+			snapshot.at > now ||
+			snapshot.incident.opened > snapshot.at ||
+			receipt.keyId !== (await hashBytes(der)) ||
+			!(await crypto.subtle.verify('Ed25519', pub, decodeFile(receipt.signature), incidentBytes(snapshot)))
+		)
+			throw new Error();
+	} catch {
+		throw new CliVerificationError('Invalid incident handoff, time or signature.');
+	}
+	const r = snapshot.incident;
+	const guide = playbook(r.eventType),
+		metrics = responseMetrics(r);
+	const overdue = r.due !== null && now >= r.due;
+	const stale = r.stage !== 'closed' && now - snapshot.at > 900000;
+	const iso = (ms: number) => new Date(ms).toISOString();
+	const lines = [
+		'BLACKVEIL  /  CONFIDENTIAL INCIDENT HANDOFF',
+		'Signature verified · captured ' + iso(snapshot.at),
+		r.workspace + ' / ' + r.id,
+		r.eventType + ' · opened ' + iso(r.opened),
+		'Responder ' + (r.responder ?? 'UNASSIGNED'),
+		labels[r.stage] + (r.due ? ' · due ' + iso(r.due) : ''),
+		overdue ? 'OVERDUE at verification time' : '',
+		stale ? 'STALE · refresh in the workspace' : '',
+		'Acknowledgement (minutes) ' + (metrics.ackMinutes ?? 'pending'),
+		'Restoration (minutes) ' + (metrics.recoveryMinutes ?? 'pending'),
+		'',
+		'PLAYBOOK / ' + guide.name,
+		...stages.map((stage) => (stage === r.stage ? '> ' : '  ') + labels[stage] + ' — ' + guide[stage]),
+		'',
+		'TIMELINE',
+		...r.history.map((e) =>
+			[iso(e.at), e.by, e.action, e.note, e.previous, e.impact, e.followUp, e.owner, e.due]
+				.filter(Boolean)
+				.join(' · ')
+				.replace(/[\p{Cc}\p{Cf}]/gu, ' '),
+		),
+	];
+	await emit(
+		deps.io,
+		parsed,
+		out ? lines.join('\n') : JSON.stringify({ signature: 'verified', overdue, stale, metrics, guide, snapshot }, null, 2),
+	);
+	return r.stage === 'closed' && r.history.at(-1)?.action === 'review' ? 0 : 4;
+};
+
 const runOperations: CommandHandler = async (parsed, _rest, deps) => {
 	assertOptions(parsed, ['--out'], ['--force']);
 	const path = requiredSinglePosition(parsed, 'signed operations snapshot');
@@ -926,6 +989,7 @@ const COMMAND_HANDLERS: ReadonlyMap<string, CommandHandler> = new Map<string, Co
 	['drift', (_parsed, rest, deps) => runDrift(rest, deps)],
 	['evidence', (_parsed, rest, deps) => runEvidence(rest, deps)],
 	['renewals', runRenewals],
+	['incidents',runIncidents],
 	['operations', runOperations],
 	['vault', runVault],
 	['suppliers',runSuppliers],

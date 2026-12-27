@@ -434,6 +434,23 @@ blackveil operations operations.json --out briefing.html
 
 The first command emits verified JSON. The second creates a printable offline briefing. Exit 1 indicates verification failure. Exit 4 still emits the report and flags a capture over 24 hours old, missing sections or scenario, unavailable renewal evidence counts, an unavailable archive, or unassessed, stale, unknown or unverified control readings. Exit 0 describes completeness at capture. Failed checks can still require action. Collection freshness is 36 hours with up to seven days for underlying Microsoft observations. Review approvals in the workspace before acting.
 
+#### Incident response
+
+Open Alerts → Incident response. Platform migration 0155 turns newly admitted, unsuppressed critical tenant alerts into incidents. The first eligible owner by ID takes responsibility, falling back to an admin. Managers can assign another verified workspace member. If nobody qualifies the incident stays unassigned. The queue polls every 15 seconds while visible and pauses during edits.
+
+Each step has its own target from entry. Acknowledge within 15 minutes, contain within an hour, record restoration within four hours, verify within 24 hours and review within seven days. Managers attest recovery and record impact, cause, lessons, a preventive action, owner and due date. Failed checks return to containment. The response timeline records attestations and evidence references. It does not execute changes or test services.
+
+The ops Worker checks up to ten due incidents every five minutes. Configure the existing email Worker for assignment notices, verification requests and overdue management reminders. Delivery can lag under load. Management notices go to up to ten eligible managers. Overdue reminders repeat daily while a stage remains unresolved.
+
+Managers can download a signed handoff. Protect it like an incident log. It includes private notes, workspace and user identifiers. Verify offline with the trusted vault public key and compare the workspace and capture time before acting.
+
+```sh
+blackveil incidents incident.json
+blackveil incidents incident.json --out response.txt
+```
+
+The default output is JSON. Text output includes the playbook, recovery times and review history. Exit 4 means the incident remains open or lacks a closing review, exit 1 indicates verification failure. Open handoffs older than 15 minutes are marked stale.
+
 #### Scanner and signer setup
 
 Run `node scripts/vault-scanner.mjs` as an isolated unprivileged service with a maintained ClamAV installation, updated virus databases and a dedicated randomly generated `VAULT_SCAN_TOKEN` of at least 32 characters. It listens on loopback port 8789 by default. Place it behind a private HTTPS proxy that limits request size, disables body and credential logging, and forwards POST requests to `/scan`. Configure the web Worker with that exact HTTPS endpoint as `VAULT_SCAN_URL` and the matching token as a secret. The scanner accepts one file at a time. Retry quarantined uploads after outages or busy responses.

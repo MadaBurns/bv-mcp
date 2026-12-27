@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { combineBatchExitCodes, runCli, type CliIo } from '../src/cli/command';
 import { createEvidenceSnapshot } from '../src/cli/evidence';
+import { incidentBytes, type Incident } from '../src/cli/incident-format';
 import { changeBytes, type Change } from '../src/cli/change-format';
 import {operationsBytes,type Operations} from '../src/cli/operations-format';
 import { hashBytes, manifestDigest, signingBytes, type EvidencePack } from '../src/cli/vault-format';
@@ -84,6 +85,65 @@ async function baselineEvidence(overrides: Record<string, unknown> = {}): Promis
 		}),
 	);
 }
+
+it('verifies private handoffs, computes overdue stages and rejects edited timelines', async () => {
+	const at = Date.UTC(2027, 0, 1);
+	const pair = (await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify'])) as CryptoKeyPair;
+	const pub = new Uint8Array((await crypto.subtle.exportKey('spki', pair.publicKey)) as ArrayBuffer);
+	const env = { BLACKVEIL_VAULT_PUBLIC_KEY: btoa(String.fromCharCode(...pub)) };
+	const incident: Incident = {
+		id: 'alert',
+		eventType: 'credential_breach',
+		workspace: 'example.test',
+		responder: 'lead',
+		opened: at - 1200000,
+		due: at - 300000,
+		history: [],
+		escalated: null,
+		stage: 'acknowledge',
+		revision: 0,
+	};
+	async function sign(value: Incident) {
+		const snapshot = { version: 1 as const, at, incident: value };
+		return {
+			snapshot,
+			keyId: await hashBytes(pub),
+			signature: btoa(
+				String.fromCharCode(...new Uint8Array(await crypto.subtle.sign('Ed25519', pair.privateKey, incidentBytes(snapshot)))),
+			),
+		};
+	}
+	const signed = await sign(incident);
+	const closed = await sign({
+		...incident,
+		stage: 'closed',
+		due: null,
+		history: [
+			{
+				action: 'review',
+				by: 'lead',
+				at,
+				note: 'Cause agreed',
+				impact: 'Service unavailable',
+				followUp: 'Test recovery',
+				owner: 'staff',
+				due: '2027-01-08',
+			},
+		],
+	});
+	const h = harness({
+		valid: JSON.stringify(signed),
+		closed: JSON.stringify(closed),
+		bad: JSON.stringify({ ...signed, snapshot: closed.snapshot }),
+	});
+	const deps = { ...h, env, now: () => new Date(at) };
+	expect(await runCli(['incidents', 'valid', '--out', 'response.txt'], deps)).toBe(4);
+	expect(h.writes.get('response.txt')).toContain('OVERDUE');
+	expect(h.writes.get('response.txt')).toContain('Identity compromise');
+	expect(await runCli(['incidents', 'bad'], deps)).toBe(1);
+	expect(await runCli(['incidents', 'closed', '--out', 'review.txt'], deps)).toBe(0);
+	expect(h.writes.get('review.txt')).toContain('Test recovery');
+});
 
 it('verifies signed operations snapshots, escapes workspace names and flags stale reports', async () => {
 	const at = Date.UTC(2026, 11, 26);
