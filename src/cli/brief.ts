@@ -28,11 +28,11 @@ export function actionRows(brief: ReturnType<typeof businessBrief>) {
 		.join('');
 }
 
-export function reportDocument(title: string, content: string) {
+export function reportDocument(title: string, content: string, scriptHash?: string) {
 	return `<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'${scriptHash ? `; script-src 'sha256-${scriptHash}'` : ''}">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${escapeText(title)} | BlackVeil business brief</title>
 <style>
@@ -60,6 +60,9 @@ article li h2{font-size:18px}
 .record label:first-child{flex:2 1 180px}
 .record input{display:block;width:100%;font:inherit;font-weight:400;color:inherit;background:transparent;border:0;border-bottom:1px solid #425956;padding:6px 0}
 a{color:#126455;text-underline-offset:3px}
+textarea{display:block;width:100%;margin:6px 0 15px;font:inherit;color:inherit;padding:8px;border:1px solid #90aaa2}
+button{background:#126455;color:white;font:inherit;font-weight:bold;padding:8px 16px;border:0;cursor:pointer}
+@media print{button{display:none}textarea{field-sizing:content}label{break-inside:avoid}}
 table{border-collapse:collapse;width:100%;text-align:left;margin:16px 0}
 th,td{border-bottom:1px solid #bfcdc8;padding:8px 4px;font-size:14px}
 @media(max-width:480px){th,td{font-size:12px}}

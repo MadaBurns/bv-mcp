@@ -3,6 +3,41 @@
 import { businessBrief } from '../lib/business-brief';
 import { actionRows, escapeText, reportDocument } from './brief';
 import type { ScanResult } from './schemas';
+import type { Supplier } from './supplier-roster';
+import { insurerForms, supplierChecklist, type Insurer } from './insurer-forms';
+
+// Static code only. Neither questionnaire answers nor scan content is interpolated into JavaScript.
+const saveCopy = `document.querySelector('#save').addEventListener('click', () => {
+  const copy = document.documentElement.cloneNode(true);
+  const fields = document.querySelectorAll('input,textarea');
+  copy.querySelectorAll('input,textarea').forEach((el,i) => {
+    if(el.type === 'checkbox') el.toggleAttribute('checked',fields[i].checked);
+    else if(el.tagName === 'TEXTAREA') el.textContent = fields[i].value;
+    else el.setAttribute('value',fields[i].value);
+  });
+  const url = URL.createObjectURL(new Blob(['<!doctype html>',copy.outerHTML],{type:'text/html;charset=utf-8'}));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = document.title.slice(0,7) + '-private-review.html';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url),60000);
+});`;
+
+function questionnaire(insurer: Insurer) {
+	const form = insurerForms[insurer];
+	return `<article><div class="label">Insurance preparation · New Zealand</div>
+	<h2>${form.name}</h2><p>Selected topics from the <a href="${form.source}" target="_blank" rel="noopener noreferrer">original form</a>.
+	Verify the applicable edition with your broker. Leave unknown answers blank. No answers are submitted or inferred from scans.</p>
+	${form.questions.map(([key, ref, question]) => `<label><strong>${ref}</strong> · ${question}<textarea name="${key}" rows="3" maxlength="1500" autocomplete="off"></textarea></label>`).join('')}</article>`;
+}
+
+function onboarding(supplier: Supplier) {
+	return `<section><h2>Supplier onboarding</h2><p>${escapeText(supplier.name)} · ${escapeText(supplier.category || 'Service to confirm')}</p>
+	${supplierChecklist
+		.split('\n')
+		.map((task) => `<p><label><input autocomplete="off" type="checkbox"> ${task}</label></p>`)
+		.join('')}</section>`;
+}
 
 export interface ReviewSnapshot {
 	scan: ScanResult;
@@ -54,7 +89,7 @@ function evidenceIndex(records: ReviewSnapshot[]) {
 		.join('');
 }
 
-function domainReview(domain: string, records: ReviewSnapshot[], month: string, index: number) {
+function domainReview(domain: string, records: ReviewSnapshot[], month: string, index: number, supplier?: Supplier) {
 	const current = records.filter((record) => record.scan.timestamp.startsWith(month));
 	const latest = current.at(-1);
 	const prior = records.filter((record) => !record.scan.timestamp.startsWith(month)).at(-1);
@@ -78,21 +113,24 @@ function domainReview(domain: string, records: ReviewSnapshot[], month: string, 
 			${gaps ? `<p class="pending">${gaps} incomplete ${gaps === 1 ? 'snapshot' : 'snapshots'} this month</p>` : ''}
 			${brief?.gaps.length ? `<p>Pending checks · ${brief.gaps.map(escapeText).join(', ')}</p>` : ''}
 			${rows ? `<ol>${rows}</ol>` : ''}
+			${supplier ? onboarding(supplier) : ''}
 			<aside><div class="label">Follow-up</div>
 			<p>${brief?.followUp ?? 'No scan supplied for this month. Request current evidence before sign-off.'}</p>
 			<div class="record">
 				<label>Owner <input autocomplete="off" maxlength="24"></label>
 				<label>Due <input autocomplete="off" maxlength="12"></label>
 				<label>Rechecked <input autocomplete="off" maxlength="12"></label>
-			</div></aside>
-			<footer><strong>Evidence record · SHA-256</strong>${evidenceIndex(records)}</footer>
+			</div><label>Decision and follow-up<textarea rows="2" maxlength="1200" autocomplete="off"></textarea></label></aside>
+			${records.length ? `<footer><strong>Evidence record · SHA-256</strong>${evidenceIndex(records)}</footer>` : ''}
 		</article>`,
 	};
 }
 
 /** Input is verified scan evidence from the requested and immediately preceding UTC months. */
-export function renderMonthlyReview(month: string, records: ReviewSnapshot[]) {
+export async function renderMonthlyReview(month: string, records: ReviewSnapshot[], suppliers: Supplier[] = [], insurer?: Insurer) {
 	const groups = new Map<string, ReviewSnapshot[]>();
+	const roster = new Map(suppliers.map((supplier) => [supplier.primaryDomain, supplier]));
+	for (const domain of roster.keys()) groups.set(domain, []);
 	for (const record of records) {
 		const domain = record.scan.domain.toLowerCase().replace(/\.$/, '');
 		const group = groups.get(domain) ?? [];
@@ -101,9 +139,11 @@ export function renderMonthlyReview(month: string, records: ReviewSnapshot[]) {
 	}
 	const domains = [...groups.keys()].sort().map((domain, index) => {
 		const ordered = groups.get(domain)!.sort((a, b) => Date.parse(a.scan.timestamp) - Date.parse(b.scan.timestamp));
-		return domainReview(domain, ordered, month, index);
+		return domainReview(domain, ordered, month, index, roster.get(domain));
 	});
 	const pending = domains.filter((domain) => domain.pending).length;
+	const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(saveCopy));
+	const scriptHash = btoa(String.fromCharCode(...new Uint8Array(hash)));
 	const html = reportDocument(
 		month,
 		`
@@ -117,11 +157,15 @@ export function renderMonthlyReview(month: string, records: ReviewSnapshot[]) {
 		<aside><div class="label">Decisions for this review</div>
 		<p>Confirm missing observations. Agree on owners and due dates for priority work.
 		Request updated evidence from suppliers before accepting outstanding risks.</p>
-		<p>Fill in the follow-up fields, then print to keep your notes. Entries are not saved when you close this page.</p></aside>
+		<p>Save a private copy before closing. It includes your notes and answers in plain text. Keep it with the original evidence.</p>
+		<button type="button" id="save">Save private copy</button></aside>
 		<footer>Only supplied domains appear here. Change compares the last supplied scan in each month.
 		A sample describes the time of observation. It cannot establish continuous coverage or insurance eligibility.
 		Keep the original files with the review. Digests identify snapshots but cannot prove who created them.</footer>
-		${domains.map((domain) => domain.page).join('')}`,
+		${insurer ? questionnaire(insurer) : ''}
+		${domains.map((domain) => domain.page).join('')}
+		<script>${saveCopy}</script>`,
+		scriptHash,
 	);
 	return { html, incomplete: pending > 0 };
 }

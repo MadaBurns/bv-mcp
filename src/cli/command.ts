@@ -3,6 +3,7 @@
 import { z } from 'zod';
 import { renderBrief } from './brief';
 import { renderMonthlyReview, type ReviewSnapshot } from './monthly-review';
+import { supplierRoster } from './supplier-roster';
 import { driftBaselineFromScan } from '../lib/drift-baseline';
 import { createEvidenceSnapshot, verifyEvidenceSnapshot, type EvidenceSnapshot } from './evidence';
 import { DEFAULT_MCP_ENDPOINT, McpClientError, McpHttpClient, type ListedTool, type ToolCallResult } from './mcp-http-client';
@@ -52,7 +53,9 @@ Usage:
   blackveil drift compare <domain> --baseline <evidence.json> [--format human|json|ndjson|evidence]
   blackveil evidence verify <evidence.json> [--format human|json]
   blackveil evidence brief <evidence.json> --out <brief.html> [--force]
+  blackveil suppliers onboard --file <domains.txt> --out <suppliers.json> [--force]
   blackveil evidence review <YYYY-MM> <evidence.json>... --out <review.html> [--force]
+                            [--file <suppliers.json>] [--insurer aig-nz|chubb-nz]
 
 Environment:
   BLACKVEIL_API_KEY   Optional bearer credential. API keys are never accepted on the command line.
@@ -69,7 +72,7 @@ type ParsedArgs = {
 	flags: Set<string>;
 };
 
-const VALUE_OPTIONS = new Set(['--format', '--out', '--file', '--policy', '--fail-below', '--baseline']);
+const VALUE_OPTIONS = new Set(['--format', '--out', '--file', '--policy', '--fail-below', '--baseline','--insurer']);
 const BOOLEAN_OPTIONS = new Set(['--force-refresh', '--force']);
 
 function parseArgs(args: string[]): ParsedArgs {
@@ -371,7 +374,7 @@ async function runCheck(parsed: ParsedArgs, deps: CliDependencies): Promise<CliE
 	return hasIncompleteCheckEvidence(structured.data) ? 4 : 0;
 }
 
-async function readDomains(io: CliIo, path: string): Promise<string[]> {
+async function readLines(io: CliIo, path: string): Promise<string[]> {
 	let text: string;
 	try {
 		text = await io.readTextFile(path);
@@ -383,7 +386,6 @@ async function readDomains(io: CliIo, path: string): Promise<string[]> {
 		.split(/\r?\n/)
 		.map((line) => line.trim())
 		.filter((line) => line.length > 0 && !line.startsWith('#'));
-	if (domains.length < 1 || domains.length > 10) throw new CliUsageError('Batch file must contain 1 to 10 domains');
 	return domains;
 }
 
@@ -393,7 +395,8 @@ async function runBatch(parsed: ParsedArgs, deps: CliDependencies): Promise<CliE
 	const file = parsed.values.get('--file');
 	if (!file) throw new CliUsageError('Batch requires --file');
 	const format = outputFormat(parsed);
-	const domains = await readDomains(deps.io, file);
+	const domains = await readLines(deps.io, file);
+	if (domains.length < 1 || domains.length > 10) throw new CliUsageError('Batch file must contain 1 to 10 domains');
 	const baseline = await loadPolicy(parsed, deps.io);
 	const client = await connectedClient(deps);
 	const result = await client.callTool(
@@ -582,8 +585,38 @@ async function runDrift(rest: string[], deps: CliDependencies): Promise<CliExitC
 	throw new CliUsageError('drift requires save or compare');
 }
 
+async function runSuppliers(parsed: ParsedArgs, _rest: string[], deps: CliDependencies): Promise<CliExitCode> {
+	assertOptions(parsed, ['--file', '--out'], ['--force']);
+	const file = parsed.values.get('--file');
+	const out = parsed.values.get('--out');
+	if (requiredSinglePosition(parsed, 'supplier command') !== 'onboard' || !file || !out || !out.toLowerCase().endsWith('.json'))
+		throw new CliUsageError('Use suppliers onboard --file domains.txt --out suppliers.json');
+	const unique = new Map<string, { primaryDomain: string; name: string; category: string }>();
+	for (const line of await readLines(deps.io, file)) {
+		const [domain, name, category = '', extra] = line.split('|').map((field) => field.trim());
+		if (!domain || domain.endsWith('..') || extra !== undefined)
+			throw new CliUsageError('Use domain | name | category, one supplier per line');
+		const primaryDomain = domain.toLowerCase().replace(/\.$/, '');
+		const item = { primaryDomain, name: name || primaryDomain, category };
+		const existing = unique.get(primaryDomain);
+		if (existing && (existing.name !== item.name || existing.category !== item.category))
+			throw new CliUsageError('Conflicting supplier entries');
+		unique.set(primaryDomain, item);
+	}
+	const roster = supplierRoster.safeParse({ version: 'blackveil-suppliers/v1', suppliers: [...unique.values()] });
+	if (!roster.success)
+		throw new CliUsageError('Supply 1–20 valid supplier domains, names up to 200 characters and categories up to 120 characters');
+	await emit(deps.io, parsed, JSON.stringify(roster.data, null, 2));
+	return 0;
+}
+
 async function runMonthlyReview(parsed: ParsedArgs, deps: CliDependencies): Promise<CliExitCode> {
-	assertOptions(parsed, ['--out'], ['--force']);
+	assertOptions(parsed, ['--out', '--file', '--insurer'], ['--force']);
+	const insurer = parsed.values.get('--insurer');
+	if (insurer !== undefined && insurer !== 'aig-nz' && insurer !== 'chubb-nz') throw new CliUsageError('Use --insurer aig-nz or chubb-nz');
+	const file = parsed.values.get('--file');
+	const roster = file ? supplierRoster.safeParse(await parseJsonFile(deps.io, file)) : null;
+	if (roster && !roster.success) throw new CliUsageError('Invalid supplier register');
 	const [month, ...paths] = parsed.positionals;
 	const out = parsed.values.get('--out');
 	if (!out || !/\.html?$/i.test(out)) throw new CliUsageError('Expected --out <review.html>');
@@ -600,14 +633,13 @@ async function runMonthlyReview(parsed: ParsedArgs, deps: CliDependencies): Prom
 		const result = ScanResultSchema.safeParse(evidence.result);
 		if (!result.success) throw new CliUsageError('Invalid scan evidence');
 		const scan = result.data;
-		if (![month, prior].includes(scan.timestamp.slice(0, 7)))
-			throw new CliUsageError(`Expected scans from ${month} or ${prior}`);
+		if (![month, prior].includes(scan.timestamp.slice(0, 7))) throw new CliUsageError(`Expected scans from ${month} or ${prior}`);
 		const key = JSON.stringify([scan.domain.toLowerCase().replace(/\.$/, ''), Date.parse(scan.timestamp)]);
 		if (observations.has(key)) throw new CliUsageError('Duplicate domain and scan time');
 		observations.add(key);
 		records.push({ scan, digest: evidence.integrity.digest, origin: evidence.source.endpointOrigin });
 	}
-	const report = renderMonthlyReview(month, records);
+	const report = await renderMonthlyReview(month, records, roster?.data.suppliers, insurer);
 	await emit(deps.io, parsed, report.html);
 	return report.incomplete ? 4 : 0;
 }
@@ -642,6 +674,7 @@ const COMMAND_HANDLERS: ReadonlyMap<string, CommandHandler> = new Map<string, Co
 	['policy', (parsed, _rest, deps) => runPolicy(parsed, deps)],
 	['drift', (_parsed, rest, deps) => runDrift(rest, deps)],
 	['evidence', (_parsed, rest, deps) => runEvidence(rest, deps)],
+	['suppliers',runSuppliers],
 ]);
 
 /** Write the diagnostic for a failed invocation and return its exit code (1 verification, 2 usage, 3 everything else). */

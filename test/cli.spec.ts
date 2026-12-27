@@ -87,6 +87,34 @@ describe('monthly business security review', () => {
 	const now = () => new Date('2026-10-01T00:00:00Z');
 	const prior = () => baselineEvidence({ timestamp: '2026-08-31T23:59:59Z', score: 80 });
 
+	it('onboards distinct suppliers offline and flags those without evidence', async () => {
+		const h = harness({ list: 'SUPPLIER.example.test. | Example & Co | Accounts\nsupplier.example.test | Example & Co | Accounts' });
+		expect(await runCli(['suppliers', 'onboard', '--file', 'list', '--out', 'roster.json'], h)).toBe(0);
+		const roster = h.writes.get('roster.json')!;
+		expect(JSON.parse(roster)).toEqual({
+			version: 'blackveil-suppliers/v1',
+			suppliers: [{ primaryDomain: 'supplier.example.test', name: 'Example & Co', category: 'Accounts' }],
+		});
+		const review = harness({ roster, current: await baselineEvidence() });
+		expect(await runCli([...args, 'current', '--file', 'roster', '--insurer', 'chubb-nz'], { ...review, now })).toBe(4);
+		const html = review.writes.get('review.html')!;
+		expect(html).toContain('Missing snapshot');
+		expect(html).toContain('Example &amp; Co');
+		expect(html).toContain('Chubb NZ Cyber ERM');
+		expect(html).toContain('Save private copy');
+		expect(html).not.toContain('AIG NZ');
+		expect(h.calls.concat(review.calls)).toHaveLength(0);
+	});
+
+	it('selects the AIG draft and rejects unknown insurers and conflicting domain owners', async () => {
+		const h = harness({ current: await baselineEvidence(), list: 'example.test|First\nexample.test|Second' });
+		expect(await runCli(['suppliers', 'onboard', '--file', 'list', '--out', 'roster.json'], h)).toBe(2);
+		expect(await runCli([...args, 'current', '--insurer', 'unknown'], { ...h, now })).toBe(2);
+		expect(h.writes.size).toBe(0);
+		expect(await runCli([...args, 'current', '--insurer', 'aig-nz'], { ...h, now })).toBe(0);
+		expect(h.writes.get('review.html')).toContain('AIG NZ CyberEdge');
+	});
+
 	it('uses the last scan per month in either order and retains the evidence trail', async () => {
 		const old = await prior();
 		const h = harness({

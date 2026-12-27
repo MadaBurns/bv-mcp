@@ -327,6 +327,24 @@ The review groups up to 250 files by domain, counts distinct days sampled, and c
 
 Use the first page to decide which domains need attention. Use the domain pages to record owners, deadlines and rechecks. Retain the original evidence with the digest list for renewal or supplier reviews. Review the domain list and findings before sharing any portion externally.
 
+### Onboard suppliers and prepare for renewal
+
+Create a text file with one supplier per line. The name and category are optional.
+
+```text
+supplier.example.test | Example Services | Billing
+partner.example.test | Example Partner | Hosting
+```
+
+```bash
+blackveil suppliers onboard --file suppliers.txt --out suppliers.json
+blackveil evidence review 2026-11 november.json --file suppliers.json --insurer chubb-nz --out renewal.html
+```
+
+The first command normalises up to 20 distinct domains offline. Paste the JSON into **Vendor inventory → Onboard a supplier register** in an entitled BlackVeil workspace to create internal checklists. Neither step contacts suppliers. The review includes registered domains even without scan evidence.
+
+Choose `chubb-nz` or `aig-nz` for selected New Zealand insurance preparation questions. Confirm the current form with your broker. Answers are never inferred from DNS or submitted. Use **Save private copy** in a browser to download an editable HTML copy containing the entered answers and follow-up notes in plain text. Keep it in approved private storage. Snapshot digests cover original evidence only.
+
 <details>
 <summary>Automation and exit codes</summary>
 
