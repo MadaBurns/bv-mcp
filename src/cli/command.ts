@@ -32,6 +32,7 @@ export interface CliIo {
 }
 
 export interface CliDependencies {
+	scanFile?: (bytes: Uint8Array) => Promise<boolean>;
 	io: CliIo;
 	env?: Record<string, string | undefined>;
 	fetchFn?: typeof fetch;
@@ -56,6 +57,7 @@ Usage:
   blackveil drift compare <domain> --baseline <evidence.json> [--format human|json|ndjson|evidence]
   blackveil evidence verify <evidence.json> [--format human|json]
   blackveil vault verify <pack.json> [additional volumes...] [--sha256 <single volume manifest digest>]
+  blackveil vault scan <pack.json> [additional volumes...]
   blackveil vault extract <pack.json> <evidence ID> --out <file.bin> [--sha256 <manifest digest>]
   blackveil evidence brief <evidence.json> --out <brief.html> [--force]
   blackveil suppliers onboard --file <domains.txt> --out <suppliers.json> [--force]
@@ -66,6 +68,7 @@ Usage:
                             [--file <suppliers.json>] [--insurer aig-nz|chubb-nz] [--calendar <renewals.json> | --live]
 
 Environment:
+  BLACKVEIL_VAULT_PUBLIC_KEY  Trusted Ed25519 public key (base64 SPKI), required for signed packs.
   BLACKVEIL_RENEWALS_URL  Private workspace calendar subscription for --live only.
   BLACKVEIL_API_KEY   Optional bearer credential. API keys are never accepted on the command line.
   BLACKVEIL_MCP_URL   Optional MCP endpoint. HTTPS is required except for loopback development.
@@ -662,26 +665,38 @@ const runRenewals: CommandHandler = async (parsed, _rest, deps) => {
 	return 0;
 };
 
-async function loadPack(io: CliIo, path: string, expected?: string): Promise<EvidencePack> {
-	const input = await parseJsonFile(io, path);
+async function loadPack(deps: CliDependencies, path: string, expected?: string): Promise<EvidencePack> {
+	const input = await parseJsonFile(deps.io, path);
+	const key = deps.env?.BLACKVEIL_VAULT_PUBLIC_KEY;
+	if (!key) throw new CliUsageError('Set BLACKVEIL_VAULT_PUBLIC_KEY from a trusted source before opening a pack.');
 	try {
-		return await verifyPack(input, expected);
+		return await verifyPack(input, expected, key);
 	} catch {
-		throw new CliVerificationError('Evidence pack failed scope, manifest or attachment verification.');
+		throw new CliVerificationError('Evidence pack failed signature, scope, manifest or attachment verification.');
 	}
 }
 
 const runVault: CommandHandler = async (parsed, _rest, deps) => {
 	const [mode, path, id] = parsed.positionals;
 	assertOptions(parsed, mode === 'extract' ? ['--sha256', '--out'] : ['--sha256'], []);
-	if (!path || (mode !== 'verify' && mode !== 'extract') || (mode === 'extract' && parsed.positionals.length !== 3))
+	if (!path || (mode !== 'verify' && mode !== 'scan' && mode !== 'extract') || (mode === 'extract' && parsed.positionals.length !== 3))
 		throw new CliUsageError('Expected vault verify <pack> or vault extract <pack> <ID> --out <file.bin>');
 	const expected = parsed.values.get('--sha256');
-	if (mode === 'verify' && expected && parsed.positionals.length > 2)
+	if (mode !== 'extract' && expected && parsed.positionals.length > 2)
 		throw new CliUsageError('Check each pinned volume separately');
-	const { manifest, digest, files } = await loadPack(deps.io, path, expected);
+	const { manifest, digest, files, signature } = await loadPack(deps, path, expected);
 	const now = (deps.now ?? (() => new Date()))().getTime();
+	const expired = !!manifest.disclosure && manifest.disclosure.expiresAt <= now;
+	async function inspect(attachments: EvidencePack['files']) {
+		if (mode !== 'scan') return;
+		if (!deps.scanFile) throw new Error('Local ClamAV is unavailable');
+		for (const file of attachments) {
+			if (!(await deps.scanFile(decodeFile(file.base64)))) throw new CliVerificationError('Local scanner blocked an attachment');
+		}
+	}
+	await inspect(files);
 	if (mode === 'extract') {
+		if (expired) throw new CliVerificationError('External share expired');
 		const out = parsed.values.get('--out');
 		const file = files.find((f) => f.id === id);
 		if (!out?.endsWith('.bin') || !deps.io.writePrivateFile) throw new CliUsageError('Choose a new .bin output file');
@@ -696,7 +711,8 @@ const runVault: CommandHandler = async (parsed, _rest, deps) => {
 	const included = new Set(files.map((file) => file.id));
 	const scope = (m: EvidencePack['manifest']) => JSON.stringify({ ...m, generatedAt: 0, volume: 0 });
 	for (const extra of parsed.positionals.slice(2)) {
-		const part = await loadPack(deps.io, extra);
+		const part = await loadPack(deps, extra);
+		await inspect(part.files);
 		if (volumes.has(part.manifest.volume) || scope(part.manifest) !== scope(manifest))
 			throw new CliVerificationError('Duplicate volume or inconsistent evidence scope');
 		volumes.set(part.manifest.volume, part.digest);
@@ -709,10 +725,12 @@ const runVault: CommandHandler = async (parsed, _rest, deps) => {
 		id: r.id, sha256: r.sha256, status: statusOf(r, now), expires: r.expires, included: included.has(r.id),
 	}));
 	await emit(deps.io, parsed, JSON.stringify({
+		signature: 'verified', keyId: signature?.keyId, audience: manifest.disclosure?.audience, expired,
+		locallyScanned: mode === 'scan' ? included.size : 0,
 		integrity: 'matched', pinned: !!expected, digest, month: manifest.month, subjectId: manifest.subjectId,
 		volume: manifest.volume, volumes: manifest.volumes, checkedVolumes: Object.fromEntries(volumes), records,
 	}, null, 2));
-	return volumes.size !== manifest.volumes || records.some((r) => r.status !== 'verified' || !r.included) ? 4 : 0;
+	return expired || volumes.size !== manifest.volumes || records.some((r) => r.status !== 'verified' || !r.included) ? 4 : 0;
 };
 
 async function runMonthlyReview(parsed: ParsedArgs, deps: CliDependencies): Promise<CliExitCode> {
@@ -749,7 +767,8 @@ async function runMonthlyReview(parsed: ParsedArgs, deps: CliDependencies): Prom
 	const source = path ? await readCalendar(deps.io, path) : parsed.flags.has('--live') ? await liveCalendar(deps) : undefined;
 	const calendar = source ? { ...source, now: now.getTime(), live: parsed.flags.has('--live') } : undefined;
 	const packPath = parsed.values.get('--pack');
-	const pack = packPath ? await loadPack(deps.io, packPath) : undefined;
+	const pack = packPath ? await loadPack(deps, packPath) : undefined;
+	if (pack?.manifest.disclosure && pack.manifest.disclosure.expiresAt <= now.getTime()) throw new CliVerificationError('External share expired');
 	if (pack && (pack.manifest.month !== month || pack.manifest.subjectId !== null))
 		throw new CliUsageError('Expected a monthly evidence pack for the requested review period');
 	const report = await renderMonthlyReview(month, records, roster?.data.suppliers, insurer, calendar, pack, now.getTime());

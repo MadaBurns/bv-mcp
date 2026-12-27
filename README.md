@@ -363,17 +363,28 @@ Use the manager’s private **Export for CLI** file with `renewals reminders --f
 
 Under **Security trends → Evidence vault**, managers can upload monthly records and assignees can upload files for their own insurance or supplier tasks. Use a redacted PDF, PNG or UTF-8 text file up to 2 MiB. An independent manager must inspect it and record a decision. Use the verified evidence ID when completing the matching task.
 
-Export a monthly pack or a pack for one renewal or reassessment. Each JSON volume lists the scoped records, expiry dates, decisions and hashes. It includes up to four verified attachments encoded in base64. Store the files privately. Download every volume. Pending, rejected and expired records appear as gaps.
+Uploads enter quarantine. Only a clean scan of the exact bytes permits download or review. A manager can retry unavailable scans and scan older files. Detected files remain blocked. Export a signed monthly pack or a pack for one renewal or reassessment. Each private JSON volume contains a manifest and up to four current, verified attachments encoded in base64. Pending, blocked, rejected and expired records appear as gaps. Store packs privately.
+
+Set `BLACKVEIL_VAULT_PUBLIC_KEY` to the trusted Ed25519 public key (base64 SPKI). Confirm its SHA-256 fingerprint separately with the issuer. The verifier never trusts a key supplied by a pack. Unsigned v1 packs must be re-exported. Recipients can also open `/evidence/verify` on the trusted BlackVeil site to verify one volume locally in their browser.
 
 ```bash
 blackveil vault verify pack.json
 blackveil vault verify volume-1.json volume-2.json
+blackveil vault scan pack.json
 blackveil vault verify pack.json --sha256 "$EXPECTED_MANIFEST_DIGEST"
 blackveil vault extract pack.json "$EVIDENCE_ID" --out attachment.bin
 blackveil evidence review 2026-11 november.json --pack monthly-pack.json --out review.html
 ```
 
-Verification runs offline. Exit 1 indicates an integrity failure. Exit 4 flags gaps, expiry or a partial set of volumes. Extraction requires a current record and a new output path. Inspect untrusted bytes safely. Monthly HTML contains metadata only. Obtain the expected manifest digest separately from a trusted exporter. Checksums alone cannot authenticate the exporter or establish that a file is safe to open.
+Verification runs offline and checks the signature, manifest and each attachment hash. The optional digest pins a specific volume. Use `vault scan` for an additional local ClamAV pass over included bytes. Exit 1 indicates failed verification or a detection, 3 includes scanner failures and 4 flags gaps, expiry or missing volumes. Extraction requires a current record and a new output path. Monthly HTML contains metadata only. A valid signature confirms issuer integrity, without guaranteeing file safety.
+
+Managers can issue a private external snapshot for auditors (monthly), insurers (one policy) or suppliers (one reassessment). Review the file labels and contents first. Snapshots omit internal notes and personal identifiers from the decision fields. Deliver the URL and random access code separately. Anyone with both can download until revoked or expired. Access ends after 1, 3 or 7 days or the earliest selected file expiry. Revocation cannot recall downloaded files.
+
+#### Scanner and signer setup
+
+Run `node scripts/vault-scanner.mjs` as an isolated unprivileged service with a maintained ClamAV installation, updated virus databases and a dedicated randomly generated `VAULT_SCAN_TOKEN` of at least 32 characters. It listens on loopback port 8789 by default. Place it behind a private HTTPS proxy that limits request size, disables body and credential logging, and forwards POST requests to `/scan`. Configure the web Worker with that exact HTTPS endpoint as `VAULT_SCAN_URL` and the matching token as a secret. The scanner accepts one file at a time. Retry quarantined uploads after outages or busy responses.
+
+Provision a dedicated Ed25519 key pair in the web Worker. Use base64 PKCS#8 for the secret `VAULT_SIGNING_KEY` and base64 SPKI for `VAULT_SIGNING_PUBLIC_KEY`. Keep private keys outside source control. Archive trusted public keys for previous exports before rotating. Reissue shared links after rotation. Missing or mismatched keys disable signing.
 
 ### Prepare a supplier register and insurance questions
 

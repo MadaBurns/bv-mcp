@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { combineBatchExitCodes, runCli, type CliIo } from '../src/cli/command';
 import { createEvidenceSnapshot } from '../src/cli/evidence';
-import { hashBytes, manifestDigest, type EvidencePack } from '../src/cli/vault-format';
+import { hashBytes, manifestDigest, signingBytes, type EvidencePack } from '../src/cli/vault-format';
 
 const timestamp = '2026-09-05T00:00:00.000Z';
 
@@ -91,17 +91,27 @@ describe('monthly business security review', () => {
 		const bytes = new TextEncoder().encode('proof');
 		const at = Date.UTC(2026, 8, 30);
 		const manifest: EvidencePack['manifest'] = {
-			version: 'blackveil-vault/v1', tenantId: 'demo', month: '2026-09', subjectId: null, generatedAt: at,
+			version: 'blackveil-vault/v2', tenantId: 'demo', month: '2026-09', subjectId: null, generatedAt: at,
 			generatedBy: 'manager', volume: 1, volumes: 1, review: null,
 			records: [{ id, label: '<Private>', month: '2026-09', subject: null, format: 'txt', size: bytes.length,
 				sha256: await hashBytes(bytes), submittedAt: at, submittedBy: 'owner', expires: '2026-10-01',
-				decision: { by: 'manager', at, result: 'verified', note: 'Inspected' } }],
+				scan: { engine: 'ClamAV', result: 'clean', at }, decision: { by: 'manager', at, result: 'verified', note: 'Inspected' } }],
 		};
 		const digest = await manifestDigest(manifest);
-		const pack = { manifest, digest, files: [{ id, base64: btoa('proof') }] };
+		const pair = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']) as CryptoKeyPair;
+		const publicKey = new Uint8Array(await crypto.subtle.exportKey('spki', pair.publicKey) as ArrayBuffer);
+		const env = { BLACKVEIL_VAULT_PUBLIC_KEY: btoa(String.fromCharCode(...publicKey)) };
+		const sign = async (value: string) => ({
+			algorithm: 'Ed25519', keyId: await hashBytes(publicKey),
+			value: btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.sign('Ed25519', pair.privateKey, signingBytes(value))))),
+		});
+		const pack = { manifest, digest, signature: await sign(digest), files: [{ id, base64: btoa('proof') }] };
 		const h = harness({ pack: JSON.stringify(pack), bad: JSON.stringify({ ...pack, files: [{ id, base64: btoa('other') }] }),
 			current: await baselineEvidence() });
-		const deps = { ...h, now };
+		const deps = { ...h, now, env };
+		expect(await runCli(['vault', 'verify', 'pack'], { ...deps, env: {} })).toBe(2);
+		expect(await runCli(['vault', 'scan', 'pack'], { ...deps, scanFile: async () => false })).toBe(1);
+		expect(await runCli(['vault', 'scan', 'pack'], { ...deps, scanFile: async () => true })).toBe(0);
 		expect(await runCli(['vault', 'verify', 'pack', '--sha256', digest], deps)).toBe(0);
 		expect(await runCli(['vault', 'verify', 'pack', 'pack'], deps)).toBe(1);
 		const multiple = { ...manifest, volumes: 2, records: Array.from({ length: 5 }, (_, i) => ({
@@ -109,12 +119,12 @@ describe('monthly business security review', () => {
 		})) };
 		const part = async (volume: number) => {
 			const m = { ...multiple, volume };
-			return JSON.stringify({ manifest: m, digest: await manifestDigest(m),
+			return JSON.stringify({ manifest: m, digest: await manifestDigest(m), signature: await sign(await manifestDigest(m)),
 				files: m.records.slice((volume - 1) * 4, volume * 4).map((r) => ({ id: r.id, base64: btoa('proof') })) });
 		};
 		const volumes = harness({ a: await part(1), b: await part(2) });
-		expect(await runCli(['vault', 'verify', 'a'], { ...volumes, now })).toBe(4);
-		expect(await runCli(['vault', 'verify', 'b', 'a'], { ...volumes, now })).toBe(0);
+		expect(await runCli(['vault', 'verify', 'a'], { ...volumes, now, env })).toBe(4);
+		expect(await runCli(['vault', 'verify', 'b', 'a'], { ...volumes, now, env })).toBe(0);
 		expect(await runCli(['vault', 'verify', 'pack', '--sha256', '0'.repeat(64)], deps)).toBe(1);
 		expect(await runCli(['vault', 'verify', 'bad'], deps)).toBe(1);
 		const later = { ...deps, now: () => new Date('2026-10-02T00:00:00Z') };

@@ -5,10 +5,12 @@
 
 import { readFile, writeFile } from 'node:fs/promises';
 import { runCli } from './cli/command';
+import { scanWithClam } from './cli/clamav.mjs';
 
 export async function runBlackveilCli(argv = process.argv.slice(2)): Promise<number> {
 	return runCli(argv, {
 		env: process.env,
+		scanFile: async (bytes) => (await scanWithClam(bytes)) === 'clean',
 		io: {
 			writePrivateFile: async (path, bytes) => {
 				await writeFile(path, bytes, { flag: 'wx', mode: 0o600 });

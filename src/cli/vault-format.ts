@@ -32,19 +32,22 @@ export const recordSchema = vaultInput
 		submittedBy: identity,
 		submittedAt: timestamp,
 		decision: decision.nullable(),
+		scan: z.strictObject({ result: z.enum(['quarantined', 'infected', 'clean']), at: timestamp, engine: z.string().max(100) }).optional(),
 	})
 	.refine(
 		(r) => !r.decision || (r.decision.by !== r.submittedBy && r.decision.by !== r.subject?.assignedTo && r.decision.at >= r.submittedAt),
 	);
 export type VaultRecord = z.infer<typeof recordSchema>;
 export function statusOf(record: VaultRecord, now: number) {
+	if (record.scan?.result !== 'clean') return record.scan?.result ?? 'quarantined';
 	if (record.decision?.result === 'rejected') return 'rejected';
 	if (record.expires < new Date(now).toISOString().slice(0, 10)) return 'expired';
 	return record.decision ? 'verified' : 'pending';
 }
 
 export const manifestSchema = z.strictObject({
-	version: z.literal('blackveil-vault/v1'),
+	version: z.enum(['blackveil-vault/v1', 'blackveil-vault/v2']),
+	disclosure: z.strictObject({ audience: z.enum(['auditor', 'insurer', 'supplier']), expiresAt: timestamp, shareId: z.uuid() }).optional(),
 	tenantId: identity,
 	month: monthSchema,
 	subjectId: identity.nullable(),
@@ -56,6 +59,7 @@ export const manifestSchema = z.strictObject({
 	records: z.array(recordSchema).min(1).max(200),
 });
 const packSchema = z.strictObject({
+	signature: z.strictObject({ algorithm: z.literal('Ed25519'), keyId: digest, value: z.string().length(88) }).optional(),
 	manifest: manifestSchema,
 	digest,
 	files: z.array(z.strictObject({ id: reference, base64: z.string().max(2796204) })).max(volumeSize),
@@ -70,26 +74,59 @@ export function manifestDigest(manifest: EvidencePack['manifest']) {
 	return hashBytes(new TextEncoder().encode(JSON.stringify(manifestSchema.parse(manifest))));
 }
 export function decodeFile(value: string) {
-	return Uint8Array.from(atob(value), (c) => c.charCodeAt(0));
+	const binary = atob(value);
+	const bytes = new Uint8Array(binary.length);
+	for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+	return bytes;
 }
 export function volumeRecords(manifest: EvidencePack['manifest']) {
-	const current = manifest.records.filter((r) => statusOf(r, manifest.generatedAt) === 'verified');
+	const current = manifest.records.filter((r) =>
+		manifest.version === 'blackveil-vault/v1'
+			? r.decision?.result === 'verified' && r.expires >= new Date(manifest.generatedAt).toISOString().slice(0, 10)
+			: statusOf(r, manifest.generatedAt) === 'verified',
+	);
 	if (manifest.volumes !== Math.max(1, Math.ceil(current.length / volumeSize)) || manifest.volume > manifest.volumes)
 		throw new Error('Invalid volume');
 	return current.slice((manifest.volume - 1) * volumeSize, manifest.volume * volumeSize);
 }
-export async function verifyPack(input: unknown, expected?: string) {
+export function signingBytes(digest: string) {
+	return new TextEncoder().encode('blackveil-vault/v2\n' + digest);
+}
+export async function verifyPack(input: unknown, expected?: string, trustedSpki?: string) {
 	const pack = packSchema.parse(input);
 	const { manifest, files } = pack;
 	if ((expected !== undefined && expected !== pack.digest) || (await manifestDigest(manifest)) !== pack.digest)
 		throw new Error('Manifest mismatch');
 	const ids = new Set<string>();
+	if (manifest.version === 'blackveil-vault/v2') {
+		if (!trustedSpki || !pack.signature) throw new Error('Trusted signing key required');
+		const der = decodeFile(trustedSpki.trim());
+		if ((await hashBytes(der)) !== pack.signature.keyId) throw new Error('Unexpected signing key');
+		const key = await crypto.subtle.importKey('spki', der, 'Ed25519', false, ['verify']);
+		if (!(await crypto.subtle.verify('Ed25519', key, decodeFile(pack.signature.value), signingBytes(pack.digest))))
+			throw new Error('Invalid signature');
+	} else if (pack.signature || trustedSpki || manifest.disclosure || manifest.records.some((r) => r.scan))
+		throw new Error('Unsigned legacy pack');
+	const disclosure = manifest.disclosure;
+	if (
+		disclosure &&
+		(disclosure.expiresAt <= manifest.generatedAt ||
+			manifest.review ||
+			manifest.records.some(
+				(r) =>
+					statusOf(r, manifest.generatedAt) !== 'verified' ||
+					(disclosure.audience !== 'auditor' &&
+						(!manifest.subjectId || r.subject?.kind !== (disclosure.audience === 'insurer' ? 'insurance' : 'supplier'))),
+			))
+	)
+		throw new Error('Invalid external scope');
 	for (const r of manifest.records) {
 		if (
 			ids.has(r.id) ||
 			r.month !== manifest.month ||
 			(manifest.subjectId !== null && r.subject?.id !== manifest.subjectId) ||
 			r.submittedAt > manifest.generatedAt ||
+			(r.scan && (r.scan.at < r.submittedAt || r.scan.at > manifest.generatedAt)) ||
 			(r.decision && r.decision.at > manifest.generatedAt)
 		)
 			throw new Error('Invalid evidence scope');

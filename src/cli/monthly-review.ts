@@ -163,7 +163,7 @@ function packSection({ manifest, digest, files }: EvidencePack, now: number) {
 		(r) =>
 			`<tr><td>${escapeText(r.label)}<br>${escapeText(r.subject?.title ?? 'Monthly review')}<br>${r.id}</td><td>${statusOf(r, now)}<br>Valid through ${r.expires}</td><td>${escapeText(r.submittedBy)}<br>${r.decision ? 'Reviewed by ' + escapeText(r.decision.by) : 'Awaiting review'}</td><td>${files.some((f) => f.id === r.id) ? 'Checked' : 'Outside this volume'}</td></tr>`,
 	);
-	return `<section><h2>Evidence vault</h2><p>Volume ${manifest.volume} of ${manifest.volumes} · ${files.length} attachment checks passed. Files remain in the private pack. Checksums alone cannot establish authorship.</p>
+	return `<section><h2>Evidence vault</h2><p>Ed25519 signature verified · Volume ${manifest.volume} of ${manifest.volumes} · ${files.length} attachment checks passed. Files remain in the private pack.</p>
  <p>Manifest SHA-256 · <code>${digest}</code></p><table><thead><tr><th>Record</th><th>Current status</th><th>Submission and review</th><th>Attachment</th></tr></thead><tbody>${rows.join('')}</tbody></table></section>`;
 }
 export async function renderMonthlyReview(
