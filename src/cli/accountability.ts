@@ -28,6 +28,16 @@ export const taskSchema = z
 		completedAt: stamp.nullable(),
 		evidence: evidenceRef.nullable(),
 		endedAt: stamp.nullable(),
+		corrective: z
+			.object({
+				source: z.enum(['m365', 'psa', 'remediation']),
+				subject: z.string().max(256),
+				key: z.string().regex(/^[a-f0-9]{64}$/),
+				code: z.string().min(1).max(90),
+				failedAt: stamp,
+				state: z.enum(['failed', 'unknown', 'clear']),
+			})
+			.optional(),
 	})
 	.refine(
 		(t) =>

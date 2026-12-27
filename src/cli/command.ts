@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 
 import { z } from 'zod';
-import { verifyPack, decodeFile, statusOf, controlReadiness, type EvidencePack } from './vault-format';
+import { verifyPack, decodeFile, statusOf, controlReadiness,correctiveActions, type EvidencePack } from './vault-format';
 import { renderBrief } from './brief';
 import { renderMonthlyReview, type ReviewSnapshot } from './monthly-review';
 import { reminderAgenda, calendarFile, calendarSchema } from './renewals';
@@ -59,6 +59,7 @@ Usage:
   blackveil vault verify <pack.json> [additional volumes...] [--sha256 <single volume manifest digest>]
   blackveil vault scan <pack.json> [additional volumes...]
   blackveil vault controls <pack.json> [additional volumes...] [--through YYYY-MM-DD] [--require m365,psa,remediation]
+  blackveil vault remediation <pack.json> [additional volumes...] [--through YYYY-MM-DD] [--require m365,psa,remediation]
   blackveil vault extract <pack.json> <evidence ID> --out <file.bin> [--sha256 <manifest digest>]
   blackveil evidence brief <evidence.json> --out <brief.html> [--force]
   blackveil suppliers onboard --file <domains.txt> --out <suppliers.json> [--force]
@@ -679,9 +680,10 @@ async function loadPack(deps: CliDependencies, path: string, expected?: string):
 
 const runVault: CommandHandler = async (parsed, _rest, deps) => {
 	const [mode, path, id] = parsed.positionals;
-	assertOptions(parsed, mode === 'extract' ? ['--sha256', '--out'] : mode === 'controls' ? ['--sha256','--through','--require'] : ['--sha256'], []);
-	if (!path || (mode !== 'verify' && mode !== 'scan' && mode !== 'extract' && mode !== 'controls') || (mode === 'extract' && parsed.positionals.length !== 3))
-		throw new CliUsageError('Expected vault verify, controls, scan or extract with a signed pack');
+	const readiness = mode === 'controls' || mode === 'remediation';
+	assertOptions(parsed, mode === 'extract' ? ['--sha256', '--out'] : readiness ? ['--sha256','--through','--require'] : ['--sha256'], []);
+	if (!path || (mode !== 'verify' && mode !== 'scan' && mode !== 'extract' && !readiness) || (mode === 'extract' && parsed.positionals.length !== 3))
+		throw new CliUsageError('Expected vault verify, controls, remediation, scan or extract with a signed pack');
 	const expected = parsed.values.get('--sha256');
 	if (mode !== 'extract' && expected && parsed.positionals.length > 2)
 		throw new CliUsageError('Check each pinned volume separately');
@@ -727,10 +729,16 @@ const runVault: CommandHandler = async (parsed, _rest, deps) => {
 	if(!/^\d{4}-\d\d-\d\d$/.test(through) || !Number.isFinite(Date.parse(through)) || new Date(through).toISOString().slice(0,10)!==through || through < today)
 		throw new CliUsageError('Use a current or future UTC date for --through');
 	const controls=controlReadiness(manifest.records,now,through);
+	const actions=correctiveActions(manifest.records,included,now,through);
 	const required = parsed.values.get('--require')?.split(',') ?? [];
 	if(required.some(s=>!['m365','psa','remediation'].includes(s)))throw new CliUsageError('Expected m365, psa or remediation in --require');
 	const missing=required.filter(s=>!controls.some(c=>c.source===s));
 	const controlsReady=!!controls.length && !missing.length && !expired && volumes.size===manifest.volumes && controls.every(c=>c.ready&&included.has(c.id));
+	if(mode==='remediation'){
+		const proofReady=controlsReady && actions.length>0 && actions.every(a=>a.verified);
+		await emit(deps.io,parsed,JSON.stringify({signature:'verified',month:manifest.month,through,expired,missing,proofReady,actions},null,2));
+		return proofReady?0:4;
+	}
 	const records = manifest.records.map((r) => ({
 		id: r.id, sha256: r.sha256, status: statusOf(r, now), expires: r.expires, included: included.has(r.id),
 	}));

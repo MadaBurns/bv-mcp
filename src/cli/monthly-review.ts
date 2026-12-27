@@ -6,7 +6,7 @@ import type { ScanResult } from './schemas';
 import type { Supplier } from './supplier-roster';
 import { insurerForms, supplierChecklist, type Insurer } from './insurer-forms';
 import { agenda, kinds, reminderAgenda, type Deadline } from './renewals';
-import { statusOf, controlReadiness, type EvidencePack } from './vault-format';
+import { statusOf, controlReadiness, correctiveActions, type EvidencePack } from './vault-format';
 import { forReview, type Accountability } from './accountability';
 
 // Static code only. Neither questionnaire answers nor scan content is interpolated into JavaScript.
@@ -131,21 +131,48 @@ function domainReview(domain: string, records: ReviewSnapshot[], month: string, 
 
 /** Input is verified scan evidence from the requested and immediately preceding UTC months. */
 type Calendar = { events: Deadline[]; now: number; live?: boolean; accountability?: Accountability | undefined };
-function taskSection(data: Accountability, month: string) {
+function taskSection(data: Accountability, month: string, pack: EvidencePack | undefined, now: number) {
 	const { policy, tasks } = forReview(data, month);
+	let unmatched = 0;
 	const stamp = (at: number) => new Date(at).toISOString().slice(0, 16).replace('T', ' ');
 	const rows = tasks.map((t) => {
-		const outcome =
+		let outcome =
 			t.completedAt !== null
 				? `${t.kind === 'remediation' ? 'Evidence submitted' : 'Completed'} ${stamp(t.completedAt)}<br>${escapeText(t.evidence ?? '')}`
 				: t.endedAt !== null
 					? 'Ended ' + stamp(t.endedAt)
 					: 'Open';
+		if (t.completedAt !== null && (t.corrective || t.id.startsWith('fix/'))) {
+			const record = pack?.manifest.records.find((r) => r.id === t.evidence);
+			const proof = record?.control?.actions?.find((a) => 'fix/' + a.id === t.id);
+			const matched =
+				record &&
+				proof &&
+				t.corrective &&
+				proof.result === 'clear' &&
+				proof.owner === t.assignee &&
+				record.control?.source === t.corrective.source &&
+				proof.code === t.corrective.code &&
+				proof.failedAt === t.corrective.failedAt &&
+				proof.observedAt <= record.submittedAt &&
+				record.submittedAt >= t.assignedAt &&
+				record.decision &&
+				record.decision.by !== t.assignee &&
+				record.decision.at <= t.completedAt &&
+				t.completedAt <= now &&
+				statusOf(record, now) === 'verified' &&
+				pack?.files.some((f) => f.id === record.id);
+			if (!matched) unmatched++;
+			outcome = `${matched ? 'Signed proof matched' : 'Proof missing or inconsistent'} · ${stamp(t.completedAt)}<br>${escapeText(t.evidence ?? '')}`;
+		}
 		return `<tr><td>${escapeText(t.title)}<br>${t.due ?? 'Undated'}</td><td>${escapeText(t.assignee)}<br>Assigned by ${escapeText(t.assignedBy)} · ${stamp(t.assignedAt)}</td><td>${t.ackAt === null ? 'None recorded' : stamp(t.ackAt)}</td><td>${outcome}</td></tr>`;
 	});
-	return `<section><h2>Task accountability</h2><p>Open assignments at export and outcomes in ${month} UTC. Reminders start ${policy.leadDays} days ahead. Escalate after ${policy.overdueDays} days overdue or ${policy.ackDays} days without acknowledgement.</p>
- <p>Evidence references are assignee records. Confirm remediation in the register. Original scan digests do not cover this export.</p>
- <table><thead><tr><th>Task</th><th>Assignment</th><th>Acknowledgement</th><th>Outcome and evidence</th></tr></thead><tbody>${rows.join('')}</tbody></table></section>`;
+	return {
+		unmatched,
+		html: `<section><h2>Task accountability</h2><p>Open assignments at export and outcomes in ${month} UTC. Reminders start ${policy.leadDays} days ahead. Escalate after ${policy.overdueDays} days overdue or ${policy.ackDays} days without acknowledgement.</p>
+ <p>Corrective receipts are compared with the supplied signed evidence. The calendar itself is unsigned. Confirm final closure in the workspace.</p>
+ <table><thead><tr><th>Task</th><th>Assignment</th><th>Acknowledgement</th><th>Outcome and evidence</th></tr></thead><tbody>${rows.join('')}</tbody></table></section>`,
+	};
 }
 function renewalSection({ events, now, live, accountability }: Calendar) {
 	const items = agenda(events, now);
@@ -164,6 +191,13 @@ function packSection({ manifest, digest, files }: EvidencePack, now: number) {
 			`<tr><td>${escapeText(r.label)}<br>${escapeText(r.subject?.title ?? 'Monthly review')}<br>${r.id}</td><td>${statusOf(r, now)}<br>Valid through ${r.expires}</td><td>${escapeText(r.submittedBy)}<br>${r.decision ? 'Reviewed by ' + escapeText(r.decision.by) : 'Awaiting review'}</td><td>${files.some((f) => f.id === r.id) ? 'Checked' : 'Outside this volume'}</td></tr>`,
 	);
 	const controls = controlReadiness(manifest.records, now);
+	const actions = correctiveActions(manifest.records, new Set(files.map((f) => f.id)), now, new Date(now).toISOString().slice(0, 10));
+	const corrections = actions
+		.map(
+			(a) =>
+				`<tr><td>${a.source} · ${escapeText(a.code)}<br>${a.id}</td><td>${escapeText(a.owner ?? 'Private')}<br>${a.due}${a.overdue ? ' · overdue' : ''}</td><td>${a.result} · ${new Date(a.observedAt).toISOString().slice(0, 10)}<br>${a.record}</td><td>${a.next}</td></tr>`,
+		)
+		.join('');
 	const signals = controls
 		.map(
 			(c) =>
@@ -172,6 +206,7 @@ function packSection({ manifest, digest, files }: EvidencePack, now: number) {
 		.join('');
 	return `<section><h2>Evidence vault</h2><p>Ed25519 signature verified · Volume ${manifest.volume} of ${manifest.volumes} · ${files.length} attachment checks passed. Files remain in the private pack.</p>
  ${signals ? '<h3>Latest control observations</h3><ul>' + signals + '</ul>' : ''}
+ ${corrections ? '<h3>Corrective actions</h3><table><thead><tr><th>Control and task</th><th>Owner and due date</th><th>Latest observation</th><th>Next step</th></tr></thead><tbody>' + corrections + '</tbody></table>' : ''}
  <p>Manifest SHA-256 · <code>${digest}</code></p><table><thead><tr><th>Record</th><th>Current status</th><th>Submission and review</th><th>Attachment</th></tr></thead><tbody>${rows.join('')}</tbody></table></section>`;
 }
 export async function renderMonthlyReview(
@@ -197,6 +232,7 @@ export async function renderMonthlyReview(
 		return domainReview(domain, ordered, month, index, roster.get(domain));
 	});
 	const pending = domains.filter((domain) => domain.pending).length;
+	const receipts = calendar?.accountability ? taskSection(calendar.accountability, month, pack, now) : null;
 	const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(saveCopy));
 	const scriptHash = btoa(String.fromCharCode(...new Uint8Array(hash)));
 	const html = reportDocument(
@@ -219,7 +255,7 @@ export async function renderMonthlyReview(
 		Keep the original files with the review. Digests identify snapshots but cannot prove who created them.</footer>
 		${calendar ? renewalSection(calendar) : ''}
 		${pack ? packSection(pack, now) : ''}
-		${calendar?.accountability ? taskSection(calendar.accountability, month) : ''}
+		${receipts?.html ?? ''}
 		${insurer ? questionnaire(insurer) : ''}
 		${domains.map((domain) => domain.page).join('')}
 		<script>${saveCopy}</script>`,
@@ -229,6 +265,7 @@ export async function renderMonthlyReview(
 		html,
 		incomplete:
 			pending > 0 ||
+			!!receipts?.unmatched ||
 			(!!pack &&
 				(pack.manifest.volumes > 1 ||
 					controlReadiness(pack.manifest.records, now).some((c) => !c.ready) ||

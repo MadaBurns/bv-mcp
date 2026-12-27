@@ -110,13 +110,34 @@ describe('monthly business security review', () => {
 			current: await baselineEvidence() });
 		const deps = { ...h, now, env };
 		expect(await runCli(['vault','controls','pack'],deps)).toBe(4);
-		const collected = async (failed: number,unknown=0) => {
+		const collected = async (failed: number,unknown=0,result?:'failed'|'clear'|'unknown',owner='<operator>') => {
 			const m: EvidencePack['manifest'] = {...manifest,records:[{...manifest.records[0]!,expires:'2026-10-30',
-				control:{source:'m365',observedAt:at,failed,unknown,checked:2,issues:failed?['failed:test']:[]}}]};
+				control:{source:'m365',observedAt:at,failed,unknown,checked:2,issues:failed?['failed:test']:[],
+					actions:result?[{id:id.slice(3),code:'test',due:'2026-09-29',owner,failedAt:at-86400000,observedAt:at,result}]:undefined}}]};
 			const sum=await manifestDigest(m);
 			return {...harness({current:await baselineEvidence(),observed:JSON.stringify({...pack,manifest:m,digest:sum,signature:await sign(sum)})}),now,env};
 		};
 		const clean=await collected(0);
+		const remediation=['vault','remediation','observed'];
+		expect(await runCli(remediation,clean)).toBe(4);
+		expect(await runCli(remediation,await collected(1,0,'failed'))).toBe(4);
+		expect(await runCli(remediation,await collected(0,0,'unknown'))).toBe(4);
+		expect(await runCli(remediation,await collected(0,0,'clear','manager'))).toBe(4);
+		const proof=await collected(0,0,'clear');
+		expect(await runCli(remediation,proof)).toBe(0);
+		expect(await runCli([...remediation,'--through','2026-11-01'],proof)).toBe(4);
+		expect(await runCli([...args,'current','--pack','observed'],proof)).toBe(0);
+		expect(proof.writes.get('review.html')).toContain('&lt;operator&gt;');
+		expect(proof.writes.get('review.html')).toContain('Proof verified');
+		for(const evidence of [id,'EV-incorrect']){
+			const calendar=JSON.stringify({version:'blackveil-renewals/v1',events:[],accountability:{
+				policy:{leadDays:7,overdueDays:1,ackDays:1},tasks:[{id:'fix/'+id.slice(3),kind:'remediation',title:'Resolve check',due:'2026-09-29',
+					assignee:'<operator>',assignedBy:'owner',assignedAt:at-100,ackAt:at,completedAt:at+100,endedAt:at+100,evidence,
+					corrective:{source:'m365',subject:'',key:'0'.repeat(64),code:'test',failedAt:at-86400000,state:'clear'}}]}});
+			const report=harness({calendar,current:await baselineEvidence(),observed:await proof.io.readTextFile('observed')});
+			expect(await runCli([...args,'current','--pack','observed','--calendar','calendar'],{...report,now,env})).toBe(evidence===id?0:4);
+			expect(report.writes.get('review.html')).toContain(evidence===id?'Signed proof matched':'Proof missing or inconsistent');
+		}
 		const controls=['vault','controls','observed','--require','m365'];
 		expect(await runCli([...controls,'--through','2026-10-30'],clean)).toBe(0);
 		expect(await runCli([...controls,'--through','2026-10-31'],clean)).toBe(4);

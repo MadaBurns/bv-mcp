@@ -31,6 +31,22 @@ export const controlSchema = z
 		failed: z.number().int().nonnegative(),
 		unknown: z.number().int().nonnegative(),
 		issues: z.array(z.string().regex(/^[a-zA-Z0-9_.:-]{1,90}$/)).max(12),
+		actions: z
+			.array(
+				z
+					.strictObject({
+						id: z.uuid(),
+						code: z.string().regex(/^[a-zA-Z0-9_.:-]{1,90}$/),
+						due: z.iso.date(),
+						owner: identity.optional(),
+						failedAt: timestamp,
+						observedAt: timestamp,
+						result: z.enum(['failed', 'unknown', 'clear']),
+					})
+					.refine((a) => a.result !== 'clear' || a.observedAt > a.failedAt),
+			)
+			.max(500)
+			.optional(),
 	})
 	.refine((c) => c.failed + c.unknown <= c.checked && c.checked > 0);
 export const recordSchema = vaultInput
@@ -65,12 +81,58 @@ export function controlReadiness(records: VaultRecord[], now: number, through = 
 			status === 'verified' &&
 			!c.failed &&
 			!c.unknown &&
+			!c.actions?.some((a) => a.result !== 'clear' || a.observedAt > r.submittedAt || a.owner === r.decision?.by) &&
 			r.expires >= through &&
 			c.observedAt <= r.submittedAt &&
 			r.submittedAt <= now &&
 			Date.parse(through) <= c.observedAt + 30 * 86400000;
 		return { ...c, id: r.id, subjectId: r.subject?.id ?? null, expires: r.expires, status, ready };
 	});
+}
+/** A reviewed observation proves a source result. The live ledger separately requires acknowledgement. */
+export function correctiveActions(records: VaultRecord[], included: Set<string>, now: number, through: string) {
+	const history = new Map<string, { record: VaultRecord; action: NonNullable<NonNullable<VaultRecord['control']>['actions']>[number] }>();
+	for (const record of records) {
+		for (const action of record.control?.actions ?? []) {
+			const prior = history.get(action.id);
+			if (!prior || prior.record.submittedAt < record.submittedAt) history.set(action.id, { record, action });
+		}
+	}
+	return [...history.values()]
+		.map(({ record, action }) => {
+			const status = statusOf(record, now);
+			const verified =
+				action.result === 'clear' &&
+				status === 'verified' &&
+				record.expires >= through &&
+				record.submittedAt <= now &&
+				action.observedAt <= record.submittedAt &&
+				Date.parse(through) <= action.observedAt + 30 * 86400000 &&
+				record.decision?.by !== action.owner &&
+				included.has(record.id);
+			const next =
+				action.result === 'failed'
+					? 'Correct the source record'
+					: action.result === 'unknown'
+						? 'Recheck the same source record'
+						: verified
+							? 'Proof verified. Confirm closure in the workspace'
+							: status === 'pending'
+								? 'Obtain independent review'
+								: status === 'verified' && !included.has(record.id)
+									? 'Supply the missing volume'
+									: 'Refresh and verify the proof';
+			return {
+				...action,
+				id: 'fix/' + action.id,
+				source: record.control!.source,
+				record: record.id,
+				verified,
+				overdue: !verified && action.due < new Date(now).toISOString().slice(0, 10),
+				next,
+			};
+		})
+		.sort((a, b) => a.due.localeCompare(b.due) || a.id.localeCompare(b.id));
 }
 export function statusOf(record: VaultRecord, now: number) {
 	if (record.scan?.result !== 'clean') return record.scan?.result ?? 'quarantined';

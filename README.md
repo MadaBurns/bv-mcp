@@ -392,6 +392,18 @@ blackveil vault controls monthly.json --require m365,remediation --through 2027-
 
 Supply all signed volumes. The command checks the latest capture per source and obligation within this pack. Exit 4 flags missing requested sources, missing volumes, no controls, failures, unknowns, pending approval, expired sharing or evidence that will lapse by the requested UTC date. Omit `--through` to check today. The result describes signed observations only. It cannot detect a newer workspace event or predict future control performance. Use `vault verify` for integrity independently of the control outcome.
 
+#### Automated corrective actions
+
+Daily collection opens one calendar action per failed Microsoft 365 organisation and check, uncertain PSA delivery or overdue remediation record. Select a verified member and a 1–90 day target on the schedule. Existing schedules default to the scheduling manager and seven days. Earlier upcoming renewal or audit dates shorten the target. Managers can reassign actions. Stopping collection pauses follow-up and retains open tasks.
+
+The owner acknowledges the task and fixes the source. A later observation must match the original record. Microsoft 365 requires an explicit clear result, PSA delivery requires a confirmed ticket ID, and overdue remediation requires verified status. Moving the due date, accepting a risk or removing a record cannot establish resolution. A separate manager reviews the scanned proof. The next successful check confirms the source result and attachment integrity before closing the task with its vault reference. A recurrence opens a new action.
+
+```sh
+blackveil vault remediation monthly.json --require m365,remediation --through 2027-01-31
+```
+
+This offline report lists signed corrective observations, deadlines, evidence IDs and next steps. Exit 4 includes missing corrective evidence or unresolved controls. A verified proof describes the attached observation. Confirm acknowledgement and final closure against the workspace calendar. External shares omit action owners. The collector reads connected records and does not change Microsoft settings, create tickets or modify source approvals.
+
 #### Scanner and signer setup
 
 Run `node scripts/vault-scanner.mjs` as an isolated unprivileged service with a maintained ClamAV installation, updated virus databases and a dedicated randomly generated `VAULT_SCAN_TOKEN` of at least 32 characters. It listens on loopback port 8789 by default. Place it behind a private HTTPS proxy that limits request size, disables body and credential logging, and forwards POST requests to `/scan`. Configure the web Worker with that exact HTTPS endpoint as `VAULT_SCAN_URL` and the matching token as a secret. The scanner accepts one file at a time. Retry quarantined uploads after outages or busy responses.
