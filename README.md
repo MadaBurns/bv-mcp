@@ -302,6 +302,19 @@ blackveil scan example.com
 
 Replace `example.com` with a domain you are authorized to assess. Supply a key through `BLACKVEIL_API_KEY` for keyed quotas. The CLI also supports policy checks, drift comparisons and evidence verification. For CI, see [BlackVeil DNS Action](https://github.com/MadaBurns/blackveil-dns-action).
 
+### Take a scan to your next business review
+
+Full scan reports suggest an owner and a next step for up to three findings, ranked by severity with one per control. For a printable copy, save the scan once and generate a business brief locally.
+
+```bash
+blackveil scan example.com --format evidence --out scan.json
+blackveil evidence brief scan.json --out brief.html
+```
+
+Open `brief.html` in a browser. Agree on an owner for each item, then rerun the scan after changes take effect. Keep the original snapshot for the complete findings. The brief omits raw finding details but includes the domain and finding titles, so review it before sharing.
+
+The second command works offline and checks the snapshot digest for changes. The digest cannot establish who created the file. Incomplete scans still produce a brief marked **Review pending** and return exit code `4`. A digest mismatch returns `1` without writing a brief.
+
 <details>
 <summary>Automation and exit codes</summary>
 

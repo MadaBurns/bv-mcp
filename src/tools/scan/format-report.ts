@@ -5,6 +5,7 @@ import type { CheckResult, Finding } from '../../lib/scoring';
 import { isGraded, computeScanEvidence } from '../../lib/scoring';
 import type { OutputFormat } from '../../handlers/tool-args';
 import { sanitizeOutputText } from '../../lib/output-sanitize';
+import { businessBrief } from '../../lib/business-brief';
 import { resolveImpactNarrative } from '../explain-finding';
 import { SCORING_MODEL_VERSION, computeScoringConfigHash } from '../../lib/scoring-version';
 import { DNS_CHECKS_PACKAGE_VERSION } from '../../lib/dns-checks-version';
@@ -503,7 +504,7 @@ export function buildStructuredScanResult(result: ScanDomainResult, enrichment?:
 	};
 }
 
-export function formatScanReport(result: ScanDomainResult, format: OutputFormat = 'full'): string {
+export function formatScanReport(result: ScanDomainResult, format: OutputFormat = 'full', structured?: StructuredScanResult): string {
 	const lines: string[] = [];
 
 	const displayGrade = displayGradeFor(result.score);
@@ -532,6 +533,17 @@ export function formatScanReport(result: ScanDomainResult, format: OutputFormat 
 		);
 	}
 	lines.push('');
+
+	if (format === 'full') {
+		const brief = businessBrief(structured ?? buildStructuredScanResult(result));
+		lines.push('Business brief');
+		for (const [index, item] of brief.actions.entries()) {
+			lines.push(`  ${index + 1}. ${item.owner} — ${item.severity.toUpperCase()} · ${sanitizeOutputText(item.title, 120)}`);
+			lines.push(`     ${item.action}`);
+		}
+		if (brief.gaps.length) lines.push(`  Pending checks — ${brief.gaps.join(', ')}`);
+		lines.push(`  ${brief.followUp}`, '');
+	}
 
 	if (result.maturity) {
 		// The prose must abstain on exactly the condition `buildStructuredScanResult`
@@ -676,7 +688,11 @@ export function formatScanReport(result: ScanDomainResult, format: OutputFormat 
 			}
 		}
 	} else {
-		lines.push('No security issues found.');
+		lines.push(
+			displayGrade === null || reportEvidence.completed < reportEvidence.attempted || reportEvidence.completed === 0
+				? 'No findings to list. Coverage is incomplete.'
+				: 'No security issues found.',
+		);
 	}
 
 	if (format === 'full' && result.interactionEffects && result.interactionEffects.length > 0) {

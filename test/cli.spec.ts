@@ -83,6 +83,52 @@ async function baselineEvidence(overrides: Record<string, unknown> = {}): Promis
 }
 
 describe('blackveil CLI', () => {
+	it('creates a printable offline brief with bounded, escaped assignments from verified evidence', async () => {
+		const findings = ['ssl', 'spf', 'spf', 'dmarc', 'dnssec'].map((category, i) => ({
+			category, severity: ['low', 'high', 'critical', 'medium', 'high'][i],
+			title: `Item ${i} <script>alert(1)</script>`, detail: 'private detail',
+		}));
+		const file = await baselineEvidence({
+			findings,
+			categoryScores: { ssl: 80, spf: 0, dmarc: 60, dnssec: 30 },
+			checkStatuses: { ssl: 'completed', spf: 'completed', dmarc: 'completed', dnssec: 'completed' },
+			evidence: { attempted: 4, completed: 4, ratio: 1 },
+		});
+		const h = harness({ 'scan.json': file });
+		const args = ['evidence', 'brief', 'scan.json', '--out', 'brief.html'];
+		expect(await runCli(args, h)).toBe(0);
+		const html = h.writes.get('brief.html')!;
+		expect(html.match(/Item \d/g)).toEqual(['Item 2', 'Item 4', 'Item 3']);
+		expect(html).toContain('Email administrator');
+		expect(html).toContain('&lt;script&gt;');
+		expect(html).not.toMatch(/<script>|private detail/);
+		expect(html).toContain(JSON.parse(file).integrity.digest);
+		expect(await runCli(args, h)).toBe(2);
+		expect(h.calls).toHaveLength(0);
+	});
+
+	it('keeps incomplete evidence visible without assigning timed-out or inapplicable findings', async () => {
+		const file = await baselineEvidence({
+			categoryScores: { spf: null, ssl: null },
+			checkStatuses: { spf: 'completed', ssl: 'timeout' },
+			evidence: { attempted: 2, completed: 1, ratio: 0.5 },
+			notApplicableCategories: ['spf'],
+			findings: ['spf', 'ssl'].map(category => ({ category, severity: 'critical', title: 'Excluded', detail: '' })),
+		});
+		const h = harness({ 'scan.json': file });
+		expect(await runCli(['evidence', 'brief', 'scan.json', '--out', 'brief.html'], h)).toBe(4);
+		const html = h.writes.get('brief.html')!;
+		expect(html).toContain('Review pending');
+		expect(html).toContain('Pending checks &mdash; ssl');
+		expect(html).not.toMatch(/Excluded|Grade A/);
+	});
+
+	it('refuses to render tampered evidence', async () => {
+		const h = harness({ 'scan.json': (await baselineEvidence()).replace('example.com', 'example.test') });
+		expect(await runCli(['evidence', 'brief', 'scan.json', '--out', 'brief.html'], h)).toBe(1);
+		expect(h.writes.size).toBe(0);
+	});
+
 	it('publishes the documented batch precedence', () => {
 		expect(combineBatchExitCodes([0, 1])).toBe(1);
 		expect(combineBatchExitCodes([1, 4])).toBe(4);

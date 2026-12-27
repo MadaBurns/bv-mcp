@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 
 import { z } from 'zod';
+import { renderBrief } from './brief';
 import { driftBaselineFromScan } from '../lib/drift-baseline';
 import { createEvidenceSnapshot, verifyEvidenceSnapshot, type EvidenceSnapshot } from './evidence';
 import { DEFAULT_MCP_ENDPOINT, McpClientError, McpHttpClient, type ListedTool, type ToolCallResult } from './mcp-http-client';
@@ -49,6 +50,7 @@ Usage:
   blackveil drift save <domain> --out <file> [--force-refresh] [--force]
   blackveil drift compare <domain> --baseline <evidence.json> [--format human|json|ndjson|evidence]
   blackveil evidence verify <evidence.json> [--format human|json]
+  blackveil evidence brief <evidence.json> --out <brief.html> [--force]
 
 Environment:
   BLACKVEIL_API_KEY   Optional bearer credential. API keys are never accepted on the command line.
@@ -580,7 +582,21 @@ async function runDrift(rest: string[], deps: CliDependencies): Promise<CliExitC
 
 async function runEvidence(rest: string[], deps: CliDependencies): Promise<CliExitCode> {
 	const [subcommand, ...subcommandArgs] = rest;
-	if (subcommand !== 'verify') throw new CliUsageError('evidence requires verify');
+	if (subcommand === 'brief') {
+		const parsed = parseArgs(subcommandArgs);
+		assertOptions(parsed, ['--out'], ['--force']);
+		const path = requiredSinglePosition(parsed, 'evidence file');
+		const out = parsed.values.get('--out');
+		if (!out || !/\.html?$/i.test(out)) throw new CliUsageError('Expected --out <brief.html>');
+		const evidence = await loadVerifiedEvidence(deps.io, path);
+		if (evidence.source.tool !== 'scan_domain') throw new CliUsageError('Brief evidence must come from scan_domain');
+		const scan = ScanResultSchema.safeParse(evidence.result);
+		if (!scan.success) throw new CliUsageError('Invalid scan evidence');
+		const brief = renderBrief(scan.data, evidence.integrity.digest);
+		await emit(deps.io, parsed, brief.html);
+		return brief.incomplete ? 4 : 0;
+	}
+	if (subcommand !== 'verify') throw new CliUsageError('evidence requires verify or brief');
 	return await runEvidenceVerify(parseArgs(subcommandArgs), deps);
 }
 

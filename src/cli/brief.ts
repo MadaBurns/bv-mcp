@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: BUSL-1.1
+
+import { businessBrief } from '../lib/business-brief';
+import type { ScanResult } from './schemas';
+
+// A valid snapshot digest does not make DNS or file content trusted HTML.
+function escapeText(value: string): string {
+	return value
+		.replace(/[\p{Cc}\p{Cf}]/gu, ' ')
+		.replaceAll('&', '&amp;')
+		.replaceAll('<', '&lt;')
+		.replaceAll('>', '&gt;');
+}
+
+export function renderBrief(scan: ScanResult, digest: string) {
+	const brief = businessBrief(scan);
+	const domain = escapeText(scan.domain);
+	const rows = brief.actions
+		.map(
+			({ owner, action, title, category, severity }, index) => `
+		<li>
+			<div class="number">0${index + 1}</div>
+			<div>
+				<div class="label">${severity} &nbsp; / &nbsp; ${escapeText(category)}</div>
+				<h2>${escapeText(title)}</h2>
+				<p><strong>${owner}</strong> &mdash; ${action}</p>
+			</div>
+		</li>`,
+		)
+		.join('');
+	const gaps = brief.gaps.map(escapeText).join(', ');
+	const html = `<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${domain} | BlackVeil business brief</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#eeefea;color:#162e30;font:16px/1.45 system-ui,sans-serif;overflow-wrap:anywhere}
+main{max-width:850px;margin:3vw auto;padding:clamp(20px,6vw,64px);background:white;border-top:8px solid #126455}
+header,.meta{display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px}
+.label,header{font:700 12px/1.5 ui-monospace,monospace;letter-spacing:.09em;text-transform:uppercase;color:#126455}
+h1,.number{font:normal clamp(32px,6vw,56px)/1.1 Georgia,serif;margin:28px 0 12px;letter-spacing:-.03em}
+.meta,footer{font-size:14px;color:#425956}
+.pending{color:#943d14}
+ol{list-style:none;padding:0;margin:30px 0 0}
+li{display:grid;grid-template-columns:auto 1fr;gap:4%;padding:20px 0;border-top:1px solid #bfcdc8;break-inside:avoid}
+.number{font-size:32px;color:#126455;margin:0}
+h2{font-size:20px;line-height:1.25;margin:4px 0}
+p{margin:6px 0}
+aside{border-left:4px solid #126455;padding:12px 16px;background:#eff6f2;break-inside:avoid}
+footer{margin-top:24px;border-top:1px solid #bfcdc8;padding-top:12px}
+code{font-size:11px}
+@media print{main{margin:0;padding:0}body{background:white;font-size:11pt}h1{font-size:28pt}li{padding:12px 0}}
+</style>
+<main>
+	<header><span>BlackVeil</span><span>Domain security / Business brief</span></header>
+	<h1>${domain}</h1>
+	<div class="meta"><time>${escapeText(scan.timestamp)}</time>
+	<strong class="${brief.incomplete ? 'pending' : ''}">${scan.evidence.completed} of ${scan.evidence.attempted} checks complete &middot; ${brief.incomplete ? 'Review pending' : 'Grade ' + escapeText(scan.grade ?? '')}</strong></div>
+	${rows ? `<ol aria-label="Suggested assignments by severity">${rows}</ol>` : '<p>No priority items selected from completed checks.</p>'}
+	<aside>
+		<div class="label">Next review</div>
+		${gaps ? `<p>Pending checks &mdash; ${gaps}</p>` : ''}
+		<p>${brief.followUp}</p>
+	</aside>
+	<footer>
+		<p>Up to three priorities, one per control. See the original scan for all findings.
+		Domain checks cannot authenticate an invoice or payment request.</p>
+		<code>Snapshot SHA-256 &nbsp; ${escapeText(digest)}</code>
+	</footer>
+</main>
+</html>`;
+	return { html, incomplete: brief.incomplete };
+}

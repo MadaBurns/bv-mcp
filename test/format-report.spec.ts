@@ -30,6 +30,26 @@ function makeMockScanResult(overrides: Partial<ScanDomainResult> = {}): ScanDoma
 	};
 }
 
+describe('business brief', () => {
+	it('suggests an owner only in full reports and preserves the underlying findings', () => {
+		const result = makeMockScanResult({
+			checks: [{ category: 'dmarc', passed: false, score: 20, findings: [] }],
+		});
+		result.score.categoryScores.dmarc = 20;
+		result.score.findings.push({ category: 'dmarc', severity: 'high', title: 'No enforcement', detail: 'Policy detail' });
+		const report = formatScanReport(result);
+		expect(report).toContain('Email administrator — HIGH · No enforcement');
+		expect(report).toContain('Policy detail');
+		expect(formatScanReport(result, 'compact')).not.toContain('Business brief');
+	});
+
+	it('does not declare a clean scan when nothing ran', () => {
+		const report = formatScanReport(makeMockScanResult());
+		expect(report).toContain('Repeat the scan');
+		expect(report).not.toContain('No security issues found.');
+	});
+});
+
 describe('buildStructuredScanResult', () => {
 	it('populates checkStatuses from check results', () => {
 		const result = makeMockScanResult({
