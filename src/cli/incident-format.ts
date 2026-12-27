@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 import { z } from 'zod';
+import { baseline, category, responsePolicy, steps, type Policy } from './response-policy';
 export const stages = ['acknowledge', 'contain', 'restore', 'verify', 'review', 'closed'] as const;
 export const stageSchema = z.enum(stages);
 export type Stage = z.infer<typeof stageSchema>;
@@ -11,7 +12,7 @@ export const labels: Record<Stage, string> = {
 	review: 'Complete post-incident review',
 	closed: 'Closed',
 };
-export const minutes = { acknowledge: 15, contain: 60, restore: 240, verify: 1440, review: 10080 };
+export const minutes = baseline;
 export const identity = z.string().trim().min(1).max(256);
 const time = z.number().int().nonnegative().max(8.64e15);
 const note = z.string().trim().min(3).max(1200);
@@ -25,6 +26,7 @@ export const eventSchema = z.strictObject({
 	followUp: note.optional(),
 	impact: note.optional(),
 	due: z.iso.date().optional(),
+	evidence: note.optional(),
 });
 export const incidentSchema = z.strictObject({
 	id: identity,
@@ -37,13 +39,32 @@ export const incidentSchema = z.strictObject({
 	revision: z.number().int().nonnegative(),
 	history: z.array(eventSchema),
 	escalated: time.nullable(),
+	severity: z.enum(['critical', 'high']).optional(),
+	policyRevision: z.number().int().nonnegative().optional(),
+	policy: responsePolicy.optional(),
 });
 export type Incident = z.infer<typeof incidentSchema>;
 export const snapshotSchema = z.strictObject({ version: z.literal(1), at: time, incident: incidentSchema });
 export function incidentBytes(s: z.infer<typeof snapshotSchema>) {
 	return new TextEncoder().encode('blackveil-incident/v1\n' + JSON.stringify(snapshotSchema.parse(s)));
 }
-export function playbook(type: string) {
+export function playbook(type: string, policy?: Policy) {
+	const base = standard(type);
+	const overrides = policy?.guides[category(type)];
+	if (overrides) for (const step of steps) if (overrides[step]) base[step] = overrides[step];
+	return base;
+}
+export function approvals(r: Incident) {
+	const last = r.history.map((e) => e.action).lastIndexOf('restore');
+	return {
+		restorer: r.history[last]?.by,
+		approved: r.history
+			.slice(last + 1)
+			.filter((e) => e.action === 'verify')
+			.map((e) => e.by),
+	};
+}
+function standard(type: string) {
 	const common = {
 		acknowledge: 'Confirm the affected service, customer impact and incident lead. Preserve a time-stamped copy of the alert.',
 		verify:
