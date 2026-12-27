@@ -14,6 +14,7 @@ export const operationsSchema = z.strictObject({
 	version: z.literal(1),
 	workspace: z.string().min(1).max(256),
 	at: count,
+	incidents: z.strictObject({ active: count, overdue: count, reviews: count, unassigned: count }).nullable().optional(),
 	controls: z
 		.array(
 			z.strictObject({
@@ -72,6 +73,8 @@ export function priorities(s: Operations) {
 	}
 	const changes = s.changes,
 		calendar = s.calendar;
+	add('Overdue incident stages', s.incidents?.overdue, 'alerts/incidents');
+	add('Incidents without a responder', s.incidents?.unassigned, 'alerts/incidents');
 	add('Change exceptions', changes?.exceptions, '#changes');
 	add('Rollback requests', changes?.rollbacks, '#changes');
 	add(
