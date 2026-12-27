@@ -421,6 +421,19 @@ blackveil vault change change.json --pack evidence.json
 
 Download the private signed receipt as a manager. The first command checks signature, approvals and recorded readback using the trusted vault key. The second also requires a matching reviewed observation from the same workspace, action, control and owner in the supplied internal volume. Exit 4 means the requested checks are incomplete, including pending rollback or an unconfirmed ticket. Receipts describe a point in time and cannot authenticate the current live setting.
 
+#### Security operations centre
+
+Workspace owners and admins with trend analysis can open Analytics → Trends → Operations. The dashboard refreshes stored readings every minute while visible. Editing a disruption scenario pauses refresh. Save before exporting a signed snapshot. Gross exposure combines lost contribution over the selected hours with one-off recovery costs. It does not estimate the likelihood of an incident or an insurance payout.
+
+Use the trusted vault public key described above and check the workspace and capture time. Treat snapshots and reports as confidential. They include financial assumptions and operational counts, excluding questionnaire answers and evidence files.
+
+```sh
+blackveil operations operations.json
+blackveil operations operations.json --out briefing.html
+```
+
+The first command emits verified JSON. The second creates a printable offline briefing. Exit 1 indicates verification failure. Exit 4 still emits the report and flags a capture over 24 hours old, missing sections or scenario, unavailable renewal evidence counts, an unavailable archive, or unassessed, stale, unknown or unverified control readings. Exit 0 describes completeness at capture. Failed checks can still require action. Collection freshness is 36 hours with up to seven days for underlying Microsoft observations. Review approvals in the workspace before acting.
+
 #### Scanner and signer setup
 
 Run `node scripts/vault-scanner.mjs` as an isolated unprivileged service with a maintained ClamAV installation, updated virus databases and a dedicated randomly generated `VAULT_SCAN_TOKEN` of at least 32 characters. It listens on loopback port 8789 by default. Place it behind a private HTTPS proxy that limits request size, disables body and credential logging, and forwards POST requests to `/scan`. Configure the web Worker with that exact HTTPS endpoint as `VAULT_SCAN_URL` and the matching token as a secret. The scanner accepts one file at a time. Retry quarantined uploads after outages or busy responses.

@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { combineBatchExitCodes, runCli, type CliIo } from '../src/cli/command';
 import { createEvidenceSnapshot } from '../src/cli/evidence';
 import { changeBytes, type Change } from '../src/cli/change-format';
+import {operationsBytes,type Operations} from '../src/cli/operations-format';
 import { hashBytes, manifestDigest, signingBytes, type EvidencePack } from '../src/cli/vault-format';
 
 const timestamp = '2026-09-05T00:00:00.000Z';
@@ -84,6 +85,43 @@ async function baselineEvidence(overrides: Record<string, unknown> = {}): Promis
 	);
 }
 
+it('verifies signed operations snapshots, escapes workspace names and flags stale reports', async () => {
+	const at = Date.UTC(2026, 11, 26);
+	const snapshot: Operations = {
+		version: 1,
+		workspace: '<script>',
+		at,
+		controls: [
+			{ source: 'm365', checked: 48, failed: 3, unknown: 0, observed: at - 900000, current: true, proof: true, unresolved: 2 },
+			{ source: 'psa', checked: 16, failed: 0, unknown: 0, observed: at - 1200000, current: true, proof: true, unresolved: 0 },
+			{ source: 'remediation', checked: 22, failed: 2, unknown: 0, observed: at - 3600000, current: true, proof: true, unresolved: 2 },
+		],
+		changes: { requests: 2, rollbacks: 1, exceptions: 0, tickets: 1, expired: 0 },
+		calendar: { overdue: 0, unassigned: 0, suppliers: 4, insurance: 2, covered: 1, next: '2027-01-18', signoffs: 1 },
+		work: { open: 22, overdue: 2 },
+		vendors: { total: 36, elevated: 3, watch: 8 },
+		drafts: [{ name: 'AIG', answered: 8, total: 12, at }],
+		scenario: { currency: 'NZD', hourly: 4500, hours: 8, recovery: 12000, updated: at },
+		review: { month: '2026-11', recorded: 30, days: 30, score: 87, scoreChange: 4, open: 18, fixes: 13, status: 'Awaiting sign-off' },
+	};
+	const pair = (await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify'])) as CryptoKeyPair;
+	const pub = new Uint8Array((await crypto.subtle.exportKey('spki', pair.publicKey)) as ArrayBuffer);
+	const env = { BLACKVEIL_VAULT_PUBLIC_KEY: btoa(String.fromCharCode(...pub)) };
+	const receipt = {
+		snapshot,
+		keyId: await hashBytes(pub),
+		signature: btoa(
+			String.fromCharCode(...new Uint8Array(await crypto.subtle.sign('Ed25519', pair.privateKey, operationsBytes(snapshot)))),
+		),
+	};
+	const h = harness({ good: JSON.stringify(receipt), bad: JSON.stringify({ ...receipt, snapshot: { ...snapshot, scenario: null } }) });
+	const deps = { ...h, env, now: () => new Date(at) };
+	expect(await runCli(['operations', 'good', '--out', 'brief.html'], deps)).toBe(0);
+	expect(h.writes.get('brief.html')).toContain('NZD 48,000');
+	expect(h.writes.get('brief.html')).not.toContain('<script>');
+	expect(await runCli(['operations', 'bad'], deps)).toBe(1);
+	expect(await runCli(['operations', 'good'], { ...deps, now: () => new Date(at + 86400001) })).toBe(4);
+});
 describe('monthly business security review', () => {
 	const args = ['evidence', 'review', '2026-09', '--out', 'review.html'];
 	const now = () => new Date('2026-10-01T00:00:00Z');

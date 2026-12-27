@@ -4,6 +4,8 @@ import { z } from 'zod';
 import { changeSchema, changeBytes, type Change } from './change-format';
 import { verifyPack, decodeFile, hashBytes, statusOf, controlReadiness, correctiveActions, type EvidencePack } from './vault-format';
 import { renderBrief } from './brief';
+import { renderOperations } from './operations';
+import { operationsBytes,operationsSchema,type Operations } from './operations-format';
 import { renderMonthlyReview, type ReviewSnapshot } from './monthly-review';
 import { reminderAgenda, calendarFile, calendarSchema } from './renewals';
 import { supplierRoster } from './supplier-roster';
@@ -59,6 +61,7 @@ Usage:
   blackveil evidence verify <evidence.json> [--format human|json]
   blackveil vault verify <pack.json> [additional volumes...] [--sha256 <single volume manifest digest>]
   blackveil vault scan <pack.json> [additional volumes...]
+  blackveil operations <snapshot.json> [--out <briefing.html>] [--force]
   blackveil vault change <receipt.json> [--pack <signed-evidence.json>]
   blackveil vault controls <pack.json> [additional volumes...] [--through YYYY-MM-DD] [--require m365,psa,remediation]
   blackveil vault remediation <pack.json> [additional volumes...] [--through YYYY-MM-DD] [--require m365,psa,remediation]
@@ -734,6 +737,45 @@ async function verifyChange(parsed: ParsedArgs, deps: CliDependencies, path: str
 	return applied && (!file || !!evidence) && ['linked', 'none'].includes(change.ticket) ? 0 : 4;
 }
 
+const runOperations: CommandHandler = async (parsed, _rest, deps) => {
+	assertOptions(parsed, ['--out'], ['--force']);
+	const path = requiredSinglePosition(parsed, 'signed operations snapshot');
+	const key = deps.env?.BLACKVEIL_VAULT_PUBLIC_KEY;
+	const out = parsed.values.get('--out');
+	if (!key || (out && !/\.html?$/i.test(out))) throw new CliUsageError('Set BLACKVEIL_VAULT_PUBLIC_KEY and use an HTML file for --out.');
+	const raw = await parseJsonFile(deps.io, path);
+	const now = (deps.now ?? (() => new Date()))().getTime();
+	let snapshot: Operations;
+	try {
+		const receipt = z.strictObject({ snapshot: operationsSchema, keyId: z.string(), signature: z.string().length(88) }).parse(raw);
+		snapshot = receipt.snapshot;
+		const der = decodeFile(key.trim());
+		const pub = await crypto.subtle.importKey('spki', der, 'Ed25519', false, ['verify']);
+		if (
+			snapshot.at > now ||
+			receipt.keyId !== (await hashBytes(der)) ||
+			!(await crypto.subtle.verify('Ed25519', pub, decodeFile(receipt.signature), operationsBytes(snapshot)))
+		)
+			throw new Error();
+	} catch {
+		throw new CliVerificationError('Invalid operations snapshot, time or signature.');
+	}
+	const stale = now - snapshot.at > 86400000;
+	const incomplete =
+		stale ||
+		!snapshot.controls?.length ||
+		snapshot.controls.some((row) => !row.current || !row.proof || row.unknown > 0) ||
+		Object.values(snapshot).includes(null) ||
+		snapshot.calendar?.covered === null ||
+		snapshot.review?.status === 'Archive unavailable';
+	await emit(
+		deps.io,
+		parsed,
+		out ? renderOperations(snapshot, stale) : JSON.stringify({ signature: 'verified', stale, incomplete, snapshot }, null, 2),
+	);
+	return incomplete ? 4 : 0;
+};
+
 const runVault: CommandHandler = async (parsed, _rest, deps) => {
 	const [mode, path, id] = parsed.positionals;
 	if (mode === 'change') return verifyChange(parsed, deps, path ?? '');
@@ -884,6 +926,7 @@ const COMMAND_HANDLERS: ReadonlyMap<string, CommandHandler> = new Map<string, Co
 	['drift', (_parsed, rest, deps) => runDrift(rest, deps)],
 	['evidence', (_parsed, rest, deps) => runEvidence(rest, deps)],
 	['renewals', runRenewals],
+	['operations', runOperations],
 	['vault', runVault],
 	['suppliers',runSuppliers],
 ]);
