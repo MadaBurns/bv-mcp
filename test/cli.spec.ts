@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { combineBatchExitCodes, runCli, type CliIo } from '../src/cli/command';
 import { createEvidenceSnapshot } from '../src/cli/evidence';
+import {defaults} from '../src/cli/response-policy';
 import { incidentBytes, type Incident } from '../src/cli/incident-format';
 import { changeBytes, type Change } from '../src/cli/change-format';
 import {operationsBytes,type Operations} from '../src/cli/operations-format';
@@ -85,6 +86,28 @@ async function baselineEvidence(overrides: Record<string, unknown> = {}): Promis
 		}),
 	);
 }
+
+it('creates portable response policies and simulates customised routing without live sends', async () => {
+	const h = harness();
+	expect(await runCli(['response-policy', 'init', '--out', 'policy.json'], h)).toBe(0);
+	expect(JSON.parse(h.writes.get('policy.json')!)).toEqual(defaults());
+	const p = defaults();
+	p.team = ['first', 'backup'];
+	p.rotation = 'weekly';
+	p.critical.acknowledge = 7;
+	p.guides.identity.contain = 'Contact the duty lead';
+	const deps = harness({ good: JSON.stringify(p), bad: JSON.stringify({ ...p, required: 2, approvers: ['one'] }) });
+	expect(await runCli(['response-policy', 'check', 'bad'], deps)).toBe(2);
+	expect(
+		await runCli(['response-policy', 'simulate', 'good', 'credential_breach'], { ...deps, now: () => new Date('2027-01-04T00:00:00Z') }),
+	).toBe(0);
+	expect(JSON.parse(deps.stdout.at(-1)!)).toMatchObject({
+		critical: { ackBy: '2027-01-04T00:07:00.000Z' },
+		high: { admitted: false },
+		playbook: { contain: 'Contact the duty lead' },
+	});
+	expect(deps.calls).toHaveLength(0);
+});
 
 it('verifies private handoffs, computes overdue stages and rejects edited timelines', async () => {
 	const at = Date.UTC(2027, 0, 1);

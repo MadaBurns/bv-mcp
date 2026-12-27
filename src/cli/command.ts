@@ -6,6 +6,7 @@ import { verifyPack, decodeFile, hashBytes, statusOf, controlReadiness, correcti
 import { renderBrief } from './brief';
 import { renderOperations } from './operations';
 import { incidentBytes, labels, playbook, responseMetrics, snapshotSchema, stages } from './incident-format';
+import { defaults,responsePolicy,simulate } from './response-policy';
 import { operationsBytes,operationsSchema,type Operations } from './operations-format';
 import { renderMonthlyReview, type ReviewSnapshot } from './monthly-review';
 import { reminderAgenda, calendarFile, calendarSchema } from './renewals';
@@ -64,6 +65,9 @@ Usage:
   blackveil vault scan <pack.json> [additional volumes...]
   blackveil operations <snapshot.json> [--out <briefing.html>] [--force]
   blackveil incidents <signed-handoff.json> [--out <response.txt>] [--force]
+  blackveil response-policy init [--out <policy.json>] [--force]
+  blackveil response-policy check <policy.json>
+  blackveil response-policy simulate <policy.json> [event_type]
   blackveil vault change <receipt.json> [--pack <signed-evidence.json>]
   blackveil vault controls <pack.json> [additional volumes...] [--through YYYY-MM-DD] [--require m365,psa,remediation]
   blackveil vault remediation <pack.json> [additional volumes...] [--through YYYY-MM-DD] [--require m365,psa,remediation]
@@ -739,6 +743,50 @@ async function verifyChange(parsed: ParsedArgs, deps: CliDependencies, path: str
 	return applied && (!file || !!evidence) && ['linked', 'none'].includes(change.ticket) ? 0 : 4;
 }
 
+const runResponsePolicy: CommandHandler = async (parsed, _rest, deps) => {
+	const [mode, path, type = 'custom_rule'] = parsed.positionals;
+	if (mode === 'init' && parsed.positionals.length === 1) {
+		assertOptions(parsed, ['--out'], ['--force']);
+		await emit(deps.io, parsed, JSON.stringify(defaults(), null, 2));
+		return 0;
+	}
+	assertOptions(parsed, [], []);
+	if (
+		!path ||
+		!((mode === 'check' && parsed.positionals.length === 2) || (mode === 'simulate' && parsed.positionals.length <= 3)) ||
+		!/^[a-z0-9_]{1,100}$/.test(type)
+	)
+		throw new CliUsageError('Expected response-policy init, check <policy.json> or simulate <policy.json> [event_type].');
+	const parsedPolicy = responsePolicy.safeParse(await parseJsonFile(deps.io, path));
+	if (!parsedPolicy.success) {
+		const issue = parsedPolicy.error.issues[0]!;
+		throw new CliUsageError('Invalid policy ' + issue.path.join('.') + ' ' + issue.message);
+	}
+	const p = parsedPolicy.data;
+	const at = (deps.now ?? (() => new Date()))().getTime();
+	const output = { valid: true, workspaceChecks: 'Publishing checks active members, manager permissions and webhook availability.' };
+	await emit(
+		deps.io,
+		parsed,
+		JSON.stringify(
+			mode === 'check'
+				? output
+				: {
+						...output,
+						at,
+						type,
+						critical: simulate(p, at, 'critical'),
+						high: simulate(p, at, 'high'),
+						notifications: { assignment: p.notifyAssignment, approval: p.notifyApproval, overdue: p.notifyOverdue },
+						playbook: playbook(type, p),
+					},
+			null,
+			2,
+		),
+	);
+	return 0;
+};
+
 const runIncidents: CommandHandler = async (parsed, _rest, deps) => {
 	assertOptions(parsed, ['--out'], ['--force']);
 	const path = requiredSinglePosition(parsed, 'signed incident handoff');
@@ -764,7 +812,7 @@ const runIncidents: CommandHandler = async (parsed, _rest, deps) => {
 		throw new CliVerificationError('Invalid incident handoff, time or signature.');
 	}
 	const r = snapshot.incident;
-	const guide = playbook(r.eventType),
+	const guide = playbook(r.eventType,r.policy),
 		metrics = responseMetrics(r);
 	const overdue = r.due !== null && now >= r.due;
 	const stale = r.stage !== 'closed' && now - snapshot.at > 900000;
@@ -773,6 +821,8 @@ const runIncidents: CommandHandler = async (parsed, _rest, deps) => {
 		'BLACKVEIL  /  CONFIDENTIAL INCIDENT HANDOFF',
 		'Signature verified · captured ' + iso(snapshot.at),
 		r.workspace + ' / ' + r.id,
+		(r.severity??'critical')+' · '+(r.policyRevision?'Policy v'+r.policyRevision:'Default policy'),
+		'Recovery approvals required '+(r.policy?.required??1)+(r.policy?.independent?' · independent':'')+(r.policy?.evidence?' · evidence reference required':''),
 		r.eventType + ' · opened ' + iso(r.opened),
 		'Responder ' + (r.responder ?? 'UNASSIGNED'),
 		labels[r.stage] + (r.due ? ' · due ' + iso(r.due) : ''),
@@ -786,7 +836,7 @@ const runIncidents: CommandHandler = async (parsed, _rest, deps) => {
 		'',
 		'TIMELINE',
 		...r.history.map((e) =>
-			[iso(e.at), e.by, e.action, e.note, e.previous, e.impact, e.followUp, e.owner, e.due]
+			[iso(e.at), e.by, e.action, e.note, e.evidence,e.previous, e.impact, e.followUp, e.owner, e.due]
 				.filter(Boolean)
 				.join(' · ')
 				.replace(/[\p{Cc}\p{Cf}]/gu, ' '),
@@ -989,6 +1039,7 @@ const COMMAND_HANDLERS: ReadonlyMap<string, CommandHandler> = new Map<string, Co
 	['drift', (_parsed, rest, deps) => runDrift(rest, deps)],
 	['evidence', (_parsed, rest, deps) => runEvidence(rest, deps)],
 	['renewals', runRenewals],
+	['response-policy',runResponsePolicy],
 	['incidents',runIncidents],
 	['operations', runOperations],
 	['vault', runVault],
