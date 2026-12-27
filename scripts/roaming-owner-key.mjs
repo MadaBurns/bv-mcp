@@ -57,6 +57,36 @@ export function resolveWranglerPath() {
 	return resolve(repoRoot, 'node_modules/wrangler/bin/wrangler.js');
 }
 
+function createPrivateRecord(output, record) {
+	const data = JSON.stringify(record, null, 2) + '\n';
+	if (process.platform !== 'win32') {
+		writeFileSync(output, data, { mode: 0o600, flag: 'wx' });
+		return;
+	}
+	// Windows ignores POSIX mode bits. Create the file exclusively with inheritance
+	// disabled before writing any bytes. Keep the record off the command line.
+	const create = `
+		$ErrorActionPreference = 'Stop'
+		$user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+		$acl = [Security.AccessControl.FileSecurity]::new()
+		$acl.SetAccessRuleProtection($true, $false)
+		$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user, 'FullControl', 'Allow'))
+		$file = [IO.FileStream]::new($env:BV_RECORD_PATH, 'CreateNew', [Security.AccessControl.FileSystemRights]::FullControl, 'None', 4096, 'None', $acl)
+		try {
+			$actual = $file.GetAccessControl()
+			$rules = $actual.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+			if (!$actual.AreAccessRulesProtected -or $rules.Count -ne 1 -or $rules[0].IdentityReference -ne $user) { throw 'Unexpected ACL' }
+			[Console]::OpenStandardInput().CopyTo($file)
+		} finally { $file.Dispose() }
+	`;
+	const result = spawnSync(
+		resolve(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
+		['-NoProfile', '-NonInteractive', '-Command', create],
+		{ env: { ...process.env, BV_RECORD_PATH: output }, input: data, windowsHide: true, timeout: 15_000 },
+	);
+	if (result.status !== 0) throw new Error('Could not create a private credential file. No credential provisioned.');
+}
+
 export function provisionCredential(record, output, { run = spawnSync, wranglerPath, configPath } = {}) {
 	output = validateCredentialOutput(output);
 	if (record.kind !== 'roaming-owner' || record.worker !== WORKER_NAME || typeof record.key !== 'string' || record.key.length < 32) {
@@ -92,7 +122,7 @@ export function provisionCredential(record, output, { run = spawnSync, wranglerP
 		throw new Error('Roaming credential configuration already exists; explicit revocation is required before replacement.');
 	}
 	mkdirSync(dirname(output), { recursive: true, mode: 0o700 });
-	writeFileSync(output, JSON.stringify(record, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
+	createPrivateRecord(output, record);
 	const payload = { BV_ROAMING_OWNER_KEY: record.key, BV_ROAMING_OWNER_EXPIRES_AT: record.expiresAt };
 	const result = run(process.execPath, [cli, 'secret', 'bulk', ...common], {
 		cwd: repoRoot,
