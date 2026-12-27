@@ -2,6 +2,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
@@ -11,10 +12,16 @@ type PackEntry = { files: Array<{ path: string }> };
 
 describe('root package CLI pack smoke', () => {
 	it('packs both bins and executes blackveil help', () => {
-		execFileSync(`${root}/node_modules/.bin/tsup`, [], { cwd: root, stdio: 'pipe' });
-		const pack = JSON.parse(
-			execFileSync('npm', ['pack', '--dry-run', '--ignore-scripts', '--json'], { cwd: root, encoding: 'utf8' }),
-		) as PackEntry[] | Record<string, PackEntry>;
+		// Run JS entrypoints directly so the smoke test also works without POSIX shell shims.
+		const tsup = join(root, 'node_modules/tsup');
+		const { bin } = JSON.parse(readFileSync(join(tsup, 'package.json'), 'utf8'));
+		execFileSync(process.execPath, [join(tsup, bin.tsup)], { cwd: root, stdio: 'pipe' });
+		const npm =
+			process.env.npm_execpath ??
+			(process.platform === 'win32' ? join(dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js') : undefined);
+		const args = ['pack', '--dry-run', '--ignore-scripts', '--json'];
+		const pack = JSON.parse(execFileSync(npm ? process.execPath : 'npm', npm ? [npm, ...args] : args, { cwd: root, encoding: 'utf8' })) as
+			PackEntry[] | Record<string, PackEntry>;
 		// npm 12 keys pack metadata by package name. Older npm versions return an array.
 		const entries = Array.isArray(pack) ? pack : Object.values(pack);
 		expect(entries).toHaveLength(1);
