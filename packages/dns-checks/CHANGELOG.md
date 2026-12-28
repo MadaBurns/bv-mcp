@@ -4,6 +4,12 @@ All notable changes to `@blackveil/dns-checks` are documented here. The format i
 
 ## [Unreleased]
 
+## [2.21.1]
+
+### Fixed
+
+- Direct calls to `probeAllIncludes` now check at most 15 domains in insertion order, matching the existing SPF walk limit.
+
 ## [2.21.0]
 
 ### Added
