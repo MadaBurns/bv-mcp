@@ -82,7 +82,7 @@ export const LANES = 24;
  * connection stops counting once its headers arrive, so the body is read outside the slot.
  */
 export const HEADER_SLOTS = 6;
-/** No new fetch starts after this. With FETCH_TIMEOUT_MS the fetch phase ends by ~40 s, before the next minute's tick. */
+/** No new fetch starts after this. Slow data reads also have a scheduled-minute completion deadline. */
 export const FETCH_PHASE_MS = 35_000;
 export const FETCH_TIMEOUT_MS = 5_000;
 /** CT-log fetches per tick: inside the 10,000 subrequests per invocation, leaving room for queue sends and D1. */
@@ -126,6 +126,8 @@ export interface TailerOptions {
 	fetch?: typeof fetch;
 	/** Overrides FETCH_PHASE_MS. */
 	fetchPhaseMs?: number;
+	/** Remaining time to finish slow reads, after queue latency and commit reserve. */
+	readBudgetMs?: number;
 	/** Overrides FETCH_TIMEOUT_MS. */
 	fetchTimeoutMs?: number;
 	/** Overrides FLUSH_ROWS. */
@@ -217,6 +219,7 @@ interface Tick {
 	compressEntries: boolean;
 	slot: <T>(task: () => Promise<T>) => Promise<T>;
 	fetchUntil: number;
+	readUntil: number;
 	fetchTimeoutMs: number;
 	flushRows: number;
 	/** CERT_DETAILS is 'on': name rows carry the certificate details (see the Env field). */
@@ -332,11 +335,11 @@ async function request<T>(tick: Tick, url: string, read: (response: Response) =>
 			tick.fetches++;
 			startedAt = Date.now();
 			if (state?.gate) state.gate.nextStart = startedAt + NIMBUS_INTERVAL_MS;
-			// Give slow data pages more time without extending the shard's last possible
-			// completion time. Explicit timeout overrides and tree heads stay unchanged.
+			// The last Hetu page used to get as little as five seconds despite idle time
+			// before the next tick. Preserve explicit overrides and head timeouts.
 			const timeout =
 				state?.slowAligned && !head && tick.fetchTimeoutMs === FETCH_TIMEOUT_MS
-					? Math.min(12_000, tick.fetchUntil - startedAt + FETCH_TIMEOUT_MS)
+					? Math.min(20_000, tick.readUntil - startedAt)
 					: tick.fetchTimeoutMs;
 			const reply = await tick.fetch(url, { headers: { 'user-agent': USER_AGENT }, signal: AbortSignal.timeout(timeout) });
 			// A later page can be throttled before an earlier short page ends its window. Block even requests still
@@ -446,7 +449,7 @@ async function readEntries(tick: Tick, state: LogState, visitEnd: number): Promi
 		logId,
 		state.next!,
 		visitEnd,
-		state.gate ? Math.min(1, fetchesLeft(tick)) : fetchesLeft(tick),
+		Math.min(state.gate ? 1 : state.slowAligned ? 2 : WINDOW, fetchesLeft(tick)),
 		state.slowAligned,
 	);
 	const pages = together(
@@ -741,13 +744,16 @@ function summarize(tick: Tick, killed: boolean, cursorsWritten: number): TickSum
 }
 
 function newTick(env: EntryProducerEnv, options: Omit<TailerOptions, 'scheduledTime' | 'logIds'>): Tick {
+	const start = Date.now();
+	const fetchUntil = start + (options.fetchPhaseMs ?? FETCH_PHASE_MS);
 	return {
 		fetch: options.fetch ?? globalThis.fetch.bind(globalThis),
 		now: () => options.now ?? Date.now(),
 		queue: env.ENTRIES,
 		compressEntries: env.QUEUE_COMPRESSION === 'on',
 		slot: limiter(HEADER_SLOTS),
-		fetchUntil: Date.now() + (options.fetchPhaseMs ?? FETCH_PHASE_MS),
+		fetchUntil,
+		readUntil: options.readBudgetMs === undefined ? fetchUntil + FETCH_TIMEOUT_MS : start + options.readBudgetMs,
 		fetchTimeoutMs: options.fetchTimeoutMs ?? FETCH_TIMEOUT_MS,
 		flushRows: options.flushRows ?? FLUSH_ROWS,
 		certDetails: env.CERT_DETAILS === 'on',
