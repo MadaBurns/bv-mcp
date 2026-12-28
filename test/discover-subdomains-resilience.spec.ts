@@ -343,6 +343,11 @@ describe('discoverSubdomains — multi-source resilience', () => {
 		const partial = await discoverSubdomains('example.com', undefined, undefined, options);
 		expect(partial.subdomains.map((s) => s.subdomain)).toEqual(['api.example.com']);
 		expect(partial.sourceIndexExhausted).toBe(false);
+		expect(partial.coverage?.perSource.find(({ source }) => source === 'certspotter')).toMatchObject({
+			httpStatus: 429,
+			indexExhausted: false,
+			contributed: true,
+		});
 		expect(partial.countBasis).toBe('floor');
 		expect(formatSubdomainDiscovery(partial)).toContain('CertSpotter rate-limited a later page (HTTP 429)');
 		expect(pages).toBe(2);

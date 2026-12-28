@@ -209,7 +209,8 @@ describe('Certificate transparency integration', () => {
 		}
 	}
 
-	// VITE_LIVE_CERTSPOTTER=1 tests the real backup against a controlled outage.
+	// VITE_LIVE_CERTSPOTTER=1 requires a complete live read. Partial results are
+	// useful in production and covered separately in discover-subdomains-resilience.
 	// With both flags, pass through real failures and substitute a 503 only when crt.sh answers successfully.
 	const liveBackup = import.meta.env.VITE_LIVE_CERTSPOTTER === '1';
 	const livePrimary = liveBackup && live;
@@ -247,11 +248,9 @@ describe('Certificate transparency integration', () => {
 			const result = await discoverSubdomains(seed, undefined, undefined, { deadlineMs });
 			if (liveBackup) {
 				console.info(`Live CertSpotter HTTP statuses [${statuses.join(', ')}], index exhausted ${result.sourceIndexExhausted}.`);
-				if (statuses.includes(429)) {
-					expect(statuses.indexOf(429)).toBe(statuses.length - 1);
-					expect(result.sourceIndexExhausted).toBe(false);
-					expect(result.coverage?.perSource.find(({ source }) => source === 'certspotter')?.httpStatus).toBe(429);
-				}
+				expect(statuses.length).toBeGreaterThan(0);
+				expect(statuses, 'CertSpotter must return every requested page successfully').toEqual(statuses.map(() => 200));
+				expect(result.sourceIndexExhausted, 'CertSpotter stopped before the end of the index').toBe(true);
 			}
 			const primary = result.coverage?.perSource.find(({ source }) => source === 'crtsh');
 			expect(['http_error', 'timeout', 'error', 'rate_limited', 'access_denied', 'provider_restricted']).toContain(primary?.outcome);
