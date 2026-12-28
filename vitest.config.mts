@@ -1,4 +1,5 @@
 import { defineConfig } from 'vitest/config';
+import { fileURLToPath } from 'node:url';
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import infraProbeWorker from './src/workers/infra-probe';
 import { isKnownWorkerdPoolShutdownError } from './scripts/vitest-unhandled-error-filter.mjs';
@@ -34,7 +35,16 @@ export default defineConfig({
 							// against actual SQLite instead of a string-matching mock — malformed SQL
 							// now throws in the test the way it would against production D1.
 							d1Databases: ['BRAND_AUDIT_DB'],
+							workers: [
+								{
+									name: 'brand-contract-fixture',
+									modules: true,
+									compatibilityDate: '2026-01-01',
+									scriptPath: fileURLToPath(new URL('./test/fixtures/brand-contract-worker.mjs', import.meta.url)),
+								},
+							],
 							serviceBindings: {
+								TEST_BRAND_CONTRACT: 'brand-contract-fixture',
 								BV_WEB: async (_req: Request) => {
 									return new Response(JSON.stringify({ status: 'ok' }), { status: 200 });
 								},

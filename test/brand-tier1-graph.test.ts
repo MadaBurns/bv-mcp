@@ -3,10 +3,8 @@
 /**
  * Unit tests for the Tier 1 `bv-infrastructure-graph` service-binding wrapper.
  *
- * Pyramid layer: Unit. We pass a stub Fetcher object; no real Workers binding
- * involved. Integration coverage of the live binding lives in
- * `test/brand-tier1-graph.integration.test.ts` (skipped placeholders until
- * the cross-worker contract is deployed).
+ * These tests use a stub Fetcher. The companion integration suite sends
+ * requests through a Miniflare service binding to a local fixture Worker.
  *
  * Privacy invariant: tests never assert on raw domain values inside log
  * output — they only assert on returned observation shapes.
