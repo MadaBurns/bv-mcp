@@ -274,12 +274,22 @@ describe('Certificate transparency integration', () => {
 	// VITE_LIVE_CERTSPOTTER=1 requires a complete live read. Partial results are
 	// useful in production and covered separately in discover-subdomains-resilience.
 	const liveBackup = import.meta.env.VITE_LIVE_CERTSPOTTER === '1';
-	it(`uses ${liveBackup ? 'live' : 'fixture'} CertSpotter before crt.sh on an owned-index miss`, async () => {
+	// A 429 can arrive on the terminal page. Allow one fresh attempt after
+	// reserving time for both requests. Never extend a production tool deadline.
+	const quotaWaitMs = 12 * 60_000;
+	const backupOptions = {
+		timeout: 30_000,
+		retry: liveBackup
+			? { count: 1, delay: quotaWaitMs, condition: (error: { name?: string }) => error.name === 'LiveCertSpotterQuotaError' }
+			: 0,
+	};
+	it(`uses ${liveBackup ? 'live' : 'fixture'} CertSpotter before crt.sh on an owned-index miss`, backupOptions, async () => {
 		const seed = liveBackup ? corpus.seed : 'example.test';
 		const request = globalThis.fetch.bind(globalThis);
 		const { restore } = setupFetchMock();
 		const requests: URL[] = [];
 		const statuses: number[] = [];
+		let retryWithinBudget = false;
 		globalThis.fetch = async (input, init) => {
 			const url = new URL(input instanceof Request ? input.url : input.toString());
 			requests.push(url);
@@ -287,8 +297,10 @@ describe('Certificate transparency integration', () => {
 				const response = await request(input, init);
 				statuses.push(response.status);
 				if (response.status === 429) {
-					const delay = Number(response.headers.get('retry-after'));
-					console.info('CertSpotter Retry-After seconds:', delay > 0 && Number.isFinite(delay) ? delay : 'unspecified or HTTP date');
+					const header = response.headers.get('retry-after')?.trim() ?? '';
+					const waitMs = /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header) - Date.now();
+					retryWithinBudget = waitMs >= 0 && waitMs <= quotaWaitMs;
+					console.info('CertSpotter Retry-After seconds:', Number.isFinite(waitMs) ? Math.ceil(waitMs / 1000) : 'unspecified');
 				}
 				return response;
 			}
@@ -304,6 +316,11 @@ describe('Certificate transparency integration', () => {
 			if (liveBackup) {
 				console.info(`Live CertSpotter HTTP statuses [${statuses.join(', ')}], index exhausted ${result.sourceIndexExhausted}.`);
 				expect(statuses.length).toBeGreaterThan(0);
+				if (retryWithinBudget && statuses.at(-1) === 429 && statuses.slice(0, -1).every((s) => s === 200)) {
+					const error = new Error('Live CertSpotter quota exhausted before pagination completed');
+					error.name = 'LiveCertSpotterQuotaError';
+					throw error;
+				}
 				expect(statuses, 'CertSpotter must return every requested page successfully').toEqual(statuses.map(() => 200));
 				expect(result.sourceIndexExhausted, 'CertSpotter stopped before the end of the index').toBe(true);
 			}
@@ -323,7 +340,7 @@ describe('Certificate transparency integration', () => {
 		} finally {
 			restore();
 		}
-	}, 30_000);
+	});
 });
 
 function namesFromResponse(rows: { name_value: string }[] | null, seed: string) {
