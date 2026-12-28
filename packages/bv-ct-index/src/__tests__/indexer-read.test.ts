@@ -166,6 +166,12 @@ describe('createReader faults', () => {
 			insert.bind('c', 'https://c.test/', null, 9_999),
 		]);
 		expect((await reader.meta()).entriesBehind).toBe(500);
+		const activeLag = { asOf: '2026-10-17T00:00:00Z', entriesBehind: 125, maxEntriesBehind: 80 };
+		const write = env.CURSORS.prepare("INSERT OR REPLACE INTO meta(k,v) VALUES ('active_lag', ?)");
+		await write.bind(JSON.stringify(activeLag)).run();
+		expect(await reader.meta()).toMatchObject({ entriesBehind: 500, activeLag });
+		await write.bind('{').run();
+		expect(await reader.meta()).toMatchObject({ entriesBehind: 500, activeLag: null });
 	});
 
 	it('throws on a D1 failure', async () => {

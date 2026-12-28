@@ -328,6 +328,7 @@ export interface DiscoverBrandDomainsOptions {
 	 * failover (used only when crt.sh could not answer). Absent → unauthenticated.
 	 */
 	certspotterToken?: string;
+	cacheKv?: KVNamespace;
 	/**
 	 * Abort signal — checked at major phase boundaries (post-allSettled, before
 	 * recursive SAN expansion) so that a budget-exceeded consumer can interrupt
@@ -1368,6 +1369,7 @@ export async function discoverBrandDomains(
 							...(options.certstream ? { certstream: options.certstream } : {}),
 							...(options.certstreamAuthToken ? { certstreamAuthToken: options.certstreamAuthToken } : {}),
 							...(options.certspotterToken ? { certspotterToken: options.certspotterToken } : {}),
+							...(options.cacheKv ? { cacheKv: options.cacheKv } : {}),
 							timeoutMs: SAN_FIRST_ORDER_BUDGET_MS,
 							signal: options.signal,
 						}),
@@ -1756,6 +1758,7 @@ export async function discoverBrandDomains(
 						certstream: options.certstream,
 						certstreamAuthToken: options.certstreamAuthToken,
 						...(options.certspotterToken ? { certspotterToken: options.certspotterToken } : {}),
+						...(options.cacheKv ? { cacheKv: options.cacheKv } : {}),
 						timeoutMs: SAN_RECURSIVE_BUDGET_MS,
 						// Caps tightened (2026-05-19) to fit Cloudflare Worker CPU budget.
 						// Each candidate triggers a fresh crt.sh fetch (~200KB-2MB JSON parse

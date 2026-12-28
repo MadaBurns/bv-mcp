@@ -302,8 +302,12 @@ async function get<T>(tick: Tick, url: string, read: (response: Response) => Pro
 			const reply = await tick.fetch(url, { headers: { 'user-agent': USER_AGENT }, signal: AbortSignal.timeout(tick.fetchTimeoutMs) });
 			// A later page can be throttled before an earlier short page ends its window. Block even requests still
 			// waiting for a slot, before this slot is handed on. Pages already fetched are consumed in order.
-			if (reply.status === 429 && state) {
-				state.deferred = `rate limited: HTTP 429 from ${url}`;
+			if (state && (reply.status === 429 || reply.status >= 500)) {
+				if (reply.status === 429) state.deferred = 'rate limited: HTTP 429 from ' + url;
+				else {
+					state.error = describe(new HttpError(reply.status, url));
+					state.deferred ??= state.error;
+				}
 				state.retryAt = reduceWindow(state.log.logId, tick.now(), reply.headers.get('Retry-After'));
 			}
 			return reply;
@@ -427,7 +431,11 @@ async function readEntries(tick: Tick, state: LogState, visitEnd: number): Promi
 			state.stats.shortPages++;
 			const later = await Promise.allSettled(pages.slice(i + 1));
 			recordDiscardedTimeout(tick, state, later);
-			if (entries.length < STEPPED_DOWN_PAGE && (start + entries.length) % STEPPED_DOWN_PAGE === 0) stepDown(logId);
+			const offBoundary = start % STEPPED_DOWN_PAGE === 0 && start % RFC6962_PAGE !== 0;
+			if (entries.length === STEPPED_DOWN_PAGE && offBoundary && end - start + 1 === RFC6962_PAGE) {
+				// An off-boundary window can corroborate a false 32-entry cap on every lane.
+				stepDown(logId);
+			} else if (entries.length < STEPPED_DOWN_PAGE && (start + entries.length) % STEPPED_DOWN_PAGE === 0) stepDown(logId);
 			else if (corroboratesCap(entries.length, later, ranges.slice(i + 1), largestServed)) learnCap(logId, entries.length);
 			return;
 		}
@@ -788,8 +796,29 @@ export async function loadPlanInputs(
 	const tailed = new Set(logIds);
 	const rows = await db.prepare(SELECT_BACKLOG).all<{ log_id: string; behind: number | null }>();
 	tick.d1Rows += rowsTouched(rows.meta);
-	await addToLedger(db, now, tick.fetches, tick.d1Rows);
 	const behind = new Map(rows.results.filter((row) => tailed.has(row.log_id)).map((row) => [row.log_id, Math.max(0, row.behind ?? 0)]));
+	// Keep retired cursors for history, but measure coverage against this tick's selected logs only.
+	const complete = behind.size > 0 && behind.size === tailed.size && !rows.results.some((r) => tailed.has(r.log_id) && r.behind == null);
+	const lag = {
+		asOf: new Date(now).toISOString(),
+		entriesBehind: complete ? [...behind.values()].reduce((sum, n) => sum + n, 0) : null,
+		maxEntriesBehind: complete ? Math.max(...behind.values()) : null,
+	};
+	try {
+		const write = await db
+			.prepare(
+				"INSERT INTO meta(k,v) VALUES ('active_lag', ?1) ON CONFLICT(k) DO UPDATE SET v=excluded.v " +
+					"WHERE CASE WHEN json_valid(meta.v) THEN COALESCE(json_extract(meta.v, '$.asOf'), '') ELSE '' END " +
+					"<= json_extract(excluded.v, '$.asOf')",
+			)
+			.bind(JSON.stringify(lag))
+			.run();
+		tick.d1Rows += rowsTouched(write.meta);
+	} catch {
+		// A stale snapshot fails closed at the reader. Keep ingestion running.
+		console.warn('CT active lag snapshot write failed');
+	}
+	await addToLedger(db, now, tick.fetches, tick.d1Rows);
 	return { killed: false, logIds, behind };
 }
 
