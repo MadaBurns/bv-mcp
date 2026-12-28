@@ -173,7 +173,7 @@ describe('runFanout', () => {
 		expect(rows.results.map((row) => row.next_index)).toEqual([257, 257]);
 	});
 
-	it('keeps Hetu reads aligned through cold starts and beyond the normal step-up threshold', async () => {
+	it('uses small aligned Hetu reads to finish a partial block, then resumes full pages', async () => {
 		const url = 'https://provider.test/hetu2027/';
 		const log = { log_id: 'slow', url, state: { usable: {} }, temporal_interval: interval };
 		await db
@@ -194,8 +194,13 @@ describe('runFanout', () => {
 		expect(result.errors).toEqual({});
 		expect(ranges[0]).toEqual([29, 31]);
 		expect(ranges.at(-1)).toEqual([1024, 1024]);
-		expect(ranges).toHaveLength(33);
-		expect(ranges.every(([a, b]) => Math.floor(a! / 32) === Math.floor(b! / 32))).toBe(true);
+		expect(ranges).toHaveLength(12);
+		expect(ranges.slice(0, 8).every(([a, b]) => Math.floor(a! / 32) === Math.floor(b! / 32))).toBe(true);
+		expect(ranges.slice(8, 11)).toEqual([
+			[256, 511],
+			[512, 767],
+			[768, 1023],
+		]);
 	});
 
 	it('sends one tail-queue message per shard, logs dealt by how far behind they are', async () => {
