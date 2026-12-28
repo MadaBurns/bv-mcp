@@ -26,42 +26,75 @@ describe('Certificate transparency integration', () => {
 	// Set VITE_LIVE_CRT_SH=1 for a strict live check against the same response the tool consumed.
 	const live = import.meta.env.VITE_LIVE_CRT_SH === '1';
 	it(`returns the in-scope names in the ${live ? 'live' : 'fixture'} crt.sh response`, async () => {
-		const seed = live ? corpus.seed : 'example.test';
+		if (live) return checkCrtSh(corpus.seed, globalThis.fetch.bind(globalThis));
+		await checkCrtSh(
+			'example.test',
+			async () =>
+				Response.json([
+					{ name_value: 'API.example.test\n*.example.test\nexample.test\nother.invalid', issuer_name: 'CN=Example CA' },
+					{ name_value: 'api.example.test\nwww.example.test\nnotexample.test', issuer_name: 'CN=Example CA' },
+				]),
+			new Set(['api.example.test', '*.example.test', 'www.example.test']),
+		);
+	}, 30_000);
+
+	it('validates the successful crt.sh response after a transient failure', async () => {
+		let calls = 0;
+		await checkCrtSh('example.test', async () => {
+			if (++calls === 1) return new Response(null, { status: 503 });
+			return Response.json([{ name_value: 'retry.example.test', issuer_name: 'CN=Example CA' }]);
+		});
+		expect(calls).toBe(2);
+	});
+
+	it('reports a persistent crt.sh outage instead of passing on fallback data', async () => {
+		await expect(checkCrtSh('example.test', async () => new Response(null, { status: 503 }))).rejects.toThrow(
+			'crt.sh did not supply certificate data: http_error (HTTP 503)',
+		);
+	});
+
+	async function checkCrtSh(seed: string, request: typeof fetch, fixtureNames?: Set<string>) {
 		const { restore } = setupFetchMock();
-		const originalFetch = globalThis.fetch;
 		const queries: URL[] = [];
+		const outcomes: string[] = [];
+		let httpStatus: number | undefined;
 		let rows: { name_value: string }[] | null = null;
 		globalThis.fetch = async (input, init) => {
 			const url = new URL(input instanceof Request ? input.url : input.toString());
+			// The tool tries CertSpotter between crt.sh attempts. Keep this check specific to crt.sh.
+			if (url.origin === 'https://api.certspotter.com') return new Response(null, { status: 503 });
 			queries.push(url);
-			if (url.hostname !== 'crt.sh') throw new Error('Unexpected certificate source');
-			if (!live) {
-				return Response.json([
-					{ name_value: 'API.example.test\n*.example.test\nexample.test\nother.invalid', issuer_name: 'CN=Example CA' },
-					{ name_value: 'api.example.test\nwww.example.test\nnotexample.test', issuer_name: 'CN=Example CA' },
-				]);
-			}
-			const response = await originalFetch.call(globalThis, input, init);
+			if (url.origin !== 'https://crt.sh') throw new Error('Unexpected certificate source');
+			httpStatus = undefined;
+			const response = await request(input, init);
+			httpStatus = response.status;
 			if (response.ok) rows = await readJsonResponseCapped<{ name_value: string }[]>(response.clone(), 5 * 1024 * 1024);
 			return response;
 		};
 		try {
-			const result = await discoverSubdomains(seed);
+			const result = await discoverSubdomains(seed, undefined, undefined, {
+				onSourceOutcome(source, outcome) {
+					if (source === 'crtsh') outcomes.push(httpStatus === undefined ? outcome : `${outcome} (HTTP ${httpStatus})`);
+				},
+			});
 			expect(result.domain).toBe(seed);
-			expect(queries.map((url) => url.origin)).toEqual(['https://crt.sh']);
-			const { searchParams } = queries[0];
-			expect(searchParams.get('q')).toBe(`%.${seed}`);
-			expect(searchParams.get('exclude')).toBe('expired');
-			expect(searchParams.get('output')).toBe('json');
+			expect(queries.length).toBeGreaterThan(0);
+			for (const { origin, searchParams } of queries) {
+				expect(origin).toBe('https://crt.sh');
+				expect(searchParams.get('q')).toBe(`%.${seed}`);
+				expect(searchParams.get('exclude')).toBe('expired');
+				expect(searchParams.get('output')).toBe('json');
+			}
+			if (!result.sources?.includes('crtsh')) throw new Error(`crt.sh did not supply certificate data: ${outcomes.join(', ')}`);
 			expect(result.sources).toEqual(['crtsh']);
-			const expected = live ? namesFromResponse(rows, seed) : new Set(['api.example.test', '*.example.test', 'www.example.test']);
+			const expected = fixtureNames ?? namesFromResponse(rows, seed);
 			expect([...expected].some((name) => !name.startsWith('*.'))).toBe(true);
 			expect(result.totalSubdomains).toBe(expected.size);
 			expect(new Set(result.subdomains.map(({ subdomain }) => subdomain))).toEqual(expected);
 		} finally {
 			restore();
 		}
-	}, 30_000);
+	}
 
 	it('uses CertSpotter when crt.sh returns 503', async () => {
 		const { restore } = setupFetchMock();
