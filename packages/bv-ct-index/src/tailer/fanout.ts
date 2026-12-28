@@ -57,11 +57,24 @@ interface FanoutOptions {
  * Deals the logs out to `shards` shards, most behind first, round-robin, so the deep backlogs land on different
  * shards. A log with no cursor yet counts as not behind.
  */
-export function partitionLogs(logIds: readonly string[], behind: ReadonlyMap<string, number>, shards: number): string[][] {
+export function partitionLogs(
+	logIds: readonly string[],
+	behind: ReadonlyMap<string, number>,
+	shards: number,
+	groups = new Map<string, string>(),
+): string[][] {
 	const lag = (logId: string) => behind.get(logId) ?? 0;
 	const sorted = [...logIds].sort((a, b) => lag(b) - lag(a) || byId(a, b));
 	const out: string[][] = Array.from({ length: Math.max(1, shards) }, () => []);
-	sorted.forEach((logId, i) => out[i % out.length]!.push(logId));
+	// One shard owns each shared throttle so an observed 429 stops sibling requests immediately.
+	const assigned = new Map<string, number>();
+	let next = 0;
+	for (const id of sorted) {
+		const group = groups.get(id);
+		const shard = (group ? assigned.get(group) : undefined) ?? next++ % out.length;
+		if (group) assigned.set(group, shard);
+		out[shard]!.push(id);
+	}
 	return out.filter((shard) => shard.length > 0);
 }
 
@@ -77,7 +90,7 @@ export async function planShards(env: EntryProducerEnv & Pick<Env, 'CURSORS'>, o
 	if (inputs.killed) return { killed: true, shards: [], logs: 0, backlog: 0 };
 	return {
 		killed: false,
-		shards: partitionLogs(inputs.logIds, inputs.behind, options.shards ?? SHARDS),
+		shards: partitionLogs(inputs.logIds, inputs.behind, options.shards ?? SHARDS, inputs.groups),
 		logs: inputs.logIds.length,
 		backlog: [...inputs.behind.values()].reduce((sum, n) => sum + n, 0),
 	};
