@@ -151,9 +151,15 @@ export function isAligned(logId: string): boolean {
 
 /** Inclusive request ranges up to the exclusive visit end. After step-down the first request
  * ends on the next page boundary so the remaining requests line up with the log's cuts. */
-export function pageRanges(logId: string, start: number, visitEnd: number, fetchesLeft: number): Array<[number, number]> {
-	const size = pageSizeOf(logId);
-	const aligned = isAligned(logId);
+export function pageRanges(
+	logId: string,
+	start: number,
+	visitEnd: number,
+	fetchesLeft: number,
+	smallAligned = false,
+): Array<[number, number]> {
+	const size = Math.min(pageSizeOf(logId), smallAligned ? STEPPED_DOWN_PAGE : RFC6962_PAGE);
+	const aligned = smallAligned || isAligned(logId);
 	// After a step-up, finish the partial block before probing a full aligned page.
 	const probe = size === RFC6962_PAGE && paging.get(logId)?.steppedUp;
 	const count = Math.min(windowSizeOf(logId), fetchesLeft);

@@ -17,7 +17,7 @@ import { STALE_SHARD_MS, partitionLogs, runFanout, runShard, type ShardRequest }
 import { resetLogListMemo, runTailer } from '../../tailer';
 import { readMessageBody } from '../../queue-envelope';
 import type { ObservationBatch } from '../../types';
-import { STATIC_PRECERT_TILE_LEAF } from './fixtures';
+import { RFC6962_X509_LEAF_INPUT, STATIC_PRECERT_TILE_LEAF } from './fixtures';
 
 const db = (env as unknown as Env).CURSORS;
 const NOW = Date.parse('2026-10-17T06:00:00Z');
@@ -118,13 +118,93 @@ describe('partitionLogs', () => {
 });
 
 describe('runFanout', () => {
+	it('co-locates Nimbus logs and respects a single 429 through a cold shard without blocking other families', async () => {
+		const logs = ['logs/nimbus2026', 'logs/nimbus2027', 'other'].map((path) => ({
+			log_id: path,
+			url: 'https://provider.test/' + path + '/',
+			state: { usable: {} },
+			temporal_interval: interval,
+		}));
+		const requests: string[] = [];
+		const fetcher = (async (input: RequestInfo | URL) => {
+			const url = String(input);
+			if (url === LOG_LIST_URL) return Response.json({ operators: [{ logs, tiled_logs: [] }] });
+			requests.push(url);
+			if (url.includes('/other/')) return Response.json({ tree_size: 1 });
+			return new Response(null, { status: 429, headers: { 'Retry-After': '120' } });
+		}) as typeof fetch;
+		const tail = fakeTailQueue();
+		await runFanout(tailers, NOW, tail.queue, { now: NOW, fetch: fetcher, shards: 3 });
+		expect(tail.sent.map((s) => s.logIds)).toEqual([['logs/nimbus2026', 'logs/nimbus2027'], ['other']]);
+		for (const elapsed of [0, 60_000, 120_000]) {
+			resetLogListMemo();
+			await runTailer(tailers, { scheduledTime: NOW + elapsed, now: NOW + elapsed, fetch: fetcher });
+			expect(requests.filter((u) => u.includes('nimbus'))).toHaveLength(elapsed < 120_000 ? 1 : 2);
+		}
+		expect(requests.filter((u) => u.includes('/other/'))).toHaveLength(3);
+	});
+
+	it('paces Nimbus pages and commits each contiguous range independently on a shared shard', async () => {
+		const logs = ['2026', '2027'].map((year) => ({
+			log_id: year,
+			url: 'https://provider.test/logs/nimbus' + year + '/',
+			state: { usable: {} },
+			temporal_interval: interval,
+		}));
+		for (const log of logs) {
+			await db
+				.prepare('INSERT INTO log_cursors (log_id, kind, url, next_index, tree_size, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+				.bind(log.log_id, 'rfc6962', log.url, 0, 257, '2026-10-17T05:59:00Z')
+				.run();
+		}
+		const starts: number[] = [];
+		const fetcher = (async (input: RequestInfo | URL) => {
+			if (String(input) === LOG_LIST_URL) return Response.json({ operators: [{ logs, tiled_logs: [] }] });
+			starts.push(Date.now());
+			if (String(input).endsWith('get-sth')) return Response.json({ tree_size: 257 });
+			const start = Number(new URL(String(input)).searchParams.get('start'));
+			return Response.json({ entries: Array(start === 0 ? 256 : 1).fill({ leaf_input: RFC6962_X509_LEAF_INPUT }) });
+		}) as typeof fetch;
+		const result = await runTailer(tailers, { scheduledTime: NOW, now: NOW, fetch: fetcher });
+		expect(result.errors).toEqual({});
+		expect(starts).toHaveLength(6);
+		expect(starts[5]! - starts[0]!).toBeGreaterThanOrEqual(950);
+		const rows = await db.prepare('SELECT next_index FROM log_cursors').all<{ next_index: number }>();
+		expect(rows.results.map((row) => row.next_index)).toEqual([257, 257]);
+	});
+
+	it('keeps Hetu reads aligned through cold starts and beyond the normal step-up threshold', async () => {
+		const url = 'https://provider.test/hetu2027/';
+		const log = { log_id: 'slow', url, state: { usable: {} }, temporal_interval: interval };
+		await db
+			.prepare('INSERT INTO log_cursors (log_id, kind, url, next_index, tree_size, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+			.bind('slow', 'rfc6962', url, 29, 1025, '2026-10-17T05:59:00Z')
+			.run();
+		const ranges: number[][] = [];
+		const fetcher = (async (input: RequestInfo | URL) => {
+			if (String(input) === LOG_LIST_URL) return Response.json({ operators: [{ logs: [log], tiled_logs: [] }] });
+			if (String(input).endsWith('get-sth')) return Response.json({ tree_size: 1025 });
+			const params = new URL(String(input)).searchParams;
+			const start = Number(params.get('start'));
+			const end = Number(params.get('end'));
+			ranges.push([start, end]);
+			return Response.json({ entries: Array(end - start + 1).fill({ leaf_input: RFC6962_X509_LEAF_INPUT }) });
+		}) as typeof fetch;
+		const result = await runTailer(tailers, { scheduledTime: NOW, now: NOW, fetch: fetcher });
+		expect(result.errors).toEqual({});
+		expect(ranges[0]).toEqual([29, 31]);
+		expect(ranges.at(-1)).toEqual([1024, 1024]);
+		expect(ranges).toHaveLength(33);
+		expect(ranges.every(([a, b]) => Math.floor(a! / 32) === Math.floor(b! / 32))).toBe(true);
+	});
+
 	it('sends one tail-queue message per shard, logs dealt by how far behind they are', async () => {
 		await seed(0, 0);
 		await seed(1, 4 * TILE_WIDTH);
 		await seed(2, 2 * TILE_WIDTH);
 		await db
 			.prepare(
-				"INSERT INTO log_cursors (log_id, kind, url, next_index, tree_size, updated_at) " +
+				'INSERT INTO log_cursors (log_id, kind, url, next_index, tree_size, updated_at) ' +
 					"SELECT 'retired', kind, url, 0, 999999, updated_at FROM log_cursors LIMIT 1",
 			)
 			.run();

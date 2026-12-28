@@ -159,7 +159,22 @@ export interface TickSummary {
 	lagging: Record<string, LagReport>;
 }
 
+// Nimbus year shards on one origin return the same reset time. Keep a single
+// request in flight and space starts across both, including head requests.
+const NIMBUS_INTERVAL_MS = 200;
+function quotaGroup(log: TailedLog): string | undefined {
+	if (log.kind !== 'rfc6962' || !/\/logs\/nimbus\d{4}\/$/.test(log.url)) return undefined;
+	return new URL(log.url).origin;
+}
+
+interface ProviderGate {
+	slot: Tick['slot'];
+	nextStart: number;
+}
+
 interface LogState extends CursorState {
+	gate?: ProviderGate;
+	smallAligned: boolean;
 	/** The next leaf index to read; null until a new log's head is known. */
 	next: number | null;
 	observations: ObservationSet;
@@ -278,6 +293,23 @@ function canFetch(tick: Tick): boolean {
  * failure or timeout names the URL (the bare abort message does not).
  */
 async function get<T>(tick: Tick, url: string, read: (response: Response) => Promise<T>, state?: LogState, head = false): Promise<T> {
+	const gate = state?.gate;
+	if (!gate || !state) return request(tick, url, read, state, head);
+	// Leave more slots for a sibling with a much larger backlog, while the smaller log still advances.
+	if (!head && tick.states.some((s) => s.gate === gate && !s.deferred && s.startBehind > state.startBehind * 10 && s.next! < s.treeSize!)) {
+		await new Promise((resolve) => setTimeout(resolve, NIMBUS_INTERVAL_MS * 4));
+	}
+	return gate.slot(async () => {
+		const delay = gate.nextStart - Date.now();
+		if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+		if (tick.states.some((s) => s.gate === gate && retryPending(s.log.logId, tick.now()))) {
+			throw new Deferral('rate limited: shared Retry-After is still in effect');
+		}
+		return request(tick, url, read, state, head);
+	});
+}
+
+async function request<T>(tick: Tick, url: string, read: (response: Response) => Promise<T>, state?: LogState, head = false): Promise<T> {
 	let startedAt = 0;
 	const named = (error: unknown) => {
 		if (error instanceof Deferral) return error;
@@ -299,6 +331,7 @@ async function get<T>(tick: Tick, url: string, read: (response: Response) => Pro
 			}
 			tick.fetches++;
 			startedAt = Date.now();
+			if (state?.gate) state.gate.nextStart = startedAt + NIMBUS_INTERVAL_MS;
 			const reply = await tick.fetch(url, { headers: { 'user-agent': USER_AGENT }, signal: AbortSignal.timeout(tick.fetchTimeoutMs) });
 			// A later page can be throttled before an earlier short page ends its window. Block even requests still
 			// waiting for a slot, before this slot is handed on. Pages already fetched are consumed in order.
@@ -309,6 +342,13 @@ async function get<T>(tick: Tick, url: string, read: (response: Response) => Pro
 					state.deferred ??= state.error;
 				}
 				state.retryAt = reduceWindow(state.log.logId, tick.now(), reply.headers.get('Retry-After'));
+				if (reply.status === 429 && state.gate) {
+					for (const sibling of tick.states) {
+						if (sibling === state || sibling.gate !== state.gate) continue;
+						sibling.deferred = 'rate limited: shared HTTP 429';
+						sibling.retryAt = Math.max(sibling.retryAt, state.retryAt);
+					}
+				}
 			}
 			return reply;
 		});
@@ -396,7 +436,13 @@ async function getEntries(tick: Tick, state: LogState, start: number, end: numbe
  */
 async function readEntries(tick: Tick, state: LogState, visitEnd: number): Promise<void> {
 	const logId = state.log.logId;
-	const ranges = pageRanges(logId, state.next!, visitEnd, fetchesLeft(tick));
+	const ranges = pageRanges(
+		logId,
+		state.next!,
+		visitEnd,
+		state.gate ? Math.min(1, fetchesLeft(tick)) : fetchesLeft(tick),
+		state.smallAligned,
+	);
 	const pages = together(
 		ranges.map(
 			([start, end]) =>
@@ -662,7 +708,7 @@ function summarize(tick: Tick, killed: boolean, cursorsWritten: number): TickSum
 				timeouts: state.stats.timeouts,
 				shortPages: state.stats.shortPages,
 				rateLimited: state.stats.rateLimited,
-				pageSize: pageSizeOf(state.log.logId),
+				pageSize: state.smallAligned ? Math.min(STEPPED_DOWN_PAGE, pageSizeOf(state.log.logId)) : pageSizeOf(state.log.logId),
 			};
 		}
 		if (state.error) errors[state.log.logId] = state.error;
@@ -688,10 +734,7 @@ function summarize(tick: Tick, killed: boolean, cursorsWritten: number): TickSum
 	};
 }
 
-function newTick(
-	env: EntryProducerEnv,
-	options: Omit<TailerOptions, 'scheduledTime' | 'logIds'>,
-): Tick {
+function newTick(env: EntryProducerEnv, options: Omit<TailerOptions, 'scheduledTime' | 'logIds'>): Tick {
 	return {
 		fetch: options.fetch ?? globalThis.fetch.bind(globalThis),
 		now: () => options.now ?? Date.now(),
@@ -729,10 +772,7 @@ async function addToLedger(db: D1Database, now: number, subrequests: number, d1R
 	await db.prepare(ADD_TO_LEDGER).bind(new Date(now).toISOString().slice(0, 10), subrequests, d1Rows).run();
 }
 
-export async function runTailer(
-	env: EntryProducerEnv & Pick<Env, 'CURSORS'>,
-	options: TailerOptions,
-): Promise<TickSummary> {
+export async function runTailer(env: EntryProducerEnv & Pick<Env, 'CURSORS'>, options: TailerOptions): Promise<TickSummary> {
 	const now = options.now ?? Date.now();
 	const tick = newTick(env, options);
 	const db = env.CURSORS;
@@ -743,10 +783,16 @@ export async function runTailer(
 	const { cursorAt, rows } = await readCursors(db, logs, now);
 	tick.d1Rows += rows;
 	const offset = logs.length > 0 ? Math.floor(options.scheduledTime / 60_000) % logs.length : 0;
+	const gates = new Map<string, ProviderGate>();
 	tick.states = [...logs.slice(offset), ...logs.slice(0, offset)].map((log) => {
 		const at = cursorAt.get(log.logId) ?? null;
+		const group = quotaGroup(log);
+		if (group && !gates.has(group)) gates.set(group, { slot: limiter(1), nextStart: 0 });
 		return {
 			log,
+			gate: group ? gates.get(group) : undefined,
+			// Hetu clips off-boundary reads at 32 and large aligned reads routinely time out.
+			smallAligned: log.kind === 'rfc6962' && /\/hetu2027\/$/.test(log.url),
 			cursorAt: at,
 			next: at,
 			sentThrough: at,
@@ -772,6 +818,7 @@ export async function runTailer(
 }
 
 export interface PlanInputs {
+	groups?: Map<string, string>;
 	killed: boolean;
 	/** The tailed logs' ids, from the memoized log list. */
 	logIds: string[];
@@ -792,7 +839,13 @@ export async function loadPlanInputs(
 	const db = env.CURSORS;
 	if (await isKilled(tick, db)) return { killed: true, logIds: [], behind: new Map() };
 
-	const logIds = (await loadLogs(tick, now)).map((log) => log.logId);
+	const logs = await loadLogs(tick, now);
+	const logIds = logs.map((log) => log.logId);
+	const groups = new Map<string, string>();
+	for (const log of logs) {
+		const group = quotaGroup(log);
+		if (group) groups.set(log.logId, group);
+	}
 	const tailed = new Set(logIds);
 	const rows = await db.prepare(SELECT_BACKLOG).all<{ log_id: string; behind: number | null }>();
 	tick.d1Rows += rowsTouched(rows.meta);
@@ -819,7 +872,7 @@ export async function loadPlanInputs(
 		console.warn('CT active lag snapshot write failed');
 	}
 	await addToLedger(db, now, tick.fetches, tick.d1Rows);
-	return { killed: false, logIds, behind };
+	return { killed: false, logIds, behind, groups };
 }
 
 export { describe as describeError };
