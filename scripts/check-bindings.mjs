@@ -125,7 +125,7 @@ function summarize(dtsSource) {
 }
 
 async function main() {
-	const typesResult = await run('npx', ['wrangler', 'types', ...extraArgs], {
+	const typesResult = await run(process.execPath, ['node_modules/wrangler/bin/wrangler.js', 'types', ...extraArgs], {
 		captureStdout: true,
 	});
 	if (typesResult.code !== 0) {
