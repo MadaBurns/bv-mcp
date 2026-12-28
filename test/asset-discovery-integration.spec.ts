@@ -5,7 +5,7 @@ import { setupFetchMock } from './helpers/dns-mock';
 
 // Import the actual tools (unmocked)
 import { discoverBrandDomains } from '../src/tools/discover-brand-domains';
-import { CT_SOURCE_TIMEOUT_MS, DISCOVER_SUBDOMAINS_SYNC_BUDGET_MS, discoverSubdomains } from '../src/tools/discover-subdomains';
+import { CERTSPOTTER_TIMEOUT_MS, CT_SOURCE_TIMEOUT_MS, DISCOVER_SUBDOMAINS_SYNC_BUDGET_MS, discoverSubdomains } from '../src/tools/discover-subdomains';
 import { checkShadowDomains } from '../src/tools/check-shadow-domains';
 
 const corpus = {
@@ -25,8 +25,7 @@ const corpus = {
 describe('Certificate transparency integration', () => {
 	// Set VITE_LIVE_CRT_SH=1 for a strict live check against the same response the tool consumed.
 	const live = import.meta.env.VITE_LIVE_CRT_SH === '1';
-	// A data probe can wait for headers. The separate live fallback check below
-	// still runs the real request under the production deadline on every run.
+	// The data probe validates fresh crt.sh responses after a simulated CertSpotter failure.
 	const transientStatuses = new Set([502, 503, 504]);
 	const maxLiveRequests = 6;
 	let liveRequests = 0;
@@ -179,23 +178,23 @@ describe('Certificate transparency integration', () => {
 			globalThis.fetch = async (input, init) => {
 				const host = new URL(input instanceof Request ? input.url : String(input)).hostname;
 				hosts.push(host);
-				if (host === 'crt.sh') {
+				if (host === 'api.certspotter.com') {
 					return new Promise<Response>((_resolve, reject) => {
 						init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
 					});
 				}
-				return Response.json([{ id: '1', dns_names: ['backup.example.test'] }]);
+				return Response.json([{ name_value: 'backup.example.test' }]);
 			};
 			const pending = discoverSubdomains('example.test', undefined, undefined, {
 				deadlineMs: Date.now() + DISCOVER_SUBDOMAINS_SYNC_BUDGET_MS,
 			});
-			await vi.advanceTimersByTimeAsync(CT_SOURCE_TIMEOUT_MS - 1);
-			expect(hosts).toEqual(['crt.sh']);
+			await vi.advanceTimersByTimeAsync(CERTSPOTTER_TIMEOUT_MS - 1);
+			expect(hosts).toEqual(['api.certspotter.com']);
 			await vi.advanceTimersByTimeAsync(1);
 			const result = await pending;
-			expect(hosts).toEqual(['crt.sh', 'api.certspotter.com']);
-			expect(result.sources).toEqual(['certspotter']);
-			expect(result.coverage?.perSource.find((s) => s.source === 'crtsh')?.outcome).toBe('timeout');
+			expect(hosts).toEqual(['api.certspotter.com', 'crt.sh']);
+			expect(result.sources).toEqual(['crtsh']);
+			expect(result.coverage?.perSource.find((s) => s.source === 'certspotter')?.outcome).toBe('timeout');
 		} finally {
 			restore();
 			vi.useRealTimers();
@@ -274,10 +273,8 @@ describe('Certificate transparency integration', () => {
 
 	// VITE_LIVE_CERTSPOTTER=1 requires a complete live read. Partial results are
 	// useful in production and covered separately in discover-subdomains-resilience.
-	// With both flags, pass through real failures and substitute a 503 only when crt.sh answers successfully.
 	const liveBackup = import.meta.env.VITE_LIVE_CERTSPOTTER === '1';
-	const livePrimary = liveBackup && live;
-	it(`uses ${liveBackup ? 'live' : 'fixture'} CertSpotter after ${livePrimary ? 'a live or simulated crt.sh failure' : 'a crt.sh 503'}`, async () => {
+	it(`uses ${liveBackup ? 'live' : 'fixture'} CertSpotter before crt.sh on an owned-index miss`, async () => {
 		const seed = liveBackup ? corpus.seed : 'example.test';
 		const request = globalThis.fetch.bind(globalThis);
 		const { restore } = setupFetchMock();
@@ -286,13 +283,6 @@ describe('Certificate transparency integration', () => {
 		globalThis.fetch = async (input, init) => {
 			const url = new URL(input instanceof Request ? input.url : input.toString());
 			requests.push(url);
-			if (livePrimary && url.origin === 'https://crt.sh') {
-				const response = await request(input, init);
-				if (!response.ok) return response;
-				void disposeUnreadResponseBody(response);
-				console.info('crt.sh responded successfully. Simulating HTTP 503 for the live CertSpotter fallback check.');
-				return new Response(null, { status: 503 });
-			}
 			if (liveBackup && url.origin === 'https://api.certspotter.com') {
 				const response = await request(input, init);
 				statuses.push(response.status);
@@ -303,24 +293,23 @@ describe('Certificate transparency integration', () => {
 				return response;
 			}
 			if (url.hostname === 'crt.sh') return new Response(null, { status: 503 });
-			if (url.hostname === 'api.certspotter.com') return Response.json([{ id: '1', dns_names: ['backup.example.test'] }]);
+			if (url.hostname === 'api.certspotter.com') return Response.json(url.searchParams.has('after') ? [] : [{ id: '1', dns_names: ['backup.example.test'] }]);
 			throw new Error('Unexpected certificate source');
 		};
 		try {
 			const deadlineMs = Date.now() + DISCOVER_SUBDOMAINS_SYNC_BUDGET_MS;
-			const result = await discoverSubdomains(seed, undefined, undefined, { deadlineMs });
+			const owned = { fetch: vi.fn(async () => Response.json({ domain: seed, subdomains: [], certificateCount: 0, coverage: { source: 'bv-ct-index', truncated: false } })) };
+			const result = await discoverSubdomains(seed, owned, undefined, { deadlineMs });
+			expect(owned.fetch).toHaveBeenCalledOnce();
 			if (liveBackup) {
 				console.info(`Live CertSpotter HTTP statuses [${statuses.join(', ')}], index exhausted ${result.sourceIndexExhausted}.`);
 				expect(statuses.length).toBeGreaterThan(0);
 				expect(statuses, 'CertSpotter must return every requested page successfully').toEqual(statuses.map(() => 200));
 				expect(result.sourceIndexExhausted, 'CertSpotter stopped before the end of the index').toBe(true);
 			}
-			const primary = result.coverage?.perSource.find(({ source }) => source === 'crtsh');
-			expect(['http_error', 'timeout', 'error', 'rate_limited', 'access_denied', 'provider_restricted']).toContain(primary?.outcome);
-			if (!livePrimary) expect(primary?.httpStatus).toBe(503);
-			expect(requests[0].hostname).toBe('crt.sh');
+			expect(result.coverage?.notConsulted).toContain('crtsh');
 			expect(requests.length).toBeGreaterThan(1);
-			for (const url of requests.slice(1)) {
+			for (const url of requests) {
 				expect(url.origin).toBe('https://api.certspotter.com');
 				expect(url.searchParams.get('domain')).toBe(seed);
 			}

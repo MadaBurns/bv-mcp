@@ -79,14 +79,14 @@ export type CtSourceOutcome =
  *
  *  - `unexpired-only`  — only currently-valid certificates are visible (crt.sh
  *                        as queried, i.e. with `exclude=expired`).
- *  - `recent-window`   — a rolling recent window only (Certspotter's free tier).
+ *  - `recent-window`   — legacy rolling-window coverage.
  *  - `forward-from`    — the owned CT index (`bv-ct-index`, US-12): it only holds
  *                        names it OBSERVED since `indexStartedAt`; nothing issued
  *                        and logged before then is visible, and it has no backfill.
  *  - `unknown`         — an upstream aggregator whose retention we do not
  *                        control or publish (a legacy certstream worker).
  */
-export type CtHistoryWindow = 'unexpired-only' | 'recent-window' | 'forward-from' | 'unknown';
+export type CtHistoryWindow = 'unexpired-only' | 'recent-window' | 'historical' | 'forward-from' | 'unknown';
 
 /** The `coverage.source` value an owned-index response carries. */
 export const OWNED_CT_INDEX_SOURCE = 'bv-ct-index';
@@ -252,7 +252,7 @@ export const KNOWN_CT_SOURCES = ['certstream', 'crtsh', 'certspotter'] as const;
 /** Static per-source history bound (see {@link CtHistoryWindow}). */
 const SOURCE_HISTORY_WINDOW: Record<string, CtHistoryWindow> = {
 	crtsh: 'unexpired-only',
-	certspotter: 'recent-window',
+	certspotter: 'unexpired-only',
 	certstream: 'unknown',
 };
 
@@ -263,6 +263,7 @@ export function historyWindowFor(source: string): CtHistoryWindow {
 
 /** One recorded source attempt, as the tool observes it. */
 export interface CtSourceAttempt extends CtSourceDiagnostics {
+	historyWindow?: CtHistoryWindow;
 	source: string;
 	outcome: CtSourceOutcome;
 	contributed: boolean;
@@ -286,7 +287,7 @@ export function buildCtCoverage(attempts: CtSourceAttempt[]): CtCoverage {
 		...(a.failurePhase ? { failurePhase: a.failurePhase } : {}),
 		contributed: a.contributed,
 		...(a.indexExhausted === undefined ? {} : { indexExhausted: a.indexExhausted }),
-		historyWindow: a.ownedIndex ? 'forward-from' : historyWindowFor(a.source),
+		historyWindow: a.ownedIndex ? 'forward-from' : a.historyWindow ?? historyWindowFor(a.source),
 		...(a.ownedIndex?.indexStartedAt ? { indexStartedAt: a.ownedIndex.indexStartedAt } : {}),
 		...(a.ownedIndex?.entriesBehind === undefined ? {} : { entriesBehind: a.ownedIndex.entriesBehind }),
 		...(a.ownedIndex?.activeLag === undefined ? {} : { activeLag: a.ownedIndex.activeLag }),
@@ -331,6 +332,7 @@ function coverageCaveat(contributing: string[], unavailable: string[], notConsul
 	const bounds = perSource
 		.filter((s) => (s.contributed || (s.historyWindow === 'forward-from' && s.outcome === 'empty')) && s.historyWindow !== 'unknown')
 		.map((s) => {
+			if (s.historyWindow === 'historical') return `${s.source} includes historical certificates`;
 			if (s.historyWindow === 'unexpired-only') return `${s.source} shows currently-valid certificates only`;
 			if (s.historyWindow === 'forward-from') return forwardFromBound(s);
 			return `${s.source} covers a recent rolling window only`;
