@@ -37,6 +37,34 @@ describe('CT failover budget invariant (#738)', () => {
 		expect(CT_SOURCE_TIMEOUT_MS).toBeGreaterThanOrEqual(5_000);
 	});
 
+	it('starts fallback without waiting for a stalled HTML 502 body', async () => {
+		vi.useFakeTimers();
+		try {
+			const start = Date.now();
+			let fallbackAt: number | undefined;
+			const cancel = vi.fn();
+			vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+				if (String(input).includes('crt.sh')) {
+					return new Response(new ReadableStream<Uint8Array>({ cancel }), {
+						status: 502,
+						headers: { 'content-type': 'text/html; charset=UTF-8' },
+					});
+				}
+				fallbackAt = Date.now() - start;
+				return Response.json([{ id: '1', dns_names: ['api.example.test'] }]);
+			});
+			const pending = discoverSubdomains('example.test');
+			await vi.advanceTimersByTimeAsync(CT_SOURCE_TIMEOUT_MS + 1);
+			const result = await pending;
+			expect(fallbackAt).toBeLessThan(CT_SOURCE_TIMEOUT_MS);
+			expect(cancel).toHaveBeenCalledOnce();
+			expect(result.sources).toEqual(['certspotter']);
+			expect(result.coverage?.perSource).toContainEqual(expect.objectContaining({ source: 'crtsh', outcome: 'http_error', httpStatus: 502 }));
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('still consults Certspotter after crt.sh consumes its entire timeout', async () => {
 		const consulted: string[] = [];
 		vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
