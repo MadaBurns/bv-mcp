@@ -157,6 +157,39 @@ describe('scheduled Nimbus lane', () => {
 		expect(net.reads.map((url) => url.split('/')[4]).sort()).toEqual(['nimbus2026', 'nimbus2027', 'z']);
 	});
 
+	it('dispatches each queued shard once on an independent queue and preserves its original ID', async () => {
+		const net = network(['a', 'nimbus2026', 'nimbus2027', 'x', 'y']);
+		const [first, second, third] = [fakeTailQueue(), fakeTailQueue(), fakeTailQueue()] as const;
+		const onInline = vi.fn();
+		const result = await runFanout(tailers, NOW, first.queue, {
+			now: NOW,
+			fetch: net.fetch,
+			onInline,
+			additionalQueues: [second.queue, third.queue],
+		});
+		expect(result).toMatchObject({ shards: 4, failed: null });
+		expect([first, second, third].map((q) => q.sent.map((r) => r.shard))).toEqual([[0], [2], [3]]);
+		expect(onInline).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ shard: 1 }));
+	});
+
+	it('settles independent sends after a failed dispatch without duplicating successful deliveries', async () => {
+		const net = network(['a', 'nimbus2027', 'x', 'y']);
+		const first = fakeTailQueue();
+		const third = fakeTailQueue();
+		const failed = { sendBatch: vi.fn().mockRejectedValue(new Error('unavailable')) };
+		const result = await runFanout(tailers, NOW, first.queue, {
+			now: NOW,
+			fetch: net.fetch,
+			onInline: vi.fn(),
+			additionalQueues: [failed, third.queue],
+		});
+		expect(result.failed).toContain('unavailable');
+		expect(first.sent).toHaveLength(1);
+		expect(third.sent).toHaveLength(1);
+		expect(failed.sendBatch).toHaveBeenCalledOnce();
+		expect(net.reads).toEqual([]);
+	});
+
 	it('does not enqueue an empty batch and checks age before inline reads', async () => {
 		const net = network(['nimbus2027']);
 		const sendBatch = vi.fn();
@@ -244,6 +277,37 @@ describe('runFanout', () => {
 		expect(starts[5]! - starts[0]!).toBeGreaterThanOrEqual(950);
 		const rows = await db.prepare('SELECT next_index FROM log_cursors').all<{ next_index: number }>();
 		expect(rows.results.map((row) => row.next_index)).toEqual([257, 257]);
+	});
+
+	it('bounds Hetu pressure and fits slow data reads inside the scheduled minute', async () => {
+		const url = 'https://provider.test/hetu2027/';
+		const log = { log_id: 'slow', url, state: { usable: {} }, temporal_interval: interval };
+		await db
+			.prepare('INSERT INTO log_cursors (log_id, kind, url, next_index, tree_size, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+			.bind('slow', 'rfc6962', url, 0, 1024, '2026-10-17T05:59:00Z')
+			.run();
+		const clock = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+		const timeout = vi.spyOn(AbortSignal, 'timeout');
+		let peak = 0;
+		let pending = 0;
+		const fetcher = (async (input: RequestInfo | URL) => {
+			if (String(input) === LOG_LIST_URL) return Response.json({ operators: [{ logs: [log], tiled_logs: [] }] });
+			if (String(input).endsWith('get-sth')) return Response.json({ tree_size: 1024 });
+			peak = Math.max(peak, ++pending);
+			await new Promise((resolve) => setTimeout(resolve, 5));
+			pending--;
+			clock.mockReturnValue(NOW + 34_000);
+			return Response.json({ entries: Array(256).fill({ leaf_input: RFC6962_X509_LEAF_INPUT }) });
+		}) as typeof fetch;
+		try {
+			const result = await runShard(tailers, { scheduledTime: NOW - 6_000, shard: 0, logIds: ['slow'] }, { now: NOW, fetch: fetcher });
+			expect(result.summary?.entries).toBe(1024);
+			expect(peak).toBe(2);
+			expect(timeout.mock.calls.map(([ms]) => ms)).toEqual([5000, 5000, 20000, 20000, 15000, 15000]);
+		} finally {
+			timeout.mockRestore();
+			clock.mockRestore();
+		}
 	});
 
 	it('uses small aligned Hetu reads to finish a partial block, then resumes full pages', async () => {

@@ -73,6 +73,14 @@
 				"queue": "bv-ct-index-tail"
 			},
 			{
+				"binding": "TAIL_B",
+				"queue": "bv-ct-index-tail-b"
+			},
+			{
+				"binding": "TAIL_C",
+				"queue": "bv-ct-index-tail-c"
+			},
+			{
 				// The bounded catch-up reader's dispatch (src/tailer/catchup.ts): one message per row.
 				"binding": "CATCHUP",
 				"queue": "bv-ct-index-catchup"
@@ -97,6 +105,18 @@
 			{
 				// One tailer shard per invocation; never retried, as the next minute's tick re-plans the same logs.
 				"queue": "bv-ct-index-tail",
+				"max_batch_size": 1,
+				"max_batch_timeout": 1,
+				"max_retries": 0
+			},
+			{
+				"queue": "bv-ct-index-tail-b",
+				"max_batch_size": 1,
+				"max_batch_timeout": 1,
+				"max_retries": 0
+			},
+			{
+				"queue": "bv-ct-index-tail-c",
 				"max_batch_size": 1,
 				"max_batch_timeout": 1,
 				"max_retries": 0

@@ -49,6 +49,8 @@ export default defineConfig({
 			triggers.queue({ name: 'bv-ct-index-compact', maxBatchSize: 1, maxBatchTimeout: 1, maxRetries: 3 }),
 			// One tailer shard per invocation; never retried, as the next minute's tick re-plans the same logs.
 			triggers.queue({ name: 'bv-ct-index-tail', maxBatchSize: 1, maxBatchTimeout: 1, maxRetries: 0 }),
+			triggers.queue({ name: 'bv-ct-index-tail-b', maxBatchSize: 1, maxBatchTimeout: 1, maxRetries: 0 }),
+			triggers.queue({ name: 'bv-ct-index-tail-c', maxBatchSize: 1, maxBatchTimeout: 1, maxRetries: 0 }),
 			// One catch-up row per invocation, ~115 s each (src/tailer/catchup.ts); its own queue so the tailer's shards, dropped
 			// when 50 s old, never wait behind it. At most two rows are dispatched, so at most two run at once.
 			triggers.queue({ name: 'bv-ct-index-catchup', maxBatchSize: 1, maxBatchTimeout: 1, maxRetries: 0, maxConcurrency: 2 }),
@@ -61,6 +63,8 @@ export default defineConfig({
 			COMPACT: bindings.queue({ name: 'bv-ct-index-compact' }),
 			// The tailer's shards (src/tailer/fanout.ts): each consumer invocation is its own top-level invocation.
 			TAIL: bindings.queue({ name: 'bv-ct-index-tail' }),
+			TAIL_B: bindings.queue({ name: 'bv-ct-index-tail-b' }),
+			TAIL_C: bindings.queue({ name: 'bv-ct-index-tail-c' }),
 			// The bounded catch-up reader's dispatch (src/tailer/catchup.ts): one message per row.
 			CATCHUP: bindings.queue({ name: 'bv-ct-index-catchup' }),
 			// 'on' makes the tailer carry each certificate's own details (notBefore, serial, key type and bits,

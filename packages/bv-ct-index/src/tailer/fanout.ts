@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 /**
  * Each minute the scheduler can run the shared Nimbus shard itself and send the remaining shards to
- * the `bv-ct-index-tail` queue, whose consumer runs that shard's tick (src/tailer/index.ts) over its own logs, with
+ * independent tail queues, whose consumers run each shard's tick (src/tailer/index.ts) over its own logs, with
  * its own cursors, kill-switch check and ledger row update.
  *
  * Why a queue: an invocation can have only HEADER_SLOTS requests waiting for headers, and one invocation could not
@@ -50,6 +50,8 @@ export interface FanoutSummary {
 }
 
 interface FanoutOptions {
+	/** Spread distinct shards over independent consumers. A single queue still works during rollout. */
+	additionalQueues?: Pick<Queue<ShardRequest>, 'sendBatch'>[];
 	/** Opt into running the Nimbus shard in this invocation after dispatch. */
 	onInline?: (outcome: ShardOutcome) => void;
 	now?: number;
@@ -116,10 +118,16 @@ export async function runFanout(
 	const requests = plan.shards.map((logIds, shard) => ({ scheduledTime, shard, logIds }));
 	const inline = options.onInline && plan.nimbusShard !== undefined ? requests[plan.nimbusShard] : undefined;
 	const queued = requests.filter((request) => request !== inline);
-	try {
-		if (queued.length) await tail.sendBatch(queued.map((body) => ({ body, contentType: 'json' as const })));
-	} catch (error) {
-		summary.failed = describeError(error);
+	const queues = [tail, ...(options.additionalQueues ?? [])];
+	const sends = await Promise.allSettled(
+		queues.map(async (queue, index) => {
+			const batch = queued.filter((_, i) => i % queues.length === index);
+			if (batch.length) await queue.sendBatch(batch.map((body) => ({ body, contentType: 'json' as const })));
+		}),
+	);
+	const failed = sends.find((send) => send.status === 'rejected');
+	if (failed) {
+		summary.failed = describeError(failed.reason);
 		return summary;
 	}
 	if (inline && options.onInline) {
@@ -166,6 +174,8 @@ export async function runShard(
 	const summary = await runTailer(env, {
 		scheduledTime: body.scheduledTime,
 		fetchPhaseMs: Math.min(FETCH_PHASE_MS, STALE_SHARD_MS - scheduledAgeMs),
+		// Slow reads may finish up to second 55, leaving five seconds to flush and commit.
+		readBudgetMs: STALE_SHARD_MS + 5_000 - Math.max(0, scheduledAgeMs),
 		now: options.now,
 		fetch: options.fetch,
 		logIds: new Set(body.logIds),
