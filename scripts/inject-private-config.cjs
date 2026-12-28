@@ -69,7 +69,10 @@ function firstStderrLine(stderr) {
  * `parseNewestDeployment` in scripts/ci/sidecar-deploy-drift-check.ts.
  */
 function listProductionSecretNames(workerName, spawnSyncFn) {
-    const result = spawnSyncFn('npx', [...WRANGLER_SECRET_LIST_ARGV, workerName], {
+    // Windows only ships npx.cmd. Invoke the pinned CLI with Node, without a shell.
+    const direct = process.platform === 'win32' && spawnSyncFn === nodeSpawnSync;
+    const prefix = direct ? [require.resolve('wrangler'), ...WRANGLER_SECRET_LIST_ARGV.slice(1)] : WRANGLER_SECRET_LIST_ARGV;
+    const result = spawnSyncFn(direct ? process.execPath : 'npx', [...prefix, workerName], {
         encoding: 'utf8',
         timeout: WRANGLER_SECRET_LIST_TIMEOUT_MS,
     });
