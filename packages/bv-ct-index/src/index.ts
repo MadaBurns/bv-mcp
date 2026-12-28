@@ -15,7 +15,7 @@ import { createReader } from './indexer/read';
 import { indexEntries } from './indexer/write';
 import { runTailer } from './tailer';
 import { CATCHUP_CRON, dispatchCatchup, isCatchupRequest, runCatchup, runCatchupMessage, type CatchupRequest } from './tailer/catchup';
-import { runFanout, runShard, type ShardRequest } from './tailer/fanout';
+import { runFanout, runShard, type ShardOutcome, type ShardRequest } from './tailer/fanout';
 import type { ObservationBatch, QueueEnvelope } from './types';
 
 export const ENTRIES_QUEUE = 'bv-ct-index-entries';
@@ -91,17 +91,20 @@ export interface Env {
 /** Options shared by the live tailer and catch-up producer. */
 export type EntryProducerEnv = Pick<Env, 'ENTRIES' | 'CERT_DETAILS' | 'LAST_ISSUED' | 'QUEUE_COMPRESSION'>;
 
+function logShard({ shard, summary, skipped, scheduledAgeMs }: ShardOutcome, queueAgeMs?: number): void {
+	const timing = scheduledAgeMs === undefined ? {} : { scheduledAgeMs, ...(queueAgeMs === undefined ? { inline: true } : { queueAgeMs }) };
+	console.log(
+		JSON.stringify(
+			summary ? { event: 'ct_tailer_tick', shard, ...timing, ...summary } : { event: 'ct_tailer_shard_skipped', shard, skipped, ...timing },
+		),
+	);
+}
+
 /** One shard per message; never retried (max_retries 0): the next tick re-plans the same logs from their cursors. */
 async function tailShards(batch: MessageBatch<unknown>, env: Env): Promise<void> {
 	for (const message of batch.messages) {
 		const queueAgeMs = Date.now() - message.timestamp.getTime();
-		const { shard, summary, skipped, scheduledAgeMs } = await runShard(env, message.body);
-		const timing = scheduledAgeMs === undefined ? {} : { scheduledAgeMs, queueAgeMs };
-		console.log(
-			JSON.stringify(
-				summary ? { event: 'ct_tailer_tick', shard, ...timing, ...summary } : { event: 'ct_tailer_shard_skipped', shard, skipped, ...timing },
-			),
-		);
+		logShard(await runShard(env, message.body), queueAgeMs);
 		message.ack();
 	}
 }
@@ -146,7 +149,9 @@ export default {
 					console.log(JSON.stringify({ event: 'ct_tailer_tick', ...summary }));
 					break;
 				}
-				const fanout = await runFanout(env, controller.scheduledTime, env.TAIL);
+				// A scheduled retry could replay a successful dispatch. The next minute resumes from durable cursors.
+				controller.noRetry();
+				const fanout = await runFanout(env, controller.scheduledTime, env.TAIL, { onInline: logShard });
 				console.log(JSON.stringify({ event: 'ct_tailer_fanout', ...fanout }));
 				break;
 			}
