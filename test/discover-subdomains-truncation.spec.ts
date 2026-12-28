@@ -193,6 +193,7 @@ describe('discover_subdomains — Certspotter pagination (defect B)', () => {
 					);
 				}
 				// Page 2: short page, no next link.
+				if (s.includes('after=102')) return Response.json([]);
 				return certspotterPage([issuance(101, ['page2-a.example.com']), issuance(102, ['page2-b.example.com'])], false);
 			}
 			return Response.json({ Status: 0, Answer: [] }, { status: 200 });
@@ -200,7 +201,8 @@ describe('discover_subdomains — Certspotter pagination (defect B)', () => {
 
 		const result = await discoverSubdomains('example.com');
 
-		expect(urls).toHaveLength(2);
+		expect(urls).toHaveLength(3);
+		expect(urls[2]).toContain('after=102');
 		// The cursor must be the LAST issuance id of the previous page.
 		expect(urls[1]).toContain('after=100');
 

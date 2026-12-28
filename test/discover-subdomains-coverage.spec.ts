@@ -273,12 +273,9 @@ describe('discover_subdomains — per-source coverage record', () => {
 
 		const result = await discoverSubdomains('example.com');
 
-		// Measured 2026-07-27: Certspotter's unauthenticated feed for bnz.co.nz
-		// spanned 2025-07-07 → 2026-07-27 only. Exhausting its index is therefore
-		// structurally incapable of covering an estate's certificate history.
 		const cs = result.coverage?.perSource.find((s) => s.source === 'certspotter');
-		expect(cs?.indexExhausted).toBe(true);
-		expect(cs?.historyWindow).toBe('recent-window');
+		expect(cs?.indexExhausted).toBe(false);
+		expect(cs?.historyWindow).toBe('unexpired-only');
 
 		// crt.sh is queried with `exclude=expired`, so even a healthy crt.sh only
 		// ever shows currently-valid certificates.
@@ -313,7 +310,7 @@ describe('discover_subdomains — issues[] carries the sample caveat', () => {
 		globalThis.fetch = vi.fn(async (url: string | URL | Request) => {
 			const s = typeof url === 'string' ? url : url instanceof URL ? url.toString() : (url as Request).url;
 			if (s.includes('crt.sh')) return Response.json([entry('a.example.com', 0)], { status: 200 });
-			return Response.json({ Status: 0, Answer: [] }, { status: 200 });
+			return Response.json([]);
 		});
 
 		const result = await discoverSubdomains('example.com');
@@ -724,6 +721,7 @@ describe('discover_subdomains — owned CT index (bv-ct-index) honest coverage (
 			}
 			if (s.includes('certspotter.com')) {
 				asked.push('certspotter');
+				if (s.includes('after=')) return Response.json([]);
 				return handlers.certspotter ? handlers.certspotter() : Response.json([], { status: 200 });
 			}
 			return Response.json({ Status: 0, Answer: [] }, { status: 200 });
@@ -769,13 +767,13 @@ describe('discover_subdomains — owned CT index (bv-ct-index) honest coverage (
 
 		const result = await discoverSubdomains('example.com', { fetch: binding as unknown as typeof fetch });
 
-		expect(asked).toEqual(['crtsh']);
+		expect(asked).toEqual(['certspotter', 'crtsh']);
 		// Union of the two: the index's name and crt.sh's historic one; shared names are deduped.
 		expect(result.subdomains.map((s) => s.subdomain).sort()).toEqual(['api.example.com', 'old-host.example.com']);
 		// crt.sh's richer record wins for a name both know.
 		expect(result.subdomains.find((s) => s.subdomain === 'api.example.com')?.issuer).toBe('R3');
 		expect(result.sources).toEqual(['certstream', 'crtsh']);
-		expect(result.coverage?.perSource.map((s) => s.source)).toEqual(['certstream', 'crtsh']);
+		expect(result.coverage?.perSource.map((s) => s.source)).toEqual(['certstream', 'certspotter', 'crtsh']);
 		expect(certstreamSource(result)).toMatchObject({
 			outcome: 'ok',
 			contributed: true,
@@ -794,7 +792,7 @@ describe('discover_subdomains — owned CT index (bv-ct-index) honest coverage (
 
 		const result = await discoverSubdomains('example.com', { fetch: binding as unknown as typeof fetch });
 
-		expect(asked).toEqual(['crtsh']);
+		expect(asked).toEqual(['certspotter', 'crtsh']);
 		expect(result.totalSubdomains).toBe(1);
 		expect(certstreamSource(result)).toMatchObject({ outcome: 'empty', contributed: false, indexExhausted: false });
 		expect(result.coverage?.contributing).toEqual(['crtsh']);
@@ -802,7 +800,7 @@ describe('discover_subdomains — owned CT index (bv-ct-index) honest coverage (
 		expect(result.coverage?.caveat).toMatch(/owned CT index, names observed since/);
 	});
 
-	it('(b) falls through to Certspotter when crt.sh fails, and records the failure beside the index', async () => {
+	it('(b) supplements the index with CertSpotter and avoids crt.sh on success', async () => {
 		const { discoverSubdomains } = await import('../src/tools/discover-subdomains');
 		const binding = enumerateBinding(['api.example.com'], ownedCoverage(30));
 		const asked = directBackends({
@@ -812,15 +810,14 @@ describe('discover_subdomains — owned CT index (bv-ct-index) honest coverage (
 
 		const result = await discoverSubdomains('example.com', { fetch: binding as unknown as typeof fetch });
 
-		expect(asked).toEqual(['crtsh', 'certspotter']);
+		expect(asked).toEqual(['certspotter', 'certspotter']);
 		expect(result.subdomains.map((s) => s.subdomain).sort()).toEqual(['api.example.com', 'vpn.example.com']);
 		expect(result.coverage?.perSource.map((s) => `${s.source}=${s.outcome}`)).toEqual([
 			'certstream=ok',
-			'crtsh=http_error',
 			'certspotter=ok',
 		]);
-		// crt.sh failed, so this is a floor (#866).
-		expect(result.countBasis).toBe('floor');
+		expect(result.coverage?.notConsulted).toContain('crtsh');
+		expect(result.countBasis).toBe('sample');
 	});
 
 	it('(b) keeps the index names as a floor when every direct source fails', async () => {
@@ -844,7 +841,7 @@ describe('discover_subdomains — owned CT index (bv-ct-index) honest coverage (
 
 		const result = await discoverSubdomains('example.com', { fetch: binding as unknown as typeof fetch });
 
-		expect(asked).toEqual(['crtsh']);
+		expect(asked).toEqual(['certspotter', 'crtsh']);
 		expect(result.subdomains.map((s) => s.subdomain).sort()).toEqual(['api.example.com', 'extra.example.com']);
 		expect(certstreamSource(result)).toMatchObject({ indexExhausted: false });
 		expect(result.countBasis).toBe('floor');
@@ -898,7 +895,7 @@ describe('discover_subdomains — owned CT index (bv-ct-index) honest coverage (
 
 		expect(binding).toHaveBeenCalledTimes(1);
 		expect(String(binding.mock.calls[0]?.[0])).toContain('/enumerate?');
-		expect(asked).toEqual(['crtsh']);
+		expect(asked).toEqual(['certspotter', 'crtsh']);
 		expect(result.totalSubdomains).toBe(1);
 		const cs = certstreamSource(result);
 		expect(cs).toMatchObject({ outcome, contributed: false });
@@ -966,7 +963,7 @@ describe('discover_subdomains — owned CT index (bv-ct-index) honest coverage (
 			expect(hit.cached).toBe(true);
 			expect(hit.subdomains).toEqual(refreshed.subdomains);
 			expect(binding).toHaveBeenCalledTimes(1);
-			expect(asked).toEqual(['crtsh']);
+			expect(asked).toEqual(['certspotter', 'crtsh']);
 		});
 
 		it('accepts an empty owned read corroborated by a public source and still honors force refresh', async () => {
@@ -982,7 +979,7 @@ describe('discover_subdomains — owned CT index (bv-ct-index) honest coverage (
 			const forced = await discoverSubdomains('example.com', index, undefined, { cacheKv: kv, forceRefresh: true });
 			expect(forced.cached).toBeFalsy();
 			expect(binding).toHaveBeenCalledTimes(2);
-			expect(asked).toEqual(['crtsh', 'crtsh']);
+			expect(asked).toEqual(['certspotter', 'crtsh', 'certspotter', 'crtsh']);
 		});
 
 		it('preserves a direct-only entry for last-known-good rescue on a total outage', async () => {
@@ -1052,7 +1049,7 @@ describe('discover_subdomains — owned CT index (bv-ct-index) honest coverage (
 				await vi.advanceTimersByTimeAsync(DISCOVER_SUBDOMAINS_SYNC_BUDGET_MS);
 				const result = await pending;
 
-				expect(consulted.slice(0, 2)).toEqual(['crtsh', 'certspotter']);
+				expect(consulted.slice(0, 2)).toEqual(['certspotter', 'crtsh']);
 				expect(aborted.length).toBeGreaterThan(0);
 				expect(aborted.every(Boolean)).toBe(true);
 				expect(result.subdomains.map((s) => s.subdomain)).toEqual(['api.example.com']);
@@ -1104,7 +1101,7 @@ describe('discover_subdomains — owned CT index (bv-ct-index) honest coverage (
 				deadlineMs: Date.now() + 24_000,
 			});
 
-			expect([...new Set(asked)]).toEqual(['crtsh', 'certspotter']);
+			expect([...new Set(asked)]).toEqual(['certspotter', 'crtsh']);
 			expect(result.subdomains.map((s) => s.subdomain)).toEqual(['api.example.com']);
 			expect(result.totalSubdomains).toBe(1);
 			expect(result.countBasis).toBe('floor');
@@ -1148,7 +1145,7 @@ describe('discover_subdomains — owned CT index (bv-ct-index) honest coverage (
 			const asked = directBackends({ crtsh: () => Response.json([entry('old-host.example.com', 0)], { status: 200 }) });
 			const second = await discoverSubdomains('example.com', { fetch: binding as unknown as typeof fetch }, undefined, { cacheKv: kv });
 
-			expect(asked).toEqual(['crtsh']);
+			expect(asked).toEqual(['certspotter', 'crtsh']);
 			expect(second.cached).toBeFalsy();
 			expect(second.subdomains.map((s) => s.subdomain).sort()).toEqual(['api.example.com', 'old-host.example.com']);
 		});
@@ -1290,7 +1287,7 @@ describe('discover_subdomains — owned CT index (bv-ct-index) honest coverage (
 			const asked = directBackends({ crtsh: () => Response.json([entry('old-host.example.com', 0)], { status: 200 }) });
 			const second = await discoverSubdomains('example.com', { fetch: binding as unknown as typeof fetch }, undefined, { cacheKv: kv });
 
-			expect(asked).toEqual(['crtsh']);
+			expect(asked).toEqual(['certspotter', 'crtsh']);
 			expect(second.cached).toBeFalsy();
 			expect(second.subdomains.map((s) => s.subdomain).sort()).toEqual(['api.example.com', 'old-host.example.com']);
 		});
@@ -1365,7 +1362,7 @@ describe('discover_subdomains — owned CT index (bv-ct-index) honest coverage (
 		const result = await discoverSubdomains('example.com', { fetch: binding as unknown as typeof fetch });
 
 		expect(asked).toEqual(['enumerate', 'sans']);
-		expect(backends).toEqual(['crtsh']);
+		expect(backends).toEqual(['certspotter', 'crtsh']);
 		expect(result.subdomains.map((s) => s.subdomain)).toEqual(['www.example.com']);
 		expect(certstreamSource(result)).toMatchObject({ outcome: 'http_error', contributed: false });
 		expect(result.coverage?.unavailable).toContain('certstream');
@@ -1446,7 +1443,7 @@ describe('discover_subdomains — owned CT index (bv-ct-index) honest coverage (
 
 				const result = await discoverSubdomains('example.com', { fetch: c.binding() as unknown as typeof fetch });
 
-				expect(asked).toEqual(['crtsh']);
+				expect(asked).toEqual(['certspotter', 'crtsh']);
 				expect(result.subdomains.map((s) => s.subdomain).sort()).toEqual(['api.example.com', 'extra.example.com']);
 				expect(certstreamSource(result)).toMatchObject({ contributed: true, indexExhausted: false });
 			});
@@ -1476,6 +1473,54 @@ describe('discover_subdomains — owned CT index (bv-ct-index) honest coverage (
 			expect(asked).toEqual([]);
 			expect(certstreamSource(result)).toMatchObject({ indexExhausted: true });
 		});
+	});
+
+	it('finishes owned pages under one budget and retains folded wildcard provenance and timing', async () => {
+		const { discoverSubdomains } = await import('../src/tools/discover-subdomains');
+		const coverage = ownedCoverage(400);
+		const seen = daysAgo(7);
+		const issued = daysAgo(1);
+		const row = indexEntry('api.example.com', seen, { wildcard: true, lastIssued: { status: 'observed', at: issued } });
+		const binding = vi.fn(async (input: RequestInfo | URL) => {
+			const url = new URL(input instanceof Request ? input.url : String(input));
+			const next = url.searchParams.get('cursor');
+			return Response.json({
+				domain: 'example.com', certificateCount: 1, timedOut: false,
+				subdomains: next ? ['api.example.com', '*.api.example.com'] : ['www.example.com'],
+				entries: next ? [row] : [], cursor: next ? null : 'opaque+/=',
+				truncated: !next, coverage: { ...coverage, truncated: !next },
+			});
+		});
+		const asked = directBackends({ crtsh: () => Response.json([]) });
+		const result = await discoverSubdomains('example.com', { fetch: binding });
+		expect(binding).toHaveBeenCalledTimes(2);
+		expect(String(binding.mock.calls[1][0])).toContain('cursor=opaque%2B%2F%3D');
+		expect(asked).toEqual([]);
+		expect(result.sourceIndexExhausted).toBe(true);
+		expect(result).toMatchObject({ totalSubdomains: 3, concreteSubdomains: 1, wildcardBases: 1, uniqueIssuers: ['R11'] });
+		expect(result.subdomains.find((s) => s.subdomain === 'api.example.com')).toMatchObject({
+			firstSeen: seen, lastSeen: issued, issuer: 'R11', wildcardBase: true, notAfter: row.notAfter,
+		});
+		expect(result.subdomains.find((s) => s.isWildcard)?.wildcardBase).toBeUndefined();
+	});
+
+	it('keeps a repeated owned cursor and a throttled CertSpotter continuation as a floor and tries crt.sh last', async () => {
+		const { discoverSubdomains } = await import('../src/tools/discover-subdomains');
+		const binding = enumerateBinding(['idx.example.com'], ownedCoverage(400, { truncated: true }), { cursor: 'repeated' });
+		const requests: string[] = [];
+		globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+			const url = new URL(input instanceof Request ? input.url : String(input));
+			requests.push(url.hostname);
+			if (url.hostname === 'crt.sh') return Response.json([entry('extra.example.com', 1)]);
+			if (url.searchParams.has('after')) return new Response(null, { status: 429 });
+			return Response.json([issuance(1, ['recent.example.com'])]);
+		});
+		const result = await discoverSubdomains('example.com', { fetch: binding });
+		expect(binding).toHaveBeenCalledTimes(2);
+		expect(requests).toEqual(['api.certspotter.com', 'api.certspotter.com', 'crt.sh']);
+		expect(result.subdomains.map((s) => s.subdomain).sort()).toEqual(['extra.example.com', 'idx.example.com', 'recent.example.com']);
+		expect(result.countBasis).toBe('floor');
+		expect(result.sourceIndexExhausted).toBe(false);
 	});
 
 	describe('index-only names carry /enumerate entries[] timing (L3)', () => {

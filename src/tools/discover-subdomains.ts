@@ -14,7 +14,7 @@
  *      because a recent enumeration is the answer rather than a fallback and
  *      re-querying only spends scarce provider quota, then
  *   1. bv-certstream-worker binding (fast, cached) when present, then
- *   2. direct public sources in order — crt.sh → Certspotter — each with a
+ *   2. direct public sources in order — CertSpotter → crt.sh — each with a
  *      bounded retry and a per-source `ct_source` health log (a public-suffix
  *      apex such as `govt.nz` skips Certspotter entirely — it refuses that
  *      input class categorically — and gives crt.sh the full budget, #1004),
@@ -48,10 +48,8 @@ import { readCtIndexFault } from '../lib/ct-index-fault';
  * Synchronous handler budget for `discover_subdomains` (ms).
  *
  * The MCP handler enforces a hard 28s wall-clock guillotine on each tool call
- * (`TOOL_CALL_TIMEOUT_MS`). Cold-cache worst case for this tool can chain:
- *   certstream /enumerate (~10s) → certstream /sans (~10s) → crt.sh fallback (~10s)
- * = ~30s, which trips the guillotine and throws away whatever the earlier
- * stages already gathered. The handler passes this budget as `deadlineMs` so
+ * (`TOOL_CALL_TIMEOUT_MS`). A cold request can paginate the owned index,
+ * paginate CertSpotter and still need crt.sh. The handler passes this budget as `deadlineMs` so
  * the orchestrator can short-circuit between stages and return the best
  * partial result before the outer race kills it.
  *
@@ -75,7 +73,7 @@ export const DISCOVER_SUBDOMAINS_SYNC_BUDGET_MS = 24_000;
  *
  * This does NOT risk the ~24s handler budget: {@link CERTSPOTTER_PAGE_BUDGET_MS}
  * is re-checked against the caller's real deadline before every page after the
- * first, so a slow crt.sh attempt ahead of this one still clamps pagination — the
+ * first, so a slow owned index request still clamps pagination — the
  * caller's budget stays authoritative and the stop is non-fatal (pages already
  * read are kept, `enumerationComplete: false`).
  */
@@ -346,6 +344,9 @@ interface CrtShEntry {
 
 /** A discovered subdomain with certificate metadata. */
 export interface DiscoveredSubdomain {
+	/** Folded wildcard base. The index cannot prove a separate exact SAN. */
+	wildcardBase?: boolean;
+	notAfter?: string;
 	subdomain: string;
 	firstSeen: string;
 	lastSeen: string;
@@ -472,8 +473,8 @@ export interface SubdomainDiscoveryResult {
 	 *    {@link minSubdomainsObserved} is present.
 	 *
 	 * Deliberately NOT derived from `coverage.degraded`, which is true on every
-	 * run (the direct ladder is crt.sh → Certspotter-as-fallback, so a healthy
-	 * crt.sh answer always leaves Certspotter `notConsulted`) and therefore
+	 * run (the direct ladder is CertSpotter → crt.sh-as-fallback, so a healthy
+	 * CertSpotter answer leaves crt.sh `notConsulted`) and therefore
 	 * cannot discriminate. Measured 2026-08-31 (anthropic.com): crt.sh
 	 * `http_error`, Certspotter the only contributor with its recent-window index
 	 * exhausted — and `totalSubdomains: 107` shipped shaped exactly like a
@@ -491,12 +492,14 @@ export interface SubdomainDiscoveryResult {
 	 */
 	minSubdomainsObserved?: number;
 	/**
-	 * {@link totalSubdomains} minus {@link wildcardCerts}: names that can resolve
+	 * {@link totalSubdomains} minus wildcard patterns and inferred bases: names that can resolve
 	 * to a host. A wildcard (`*.example.com`) is a PATTERN — a certificate
 	 * observation, not a subdomain — and a prior sweep measured wildcards plus
 	 * dead-but-certificated hosts inflating CT counts ~1.6× over live estate.
 	 */
 	concreteSubdomains?: number;
+	/** Folded wildcard bases without independent evidence of a concrete name. */
+	wildcardBases?: number;
 }
 
 /** See {@link SubdomainDiscoveryResult.countBasis}. */
@@ -530,10 +533,12 @@ function countContract(
 	total: number,
 	wildcardCerts: number,
 	basis: SubdomainCountBasis,
-): { countBasis: SubdomainCountBasis; concreteSubdomains: number; minSubdomainsObserved?: number } {
+	wildcardBases = 0,
+): { countBasis: SubdomainCountBasis; wildcardBases?: number; concreteSubdomains: number; minSubdomainsObserved?: number } {
 	return {
 		countBasis: basis,
-		concreteSubdomains: Math.max(0, total - wildcardCerts),
+		concreteSubdomains: Math.max(0, total - wildcardCerts - wildcardBases),
+		...(wildcardBases ? { wildcardBases } : {}),
 		...(basis === 'floor' ? { minSubdomainsObserved: total } : {}),
 	};
 }
@@ -549,7 +554,7 @@ function withCountContract(result: SubdomainDiscoveryResult): SubdomainDiscovery
 	const { minSubdomainsObserved: _min, ...rest } = result;
 	const basis = countBasisFor(result);
 	const issues = basis === 'floor' ? refloorCaveat(rest, basis) : rest.issues;
-	return { ...rest, issues, ...countContract(result.totalSubdomains, result.wildcardCerts, basis) };
+	return { ...rest, issues, ...countContract(result.totalSubdomains, result.wildcardCerts, basis, result.wildcardBases) };
 }
 
 /**
@@ -566,7 +571,7 @@ function refloorCaveat(result: Omit<SubdomainDiscoveryResult, 'minSubdomainsObse
 	const coverage = result.coverage ?? buildCtCoverage(attemptsFromSources(result.sources, result.sourceIndexExhausted ?? true));
 	// Short on purpose: it must fit beside the lead under the 200-char compact cap.
 	const why = result.stale ? ' Served STALE from cache: no live CT source answered this call.' : undefined;
-	const caveat = sampleCaveatIssue(coverage, result.totalSubdomains, result.wildcardCerts, basis, why);
+	const caveat = sampleCaveatIssue(coverage, result.totalSubdomains, result.wildcardCerts, basis, why, result.wildcardBases);
 	const others = result.issues.filter((i) => i.type !== 'ct_sample_not_inventory');
 	return [caveat, ...others];
 }
@@ -590,6 +595,7 @@ interface EnumerationMeta {
 
 /** One name from a metadata-poor source; see {@link EnumerationMeta.extraNames}. */
 interface ExtraName {
+	wildcardBase?: boolean;
 	name: string;
 	firstSeen?: string;
 	lastSeen?: string;
@@ -659,6 +665,7 @@ function extractIssuerCN(issuerName: string): string {
 
 /** Internal tracking state for a subdomain across multiple certificates. */
 interface SubdomainTracker {
+	wildcardBase?: boolean;
 	subdomain: string;
 	firstSeen: string;
 	lastSeen: string;
@@ -680,6 +687,7 @@ interface CertstreamEnumerateResponse {
 	error?: string;
 	/** Owned CT index only: this page is not the whole set (`cursor` would continue it). */
 	truncated?: boolean;
+	cursor?: string | null;
 	/** Owned CT index only: per-name `{name, firstSeen, notAfter, issuer, wildcard}`; read by {@link parseOwnedEntries}. */
 	entries?: unknown;
 	/** Owned CT index only (`bv-ct-index`); absent from a legacy certstream upstream. Parsed by {@link parseOwnedIndexCoverage}. */
@@ -770,7 +778,7 @@ export async function discoverSubdomains(
 	}
 
 	// Direct public CT sources, tried in order with per-source health logging
-	// and a bounded retry: crt.sh (rich metadata) → Certspotter (names + dates).
+	// and a bounded retry: CertSpotter (unexpired issuances) then crt.sh.
 	const direct = await queryDirectSources(domain, options);
 	if (ownedSupplement && (direct.available || ownedSupplement.names.length > 0)) {
 		// Both direct sources failed. The production budget never reaches the deadline branch above,
@@ -838,7 +846,7 @@ async function ownedIndexFloor(
 
 /**
  * Merge a young or truncated owned-index (`bv-ct-index`) answer with whatever the
- * direct sources (crt.sh → Certspotter) produced on this call.
+ * direct sources (CertSpotter → crt.sh) produced on this call.
  *
  * The index keeps source label `certstream` (it names the binding, not the vendor)
  * and is reported as contributing but NOT index-exhausted. The merged count is
@@ -896,6 +904,8 @@ function cachedExtraName(sd: DiscoveredSubdomain): ExtraName {
 		issuer: sd.issuer,
 		certCount: sd.certCount,
 		expired: sd.isExpired,
+		wildcardBase: sd.wildcardBase,
+		notAfter: sd.notAfter,
 	};
 }
 
@@ -914,10 +924,12 @@ function parseOwnedEntries(raw: unknown): Map<string, Omit<ExtraName, 'name'>> {
 		const r = row as Record<string, unknown>;
 		if (typeof r.name !== 'string') continue;
 		const firstSeen = isoOrUndefined(r.firstSeen);
-		const lastSeen = isoOrUndefined(r.lastSeen);
+		const issued = r.lastIssued as { status?: string; at?: unknown } | undefined;
+		const lastSeen = isoOrUndefined(r.lastSeen) ?? isoOrUndefined(issued?.status === 'observed' ? issued.at : r.notBefore);
 		const notAfter = isoOrUndefined(r.notAfter);
 		const issuer = typeof r.issuer === 'string' && r.issuer.trim() ? extractIssuerCN(r.issuer).slice(0, 128) : undefined;
 		out.set(r.name.trim().toLowerCase().replace(/\.$/, ''), {
+			...(r.wildcard === true ? { wildcardBase: true } : {}),
 			...(firstSeen ? { firstSeen } : {}),
 			...(lastSeen ? { lastSeen } : {}),
 			...(notAfter ? { notAfter } : {}),
@@ -1014,6 +1026,7 @@ export function buildResultFromEntries(domain: string, rawEntries: CrtShEntry[],
 			latestNotAfter: extra.notAfter ?? '',
 			latestIssuer: extra.issuer ?? '',
 			certCount: extra.certCount ?? 1,
+			...(extra.wildcardBase && !name.startsWith('*.') ? { wildcardBase: true } : {}),
 			isWildcard: name.startsWith('*.'),
 			allExpired: extra.expired ?? (extra.notAfter ? new Date(extra.notAfter) < now : false),
 		});
@@ -1024,6 +1037,8 @@ export function buildResultFromEntries(domain: string, rawEntries: CrtShEntry[],
 	for (const tracker of trackers.values()) {
 		allSubdomains.push({
 			subdomain: tracker.subdomain,
+			...(tracker.wildcardBase ? { wildcardBase: true } : {}),
+			...(tracker.latestNotAfter ? { notAfter: tracker.latestNotAfter } : {}),
 			firstSeen: tracker.firstSeen,
 			lastSeen: tracker.lastSeen,
 			issuer: tracker.latestIssuer,
@@ -1127,10 +1142,10 @@ export function buildResultFromEntries(domain: string, rawEntries: CrtShEntry[],
 
 	const sourceIndexExhausted = (meta?.sourceIndexExhausted ?? true) && !entryCapHit;
 	const flags = enumerationFlags(allSubdomains.length, subdomains.length, meta?.sources, sourceIndexExhausted, meta?.attempts);
-	const count = countContract(allSubdomains.length, wildcardCerts, countBasisFor(flags));
+	const count = countContract(allSubdomains.length, wildcardCerts, countBasisFor(flags), allSubdomains.filter((s) => s.wildcardBase).length);
 	// Prepended, not appended: a caller that truncates the issue list for display
 	// must not lose the one line saying the list itself is a floor.
-	if (flags.coverage) issues.unshift(sampleCaveatIssue(flags.coverage, allSubdomains.length, wildcardCerts, count.countBasis));
+	if (flags.coverage) issues.unshift(sampleCaveatIssue(flags.coverage, allSubdomains.length, wildcardCerts, count.countBasis, undefined, count.wildcardBases));
 
 	return {
 		domain,
@@ -1201,6 +1216,7 @@ function sampleCaveatIssue(
 	basis: SubdomainCountBasis,
 	/** Overrides the derived "why" clause under a floor — e.g. a stale re-serve, where no source on THIS call failed. */
 	whyOverride?: string,
+	wildcardBases = 0,
 ): SubdomainIssue {
 	// Kept SHORT deliberately, and BOUNDED: `formatCompact`/`formatFull` push issue
 	// details through `sanitizeOutputText(…, 200|300)`, so a detail that carried the
@@ -1213,7 +1229,7 @@ function sampleCaveatIssue(
 	const answered = coverage.contributing.length > 0 ? coverage.contributing.join(', ') : 'no source';
 	if (basis === 'floor') {
 		const failed = coverage.perSource.filter((s) => sourceFailed(s.outcome)).map((s) => s.source);
-		const lead = `At least ${total} subdomains observed (${concreteWildcardSplit(total, wildcardCerts)}) — a FLOOR, not a count: recall was cut on this call.`;
+		const lead = `At least ${total} subdomains observed (${concreteWildcardSplit(total, wildcardCerts, wildcardBases)}) — a FLOOR, not a count: recall was cut on this call.`;
 		const why =
 			whyOverride ??
 			(failed.length > 0 ? ` Failed: ${failed.join(', ')}; answered: ${answered}.` : ` Answered: ${answered}; index not read to the end.`);
@@ -1234,9 +1250,9 @@ function sampleCaveatIssue(
 }
 
 /** `"97 concrete, 10 wildcard patterns"` — the split every headline carries (#866). */
-function concreteWildcardSplit(total: number, wildcardCerts: number): string {
-	const concrete = Math.max(0, total - wildcardCerts);
-	return `${concrete} concrete, ${wildcardCerts} wildcard pattern${wildcardCerts === 1 ? '' : 's'}`;
+function concreteWildcardSplit(total: number, wildcardCerts: number, wildcardBases = 0): string {
+	const concrete = Math.max(0, total - wildcardCerts - wildcardBases);
+	return `${concrete} concrete, ${wildcardCerts} wildcard pattern${wildcardCerts === 1 ? '' : 's'}` + (wildcardBases ? `, ${wildcardBases} inferred from wildcards` : '');
 }
 
 /**
@@ -1456,12 +1472,6 @@ async function fetchCrtShEntries(domain: string, signal: AbortSignal): Promise<S
 	}
 }
 
-/** True when a Certspotter response advertises another page (`Link: …; rel="next"`). */
-function hasNextCertspotterPage(response: Response): boolean {
-	const link = response.headers.get('link');
-	return typeof link === 'string' && /rel\s*=\s*"?next"?/i.test(link);
-}
-
 /**
  * Fetch + parse Certspotter issuances into normalized {@link CrtShEntry}s so the
  * shared aggregation applies unchanged. `not_before`/`not_after` are best-effort.
@@ -1477,7 +1487,7 @@ function hasNextCertspotterPage(response: Response): boolean {
  * **silently ignores `&limit=` without an API key**, so a single request is
  * page 1 of N — for bnz.co.nz that was 140 names reported out of 165 the index
  * actually holds. We follow `Link: <…>; rel="next"` by re-requesting with
- * `&after=<last issuance id>` until an empty page, a missing next link, a repeated cursor,
+ * `&after=<last issuance id>` until an empty page, a missing or repeated cursor,
  * {@link MAX_CT_PAGES}, or the caller's budget stops us.
  *
  * Failure posture is asymmetric on purpose: a failure on page 1 is a SOURCE
@@ -1562,6 +1572,12 @@ export async function fetchCertspotterEntries(
 			}
 
 			const page = parsed as CertspotterIssuance[];
+			if (page.some((item) => !Array.isArray(item?.dns_names) || !item.dns_names.length || item.dns_names.some((n) => typeof n !== 'string'))) {
+				if (!entries.length) return { entries: [], outcome: 'error', failurePhase: 'response_parse' };
+				diagnostics.failurePhase = 'response_parse';
+				stopIncomplete();
+				break;
+			}
 			pagesRead++;
 			const cursor = page.at(-1)?.id;
 			const lastId = typeof cursor === 'string' || typeof cursor === 'number' ? String(cursor) : undefined;
@@ -1582,8 +1598,8 @@ export async function fetchCertspotterEntries(
 				});
 			}
 
-			// Index exhausted, or the server says this is the last page.
-			if (page.length === 0 || !hasNextCertspotterPage(response)) break;
+			// SSLMate specifies an empty terminal page. Link is optional and does not prove exhaustion.
+			if (page.length === 0) break;
 			// A next page exists but we cannot address it (no usable cursor) or we
 			// have spent the page budget — either way the enumeration is partial.
 			if (!lastId || repeatedCursor || pagesRead >= MAX_CT_PAGES) {
@@ -1650,7 +1666,7 @@ function delayWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
  *               many sources agreed — CT-log absence is never positive proof).
  *
  * Ordering is **failover-first, retry-second**: pass 1 tries every source once
- * (crt.sh → Certspotter) before any source is retried. Re-asking a source that
+ * (CertSpotter → crt.sh) before any source is retried. Re-asking a source that
  * just timed out is the worst use of a tight budget — it costs another full
  * timeout and delays the source that would actually rescue the caller. A pass
  * that ends with at least one authoritative `empty` and no `ok` stops there
@@ -1684,8 +1700,8 @@ async function queryDirectSources(
 		timeoutMs: number;
 		fetch: (d: string, signal: AbortSignal, options?: DiscoverSubdomainsOptions) => Promise<SourceResult>;
 	}> = [
-		{ name: 'crtsh', timeoutMs: pslApex ? CT_SOURCE_TIMEOUT_MS_PSL_APEX : CT_SOURCE_TIMEOUT_MS, fetch: fetchCrtShEntries },
 		{ name: 'certspotter', timeoutMs: CERTSPOTTER_TIMEOUT_MS, fetch: fetchCertspotterEntries },
+		{ name: 'crtsh', timeoutMs: pslApex ? CT_SOURCE_TIMEOUT_MS_PSL_APEX : CT_SOURCE_TIMEOUT_MS, fetch: fetchCrtShEntries },
 	];
 
 	// True once ANY source has returned an authoritative "no subdomains"
@@ -1693,6 +1709,7 @@ async function queryDirectSources(
 	// first-source empty is never reported until at least one other source
 	// has had a chance to corroborate it or supersede it with real data.
 	let sawEmpty = false;
+	let partial: CrtShEntry[] | undefined;
 
 	// Per-source attempt log for the coverage record. Last outcome per source
 	// wins across retry passes; a source never reached stays out entirely so
@@ -1746,7 +1763,9 @@ async function queryDirectSources(
 			// answer already gathered from an earlier source in this loop is real
 			// information — surface it rather than downgrading to a bare outage
 			// just because we ran out of budget to corroborate further.
+			if (!deadlineExceeded(options) && !hasBudgetFor(options, source.timeoutMs) && source.name === 'certspotter' && hasBudgetFor(options, CT_SOURCE_TIMEOUT_MS)) continue;
 			if (deadlineExceeded(options) || !hasBudgetFor(options, source.timeoutMs)) {
+				if (partial) break;
 				return sawEmpty ? { available: true, entries: [], attempts: attempts() } : { available: false, entries: [], attempts: attempts() };
 			}
 			if (await sourceCooldownActive(source.name, options)) {
@@ -1778,6 +1797,23 @@ async function queryDirectSources(
 			// `empty` outcome must NOT short-circuit, because a source that answers
 			// "nothing" is not authoritative until every source has been tried.
 			if (res.outcome === 'ok') {
+				if (source.name === 'certspotter' && res.enumerationComplete === false) {
+					partial = res.entries;
+					continue;
+				}
+				if (partial) {
+					// Keep tertiary-only names without counting overlapping names twice.
+					const known = new Set(partial.flatMap((e) => e.name_value.toLowerCase().split('\n').map((s) => s.trim())));
+					const extra = res.entries.flatMap((e) => {
+						if (typeof e?.name_value !== 'string') return [];
+						const names = e.name_value.split('\n').filter((n) => !known.has(n.trim().toLowerCase()));
+						return names.length ? [{ ...e, name_value: names.join('\n') }] : [];
+					});
+					return {
+						available: true, entries: [...partial, ...extra], sources: ['certspotter', 'crtsh'],
+						sourceIndexExhausted: false, attempts: attempts(),
+					};
+				}
 				return {
 					available: true,
 					entries: res.entries,
@@ -1791,6 +1827,7 @@ async function queryDirectSources(
 			// next source instead of short-circuiting.
 		}
 
+		if (partial) return { available: true, entries: partial, sources: ['certspotter'], sourceIndexExhausted: false, attempts: attempts() };
 		// A full pass completed without any source returning real data. An
 		// authoritative empty from at least one source is a real (if
 		// unconfirmed) answer — report it rather than burning a retry pass
@@ -1942,7 +1979,7 @@ function completeEnumerateFastPath(
 	}
 	const ownedCoverage = owned ?? undefined;
 	return {
-		result: buildCertstreamResult(domain, data.subdomains, data.certificateCount, undefined, ownedCoverage),
+		result: buildCertstreamResult(domain, data.subdomains, data.certificateCount, undefined, ownedCoverage, data.entries),
 		attempt: certstreamAttempt('ok', true, ownedCoverage),
 	};
 }
@@ -1953,6 +1990,9 @@ function completeEnumerateFastPath(
  */
 function enumerateFastPath(domain: string, data: CertstreamEnumerateResponse): CertstreamFastPath | null {
 	const owned = ownedIndexFromResponse(data);
+	if (owned && data.timedOut) {
+		return ownedPartialFastPath(domain, data.subdomains, data.certificateCount, { ...owned, truncated: true }, data.entries);
+	}
 	if (!data.timedOut) return completeEnumerateFastPath(domain, data, owned);
 	// #575's partial semantics, now also carrying #573's upstream metadata so the
 	// timed-out enumeration is reported incomplete rather than merely `partial`.
@@ -1998,7 +2038,7 @@ function sansAnswer(domain: string, data: CertstreamSansResponse): CertstreamFas
 		};
 	}
 	// timedOut:true with an empty list — no result so the orchestrator falls
-	// through to the direct public sources (crt.sh → Certspotter) instead of
+	// through to the direct public sources (CertSpotter → crt.sh) instead of
 	// treating this as a confident zero.
 	return { result: null, attempt: certstreamAttempt('timeout', false) };
 }
@@ -2049,6 +2089,7 @@ async function queryCertstream(
 		return { result: null };
 	}
 
+	const pageDeadline = Math.min(Date.now() + CT_SOURCE_TIMEOUT_MS, (options?.deadlineMs ?? Infinity) - CERTSPOTTER_TIMEOUT_MS);
 	const enumerate = await queryCertstreamEndpoint<CertstreamEnumerateResponse>(
 		'enumerate',
 		domain,
@@ -2056,6 +2097,45 @@ async function queryCertstream(
 		certstreamAuthToken,
 		options,
 	);
+	// Read continuations under one shared budget. Keep the verified prefix on
+	// cancellation, cursor loops, a source change or a failed continuation.
+	const first = enumerate.data;
+	const initial = first && ownedIndexFromResponse(first);
+	if (enumerateHealthy(first) && initial && first.cursor) {
+		initial.truncated = true;
+		first.truncated = true;
+	}
+	if (enumerateHealthy(first) && initial?.truncated && !first.timedOut) {
+		const seen = new Set<string>();
+		const entries = Array.isArray(first.entries) ? [...first.entries] : [];
+		const names = new Set(first.subdomains);
+		let cursor = first.cursor;
+		let count = first.certificateCount;
+		let coverage = initial;
+		while (typeof cursor === 'string' && cursor && !seen.has(cursor) && seen.size < MAX_CT_PAGES - 1) {
+			const remaining = pageDeadline - Date.now();
+			if (remaining <= 0 || deadlineExceeded(options)) break;
+			seen.add(cursor);
+			const next = await queryCertstreamEndpoint<CertstreamEnumerateResponse>(
+				'enumerate', domain, certstream, certstreamAuthToken, options, cursor, remaining,
+			);
+			const page = next.data;
+			if (!enumerateHealthy(page) || page.timedOut || (page.domain && page.domain !== domain)) break;
+			const meta = ownedIndexFromResponse(page);
+			if (!meta || meta.indexStartedAt !== coverage.indexStartedAt || !Number.isSafeInteger(page.certificateCount)) break;
+			for (const name of page.subdomains) names.add(name);
+			if (Array.isArray(page.entries)) entries.push(...page.entries);
+			count += page.certificateCount;
+			// Never promote a stale/lagging earlier page based on a later healthy one.
+			const prior = { ...coverage, truncated: false };
+			coverage = ownedIndexIsPartial(prior) ? { ...prior, truncated: meta.truncated } : meta;
+			if (!meta.truncated && !page.cursor) break;
+			coverage.truncated = true;
+			cursor = page.cursor;
+		}
+		enumerate.data = { ...first, entries, subdomains: [...names], certificateCount: count, truncated: coverage.truncated,
+			coverage: { ...coverage, source: 'bv-ct-index' } };
+	}
 	const stage = enumerateStage(domain, enumerate);
 	if (stage.fast) return stage.fast;
 
@@ -2127,7 +2207,7 @@ function ownedPartialFastPath(
 	owned: OwnedIndexCoverage,
 	rawEntries: unknown,
 ): CertstreamFastPath {
-	const result = buildCertstreamResult(domain, names, certificateCount, { truncated: true }, owned);
+	const result = buildCertstreamResult(domain, names, certificateCount, { truncated: true }, owned, rawEntries);
 	const contributed = result.totalSubdomains > 0;
 	return {
 		result,
@@ -2173,12 +2253,15 @@ async function queryCertstreamEndpoint<T>(
 	certstream: { fetch: typeof fetch },
 	certstreamAuthToken?: string,
 	options?: DiscoverSubdomainsOptions,
+	cursor?: string,
+	timeoutMs: number = CT_SOURCE_TIMEOUT_MS,
 ): Promise<CertstreamEndpointOutcome<T>> {
-	const composed = composeAbortSignal(CT_SOURCE_TIMEOUT_MS, options?.signal);
+	const composed = composeAbortSignal(timeoutMs, options?.signal);
 
 	try {
+		const continuation = cursor ? '&cursor=' + encodeURIComponent(cursor) : '';
 		const forceRefreshParam = options?.forceRefresh ? '&force_refresh=true' : '';
-		const response = await certstream.fetch(`https://certstream/${path}?domain=${encodeURIComponent(domain)}${forceRefreshParam}`, {
+		const response = await certstream.fetch(`https://certstream/${path}?domain=${encodeURIComponent(domain)}${forceRefreshParam}${continuation}`, {
 			headers: certstreamHeaders(certstreamAuthToken),
 			signal: composed.signal,
 		});
@@ -2247,7 +2330,9 @@ function buildCertstreamResult(
 	certificateCount: number | undefined,
 	upstream?: { truncated?: boolean; timedOut?: boolean },
 	owned?: OwnedIndexCoverage,
+	rawEntries?: unknown,
 ): SubdomainDiscoveryResult {
+	const entries = parseOwnedEntries(rawEntries);
 	const domainLower = domain.toLowerCase();
 	const domainSuffix = `.${domainLower}`;
 	const subdomains: DiscoveredSubdomain[] = [];
@@ -2261,14 +2346,17 @@ function buildCertstreamResult(
 		if (!isWildcard && comparable === domainLower) continue;
 		if (comparable !== domainLower && !comparable.endsWith(domainSuffix)) continue;
 
+		const entry = entries.get(comparable);
 		subdomains.push({
 			subdomain: lower,
-			firstSeen: '',
-			lastSeen: '',
-			issuer: '',
+			firstSeen: entry?.firstSeen ?? '',
+			lastSeen: entry?.lastSeen ?? entry?.firstSeen ?? '',
+			issuer: entry?.issuer ?? '',
+			...(entry?.notAfter ? { notAfter: entry.notAfter } : {}),
+			...(entry?.wildcardBase && !isWildcard ? { wildcardBase: true } : {}),
 			certCount: 1,
 			isWildcard,
-			isExpired: false,
+			isExpired: entry?.notAfter ? Date.parse(entry.notAfter) < Date.now() : false,
 		});
 	}
 
@@ -2338,9 +2426,9 @@ function buildCertstreamResult(
 	]);
 	// A timed-out / truncated upstream read is `sourceIndexExhausted: false`, so
 	// the floor is decided here even though `partial: true` is spread on later.
-	const count = countContract(dedupedAll.length, wildcardCerts, countBasisFor(flags));
+	const count = countContract(dedupedAll.length, wildcardCerts, countBasisFor(flags), dedupedAll.filter((s) => s.wildcardBase).length);
 	if (flags.coverage && dedupedAll.length > 0) {
-		issues.unshift(sampleCaveatIssue(flags.coverage, dedupedAll.length, wildcardCerts, count.countBasis));
+		issues.unshift(sampleCaveatIssue(flags.coverage, dedupedAll.length, wildcardCerts, count.countBasis, undefined, count.wildcardBases));
 	}
 
 	return {
@@ -2349,8 +2437,8 @@ function buildCertstreamResult(
 		totalCertificates: certificateCount ?? dedupedAll.length,
 		subdomains: deduped,
 		wildcardCerts,
-		expiredCerts: 0,
-		uniqueIssuers: [],
+		expiredCerts: dedupedAll.filter((s) => s.isExpired).length,
+		uniqueIssuers: [...new Set(dedupedAll.map((s) => s.issuer).filter(Boolean))],
 		issues,
 		...flags,
 		...count,
@@ -2619,7 +2707,7 @@ function partialBanner(): string {
  * render as a bare count by omission.
  */
 function headlineCount(result: SubdomainDiscoveryResult): string {
-	const split = concreteWildcardSplit(result.totalSubdomains, result.wildcardCerts);
+	const split = concreteWildcardSplit(result.totalSubdomains, result.wildcardCerts, result.wildcardBases);
 	const basis = result.countBasis ?? countBasisFor(result);
 	return basis === 'floor'
 		? `at least ${result.totalSubdomains} subdomains observed (${split})`

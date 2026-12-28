@@ -149,7 +149,7 @@ describe('discoverSubdomains — multi-source resilience', () => {
 
 		// First pass must be one attempt per source, in failover order — NOT
 		// ['crtsh','crtsh',...].
-		expect(order.slice(0, 2)).toEqual(['crtsh', 'certspotter']);
+		expect(order.slice(0, 2)).toEqual(['certspotter', 'crtsh']);
 	});
 
 	it('emits a per-source health log line for each attempted CT source', async () => {
@@ -251,7 +251,7 @@ describe('discoverSubdomains — multi-source resilience', () => {
 			return new Response(null, { status: host === 'crt.sh' ? 502 : 429 });
 		});
 		const result = await discoverSubdomains('example.test');
-		expect(requests).toEqual(['crt.sh', 'api.certspotter.com', 'crt.sh']);
+		expect(requests).toEqual(['api.certspotter.com', 'crt.sh', 'crt.sh']);
 		expect(result.coverage?.perSource.find((s) => s.source === 'certspotter')).toMatchObject({
 			outcome: 'rate_limited',
 			httpStatus: 429,
@@ -583,7 +583,7 @@ describe('discovery handler — caller result and Analytics Engine wire format',
 		await discover();
 		expect(ctFetchCount(followup)).toBeGreaterThan(0);
 		expect(calls.map(({ blobs, units }) => [blobs[1], blobs[2], blobs[7], blobs[15], ...units])).toEqual([
-			['pass', 'ok', 'miss', 'completed', 1, 1],
+			['pass', 'ok', 'miss', 'completed', 2, 1],
 			['pass', 'ok', 'hit', 'completed', 0, 0],
 			['pass', 'ok', 'stale', 'upstream_rate_limited', 2, 0],
 			['pass', 'ok', 'stale', 'upstream_rate_limited', 1, 0],
