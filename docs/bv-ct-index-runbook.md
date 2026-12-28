@@ -379,11 +379,13 @@ RFC 6962 logs serve 32 entries a page however many are asked for. Head reads tha
 
 The fix, in the tailer since 2026-10-23:
 
-- The cron splits the logs into four shards, furthest behind first, and sends each as one message to the `bv-ct-index-tail` queue.
+- The cron splits the logs into four shards, furthest behind first. It runs the paced Nimbus shard in the scheduler after
+  dispatching its siblings to `bv-ct-index-tail`, `bv-ct-index-tail-b` and `bv-ct-index-tail-c`. Separate queues prevent a
+  long Hetu read from delaying the start of unrelated shards. Dispatch each shard once and preserve its original ID.
   Each queue consumer invocation is its own top-level invocation, so each shard gets its own six header slots and subrequest
   limit. A service binding to the Worker itself would not: a Worker reached through a service binding shares the caller's
   connection limit ([Workers limits](https://developers.cloudflare.com/workers/platform/limits/#simultaneous-open-connections)).
-- A shard starting over 50 seconds after its scheduled tick is dropped unread (`ct_tailer_shard_skipped`, `skipped: "stale"`).
+- A shard starting at least 50 seconds after its scheduled tick is dropped unread (`ct_tailer_shard_skipped`, `skipped: "stale"`).
   The next tick plans from the saved cursors. Compare `scheduledAgeMs` with `queueAgeMs` at consumer start to separate
   time before enqueue from time waiting in the queue. Neither includes the shard's own fetch time.
 - A visit asks for up to four pages or tiles of one log at once. RFC 6962 logs need matching short replies in a window
@@ -392,13 +394,16 @@ The fix, in the tailer since 2026-10-23:
 - A request's timeout starts when it gets a header slot, not while it waits for one. A request that gets its slot after the fetch
   phase has ended is not sent, so queued requests cannot run into the next tick.
 - A log's rows count as sent, for skipping the same rows on another log, only once its own sends have resolved.
-- The fetch phase is 35 seconds, up to 3,000 fetches per shard. Rows are sent once a log holds 2,000 of them, so memory stays
+- Start reads for up to 35 seconds, stopping by second 50, with at most 3,000 fetches per shard. Hetu 2027 uses at most
+  two concurrent data reads with up to 20 seconds per read, finishing by second 55. Rows are sent once a log holds 2,000 of them, so memory stays
   flat: a held row costs about 400 bytes, and the four shards may share one 128 MB isolate.
 
-**Before the first deploy with this change**, the queue must exist. A producer bound to a missing queue fails the deploy:
+**Before the first deploy**, create any missing queues. A producer bound to a missing queue fails the deploy.
 
 ```bash
 npx wrangler queues create bv-ct-index-tail
+npx wrangler queues create bv-ct-index-tail-b
+npx wrangler queues create bv-ct-index-tail-c
 npx wrangler queues create bv-ct-index-catchup
 ```
 
