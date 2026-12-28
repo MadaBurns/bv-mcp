@@ -25,7 +25,13 @@ const corpus = {
 describe('Certificate transparency integration', () => {
 	// Set VITE_LIVE_CRT_SH=1 for a strict live check against the same response the tool consumed.
 	const live = import.meta.env.VITE_LIVE_CRT_SH === '1';
-	it(`returns the in-scope names in the ${live ? 'live' : 'fixture'} crt.sh response`, async () => {
+	// The tool's two attempts can land in the same brief gateway outage. Space out
+	// live probes without retrying assertion failures or changing production deadlines.
+	const probeOptions = {
+		timeout: 30_000,
+		retry: live ? { count: 2, delay: 30_000, condition: (error: { name?: string }) => error.name === 'TransientCrtShError' } : 0,
+	};
+	it(`returns the in-scope names in the ${live ? 'live' : 'fixture'} crt.sh response`, probeOptions, async () => {
 		if (live) return checkCrtSh(corpus.seed, globalThis.fetch.bind(globalThis));
 		await checkCrtSh(
 			'example.test',
@@ -36,7 +42,7 @@ describe('Certificate transparency integration', () => {
 				]),
 			new Set(['api.example.test', '*.example.test', 'www.example.test']),
 		);
-	}, 30_000);
+	});
 
 	it('validates the successful crt.sh response after a transient failure', async () => {
 		let calls = 0;
@@ -48,9 +54,20 @@ describe('Certificate transparency integration', () => {
 	});
 
 	it('reports a persistent crt.sh outage instead of passing on fallback data', async () => {
-		await expect(checkCrtSh('example.test', async () => new Response(null, { status: 503 }))).rejects.toThrow(
-			'crt.sh did not supply certificate data: http_error (HTTP 503)',
-		);
+		await expect(checkCrtSh('example.test', async () => new Response(null, { status: 503 }))).rejects.toMatchObject({
+			name: 'TransientCrtShError',
+			message: expect.stringContaining('crt.sh did not supply certificate data: http_error (HTTP 503)'),
+		});
+	});
+
+	it('does not retry the live probe when crt.sh returns malformed data before a gateway failure', async () => {
+		let calls = 0;
+		const probe = checkCrtSh('example.test', async () => {
+			if (++calls === 1) return new Response('invalid JSON');
+			return new Response(null, { status: 502 });
+		});
+		await expect(probe).rejects.toMatchObject({ name: 'Error', message: expect.stringContaining('crt.sh did not supply certificate data') });
+		expect(calls).toBe(2);
 	});
 
 	it('lets the tool time out and retry when a 200 response stalls mid-body', async () => {
@@ -73,6 +90,7 @@ describe('Certificate transparency integration', () => {
 		const { restore } = setupFetchMock();
 		const queries: URL[] = [];
 		const outcomes: string[] = [];
+		let onlyTransientFailures = true;
 		let httpStatus: number | undefined;
 		let observed: ReturnType<typeof readTextResponseCappedDetailed> | undefined;
 		let started = 0;
@@ -94,6 +112,7 @@ describe('Certificate transparency integration', () => {
 			const result = await discoverSubdomains(seed, undefined, undefined, {
 				onSourceOutcome(source, outcome) {
 					if (source !== 'crtsh') return;
+					onlyTransientFailures &&= outcome === 'timeout' || (outcome === 'http_error' && [502, 503, 504].includes(httpStatus ?? 0));
 					const status = httpStatus === undefined ? '' : ` (HTTP ${httpStatus})`;
 					outcomes.push(`${outcome}${status} after ${Date.now() - started}ms`);
 				},
@@ -106,7 +125,11 @@ describe('Certificate transparency integration', () => {
 				expect(searchParams.get('exclude')).toBe('expired');
 				expect(searchParams.get('output')).toBe('json');
 			}
-			if (!result.sources?.includes('crtsh')) throw new Error(`crt.sh did not supply certificate data: ${outcomes.join(', ')}`);
+			if (!result.sources?.includes('crtsh')) {
+				const error = new Error(`crt.sh did not supply certificate data: ${outcomes.join(', ')}`);
+				if (outcomes.length && onlyTransientFailures) error.name = 'TransientCrtShError';
+				throw error;
+			}
 			expect(result.sources).toEqual(['crtsh']);
 			const expected = fixtureNames ?? namesFromResponse(JSON.parse((await observed)?.text ?? 'null'), seed);
 			expect([...expected].some((name) => !name.startsWith('*.'))).toBe(true);
