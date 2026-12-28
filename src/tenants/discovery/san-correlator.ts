@@ -34,7 +34,7 @@ import { isPublicSuffixApex } from '../../lib/public-suffix';
 import { disposeUnreadResponseBody, readJsonResponseCapped } from '../../lib/response-body';
 import { safeFetch } from '../../lib/safe-fetch';
 import { validateDomain } from '../../lib/sanitize';
-import { fetchCertspotterEntries } from '../../tools/discover-subdomains';
+import { fetchCertspotterEntries, rememberSourceCooldown, sourceCooldownActive } from '../../tools/discover-subdomains';
 import { buildSanCertificateProvenance, MAX_SAN_PROVENANCE_OBSERVATIONS, type SanCertificateProvenance } from './san-provenance';
 import { compareSanCertificateProvenance, type SanProvenanceComparison } from './san-provenance-comparison';
 import { certstreamHeaders } from '../../lib/certstream-headers';
@@ -132,6 +132,7 @@ export interface SanCorrelationOptions {
 	 * per-IP per-hour quota that a batch sweep exhausts).
 	 */
 	certspotterToken?: string;
+	cacheKv?: KVNamespace;
 	/**
 	 * Set true to never consult Certspotter on this call. `correlateSansRecursive`
 	 * sets it once a sibling call saw Certspotter throttle (#735: a 429 means the
@@ -631,7 +632,7 @@ export async function correlateSansRecursive(
 				timeoutMs: perCallTimeout,
 				...(certspotterThrottled ? { skipCertspotter: true } : {}),
 			});
-			if (subResult.coverage.perSource.some((c) => c.source === 'certspotter' && c.outcome === 'rate_limited')) {
+			if (subResult.coverage.perSource.some((c) => c.source === 'certspotter' && (c.outcome === 'rate_limited' || c.httpStatus === 429))) {
 				certspotterThrottled = true;
 			}
 			if (sanListIsComplete(subResult)) settled.add(candidate);
@@ -729,9 +730,9 @@ async function attemptCertspotter(
 	deadlineMs: number,
 	maxCerts: number,
 	fetchFn: typeof fetch,
-	certspotterToken: string | undefined,
-	callerSignal?: AbortSignal,
+	options: SanCorrelationOptions,
 ): Promise<{
+	httpStatus?: number;
 	outcome: CtSourceOutcome;
 	siblings: string[];
 	truncated: boolean;
@@ -741,13 +742,17 @@ async function attemptCertspotter(
 }> {
 	const controller = new AbortController();
 	const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
-	const signal = callerSignal ? AbortSignal.any([controller.signal, callerSignal]) : controller.signal;
+	const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
 	try {
+		const { certspotterToken } = options;
 		const result = await fetchCertspotterEntries(seedLower, signal, {
 			fetchFn,
 			deadlineMs,
 			...(certspotterToken ? { certspotterToken } : {}),
 		});
+		if (result.outcome === 'rate_limited' || result.httpStatus === 429) {
+			await rememberSourceCooldown('certspotter', result.retryAfterSeconds, options);
+		}
 		const names: string[] = [];
 		const certificateProvenance: SanCertificateProvenance[] = [];
 		for (const entry of result.entries.slice(0, maxCerts)) {
@@ -766,6 +771,7 @@ async function attemptCertspotter(
 		const siblings = filterSiblingNames(names, seedLower);
 		const answered = result.outcome === 'ok' || result.outcome === 'empty';
 		return {
+			...(result.httpStatus === undefined ? {} : { httpStatus: result.httpStatus }),
 			outcome: answered && siblings.length === 0 ? 'empty' : result.outcome,
 			siblings,
 			certificateProvenance,
@@ -813,6 +819,7 @@ export async function correlateSans(seedDomain: string, options: SanCorrelationO
 		contributed: boolean,
 		indexExhausted?: boolean,
 		ownedIndex?: OwnedIndexCoverage,
+		httpStatus?: number,
 	): void => {
 		attempts.set(source, {
 			source,
@@ -820,6 +827,7 @@ export async function correlateSans(seedDomain: string, options: SanCorrelationO
 			contributed,
 			...(indexExhausted === undefined ? {} : { indexExhausted }),
 			...(ownedIndex ? { ownedIndex } : {}),
+			...(httpStatus === undefined ? {} : { httpStatus }),
 		});
 	};
 	// A young or truncated owned-index (`bv-ct-index`) answer, held back instead of returned (US-12):
@@ -918,11 +926,13 @@ export async function correlateSans(seedDomain: string, options: SanCorrelationO
 	// Never in parallel, never for a public-suffix apex, never once the caller has
 	// cancelled.
 	if (!pslApex && !options.skipCertspotter && !options.signal?.aborted) {
+		const cooling = await sourceCooldownActive('certspotter', options);
 		const remainingMs = deadline - Date.now();
-		if (remainingMs > 0) {
-			const cs = await attemptCertspotter(seedLower, remainingMs, deadline, maxCerts, fetchFn, options.certspotterToken, options.signal);
+		if (cooling) record('certspotter', 'rate_limited', false);
+		else if (remainingMs > 0) {
+			const cs = await attemptCertspotter(seedLower, remainingMs, deadline, maxCerts, fetchFn, options);
 			const answered = cs.outcome === 'ok' || cs.outcome === 'empty';
-			record('certspotter', cs.outcome, cs.siblings.length > 0, answered ? !cs.truncated : undefined);
+			record('certspotter', cs.outcome, cs.siblings.length > 0, answered ? !cs.truncated : undefined, undefined, cs.httpStatus);
 			if (answered) {
 				return withCoverage({
 					seedDomain: seedLower,

@@ -122,6 +122,12 @@ describe('runFanout', () => {
 		await seed(0, 0);
 		await seed(1, 4 * TILE_WIDTH);
 		await seed(2, 2 * TILE_WIDTH);
+		await db
+			.prepare(
+				"INSERT INTO log_cursors (log_id, kind, url, next_index, tree_size, updated_at) " +
+					"SELECT 'retired', kind, url, 0, 999999, updated_at FROM log_cursors LIMIT 1",
+			)
+			.run();
 		const tail = fakeTailQueue();
 		const summary = await runFanout(tailers, NOW, tail.queue, { now: NOW, fetch: fakeNetwork().fetch, shards: 2 });
 
@@ -130,6 +136,8 @@ describe('runFanout', () => {
 			{ scheduledTime: NOW, shard: 0, logIds: [LOGS[0]!.log_id, LOGS[1]!.log_id] },
 			{ scheduledTime: NOW, shard: 1, logIds: [LOGS[2]!.log_id] },
 		]);
+		const snapshot = await db.prepare("SELECT v FROM meta WHERE k = 'active_lag'").first<string>('v');
+		expect(JSON.parse(snapshot!)).toEqual({ asOf: new Date(NOW).toISOString(), entriesBehind: 12 * TILE_WIDTH, maxEntriesBehind: SIZE });
 		expect(summary).toEqual({ killed: false, logs: 3, backlog: (6 + 2 + 4) * TILE_WIDTH, shards: 2, failed: null });
 	});
 

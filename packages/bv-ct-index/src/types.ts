@@ -127,7 +127,14 @@ export interface IndexReader {
 	scan(domain: string, opts: { limit: number; cursor?: string | null; signal?: AbortSignal }): Promise<ScanPage>;
 	siblings(apex: string, opts: { limit: number; signal?: AbortSignal }): Promise<{ siblings: SiblingObservation[]; truncated: boolean }>;
 	// entriesBehind: unread log entries summed over the logs with a cursor; null before any log has one.
-	meta(): Promise<{ indexStartedAt: string | null; freshThrough: string | null; entriesBehind: number | null; generation: number }>;
+	meta(): Promise<{
+		indexStartedAt: string | null;
+		freshThrough: string | null;
+		entriesBehind: number | null;
+		/** Selected logs only, sampled before fanout. Missing cursors make both counts unknown. */
+		activeLag?: { asOf: string; entriesBehind: number | null; maxEntriesBehind: number | null } | null;
+		generation: number;
+	}>;
 }
 
 /** One row of a sorted run. A run holds one kind only: name keys never start with the sibling prefix 's\x00'. */

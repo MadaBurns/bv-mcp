@@ -297,6 +297,7 @@ export interface BrandAuditConsumerDeps {
 	 * the shared anonymous one. Sourced from `resolveCertspotterToken` in src/index.ts.
 	 */
 	certspotterToken?: string;
+	cacheKv?: KVNamespace;
 	/**
 	 * Optional internal-call closure for the registrar deep-scan queue job.
 	 * Wraps handleToolsCall so the deep-scan orchestrator can invoke scan_domain
@@ -488,6 +489,7 @@ export async function processBrandAuditMessage(rawBody: unknown, deps: BrandAudi
 		...(deps.certstream ? { certstream: deps.certstream } : {}),
 		...(deps.certstreamAuthToken ? { certstreamAuthToken: deps.certstreamAuthToken } : {}),
 		...(deps.certspotterToken ? { certspotterToken: deps.certspotterToken } : {}),
+		...(deps.cacheKv ? { cacheKv: deps.cacheKv } : {}),
 		// The same brandAuditQueue binding that powers the Phase 2b retry-enqueue
 		// at line 416 doubles as the registrar fast→full deep-scan trigger inside the
 		// pipeline (brand-audit-pipeline.ts:1061). The send() signature there is
@@ -510,6 +512,7 @@ export async function processBrandAuditMessage(rawBody: unknown, deps: BrandAudi
 		deps.certstream ||
 		deps.certstreamAuthToken ||
 		deps.certspotterToken ||
+		deps.cacheKv ||
 		deps.brandAuditQueue;
 	const singleOptions: BrandAuditSingleOptions = {
 		auditId: message.auditId,
@@ -877,6 +880,7 @@ export async function processDiscoverOnlyMessage(rawBody: unknown, deps: BrandAu
 		certstream: deps.certstream,
 		certstreamAuthToken: deps.certstreamAuthToken,
 		...(deps.certspotterToken ? { certspotterToken: deps.certspotterToken } : {}),
+		...(deps.cacheKv ? { cacheKv: deps.cacheKv } : {}),
 		signal: controller.signal,
 		deadlineMs: messageStartedAt + BRAND_AUDIT_MESSAGE_TIMEOUT_MS,
 	};

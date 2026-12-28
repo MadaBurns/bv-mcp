@@ -1283,6 +1283,8 @@ describe('discover_subdomains — owned CT index (bv-ct-index) honest coverage (
 			expect(first.countBasis).toBe('floor');
 			expect(first.sourceIndexExhausted).toBe(false);
 			expect(store.has(CACHE_KEY)).toBe(false);
+			// Also bypass incomplete entries persisted before this guard was introduced.
+			store.set(CACHE_KEY, JSON.stringify({ cachedAt: Date.now(), result: first }));
 
 			// Both recover: the repeat caller must reach them rather than be handed the floor for an hour.
 			const asked = directBackends({ crtsh: () => Response.json([entry('old-host.example.com', 0)], { status: 200 }) });
@@ -1297,6 +1299,18 @@ describe('discover_subdomains — owned CT index (bv-ct-index) honest coverage (
 	describe('ownedIndexIsPartial / isoOrUndefined (unit, SQ-359)', () => {
 		const NOW = Date.parse('2026-10-17T12:00:00.000Z');
 		const mature = '2025-01-01T00:00:00.000Z';
+		it('uses the active maximum ahead of retired cursors and rejects stale or malformed snapshots', async () => {
+			const { parseOwnedIndexCoverage, ownedIndexIsPartial } = await import('../src/lib/ct-coverage');
+			const asOf = new Date(NOW).toISOString();
+			const base = { source: 'bv-ct-index', indexStartedAt: mature, freshThrough: asOf, entriesBehind: 900000 };
+			const check = (fields: object) => ownedIndexIsPartial(parseOwnedIndexCoverage({ ...base, ...fields })!, NOW);
+			const lag = { asOf, maxEntriesBehind: 80_000, entriesBehind: 160_000 };
+			expect(check({})).toBe(true);
+			expect(check({ activeLag: lag })).toBe(false);
+			expect(check({ activeLag: { ...lag, maxEntriesBehind: 100_000 } })).toBe(true);
+			expect(check({ activeLag: { ...lag, asOf: mature } })).toBe(true);
+			expect(check({ activeLag: { ...lag, maxEntriesBehind: -1 } })).toBe(true);
+		});
 
 		it('rejects every non-instant spelling that Date.parse would accept', async () => {
 			const { isoOrUndefined } = await import('../src/lib/ct-coverage');
