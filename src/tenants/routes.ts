@@ -1116,6 +1116,7 @@ tenantRoutes.post('/discover', async (c) => {
 			try {
 				const result = await discoverBrandDomains(domain, {
 					...ctSourceOptions(c.env),
+					...(c.env.SCAN_CACHE ? { cacheKv: c.env.SCAN_CACHE } : {}),
 					signals,
 					min_confidence: minConfidence,
 				});

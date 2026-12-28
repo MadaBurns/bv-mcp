@@ -1287,7 +1287,7 @@ function parseRetryAfterSeconds(value: string | null): number | undefined {
 	return Math.max(1, Math.ceil((at - Date.now()) / 1000));
 }
 
-async function sourceCooldownActive(source: string, options?: DiscoverSubdomainsOptions): Promise<boolean> {
+export async function sourceCooldownActive(source: string, options?: DiscoverSubdomainsOptions): Promise<boolean> {
 	if (!options?.cacheKv || source !== 'certspotter') return false;
 	try {
 		const marker = await cacheGet<CtSourceCooldown>(ctSourceCooldownKey(source, options), options.cacheKv);
@@ -1297,7 +1297,7 @@ async function sourceCooldownActive(source: string, options?: DiscoverSubdomains
 	}
 }
 
-async function rememberSourceCooldown(
+export async function rememberSourceCooldown(
 	source: string,
 	retryAfterSeconds: number | undefined,
 	options?: DiscoverSubdomainsOptions,
@@ -1821,7 +1821,7 @@ async function cacheSuccess(domain: string, result: SubdomainDiscoveryResult, op
 	// `cached` joins this list so a cache hit can never be written back over
 	// itself, which would refresh `cachedAt` without a live read and let one
 	// enumeration be served as "fresh" indefinitely.
-	if (result.sourceUnavailable || result.partial || result.stale || result.cached) return;
+	if (result.sourceIndexExhausted === false || result.sourceUnavailable || result.partial || result.stale || result.cached) return;
 	// An empty enumeration is a worthless fallback: re-serving "0 subdomains
 	// (stale)" during an outage tells the caller nothing the explicit outage
 	// error doesn't, and invites reading it as a confirmed empty.
@@ -1888,6 +1888,8 @@ async function readFreshCache(
 ): Promise<SubdomainDiscoveryResult | null> {
 	const loaded = await loadCacheEntry(domain, options);
 	if (!loaded) return null;
+	const { result } = loaded;
+	if (result.sourceIndexExhausted === false || result.partial || result.stale || result.sourceUnavailable) return null;
 	if (loaded.ageMs > SUBDOMAIN_FRESH_TTL_SECONDS * 1000) return null;
 	// Internal and public callers share this key. Only the owned index reports
 	// forward-from coverage. An empty successful read counts even though it adds

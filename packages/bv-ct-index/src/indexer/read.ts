@@ -599,14 +599,24 @@ export function createReader(env: Env, clock: () => number = Date.now): IndexRea
 			// Each log counts at least 0: a log can serve a stale head below the cursor, and a negative difference
 			// would otherwise cancel other logs' unread entries.
 			const { results } = await env.CURSORS.prepare(
-				"SELECT k, v FROM meta WHERE k IN ('current_generation', 'index_started_at', 'fresh_through') " +
+				"SELECT k, v FROM meta WHERE k IN ('current_generation', 'index_started_at', 'fresh_through', 'active_lag') " +
 					"UNION ALL SELECT 'entries_behind', CAST(SUM(MAX(tree_size - next_index, 0)) AS TEXT) FROM log_cursors",
 			).all<{ k: string; v: string | null }>();
 			const meta = new Map(results.map((row) => [row.k, row.v]));
 			const behind = meta.get('entries_behind');
+			const snapshot = meta.get('active_lag');
+			let activeLag: Awaited<ReturnType<IndexReader['meta']>>['activeLag'];
+			if (snapshot !== undefined) {
+				try {
+					activeLag = JSON.parse(snapshot ?? 'null');
+				} catch {
+					activeLag = null;
+				}
+			}
 			return {
 				indexStartedAt: meta.get('index_started_at') ?? null,
 				freshThrough: meta.get('fresh_through') ?? null,
+				...(activeLag === undefined ? {} : { activeLag }),
 				entriesBehind: behind == null ? null : Number(behind),
 				generation: Number(meta.get('current_generation') ?? DEFAULT_GENERATION),
 			};

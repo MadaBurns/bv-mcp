@@ -107,8 +107,35 @@ export const OWNED_INDEX_MATURITY_DAYS = 200;
  */
 export const OWNED_INDEX_MAX_STALENESS_MS = 6 * 60 * 60 * 1000;
 
+interface IndexLag {
+	entriesBehind?: number | null;
+	activeLag?: { asOf: string; entriesBehind: number; maxEntriesBehind: number } | null;
+}
+
+function count(value: unknown): number | null {
+	return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+function parseLag(value: unknown): IndexLag['activeLag'] {
+	if (!value || typeof value !== 'object') return null;
+	const lag = value as Record<string, unknown>;
+	const asOf = isoOrUndefined(lag.asOf);
+	const entriesBehind = count(lag.entriesBehind);
+	const maxEntriesBehind = count(lag.maxEntriesBehind);
+	if (!asOf || entriesBehind === null || maxEntriesBehind === null || maxEntriesBehind > entriesBehind) return null;
+	return { asOf, entriesBehind, maxEntriesBehind };
+}
+
+// Match the tailer's per-log warning threshold. Older producers only report an all-cursor upper bound.
+export function ownedIndexIsLagging(c: IndexLag, nowMs: number): boolean {
+	if (c.activeLag === undefined) return c.entriesBehind === null || (c.entriesBehind ?? 0) >= 100_000;
+	if (!c.activeLag) return true;
+	const age = nowMs - Date.parse(c.activeLag.asOf);
+	return age < 0 || age > OWNED_INDEX_MAX_STALENESS_MS || c.activeLag.maxEntriesBehind >= 100_000;
+}
+
 /** What an owned-index (`bv-ct-index`) response says about its own coverage. */
-export interface OwnedIndexCoverage {
+export interface OwnedIndexCoverage extends IndexLag {
 	/** ISO instant the index began observing; absent when the response omitted or garbled it. */
 	indexStartedAt?: string;
 	/** ISO instant of the newest indexed batch. */
@@ -142,6 +169,8 @@ export function parseOwnedIndexCoverage(raw: unknown): OwnedIndexCoverage | null
 		...(indexStartedAt ? { indexStartedAt } : {}),
 		...(freshThrough ? { freshThrough } : {}),
 		truncated: c.truncated === true,
+		...('entriesBehind' in c ? { entriesBehind: count(c.entriesBehind) } : {}),
+		...('activeLag' in c ? { activeLag: parseLag(c.activeLag) } : {}),
 	};
 }
 
@@ -153,7 +182,7 @@ export function parseOwnedIndexCoverage(raw: unknown): OwnedIndexCoverage | null
  * as stale: no proof of maturity or freshness is not maturity or freshness.
  */
 export function ownedIndexIsPartial(c: OwnedIndexCoverage, nowMs: number = Date.now()): boolean {
-	if (c.truncated || !c.indexStartedAt || !c.freshThrough) return true;
+	if (ownedIndexIsLagging(c, nowMs) || c.truncated || !c.indexStartedAt || !c.freshThrough) return true;
 	const ageDays = (nowMs - Date.parse(c.indexStartedAt)) / 86_400_000;
 	if (!(ageDays >= OWNED_INDEX_MATURITY_DAYS)) return true;
 	return nowMs - Date.parse(c.freshThrough) > OWNED_INDEX_MAX_STALENESS_MS;
@@ -167,7 +196,7 @@ export interface CtSourceDiagnostics {
 }
 
 /** What one CT source contributed to this answer. */
-export interface CtSourceCoverage extends CtSourceDiagnostics {
+export interface CtSourceCoverage extends CtSourceDiagnostics, IndexLag {
 	source: string;
 	outcome: CtSourceOutcome;
 	/** True when this source's names are in the returned set. */
@@ -259,6 +288,8 @@ export function buildCtCoverage(attempts: CtSourceAttempt[]): CtCoverage {
 		...(a.indexExhausted === undefined ? {} : { indexExhausted: a.indexExhausted }),
 		historyWindow: a.ownedIndex ? 'forward-from' : historyWindowFor(a.source),
 		...(a.ownedIndex?.indexStartedAt ? { indexStartedAt: a.ownedIndex.indexStartedAt } : {}),
+		...(a.ownedIndex?.entriesBehind === undefined ? {} : { entriesBehind: a.ownedIndex.entriesBehind }),
+		...(a.ownedIndex?.activeLag === undefined ? {} : { activeLag: a.ownedIndex.activeLag }),
 		...(a.ownedIndex?.freshThrough ? { freshThrough: a.ownedIndex.freshThrough } : {}),
 	}));
 
@@ -313,8 +344,9 @@ function coverageCaveat(contributing: string[], unavailable: string[], notConsul
 function forwardFromBound(s: CtSourceCoverage): string {
 	const since = s.indexStartedAt ? `names observed since ${s.indexStartedAt}` : 'names observed since an unknown start date';
 	const fresh = s.freshThrough ? `, fresh through ${s.freshThrough}` : '';
+	const lag = s.activeLag ? ', active logs behind by ' + s.activeLag.entriesBehind + ' entries' : '';
 	const partial = s.indexExhausted === false ? '; its answer is partial, so older or unindexed issuance is not covered' : '';
-	return `${s.source} is the owned CT index, ${since}${fresh}${partial}`;
+	return `${s.source} is the owned CT index, ${since}${fresh}${lag}${partial}`;
 }
 
 /**

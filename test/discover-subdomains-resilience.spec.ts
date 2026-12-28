@@ -12,6 +12,7 @@
 //      stale-on-total-failure fallback.
 
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
+import { correlateSans } from '../src/tenants/discovery/san-correlator';
 import { setupFetchMock } from './helpers/dns-mock';
 
 const { restore } = setupFetchMock();
@@ -293,9 +294,16 @@ describe('discoverSubdomains — multi-source resilience', () => {
 		expect(first.coverage?.perSource.some((s) => s.source === 'certspotter' && s.outcome === 'rate_limited')).toBe(true);
 		expect(certspotterCalls).toBe(1);
 
+		const san = await correlateSans('example.com', { cacheKv: asKv(kv), maxRetries: 0, fetchFn: globalThis.fetch });
+		expect(san.coverage.perSource).toContainEqual(expect.objectContaining({ source: 'certspotter', outcome: 'rate_limited' }));
 		const second = await discoverSubdomains('second.example.com', undefined, undefined, { cacheKv: asKv(kv) });
 		expect(second.coverage?.perSource.some((s) => s.source === 'certspotter' && s.outcome === 'rate_limited')).toBe(true);
 		expect(certspotterCalls).toBe(1);
+		const another = makeKv();
+		await correlateSans('example.com', { cacheKv: asKv(another), maxRetries: 0, fetchFn: globalThis.fetch });
+		expect(certspotterCalls).toBe(2);
+		await discoverSubdomains('third.example.com', undefined, undefined, { cacheKv: asKv(another) });
+		expect(certspotterCalls).toBe(2);
 		const diagnostics = logSpy.mock.calls
 			.map(([line]) => String(line))
 			.filter((line) => line.includes('"category":"ct_source"') && line.includes('"source":"certspotter"'))
@@ -343,6 +351,7 @@ describe('discoverSubdomains — multi-source resilience', () => {
 		const partial = await discoverSubdomains('example.com', undefined, undefined, options);
 		expect(partial.subdomains.map((s) => s.subdomain)).toEqual(['api.example.com']);
 		expect(partial.sourceIndexExhausted).toBe(false);
+		expect([...kv.store.values()].some((v) => v.includes('api.example.com'))).toBe(false);
 		expect(partial.coverage?.perSource.find(({ source }) => source === 'certspotter')).toMatchObject({
 			httpStatus: 429,
 			indexExhausted: false,

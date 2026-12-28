@@ -22,6 +22,7 @@ export const NODE_POOL_AUDIT_TESTS = [
 	'test/audits/typecheck-tests-gate.node.test.ts',
 	'test/audits/client-ip-header-audit.node.test.ts',
 	'test/tenants/cycle-alerts-d1.node.test.ts',
+	'test/ct-index-live.node.test.ts',
 	'test/scheduled/brand-audit-cron-d1.node.test.ts',
 	'test/audits/brand-audit-schema-preflight.node.test.ts',
 	// SQ-187: the access-log deploy preflight and operator copy script, both proven against real

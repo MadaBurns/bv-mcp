@@ -113,6 +113,17 @@ describe('paging', () => {
 		expect(isAligned('b')).toBe(false);
 	});
 
+	it('counts sibling refusals once and waits longer after a repeated serial refusal', () => {
+		const now = Date.UTC(2026, 9, 17);
+		reduceWindow('a', now);
+		reduceWindow('a', now + 100);
+		reduceWindow('a', now + 60_000);
+		recoverWindow('a', now + 120_000);
+		expect(windowSizeOf('a')).toBe(1);
+		recoverWindow('a', now + 180_000);
+		expect(windowSizeOf('a')).toBe(2);
+	});
+
 	it('respects the latest hold per log and adds only one slot after each clean tick', () => {
 		const now = Date.UTC(2026, 9, 17);
 		expect(reduceWindow('a', now, '120')).toBe(now + 120_000);

@@ -161,6 +161,7 @@ export interface BrandAuditPipelineDeps {
 	 * (`resolveCertspotterToken`) as the synchronous `discover_brand_domains` path.
 	 */
 	certspotterToken?: string;
+	cacheKv?: KVNamespace;
 	whoisBinding?: { fetch: typeof fetch };
 	/**
 	 * Optional `BV_INFRA_PROBE` binding: checks a candidate's nameserver delegation at the parent zone and at
@@ -743,6 +744,7 @@ export async function runBrandAuditPipeline(
 			certstream: deps.certstream,
 			certstreamAuthToken: deps.certstreamAuthToken,
 			...(deps.certspotterToken ? { certspotterToken: deps.certspotterToken } : {}),
+			...(deps.cacheKv ? { cacheKv: deps.cacheKv } : {}),
 			signal,
 			deadlineMs: options.deadlineMs,
 			onProgress: persistDiscoveryProgress,
