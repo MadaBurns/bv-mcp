@@ -28,11 +28,15 @@ describe('Certificate transparency integration', () => {
 	// The tool's two attempts can land in the same brief gateway outage. Space out
 	// live probes without retrying assertion failures or changing production deadlines.
 	const probeOptions = {
-		timeout: 30_000,
+		timeout: live ? 65_000 : 30_000,
 		retry: live ? { count: 2, delay: 30_000, condition: (error: { name?: string }) => error.name === 'TransientCrtShError' } : 0,
 	};
-	it(`returns the in-scope names in the ${live ? 'live' : 'fixture'} crt.sh response`, probeOptions, async () => {
-		if (live) return checkCrtSh(corpus.seed, globalThis.fetch.bind(globalThis));
+	it(`returns the in-scope names in the ${live ? 'live' : 'fixture'} crt.sh response`, probeOptions, async ({ task }) => {
+		if (live) {
+			const request = globalThis.fetch.bind(globalThis);
+			if (task.result?.retryCount) return checkFreshCrtShResponse(corpus.seed, request);
+			return checkCrtSh(corpus.seed, request);
+		}
 		await checkCrtSh(
 			'example.test',
 			async () =>
@@ -81,6 +85,71 @@ describe('Certificate transparency integration', () => {
 			await vi.advanceTimersByTimeAsync(CT_SOURCE_TIMEOUT_MS + 1000);
 			expect(calls).toBe(2);
 			await pending;
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	// A cold crt.sh request can take longer than the entire synchronous handler budget.
+	// On a transient retry, wait for fresh headers separately and hand the original,
+	// unread response to the tool. The fallback test still measures end-to-end latency.
+	async function checkFreshCrtShResponse(seed: string, request: typeof fetch) {
+		const url = `https://crt.sh/?q=%25.${encodeURIComponent(seed)}&output=json&exclude=expired`;
+		const controller = new AbortController();
+		const timer = setTimeout(() => controller.abort(), 45_000);
+		const start = Date.now();
+		let response: Response;
+		try {
+			response = await request(url, { redirect: 'manual', signal: controller.signal });
+		} catch (error) {
+			if (!controller.signal.aborted) throw error;
+			throw Object.assign(new Error('Timed out waiting for live crt.sh headers after 45s'), { name: 'TransientCrtShError' });
+		} finally {
+			clearTimeout(timer);
+		}
+		if (seed === corpus.seed) {
+			console.info(`crt.sh data check received HTTP ${response.status} after ${Date.now() - start}ms outside the handler deadline.`);
+		}
+		let used = false;
+		try {
+			await checkCrtSh(seed, async (input, init) => {
+				if ((input instanceof Request ? input.url : String(input)) !== url) throw new Error('Unexpected crt.sh query');
+				if (used) return request(input, init);
+				used = true;
+				return response;
+			});
+		} finally {
+			if (!used) void disposeUnreadResponseBody(response);
+		}
+	}
+
+	it('checks fresh crt.sh data after slow headers without extending the production timeout', async () => {
+		vi.useFakeTimers();
+		try {
+			const request = vi.fn(async () => {
+				await new Promise((resolve) => setTimeout(resolve, CT_SOURCE_TIMEOUT_MS + 1));
+				return Response.json([{ name_value: 'slow.example.test', issuer_name: 'CN=Example CA' }]);
+			});
+			const pending = checkFreshCrtShResponse('example.test', request);
+			await vi.advanceTimersByTimeAsync(CT_SOURCE_TIMEOUT_MS + 1);
+			await pending;
+			expect(request).toHaveBeenCalledOnce();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('aborts a stalled live data retry after 45 seconds', async () => {
+		vi.useFakeTimers();
+		try {
+			const pending = checkFreshCrtShResponse('example.test', async (_input, init) => {
+				return new Promise<Response>((_resolve, reject) => {
+					init?.signal?.addEventListener('abort', () => reject(new Error('Aborted')), { once: true });
+				});
+			});
+			const failure = expect(pending).rejects.toMatchObject({ name: 'TransientCrtShError', message: expect.stringContaining('45s') });
+			await vi.advanceTimersByTimeAsync(45_000);
+			await failure;
 		} finally {
 			vi.useRealTimers();
 		}
