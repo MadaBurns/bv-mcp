@@ -79,15 +79,21 @@ export async function runCheckRetry(
 	runtimeOptions?: ScanRuntimeOptions,
 ): Promise<CheckResult> {
 	const retryDns: QueryDnsOptions = { ...scanDns, queryCache: new Map() };
-	const timeoutPromise = new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Retry timed out')), retryTimeoutMs));
-
 	const checkPromise = CHECK_DISPATCH[category]?.(domain, retryDns, runtimeOptions);
 	if (!checkPromise) {
 		// Unsupported category (e.g. profile-only authoritative_dns_infra) — synthetic error result.
 		return withVerdict({ ...buildCheckResult(category, []), score: 0, passed: false, checkStatus: 'error' as const, partial: true });
 	}
 
-	return Promise.race([checkPromise, timeoutPromise]);
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		const timeoutPromise = new Promise<never>((_, reject) => {
+			timer = setTimeout(() => reject(new Error('Retry timed out')), retryTimeoutMs);
+		});
+		return await Promise.race([checkPromise, timeoutPromise]);
+	} finally {
+		clearTimeout(timer);
+	}
 }
 
 /**
