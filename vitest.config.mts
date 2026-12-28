@@ -20,6 +20,7 @@ import { NODE_POOL_AUDIT_TESTS } from './scripts/vitest-node-suites.mjs';
  */
 export default defineConfig({
 	test: {
+		globalSetup: './scripts/vitest-windows-ports.mjs',
 		onUnhandledError(error) {
 			if (isKnownWorkerdPoolShutdownError(error)) return false;
 		},
