@@ -12,13 +12,13 @@
  */
 
 import type { EntryProducerEnv, Env } from '../index';
-import { describeError, loadPlanInputs, runTailer, type TickSummary } from './index';
+import { describeError, FETCH_PHASE_MS, loadPlanInputs, runTailer, type TickSummary } from './index';
 
 /** Shards a tick fans out to. */
 export const SHARDS = 4;
 /**
- * A shard message older than this is dropped unread: the next minute's tick has already sent a fresh one for the same
- * logs, and running both would read the same entries twice. Queue consumers that are slow to scale out shed load here.
+ * Stop starting requests at second 50 of the scheduled minute. Reserve five seconds for in-flight
+ * reads and five for final sends and cursor commits before the next tick can read these same ranges.
  */
 export const STALE_SHARD_MS = 50_000;
 
@@ -144,9 +144,10 @@ export async function runShard(
 ): Promise<ShardOutcome> {
 	if (!isShardRequest(body)) return { shard: -1, summary: null, skipped: 'malformed' };
 	const scheduledAgeMs = (options.now ?? Date.now()) - body.scheduledTime;
-	if (scheduledAgeMs > STALE_SHARD_MS) return { shard: body.shard, summary: null, skipped: 'stale', scheduledAgeMs };
+	if (scheduledAgeMs >= STALE_SHARD_MS) return { shard: body.shard, summary: null, skipped: 'stale', scheduledAgeMs };
 	const summary = await runTailer(env, {
 		scheduledTime: body.scheduledTime,
+		fetchPhaseMs: Math.min(FETCH_PHASE_MS, STALE_SHARD_MS - scheduledAgeMs),
 		now: options.now,
 		fetch: options.fetch,
 		logIds: new Set(body.logIds),

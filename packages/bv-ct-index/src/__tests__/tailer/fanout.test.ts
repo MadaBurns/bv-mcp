@@ -7,7 +7,7 @@
  */
 
 import { env } from 'cloudflare:workers';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import cursorsSql from '../../../migrations/0001_log_cursors.sql?raw';
 import catalogSql from '../../../migrations/0002_catalog.sql?raw';
 import cursorErrorsSql from '../../../migrations/0003_cursor_errors.sql?raw';
@@ -262,6 +262,30 @@ describe('runShard', () => {
 		expect(outcome).toMatchObject({ shard: 1, scheduledAgeMs: 0, summary: { logs: 1, entries: 2 * TILE_WIDTH } });
 		expect(net.calls.some((call) => call.url.startsWith(LOGS[0]!.monitoring_url))).toBe(false);
 		expect([await nextIndex(0), await nextIndex(1)]).toEqual([0, SIZE]);
+	});
+
+	it('deducts queue age before starting another page and leaves the cursor for the next tick', async () => {
+		await seed(0, 0);
+		const net = fakeNetwork();
+		const clock = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+		try {
+			const fetcher = (async (input: RequestInfo | URL) => {
+				const response = await net.fetch(input);
+				if (String(input).endsWith('checkpoint')) clock.mockReturnValue(NOW + 5_001);
+				return response;
+			}) as typeof fetch;
+			const body = { scheduledTime: NOW - 45_000, shard: 0, logIds: [LOGS[0]!.log_id] };
+			const late = await runShard(tailers, body, { now: NOW, fetch: fetcher });
+			expect(late.summary?.entries).toBe(0);
+			expect(await nextIndex(0)).toBe(0);
+			expect(net.calls.some(({ url }) => url.endsWith('checkpoint'))).toBe(true);
+			expect(net.calls.some(({ url }) => TILE_URLS.has(url))).toBe(false);
+			const fresh = await runShard(tailers, { ...body, scheduledTime: NOW + 15_000 }, { now: NOW + 15_000, fetch: net.fetch });
+			expect(fresh.summary?.entries).toBe(SIZE);
+			expect(await nextIndex(0)).toBe(SIZE);
+		} finally {
+			clock.mockRestore();
+		}
 	});
 
 	it('drops a stale message unread, as the next tick has sent a fresh one for the same logs', async () => {
