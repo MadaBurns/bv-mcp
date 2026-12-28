@@ -44,7 +44,7 @@ function stalled(status = 200) {
 }
 
 function directAnswer() {
-	return vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(Response.json([{ id: 1, name_value: 'example.com\nexample.net' }]));
+	return vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(new Response(null, { status: 503 })).mockResolvedValueOnce(Response.json([{ id: 1, name_value: 'example.com\nexample.net' }]));
 }
 
 describe('CT response bodies that ignore a transport abort', () => {
@@ -67,7 +67,7 @@ describe('CT response bodies that ignore a transport abort', () => {
 		await vi.advanceTimersByTimeAsync(301);
 		expect(binding.cancel).toHaveBeenCalledOnce();
 		expect(binding.body.locked).toBe(false);
-		expect(direct).toHaveBeenCalledOnce();
+		expect(direct).toHaveBeenCalledTimes(2);
 		expect(await pending).toMatchObject({ queryStatus: 'ok', coOwnedDomains: ['example.net'] });
 	});
 
@@ -103,7 +103,7 @@ describe('CT response bodies that ignore a transport abort', () => {
 		const direct = directAnswer();
 		const result = await correlateSans(domain, { certstream: { fetch }, fetchFn: direct, maxRetries: 0 });
 		expect(result.coOwnedDomains).toEqual(['example.net']);
-		expect(direct).toHaveBeenCalledOnce();
+		expect(direct).toHaveBeenCalledTimes(2);
 	});
 
 	it('releases the /cert-meta stream when the web posture deadline fires', async () => {

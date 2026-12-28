@@ -65,7 +65,7 @@ describe('CT failover budget invariant (#738)', () => {
 		}
 	});
 
-	it('still consults Certspotter after crt.sh consumes its entire timeout', async () => {
+	it('reaches CertSpotter without spending the crt.sh slice', async () => {
 		const consulted: string[] = [];
 		vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
 			const url = String(input instanceof Request ? input.url : input);
@@ -79,6 +79,7 @@ describe('CT failover budget invariant (#738)', () => {
 			}
 			if (url.includes('certspotter.com')) {
 				consulted.push('certspotter');
+				if (url.includes('after=')) return Response.json([]);
 				return Response.json([{ id: '1', dns_names: ['api.example.com'], not_before: '', not_after: '' }], { status: 200 });
 			}
 			return Response.json({}, { status: 404 });
@@ -105,7 +106,7 @@ describe('CT failover budget invariant (#738)', () => {
 			vi.useRealTimers();
 		}
 
-		expect(consulted).toEqual(['crtsh', 'certspotter']);
+		expect(consulted).toEqual(['certspotter', 'certspotter']);
 		expect(result.coverage?.notConsulted ?? []).not.toContain('certspotter');
 		expect(result.totalSubdomains).toBe(1);
 	});
@@ -145,7 +146,7 @@ describe('CT failover budget with a young owned index in front (SQ-345)', () => 
 		vi.restoreAllMocks();
 	});
 
-	it('still reaches Certspotter after the index answered and crt.sh burned its whole timeout', async () => {
+	it('uses CertSpotter immediately after a partial index', async () => {
 		vi.spyOn(console, 'log').mockImplementation(() => {});
 		const consulted: string[] = [];
 		vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -158,6 +159,7 @@ describe('CT failover budget with a young owned index in front (SQ-345)', () => 
 			}
 			if (url.includes('certspotter.com')) {
 				consulted.push('certspotter');
+				if (url.includes('after=')) return Response.json([]);
 				return Response.json([{ id: '1', dns_names: ['api.example.com'], not_before: '', not_after: '' }], { status: 200 });
 			}
 			return Response.json({}, { status: 404 });
@@ -175,16 +177,12 @@ describe('CT failover budget with a young owned index in front (SQ-345)', () => 
 			vi.useRealTimers();
 		}
 
-		expect(consulted).toEqual(['crtsh', 'certspotter']);
-		expect(result.coverage?.perSource.map((s) => s.source)).toEqual(['certstream', 'crtsh', 'certspotter']);
+		expect(consulted).toEqual(['certspotter', 'certspotter']);
+		expect(result.coverage?.perSource.map((s) => s.source)).toEqual(['certstream', 'certspotter']);
 		expect(result.subdomains.map((s) => s.subdomain).sort()).toEqual(['api.example.com', 'idx.example.com']);
 	});
 
-	// SQ-357: the zero-latency test above cannot exercise the 2 s headroom (8 + 14 + 2 = 24). A SLOW index
-	// eats into it: after a 6 s answer only 18 s remain, crt.sh (8 s) still fits, Certspotter (14 s) no longer
-	// does. The honest outcome is to NOT start a fetch it cannot finish, report Certspotter as never
-	// consulted (not failed), serve the index names as a floor, and return inside the handler budget.
-	it('respects the 24 s budget when the index itself takes 6 s: crt.sh runs, Certspotter is skipped, nothing overruns', async () => {
+	it('keeps a full CertSpotter attempt after a six-second owned response', async () => {
 		vi.spyOn(console, 'log').mockImplementation(() => {});
 		const consulted: string[] = [];
 		vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -197,6 +195,7 @@ describe('CT failover budget with a young owned index in front (SQ-345)', () => 
 			}
 			if (url.includes('certspotter.com')) {
 				consulted.push('certspotter');
+				if (url.includes('after=')) return Response.json([]);
 				return Response.json([{ id: '1', dns_names: ['late.example.com'], not_before: '', not_after: '' }], { status: 200 });
 			}
 			return Response.json({}, { status: 404 });
@@ -222,13 +221,12 @@ describe('CT failover budget with a young owned index in front (SQ-345)', () => 
 			vi.useRealTimers();
 		}
 
-		expect(consulted).toContain('crtsh');
-		expect(consulted).not.toContain('certspotter');
+		expect(consulted).toEqual(['certspotter', 'certspotter']);
 		expect(elapsedMs).toBeLessThanOrEqual(DISCOVER_SUBDOMAINS_SYNC_BUDGET_MS);
-		expect(result.subdomains.map((s) => s.subdomain)).toEqual(['idx.example.com']);
+		expect(result.subdomains.map((s) => s.subdomain).sort()).toEqual(['idx.example.com', 'late.example.com']);
 		expect(result.sourceUnavailable).toBeFalsy();
-		expect(result.countBasis).toBe('floor');
-		expect(result.coverage?.notConsulted).toContain('certspotter');
+		expect(result.countBasis).toBe('sample');
+		expect(result.coverage?.notConsulted).toContain('crtsh');
 		expect(result.coverage?.perSource.find((s) => s.source === 'certstream')).toMatchObject({ outcome: 'ok', contributed: true });
 	});
 
@@ -265,7 +263,7 @@ describe('CT failover past a declared provider restriction (SQ-2)', () => {
 		vi.restoreAllMocks();
 	});
 
-	it('still consults Certspotter when crt.sh refuses the query outright', async () => {
+	it('never reaches a refusing tertiary when CertSpotter is complete', async () => {
 		vi.spyOn(console, 'log').mockImplementation(() => {});
 		const consulted: string[] = [];
 		vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
@@ -276,6 +274,7 @@ describe('CT failover past a declared provider restriction (SQ-2)', () => {
 			}
 			if (url.includes('certspotter.com')) {
 				consulted.push('certspotter');
+				if (url.includes('after=')) return Response.json([]);
 				return Response.json([{ id: '1', dns_names: ['api.example.com'], not_before: '', not_after: '' }], { status: 200 });
 			}
 			return Response.json({ Status: 0, Answer: [] }, { status: 200 });
@@ -283,10 +282,9 @@ describe('CT failover past a declared provider restriction (SQ-2)', () => {
 
 		const result = await discoverSubdomains('example.com');
 
-		expect(consulted).toEqual(['crtsh', 'certspotter']);
+		expect(consulted).toEqual(['certspotter', 'certspotter']);
 		expect(result.totalSubdomains).toBe(1);
-		expect(result.coverage?.perSource.find((s) => s.source === 'crtsh')?.outcome).toBe('provider_restricted');
-		// A refused source is a cut in recall, so the count is a floor (#866).
-		expect(result.countBasis).toBe('floor');
+		expect(result.coverage?.notConsulted).toContain('crtsh');
+		expect(result.countBasis).toBe('sample');
 	});
 });

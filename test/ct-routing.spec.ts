@@ -60,6 +60,7 @@ function fixture() {
 		}
 		if (host === 'api.certspotter.com') {
 			record(host, init);
+			if (new URL(input instanceof Request ? input.url : input).searchParams.has('after')) return new Response(null, { status: 429 });
 			return Response.json([{ id: '1', dns_names: ['fallback.example.com'] }]);
 		}
 		return Response.json({ Status: 0, Answer: [] });
@@ -115,8 +116,9 @@ describe('CT service routing through Worker entry points', () => {
 		}
 		expect(calls).toEqual([
 			{ source: '/enumerate', authorization: 'Bearer ' + indexKey, caller: 'bv-mcp' },
-			{ source: 'crt.sh', authorization: null, caller: null },
 			{ source: 'api.certspotter.com', authorization: 'Bearer ' + providerKey, caller: null },
+			{ source: 'api.certspotter.com', authorization: 'Bearer ' + providerKey, caller: null },
+			{ source: 'crt.sh', authorization: null, caller: null },
 		]);
 		expect(payload).toContain('owned.example.com');
 		expect(payload).toContain('fallback.example.com');
@@ -125,7 +127,7 @@ describe('CT service routing through Worker entry points', () => {
 			.map(([line]) => String(line))
 			.filter((line) => line.includes('"category":"ct_source"'))
 			.map((line) => JSON.parse(line));
-		expect(events.map((event) => event.details.source)).toEqual(['certstream', 'crtsh', 'certspotter']);
+		expect(events.map((event) => event.details.source)).toEqual(['certstream', 'certspotter', 'crtsh']);
 		expect(events[0]).toMatchObject({ result: 'ok', details: { attempted: true } });
 	});
 
