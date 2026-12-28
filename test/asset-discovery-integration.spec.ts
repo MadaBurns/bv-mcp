@@ -25,8 +25,8 @@ const corpus = {
 describe('Certificate transparency integration', () => {
 	// Set VITE_LIVE_CRT_SH=1 for a strict live check against the same response the tool consumed.
 	const live = import.meta.env.VITE_LIVE_CRT_SH === '1';
-	// Keep the original six-request ceiling. After the tool's initial pair, space
-	// gateway failures across four single probes instead of two immediate pairs.
+	// A data probe can wait for headers. The separate live fallback check below
+	// still runs the real request under the production deadline on every run.
 	const transientStatuses = new Set([502, 503, 504]);
 	const maxLiveRequests = 6;
 	let liveRequests = 0;
@@ -34,8 +34,10 @@ describe('Certificate transparency integration', () => {
 		timeout: live ? 65_000 : 30_000,
 		retry: live
 			? {
-					count: maxLiveRequests - 2,
-					delay: 30_000,
+					// A sustained gateway outage can outlast several 30s retries.
+					// Spread the remaining request budget over up to five minutes.
+					count: maxLiveRequests - 1,
+					delay: 60_000,
 					condition: (error: { name?: string }) => error.name === 'TransientCrtShError' && liveRequests < maxLiveRequests,
 				}
 			: 0,
@@ -48,8 +50,7 @@ describe('Certificate transparency integration', () => {
 				if (++liveRequests > maxLiveRequests) throw new Error('Live crt.sh probe exhausted its request budget');
 				return fetchLive(input, init);
 			};
-			if (task.result?.retryCount) return checkFreshCrtShResponse(corpus.seed, request);
-			return checkCrtSh(corpus.seed, request);
+			return checkFreshCrtShResponse(corpus.seed, request);
 		}
 		await checkCrtSh(
 			'example.test',
@@ -105,8 +106,8 @@ describe('Certificate transparency integration', () => {
 	});
 
 	// A cold crt.sh request can take longer than the entire synchronous handler budget.
-	// On a transient retry, wait for fresh headers separately and hand the original,
-	// unread response to the tool. The fallback test still measures end-to-end latency.
+	// Wait for fresh headers once per probe, then give the original unread response
+	// to the tool. The normal body deadline and exact name comparison still apply.
 	async function checkFreshCrtShResponse(seed: string, request: typeof fetch) {
 		const url = `https://crt.sh/?q=%25.${encodeURIComponent(seed)}&output=json&exclude=expired`;
 		const controller = new AbortController();
@@ -154,15 +155,15 @@ describe('Certificate transparency integration', () => {
 		expect(cancel).toHaveBeenCalledOnce();
 	});
 
-	it('checks fresh crt.sh data after slow headers without extending the production timeout', async () => {
+	it('accepts slow headers on the first data probe without a second query', async () => {
 		vi.useFakeTimers();
 		try {
 			const request = vi.fn(async () => {
-				await new Promise((resolve) => setTimeout(resolve, CT_SOURCE_TIMEOUT_MS + 1));
+				await new Promise((resolve) => setTimeout(resolve, 34_000));
 				return Response.json([{ name_value: 'slow.example.test', issuer_name: 'CN=Example CA' }]);
 			});
 			const pending = checkFreshCrtShResponse('example.test', request);
-			await vi.advanceTimersByTimeAsync(CT_SOURCE_TIMEOUT_MS + 1);
+			await vi.advanceTimersByTimeAsync(34_000);
 			await pending;
 			expect(request).toHaveBeenCalledOnce();
 		} finally {
@@ -170,7 +171,38 @@ describe('Certificate transparency integration', () => {
 		}
 	});
 
-	it('aborts a stalled live data retry after 45 seconds', async () => {
+	it('fails over at the production source deadline even when the data probe would still be waiting', async () => {
+		vi.useFakeTimers();
+		const { restore } = setupFetchMock();
+		const hosts: string[] = [];
+		try {
+			globalThis.fetch = async (input, init) => {
+				const host = new URL(input instanceof Request ? input.url : String(input)).hostname;
+				hosts.push(host);
+				if (host === 'crt.sh') {
+					return new Promise<Response>((_resolve, reject) => {
+						init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+					});
+				}
+				return Response.json([{ id: '1', dns_names: ['backup.example.test'] }]);
+			};
+			const pending = discoverSubdomains('example.test', undefined, undefined, {
+				deadlineMs: Date.now() + DISCOVER_SUBDOMAINS_SYNC_BUDGET_MS,
+			});
+			await vi.advanceTimersByTimeAsync(CT_SOURCE_TIMEOUT_MS - 1);
+			expect(hosts).toEqual(['crt.sh']);
+			await vi.advanceTimersByTimeAsync(1);
+			const result = await pending;
+			expect(hosts).toEqual(['crt.sh', 'api.certspotter.com']);
+			expect(result.sources).toEqual(['certspotter']);
+			expect(result.coverage?.perSource.find((s) => s.source === 'crtsh')?.outcome).toBe('timeout');
+		} finally {
+			restore();
+			vi.useRealTimers();
+		}
+	});
+
+	it('aborts a stalled live data probe after 45 seconds', async () => {
 		vi.useFakeTimers();
 		try {
 			const pending = checkFreshCrtShResponse('example.test', async (_input, init) => {
