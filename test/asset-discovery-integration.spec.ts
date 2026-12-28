@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: BUSL-1.1
-import { describe, it, expect } from 'vitest';
-import { readJsonResponseCapped } from '../src/lib/response-body';
+import { describe, it, expect, vi } from 'vitest';
+import { readTextResponseCappedDetailed } from '../src/lib/response-body';
 import { setupFetchMock } from './helpers/dns-mock';
 
 // Import the actual tools (unmocked)
 import { discoverBrandDomains } from '../src/tools/discover-brand-domains';
-import { discoverSubdomains } from '../src/tools/discover-subdomains';
+import { CT_SOURCE_TIMEOUT_MS, discoverSubdomains } from '../src/tools/discover-subdomains';
 import { checkShadowDomains } from '../src/tools/check-shadow-domains';
 
 const corpus = {
@@ -53,12 +53,29 @@ describe('Certificate transparency integration', () => {
 		);
 	});
 
+	it('lets the tool time out and retry when a 200 response stalls mid-body', async () => {
+		vi.useFakeTimers();
+		try {
+			let calls = 0;
+			const pending = checkCrtSh('example.test', async () => {
+				if (++calls === 1) return new Response(new ReadableStream<Uint8Array>());
+				return Response.json([{ name_value: 'retry.example.test', issuer_name: 'CN=Example CA' }]);
+			});
+			await vi.advanceTimersByTimeAsync(CT_SOURCE_TIMEOUT_MS + 1000);
+			expect(calls).toBe(2);
+			await pending;
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	async function checkCrtSh(seed: string, request: typeof fetch, fixtureNames?: Set<string>) {
 		const { restore } = setupFetchMock();
 		const queries: URL[] = [];
 		const outcomes: string[] = [];
 		let httpStatus: number | undefined;
-		let rows: { name_value: string }[] | null = null;
+		let observed: ReturnType<typeof readTextResponseCappedDetailed> | undefined;
+		let started = 0;
 		globalThis.fetch = async (input, init) => {
 			const url = new URL(input instanceof Request ? input.url : input.toString());
 			// The tool tries CertSpotter between crt.sh attempts. Keep this check specific to crt.sh.
@@ -66,15 +83,19 @@ describe('Certificate transparency integration', () => {
 			queries.push(url);
 			if (url.origin !== 'https://crt.sh') throw new Error('Unexpected certificate source');
 			httpStatus = undefined;
+			started = Date.now();
 			const response = await request(input, init);
 			httpStatus = response.status;
-			if (response.ok) rows = await readJsonResponseCapped<{ name_value: string }[]>(response.clone(), 5 * 1024 * 1024);
+			// Observe concurrently under the same deadline. Parse only after the tool finishes.
+			if (response.ok && !fixtureNames) observed = readTextResponseCappedDetailed(response.clone(), 5 * 1024 * 1024, init?.signal ?? undefined);
 			return response;
 		};
 		try {
 			const result = await discoverSubdomains(seed, undefined, undefined, {
 				onSourceOutcome(source, outcome) {
-					if (source === 'crtsh') outcomes.push(httpStatus === undefined ? outcome : `${outcome} (HTTP ${httpStatus})`);
+					if (source !== 'crtsh') return;
+					const status = httpStatus === undefined ? '' : ` (HTTP ${httpStatus})`;
+					outcomes.push(`${outcome}${status} after ${Date.now() - started}ms`);
 				},
 			});
 			expect(result.domain).toBe(seed);
@@ -87,7 +108,7 @@ describe('Certificate transparency integration', () => {
 			}
 			if (!result.sources?.includes('crtsh')) throw new Error(`crt.sh did not supply certificate data: ${outcomes.join(', ')}`);
 			expect(result.sources).toEqual(['crtsh']);
-			const expected = fixtureNames ?? namesFromResponse(rows, seed);
+			const expected = fixtureNames ?? namesFromResponse(JSON.parse((await observed)?.text ?? 'null'), seed);
 			expect([...expected].some((name) => !name.startsWith('*.'))).toBe(true);
 			expect(result.totalSubdomains).toBe(expected.size);
 			expect(new Set(result.subdomains.map(({ subdomain }) => subdomain))).toEqual(expected);

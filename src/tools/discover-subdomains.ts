@@ -1394,8 +1394,7 @@ function httpFailureOutcome(status: number, restrictionDeclared = false): CtSour
 }
 
 /**
- * {@link httpFailureOutcome} for a real response: reads a 403's body — bounded,
- * and ONLY to test its `code` against the measured set — then classifies.
+ * Classify an HTTP failure using the status and recognized JSON error codes.
  *
  * Consumes or cancels the body on every path, so no caller needs to dispose of
  * it afterwards. The parsed body never escapes this function: the upstream
@@ -1404,6 +1403,11 @@ function httpFailureOutcome(status: number, restrictionDeclared = false): CtSour
  */
 async function classifyHttpFailure(response: Response, signal: AbortSignal): Promise<Omit<SourceResult, 'entries'>> {
 	const httpStatus = response.status;
+	// HTML gateway errors carry no API code. Don't spend the fallback window draining them.
+	if (httpStatus >= 500 && /^text\/html(?:\s*;|$)/i.test(response.headers.get('content-type') ?? '')) {
+		void disposeUnreadResponseBody(response);
+		return { outcome: httpFailureOutcome(httpStatus), httpStatus };
+	}
 	// Only recognized machine codes escape this small, bounded read. Upstream text is discarded.
 	const body = await readJsonResponseCapped<{ code?: unknown }>(response, CT_REFUSAL_BODY_MAX_BYTES, signal);
 	const apiErrorCode = body?.code === 'timeout' || body?.code === 'not_allowed_by_plan' ? body.code : undefined;
