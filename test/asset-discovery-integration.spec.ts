@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: BUSL-1.1
 import { describe, it, expect, vi } from 'vitest';
-import { readTextResponseCappedDetailed } from '../src/lib/response-body';
+import { disposeUnreadResponseBody, readTextResponseCappedDetailed } from '../src/lib/response-body';
 import { setupFetchMock } from './helpers/dns-mock';
 
 // Import the actual tools (unmocked)
 import { discoverBrandDomains } from '../src/tools/discover-brand-domains';
-import { CT_SOURCE_TIMEOUT_MS, discoverSubdomains } from '../src/tools/discover-subdomains';
+import { CT_SOURCE_TIMEOUT_MS, DISCOVER_SUBDOMAINS_SYNC_BUDGET_MS, discoverSubdomains } from '../src/tools/discover-subdomains';
 import { checkShadowDomains } from '../src/tools/check-shadow-domains';
 
 const corpus = {
@@ -117,26 +117,53 @@ describe('Certificate transparency integration', () => {
 		}
 	}
 
-	it('uses CertSpotter when crt.sh returns 503', async () => {
+	// VITE_LIVE_CERTSPOTTER=1 tests the real backup against a controlled outage.
+	// With both flags, pass through real failures and substitute a 503 only when crt.sh answers successfully.
+	const liveBackup = import.meta.env.VITE_LIVE_CERTSPOTTER === '1';
+	const livePrimary = liveBackup && live;
+	it(`uses ${liveBackup ? 'live' : 'fixture'} CertSpotter after ${livePrimary ? 'a live or simulated crt.sh failure' : 'a crt.sh 503'}`, async () => {
+		const seed = liveBackup ? corpus.seed : 'example.test';
+		const request = globalThis.fetch.bind(globalThis);
 		const { restore } = setupFetchMock();
 		const requests: URL[] = [];
-		globalThis.fetch = async (input) => {
+		globalThis.fetch = async (input, init) => {
 			const url = new URL(input instanceof Request ? input.url : input.toString());
 			requests.push(url);
+			if (livePrimary && url.origin === 'https://crt.sh') {
+				const response = await request(input, init);
+				if (!response.ok) return response;
+				void disposeUnreadResponseBody(response);
+				console.info('crt.sh responded successfully. Simulating HTTP 503 for the live CertSpotter fallback check.');
+				return new Response(null, { status: 503 });
+			}
+			if (liveBackup && url.origin === 'https://api.certspotter.com') return request(input, init);
 			if (url.hostname === 'crt.sh') return new Response(null, { status: 503 });
 			if (url.hostname === 'api.certspotter.com') return Response.json([{ id: '1', dns_names: ['backup.example.test'] }]);
 			throw new Error('Unexpected certificate source');
 		};
 		try {
-			const result = await discoverSubdomains('example.test');
-			expect(requests.map((url) => url.hostname)).toEqual(['crt.sh', 'api.certspotter.com']);
-			expect(requests[1].searchParams.get('domain')).toBe('example.test');
+			const deadlineMs = Date.now() + DISCOVER_SUBDOMAINS_SYNC_BUDGET_MS;
+			const result = await discoverSubdomains(seed, undefined, undefined, { deadlineMs });
+			const primary = result.coverage?.perSource.find(({ source }) => source === 'crtsh');
+			expect(['http_error', 'timeout', 'error', 'rate_limited', 'access_denied', 'provider_restricted']).toContain(primary?.outcome);
+			if (!livePrimary) expect(primary?.httpStatus).toBe(503);
+			expect(requests[0].hostname).toBe('crt.sh');
+			expect(requests.length).toBeGreaterThan(1);
+			for (const url of requests.slice(1)) {
+				expect(url.origin).toBe('https://api.certspotter.com');
+				expect(url.searchParams.get('domain')).toBe(seed);
+			}
+			expect(result.coverage?.perSource.find(({ source }) => source === 'certspotter')?.outcome).toBe('ok');
 			expect(result.sources).toEqual(['certspotter']);
-			expect(result.subdomains.map(({ subdomain }) => subdomain)).toEqual(['backup.example.test']);
+			expect(Date.now()).toBeLessThan(deadlineMs);
+			const names = result.subdomains.map(({ subdomain }) => subdomain);
+			expect(names.length).toBeGreaterThan(0);
+			expect(names.every((name) => name.endsWith(`.${seed}`))).toBe(true);
+			if (!liveBackup) expect(names).toEqual(['backup.example.test']);
 		} finally {
 			restore();
 		}
-	});
+	}, 30_000);
 });
 
 function namesFromResponse(rows: { name_value: string }[] | null, seed: string) {
