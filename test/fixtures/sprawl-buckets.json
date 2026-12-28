@@ -1,0 +1,20 @@
+{
+	"registrarSprawl": [
+		{
+			"domain": "store.example.test",
+			"bucket": "shadowIt",
+			"relationshipType": "owned_off_primary_registrar",
+			"evidence": "Shared nameservers and SPF policy",
+			"registrar": "Example Registrar",
+			"registrarSource": "rdap",
+			"signals": ["ns", "spf_include"],
+			"combinedConfidence": 0.9,
+			"reasons": ["Registered outside the primary registrar"]
+		}
+	],
+	"vendorDependencies": [{ "domain": "supplier.example.test" }],
+	"buckets": {
+		"shadowIt": [{ "domain": "store.example.test" }],
+		"indeterminate": [{ "domain": "supplier.example.test" }]
+	}
+}
