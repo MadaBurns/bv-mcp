@@ -218,6 +218,7 @@ describe('Certificate transparency integration', () => {
 		const request = globalThis.fetch.bind(globalThis);
 		const { restore } = setupFetchMock();
 		const requests: URL[] = [];
+		const statuses: number[] = [];
 		globalThis.fetch = async (input, init) => {
 			const url = new URL(input instanceof Request ? input.url : input.toString());
 			requests.push(url);
@@ -228,7 +229,15 @@ describe('Certificate transparency integration', () => {
 				console.info('crt.sh responded successfully. Simulating HTTP 503 for the live CertSpotter fallback check.');
 				return new Response(null, { status: 503 });
 			}
-			if (liveBackup && url.origin === 'https://api.certspotter.com') return request(input, init);
+			if (liveBackup && url.origin === 'https://api.certspotter.com') {
+				const response = await request(input, init);
+				statuses.push(response.status);
+				if (response.status === 429) {
+					const delay = Number(response.headers.get('retry-after'));
+					console.info('CertSpotter Retry-After seconds:', delay > 0 && Number.isFinite(delay) ? delay : 'unspecified or HTTP date');
+				}
+				return response;
+			}
 			if (url.hostname === 'crt.sh') return new Response(null, { status: 503 });
 			if (url.hostname === 'api.certspotter.com') return Response.json([{ id: '1', dns_names: ['backup.example.test'] }]);
 			throw new Error('Unexpected certificate source');
@@ -236,6 +245,14 @@ describe('Certificate transparency integration', () => {
 		try {
 			const deadlineMs = Date.now() + DISCOVER_SUBDOMAINS_SYNC_BUDGET_MS;
 			const result = await discoverSubdomains(seed, undefined, undefined, { deadlineMs });
+			if (liveBackup) {
+				console.info(`Live CertSpotter HTTP statuses [${statuses.join(', ')}], index exhausted ${result.sourceIndexExhausted}.`);
+				if (statuses.includes(429)) {
+					expect(statuses.indexOf(429)).toBe(statuses.length - 1);
+					expect(result.sourceIndexExhausted).toBe(false);
+					expect(result.coverage?.perSource.find(({ source }) => source === 'certspotter')?.httpStatus).toBe(429);
+				}
+			}
 			const primary = result.coverage?.perSource.find(({ source }) => source === 'crtsh');
 			expect(['http_error', 'timeout', 'error', 'rate_limited', 'access_denied', 'provider_restricted']).toContain(primary?.outcome);
 			if (!livePrimary) expect(primary?.httpStatus).toBe(503);

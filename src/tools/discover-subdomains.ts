@@ -1304,7 +1304,10 @@ async function rememberSourceCooldown(
 ): Promise<void> {
 	if (!options?.cacheKv || source !== 'certspotter') return;
 	const ttl = Math.max(1, Math.min(retryAfterSeconds ?? CT_SOURCE_DEFAULT_COOLDOWN_SECONDS, CT_SOURCE_MAX_COOLDOWN_SECONDS));
-	const write = cacheSet(ctSourceCooldownKey(source, options), { until: Date.now() + ttl * 1000 }, options.cacheKv, ttl).catch(() => {
+	// KV requires 60s of physical retention. The embedded deadline controls when
+	// callers may resume, even for a shorter Retry-After.
+	const marker = { until: Date.now() + ttl * 1000 };
+	const write = cacheSet(ctSourceCooldownKey(source, options), marker, options.cacheKv, Math.max(60, ttl)).catch(() => {
 		/* best-effort resilience state; a failed write must not break discovery */
 	});
 	if (options.waitUntil) options.waitUntil(write);
@@ -1474,7 +1477,7 @@ function hasNextCertspotterPage(response: Response): boolean {
  * **silently ignores `&limit=` without an API key**, so a single request is
  * page 1 of N — for bnz.co.nz that was 140 names reported out of 165 the index
  * actually holds. We follow `Link: <…>; rel="next"` by re-requesting with
- * `&after=<last issuance id>` until a short page, a missing next link,
+ * `&after=<last issuance id>` until an empty page, a missing next link, a repeated cursor,
  * {@link MAX_CT_PAGES}, or the caller's budget stops us.
  *
  * Failure posture is asymmetric on purpose: a failure on page 1 is a SOURCE
@@ -1492,6 +1495,7 @@ export async function fetchCertspotterEntries(
 	// Authenticated when a token is provisioned, unauthenticated otherwise — the
 	// source must degrade, never fail, when the secret is absent.
 	const certspotterHeaders = options?.certspotterToken ? { Authorization: `Bearer ${options.certspotterToken}` } : undefined;
+	const seenIds = new Set<string>();
 	let after: string | undefined;
 	let pagesRead = 0;
 	let enumerationComplete = true;
@@ -1559,9 +1563,15 @@ export async function fetchCertspotterEntries(
 
 			const page = parsed as CertspotterIssuance[];
 			pagesRead++;
-			let lastId: string | undefined;
+			const cursor = page.at(-1)?.id;
+			const lastId = typeof cursor === 'string' || typeof cursor === 'number' ? String(cursor) : undefined;
+			const repeatedCursor = lastId !== undefined && seenIds.has(lastId);
 			for (const item of page) {
-				if (item && (typeof item.id === 'string' || typeof item.id === 'number')) lastId = String(item.id);
+				if (item && (typeof item.id === 'string' || typeof item.id === 'number')) {
+					const id = String(item.id);
+					if (seenIds.has(id)) continue;
+					seenIds.add(id);
+				}
 				if (!item || !Array.isArray(item.dns_names) || item.dns_names.length === 0) continue;
 				entries.push({
 					sanIssuance: { tbsSha256: item.tbs_sha256, dnsNames: item.dns_names },
@@ -1576,7 +1586,7 @@ export async function fetchCertspotterEntries(
 			if (page.length === 0 || !hasNextCertspotterPage(response)) break;
 			// A next page exists but we cannot address it (no usable cursor) or we
 			// have spent the page budget — either way the enumeration is partial.
-			if (!lastId || pagesRead >= MAX_CT_PAGES) {
+			if (!lastId || repeatedCursor || pagesRead >= MAX_CT_PAGES) {
 				stopIncomplete();
 				break;
 			}
@@ -1727,6 +1737,9 @@ async function queryDirectSources(
 		if (pass > 0) await delayWithSignal(CT_SOURCE_RETRY_BACKOFF_MS, options?.signal);
 
 		for (const source of sources) {
+			// KV may be absent, still writing, or not yet consistent. Never repeat
+			// a throttled source on this lookup's 500ms retry pass.
+			if (attemptLog.get(source.name)?.outcome === 'rate_limited') continue;
 			// Already recorded above — never fetched for a public-suffix apex.
 			if (pslApex && source.name === 'certspotter') continue;
 			// Never start an attempt we can't finish inside the budget. An empty
@@ -2581,7 +2594,10 @@ function overflowLines(result: SubdomainDiscoveryResult, shownCount: number, sty
 		const source = result.sources && result.sources.length > 0 ? result.sources.join(', ') : 'the Certificate Transparency source';
 		// Escalation ON TOP of the standing sample caveat: not merely "CT can't see
 		// everything", but "we did not even finish reading the source we used".
-		const note = `⚠️ SOURCE INDEX NOT EXHAUSTED (${source}): we stopped reading this source before its index ended, so ${result.totalSubdomains} is short even of what THIS source holds.`;
+		const throttled = result.coverage?.perSource.some((s) => s.source === 'certspotter' && s.contributed && s.httpStatus === 429);
+		const note = throttled
+			? `⚠️ SOURCE INDEX NOT EXHAUSTED (${source}). CertSpotter rate-limited a later page (HTTP 429). The count is a lower bound. Wait for the rate limit to reset before retrying.`
+			: `⚠️ SOURCE INDEX NOT EXHAUSTED (${source}): we stopped reading this source before its index ended, so ${result.totalSubdomains} is short even of what THIS source holds.`;
 		lines.push(style === 'compact' ? ` ${note}` : `_${note}_`);
 	}
 

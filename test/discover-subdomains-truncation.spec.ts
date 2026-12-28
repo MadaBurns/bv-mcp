@@ -215,6 +215,15 @@ describe('discover_subdomains — Certspotter pagination (defect B)', () => {
 		expect(result.truncated).toBeFalsy();
 	});
 
+	it('stops a repeated Certspotter cursor without counting a page twice', async () => {
+		const { fetchCertspotterEntries } = await import('../src/tools/discover-subdomains');
+		const fetchFn = vi.fn(async () => certspotterPage([issuance(42, ['api.example.test'])], true));
+		const result = await fetchCertspotterEntries('example.test', new AbortController().signal, { fetchFn });
+		expect(fetchFn).toHaveBeenCalledTimes(2);
+		expect(result.entries).toHaveLength(1);
+		expect(result.enumerationComplete).toBe(false);
+	});
+
 	it('stops at MAX_CT_PAGES and reports the enumeration as incomplete', async () => {
 		const { discoverSubdomains } = await import('../src/tools/discover-subdomains');
 		let pages = 0;
