@@ -156,12 +156,12 @@ export function pageRanges(
 	start: number,
 	visitEnd: number,
 	fetchesLeft: number,
-	smallAligned = false,
+	alignFullPages = false,
 ): Array<[number, number]> {
-	const size = Math.min(pageSizeOf(logId), smallAligned ? STEPPED_DOWN_PAGE : RFC6962_PAGE);
-	const aligned = smallAligned || isAligned(logId);
+	const size = pageSizeOf(logId);
+	const aligned = alignFullPages || isAligned(logId);
 	// After a step-up, finish the partial block before probing a full aligned page.
-	const probe = size === RFC6962_PAGE && paging.get(logId)?.steppedUp;
+	const probe = size === RFC6962_PAGE && (alignFullPages || paging.get(logId)?.steppedUp);
 	const count = Math.min(windowSizeOf(logId), fetchesLeft);
 	const ranges: Array<[number, number]> = [];
 	while (start < visitEnd && ranges.length < count) {

@@ -174,7 +174,7 @@ interface ProviderGate {
 
 interface LogState extends CursorState {
 	gate?: ProviderGate;
-	smallAligned: boolean;
+	slowAligned: boolean;
 	/** The next leaf index to read; null until a new log's head is known. */
 	next: number | null;
 	observations: ObservationSet;
@@ -332,7 +332,13 @@ async function request<T>(tick: Tick, url: string, read: (response: Response) =>
 			tick.fetches++;
 			startedAt = Date.now();
 			if (state?.gate) state.gate.nextStart = startedAt + NIMBUS_INTERVAL_MS;
-			const reply = await tick.fetch(url, { headers: { 'user-agent': USER_AGENT }, signal: AbortSignal.timeout(tick.fetchTimeoutMs) });
+			// Give slow data pages more time without extending the shard's last possible
+			// completion time. Explicit timeout overrides and tree heads stay unchanged.
+			const timeout =
+				state?.slowAligned && !head && tick.fetchTimeoutMs === FETCH_TIMEOUT_MS
+					? Math.min(12_000, tick.fetchUntil - startedAt + FETCH_TIMEOUT_MS)
+					: tick.fetchTimeoutMs;
+			const reply = await tick.fetch(url, { headers: { 'user-agent': USER_AGENT }, signal: AbortSignal.timeout(timeout) });
 			// A later page can be throttled before an earlier short page ends its window. Block even requests still
 			// waiting for a slot, before this slot is handed on. Pages already fetched are consumed in order.
 			if (state && (reply.status === 429 || reply.status >= 500)) {
@@ -441,7 +447,7 @@ async function readEntries(tick: Tick, state: LogState, visitEnd: number): Promi
 		state.next!,
 		visitEnd,
 		state.gate ? Math.min(1, fetchesLeft(tick)) : fetchesLeft(tick),
-		state.smallAligned,
+		state.slowAligned,
 	);
 	const pages = together(
 		ranges.map(
@@ -708,7 +714,7 @@ function summarize(tick: Tick, killed: boolean, cursorsWritten: number): TickSum
 				timeouts: state.stats.timeouts,
 				shortPages: state.stats.shortPages,
 				rateLimited: state.stats.rateLimited,
-				pageSize: state.smallAligned ? Math.min(STEPPED_DOWN_PAGE, pageSizeOf(state.log.logId)) : pageSizeOf(state.log.logId),
+				pageSize: pageSizeOf(state.log.logId),
 			};
 		}
 		if (state.error) errors[state.log.logId] = state.error;
@@ -791,8 +797,8 @@ export async function runTailer(env: EntryProducerEnv & Pick<Env, 'CURSORS'>, op
 		return {
 			log,
 			gate: group ? gates.get(group) : undefined,
-			// Hetu clips off-boundary reads at 32 and large aligned reads routinely time out.
-			smallAligned: log.kind === 'rfc6962' && /\/hetu2027\/$/.test(log.url),
+			// Hetu clips unaligned requests at 32, but can serve full aligned pages in 5–10s.
+			slowAligned: log.kind === 'rfc6962' && /\/hetu2027\/$/.test(log.url),
 			cursorAt: at,
 			next: at,
 			sentThrough: at,
