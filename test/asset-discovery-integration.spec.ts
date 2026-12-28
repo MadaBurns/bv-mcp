@@ -25,15 +25,29 @@ const corpus = {
 describe('Certificate transparency integration', () => {
 	// Set VITE_LIVE_CRT_SH=1 for a strict live check against the same response the tool consumed.
 	const live = import.meta.env.VITE_LIVE_CRT_SH === '1';
-	// The tool's two attempts can land in the same brief gateway outage. Space out
-	// live probes without retrying assertion failures or changing production deadlines.
+	// Keep the original six-request ceiling. After the tool's initial pair, space
+	// gateway failures across four single probes instead of two immediate pairs.
+	const transientStatuses = new Set([502, 503, 504]);
+	const maxLiveRequests = 6;
+	let liveRequests = 0;
 	const probeOptions = {
 		timeout: live ? 65_000 : 30_000,
-		retry: live ? { count: 2, delay: 30_000, condition: (error: { name?: string }) => error.name === 'TransientCrtShError' } : 0,
+		retry: live
+			? {
+					count: maxLiveRequests - 2,
+					delay: 30_000,
+					condition: (error: { name?: string }) => error.name === 'TransientCrtShError' && liveRequests < maxLiveRequests,
+				}
+			: 0,
 	};
 	it(`returns the in-scope names in the ${live ? 'live' : 'fixture'} crt.sh response`, probeOptions, async ({ task }) => {
 		if (live) {
-			const request = globalThis.fetch.bind(globalThis);
+			if (!task.result?.retryCount) liveRequests = 0;
+			const fetchLive = globalThis.fetch.bind(globalThis);
+			const request: typeof fetch = async (input, init) => {
+				if (++liveRequests > maxLiveRequests) throw new Error('Live crt.sh probe exhausted its request budget');
+				return fetchLive(input, init);
+			};
 			if (task.result?.retryCount) return checkFreshCrtShResponse(corpus.seed, request);
 			return checkCrtSh(corpus.seed, request);
 		}
@@ -110,6 +124,12 @@ describe('Certificate transparency integration', () => {
 		if (seed === corpus.seed) {
 			console.info(`crt.sh data check received HTTP ${response.status} after ${Date.now() - start}ms outside the handler deadline.`);
 		}
+		// A gateway may leave its error body open. Release it at headers and
+		// let the test runner wait before making another upstream request.
+		if (transientStatuses.has(response.status)) {
+			void disposeUnreadResponseBody(response);
+			throw Object.assign(new Error(`Live crt.sh data probe returned HTTP ${response.status}`), { name: 'TransientCrtShError' });
+		}
 		let used = false;
 		try {
 			await checkCrtSh(seed, async (input, init) => {
@@ -122,6 +142,17 @@ describe('Certificate transparency integration', () => {
 			if (!used) void disposeUnreadResponseBody(response);
 		}
 	}
+
+	it.each([502, 503, 504])('defers a live HTTP %i to the spaced retry without an immediate duplicate query', async (status) => {
+		const cancel = vi.fn();
+		const request = vi.fn(async () => new Response(new ReadableStream<Uint8Array>({ cancel }), { status }));
+		await expect(checkFreshCrtShResponse('example.test', request)).rejects.toMatchObject({
+			name: 'TransientCrtShError',
+			message: expect.stringContaining(String(status)),
+		});
+		expect(request).toHaveBeenCalledOnce();
+		expect(cancel).toHaveBeenCalledOnce();
+	});
 
 	it('checks fresh crt.sh data after slow headers without extending the production timeout', async () => {
 		vi.useFakeTimers();
@@ -181,7 +212,7 @@ describe('Certificate transparency integration', () => {
 			const result = await discoverSubdomains(seed, undefined, undefined, {
 				onSourceOutcome(source, outcome) {
 					if (source !== 'crtsh') return;
-					onlyTransientFailures &&= outcome === 'timeout' || (outcome === 'http_error' && [502, 503, 504].includes(httpStatus ?? 0));
+					onlyTransientFailures &&= outcome === 'timeout' || (outcome === 'http_error' && transientStatuses.has(httpStatus ?? 0));
 					const status = httpStatus === undefined ? '' : ` (HTTP ${httpStatus})`;
 					outcomes.push(`${outcome}${status} after ${Date.now() - started}ms`);
 				},
