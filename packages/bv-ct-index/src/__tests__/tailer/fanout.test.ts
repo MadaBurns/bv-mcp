@@ -117,6 +117,79 @@ describe('partitionLogs', () => {
 	});
 });
 
+describe('scheduled Nimbus lane', () => {
+	function network(ids: string[]) {
+		const logs = ids.map((id) => ({
+			log_id: id,
+			url: 'https://provider.test/logs/' + id + '/',
+			state: { usable: {} },
+			temporal_interval: interval,
+		}));
+		const reads: string[] = [];
+		const fetch = (async (input: RequestInfo | URL) => {
+			const url = String(input);
+			if (url === LOG_LIST_URL) return Response.json({ operators: [{ logs, tiled_logs: [] }] });
+			reads.push(url);
+			return Response.json({ tree_size: 10 });
+		}) as typeof globalThis.fetch;
+		return { fetch, reads };
+	}
+
+	it('dispatches the other shards first and runs the complete Nimbus shard once with its original ID', async () => {
+		const net = network(['a', 'nimbus2026', 'nimbus2027', 'x', 'y', 'z']);
+		const tail = fakeTailQueue();
+		const send = tail.queue.sendBatch;
+		const onInline = vi.fn();
+		tail.queue.sendBatch = async (messages) => {
+			const reply = await send(messages);
+			expect(net.reads).toEqual([]);
+			return reply;
+		};
+		const summary = await runFanout(tailers, NOW, tail.queue, { now: NOW, fetch: net.fetch, shards: 3, onInline });
+		expect(summary).toMatchObject({ logs: 6, shards: 3, failed: null });
+		expect(tail.sent.map(({ shard, logIds }) => [shard, logIds])).toEqual([
+			[0, ['a', 'y']],
+			[2, ['x']],
+		]);
+		expect(onInline).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ shard: 1, summary: expect.objectContaining({ logs: 3, cursorsWritten: 3 }) }),
+		);
+		expect(net.reads.map((url) => url.split('/')[4]).sort()).toEqual(['nimbus2026', 'nimbus2027', 'z']);
+	});
+
+	it('does not enqueue an empty batch and checks age before inline reads', async () => {
+		const net = network(['nimbus2027']);
+		const sendBatch = vi.fn();
+		const onInline = vi.fn();
+		await runFanout(tailers, NOW - STALE_SHARD_MS, { sendBatch }, { now: NOW, fetch: net.fetch, onInline });
+		expect(sendBatch).not.toHaveBeenCalled();
+		expect(onInline).toHaveBeenCalledWith(expect.objectContaining({ skipped: 'stale' }));
+		expect(net.reads).toEqual([]);
+	});
+
+	it('reports a failed inline database read without repeating the queue dispatch', async () => {
+		const net = network(['a', 'nimbus2027']);
+		const sendBatch = vi.fn(async () => {
+			await db.prepare('DROP TABLE ops_ledger').run();
+			return {} as QueueSendBatchResponse;
+		});
+		const result = await runFanout(tailers, NOW, { sendBatch }, { now: NOW, fetch: net.fetch, onInline: vi.fn() });
+		expect(result.failed).toContain('inline shard 1');
+		expect(sendBatch).toHaveBeenCalledOnce();
+		expect(net.reads).toEqual([]);
+	});
+
+	it('does not start the inline read after a failed queue dispatch', async () => {
+		const net = network(['a', 'nimbus2027']);
+		const sendBatch = vi.fn().mockRejectedValue(new Error('dispatch failed'));
+		const onInline = vi.fn();
+		const result = await runFanout(tailers, NOW, { sendBatch }, { now: NOW, fetch: net.fetch, onInline });
+		expect(result.failed).toBe('dispatch failed');
+		expect(onInline).not.toHaveBeenCalled();
+		expect(net.reads).toEqual([]);
+	});
+});
+
 describe('runFanout', () => {
 	it('co-locates Nimbus logs and respects a single 429 through a cold shard without blocking other families', async () => {
 		const logs = ['logs/nimbus2026', 'logs/nimbus2027', 'other'].map((path) => ({

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 /**
- * The tailer fanned out: each `* * * * *` tick splits the tailed logs into shards and sends one message per shard to
+ * Each minute the scheduler can run the shared Nimbus shard itself and send the remaining shards to
  * the `bv-ct-index-tail` queue, whose consumer runs that shard's tick (src/tailer/index.ts) over its own logs, with
  * its own cursors, kill-switch check and ledger row update.
  *
@@ -23,6 +23,8 @@ export const SHARDS = 4;
 export const STALE_SHARD_MS = 50_000;
 
 export interface ShardPlan {
+	/** Existing shard containing the paced Nimbus group, if any. */
+	nimbusShard?: number;
 	killed: boolean;
 	/** Log ids per shard; empty shards are left out. */
 	shards: string[][];
@@ -43,11 +45,13 @@ export interface FanoutSummary {
 	logs: number;
 	backlog: number;
 	shards: number;
-	/** Why the shard messages could not be sent, if they could not; this tick then reads nothing. */
+	/** Dispatch failure or the failed inline shard. A queued shard is never dispatched again. */
 	failed: string | null;
 }
 
 interface FanoutOptions {
+	/** Opt into running the Nimbus shard in this invocation after dispatch. */
+	onInline?: (outcome: ShardOutcome) => void;
 	now?: number;
 	fetch?: typeof fetch;
 	shards?: number;
@@ -88,15 +92,18 @@ function byId(a: string, b: string): number {
 export async function planShards(env: EntryProducerEnv & Pick<Env, 'CURSORS'>, options: FanoutOptions = {}): Promise<ShardPlan> {
 	const inputs = await loadPlanInputs(env, options);
 	if (inputs.killed) return { killed: true, shards: [], logs: 0, backlog: 0 };
+	const shards = partitionLogs(inputs.logIds, inputs.behind, options.shards ?? SHARDS, inputs.groups);
+	const nimbusShard = shards.findIndex((ids) => ids.some((id) => inputs.groups?.has(id)));
 	return {
 		killed: false,
-		shards: partitionLogs(inputs.logIds, inputs.behind, options.shards ?? SHARDS, inputs.groups),
+		shards,
+		...(nimbusShard >= 0 ? { nimbusShard } : {}),
 		logs: inputs.logIds.length,
 		backlog: [...inputs.behind.values()].reduce((sum, n) => sum + n, 0),
 	};
 }
 
-/** One tick fanned out: plan the shards and send them, one message each, to the tail queue. */
+/** Preserve shard IDs and exactly one dispatch path per shard, even if the queue send fails. */
 export async function runFanout(
 	env: EntryProducerEnv & Pick<Env, 'CURSORS'>,
 	scheduledTime: number,
@@ -106,10 +113,21 @@ export async function runFanout(
 	const plan = await planShards(env, options);
 	const summary: FanoutSummary = { killed: plan.killed, logs: plan.logs, backlog: plan.backlog, shards: plan.shards.length, failed: null };
 	if (plan.shards.length === 0) return summary;
+	const requests = plan.shards.map((logIds, shard) => ({ scheduledTime, shard, logIds }));
+	const inline = options.onInline && plan.nimbusShard !== undefined ? requests[plan.nimbusShard] : undefined;
+	const queued = requests.filter((request) => request !== inline);
 	try {
-		await tail.sendBatch(plan.shards.map((logIds, shard) => ({ body: { scheduledTime, shard, logIds }, contentType: 'json' as const })));
+		if (queued.length) await tail.sendBatch(queued.map((body) => ({ body, contentType: 'json' as const })));
 	} catch (error) {
 		summary.failed = describeError(error);
+		return summary;
+	}
+	if (inline && options.onInline) {
+		try {
+			options.onInline(await runShard(env, inline, options));
+		} catch (error) {
+			summary.failed = `inline shard ${inline.shard}: ${describeError(error)}`;
+		}
 	}
 	return summary;
 }
