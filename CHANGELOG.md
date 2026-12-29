@@ -8,6 +8,21 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.141.1] - 2026-12-29
+
+The scoring model stays at 2.16.0. The bundled package is dns-checks 2.21.2.
+
+### Fixed
+
+- Weekly rescans rotate through active tenants in batches of up to 100. Registries with more than 100 active tenants now reach later tenants on subsequent weeks.
+- When active impersonation is detected, weak DMARC findings keep their critical label even if their display wording changes. Older cached results still work.
+- Tenant scan maintenance scripts report HTTP failures and send payloads without leaving temporary files on disk.
+- The registrar label audit checks values inside nested arrays.
+
+### Changed
+
+- Brand discovery and classification share the same rules for generated signals. The CLI and Worker share SHA-256 formatting without changing existing identifiers.
+
 ## [3.141.0] - 2026-12-29
 
 The scoring model stays at 2.16.0. The bundled package is dns-checks 2.21.1.
