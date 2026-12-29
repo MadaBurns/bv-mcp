@@ -8,6 +8,32 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.141.0] - 2026-12-29
+
+The scoring model stays at 2.16.0. The bundled package is dns-checks 2.21.1.
+
+### Added
+
+- **Business reviews in the CLI.** `evidence brief` and `evidence review` turn saved scans into printable briefs and monthly reviews. `suppliers onboard` and `renewals` prepare supplier registers, reminders and calendar files.
+- **Signed evidence checks in the CLI.** `vault`, `operations` and `incidents` verify signed exports offline against a trusted public key that you supply. `response-policy` creates, checks and simulates incident policies without sending anything.
+- Full scan reports open with a business brief: up to three findings, one per control, each with a suggested owner and next step.
+- Certificate answers from the owned index report how far behind its active logs are.
+
+### Changed
+
+- **CertSpotter is asked before crt.sh** for subdomains and related domains. crt.sh is still asked when CertSpotter fails, is cut short or finds no related domains.
+- An owned index that is far behind its logs is treated as partial, so the public sources are asked as well.
+- Subdomain counts separate names inferred from wildcard certificates from concrete names.
+- Subdomain lookups that were cut short are no longer cached.
+- The certificate index reads its logs through separate queues, so one slow log does not delay the others. The queues `bv-ct-index-tail-b` and `bv-ct-index-tail-c` must exist before it is deployed.
+
+### Fixed
+
+- CertSpotter pages are read until an empty page, and a rate limit is remembered so the source is not asked again too soon.
+- A related-domain list that reached the certificate cap is no longer treated as complete after crt.sh also answers.
+- A scan with incomplete coverage and no findings says so, instead of "No security issues found."
+- dns-checks 2.21.1: direct calls to `probeAllIncludes` check at most 15 domains, matching the existing SPF limit.
+
 ## [3.140.0] - 2026-12-26
 
 Some HTTP security scores can change (scoring model 2.15.0, dns-checks 2.19.0). A site that redirects and then refuses the scanner is no longer scored on its refusal page.
