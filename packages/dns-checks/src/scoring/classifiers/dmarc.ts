@@ -73,7 +73,7 @@ export function classifyDmarc(facts: DmarcFacts): Finding[] {
 				// siblings below. Behaviour-neutral today: the static prose already zeroes via
 				// scoreIndicatesMissingControl (pinned by missing-control-intent.audit.test.ts
 				// assertion B); the flag makes the zeroing survive a reword of this sentence.
-				{ missingControl: true },
+				{ missingControl: true, dmarcWeakness: 'missing' },
 			),
 		);
 		return findings;
@@ -164,7 +164,7 @@ export function classifyDmarc(facts: DmarcFacts): Finding[] {
 				parentEnforcing
 					? `The DMARC policy is asymmetric. ${self} inherits sp=none from ${org}, whose own policy is "p=${facts.orgPolicy}". For mail from ${self} that fails DMARC, the domain requests neither quarantine nor rejection. Receivers decide how to handle each message. After checking legitimate senders, set sp=quarantine or sp=reject on ${org}, or publish a dedicated DMARC record at _dmarc.${self}. (Escalated to critical by scan_domain when active lookalike/impersonation domains are detected.)`
 					: `DMARC policy is "none" (p=none). The domain requests neither quarantine nor rejection for mail that fails DMARC. Receivers still apply their own filters. DNS cannot confirm whether reports arrive or anyone reviews them. Check report delivery and verify that legitimate senders pass DMARC before moving to quarantine or reject. (Escalated to critical by scan_domain when active lookalike/impersonation domains are detected.)`,
-				{ missingControl: true },
+				{ missingControl: true, dmarcWeakness: 'none' },
 			),
 		);
 	} else if (policy === 'quarantine') {

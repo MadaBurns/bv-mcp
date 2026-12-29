@@ -16,6 +16,7 @@
  * token cannot nominate its own verification key.
  */
 
+import { sha256Hex } from '../lib/sha256-hex';
 import { OAUTH_KV_PREFIX } from '../lib/config';
 import { logEvent } from '../lib/log';
 import { disposeUnreadResponseBody, readJsonResponseCapped } from '../lib/response-body';
@@ -311,10 +312,7 @@ export async function verifyJwsWithJwks(
 }
 
 /** Lowercase hex SHA-256 of the UTF-8 input. */
-export async function sha256Hex(input: string): Promise<string> {
-	const digest = await crypto.subtle.digest('SHA-256', textEncoder.encode(input));
-	return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
-}
+export { sha256Hex };
 
 // The JWKS cache holds public keys only and is an optimisation: a KV fault on
 // read is a miss (we fetch) and a KV fault on write just leaves the set

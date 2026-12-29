@@ -282,13 +282,18 @@ function hasActiveImpersonation(results: CheckResult[]): boolean {
 	);
 }
 
+function isWeakDmarcFinding(finding: Finding): boolean {
+	const weakness = finding.metadata?.dmarcWeakness;
+	if (weakness !== undefined) return weakness === 'missing' || weakness === 'none';
+	// Cached results from before the classifier emitted dmarcWeakness.
+	return finding.title === 'No DMARC record found' || finding.title === 'DMARC policy set to none';
+}
+
 /** Weak DMARC = no record at all, or a published p=none policy (the two demoted findings). */
 function dmarcIsWeak(results: CheckResult[]): boolean {
 	const dmarc = results.find((result) => result.category === 'dmarc');
 	if (!dmarc) return false;
-	return dmarc.findings.some(
-		(finding: Finding) => finding.title === 'No DMARC record found' || finding.title === 'DMARC policy set to none',
-	);
+	return dmarc.findings.some(isWeakDmarcFinding);
 }
 
 /** Re-escalate the weak-DMARC finding(s) to critical, recording why. */
@@ -296,7 +301,7 @@ function escalateDmarcForImpersonation(results: CheckResult[]): CheckResult[] {
 	return results.map((result) => {
 		if (result.category !== 'dmarc') return result;
 		const adjusted = result.findings.map((finding: Finding) => {
-			if (finding.title === 'No DMARC record found' || finding.title === 'DMARC policy set to none') {
+			if (isWeakDmarcFinding(finding)) {
 				return {
 					...finding,
 					severity: 'critical' as const,

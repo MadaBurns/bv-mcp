@@ -34,6 +34,7 @@
  *    dedup never breaks the tool.
  */
 
+import { sha256Hex } from './sha256-hex';
 import {
 	beginIdempotentRequestWithCoordinator,
 	completeIdempotentRequestWithCoordinator,
@@ -53,13 +54,6 @@ export const STRONG_IDEMPOTENCY_TTL_SECONDS = 7 * 24 * 60 * 60;
  */
 export function canonicalJson(value: unknown): string {
 	return JSON.stringify(sortValue(value));
-}
-
-async function sha256Hex(payload: string): Promise<string> {
-	const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(payload));
-	return Array.from(new Uint8Array(digest))
-		.map((b) => b.toString(16).padStart(2, '0'))
-		.join('');
 }
 
 function sortValue(v: unknown): unknown {

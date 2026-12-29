@@ -81,8 +81,25 @@ const MAX_ACTIVE_TENANTS_PER_WEEKLY_TICK = 100;
 /** Per-tick cap on due domains inspected for one tenant by the weekly rescan dispatcher. */
 const MAX_DUE_DOMAINS_PER_TENANT_TICK = 500;
 
-const ACTIVE_TENANTS_SQL =
-	'SELECT id, super_tenant_id FROM sub_tenants WHERE active = 1 ORDER BY id LIMIT ?';
+// Advance by one batch per UTC week, wrapping at the end of the active list.
+// Retries in the same week see the same slice of an unchanged registry.
+const ACTIVE_TENANTS_SQL = `
+	WITH ranked AS (
+		SELECT id, super_tenant_id, row_number() OVER (ORDER BY id) - 1 AS position, count(*) OVER () AS total
+		FROM sub_tenants WHERE active = 1
+	)
+	SELECT id, super_tenant_id FROM ranked
+	ORDER BY (position + total - (? % total)) % total
+	LIMIT ?
+`;
+
+export async function weeklyTenantBatch(registry: D1Database, now: number): Promise<ActiveTenantRow[]> {
+	const week = Math.floor(now / (7 * 24 * 3600 * 1000));
+	const limit = MAX_ACTIVE_TENANTS_PER_WEEKLY_TICK;
+	const result = await registry.prepare(ACTIVE_TENANTS_SQL).bind(week * limit, limit).all<ActiveTenantRow>();
+	return result.results ?? [];
+}
+
 // Oldest-touched first. A domain's place in line is its later of last_scanned_at and
 // fingerprint_at, and fingerprint_at is refreshed for every due domain this dispatcher
 // fingerprints. A domain that is scanned but never grades keeps last_scanned_at NULL
@@ -477,8 +494,7 @@ export async function handleTenantWeeklyRescan(
 
 	let tenants: ActiveTenantRow[];
 	try {
-		const result = await env.TENANT_REGISTRY_DB.prepare(ACTIVE_TENANTS_SQL).bind(MAX_ACTIVE_TENANTS_PER_WEEKLY_TICK).all<ActiveTenantRow>();
-		tenants = result.results ?? [];
+		tenants = await weeklyTenantBatch(env.TENANT_REGISTRY_DB, now());
 	} catch (err) {
 		logError(err instanceof Error ? err : String(err), {
 			severity: 'error',

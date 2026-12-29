@@ -151,6 +151,22 @@ describe('scan-post-processing helpers', () => {
 		expect(bimi?.findings[0].detail).not.toContain('does not appear to send email');
 	});
 
+	it.each([{ recordCount: 0, policy: null }, { recordCount: 1, policy: 'none' as const }])(
+		'escalates weak DMARC after a title change ($recordCount records)',
+		async (facts) => {
+			const { classifyDmarc } = await import('@blackveil/dns-checks/scoring');
+			const { applyScanPostProcessing } = await import('../src/tools/scan/post-processing');
+			const findings = classifyDmarc(facts).map((finding) => ({ ...finding, title: 'Updated wording' }));
+			const updated = await applyScanPostProcessing('example.com', [
+				buildCheckResult('mx', [createFinding('mx', 'MX records found', 'info', '2 MX records configured.')]),
+				buildCheckResult('dmarc', findings),
+				buildCheckResult('lookalikes', [createFinding('lookalikes', 'Active lookalike', 'high', 'Detected.')]),
+			]);
+			const escalated = updated.find((r) => r.category === 'dmarc')?.findings.filter((f) => f.severity === 'critical');
+			expect(escalated).toHaveLength(1);
+		},
+	);
+
 	it('escalates a weak DMARC finding to critical when active impersonation is present on a mail domain', async () => {
 		const { applyScanPostProcessing } = await import('../src/tools/scan/post-processing');
 

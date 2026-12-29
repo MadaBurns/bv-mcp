@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 
+import { sha256Hex } from '../lib/sha256-hex';
 import { z } from 'zod';
 
 export const EVIDENCE_SCHEMA_VERSION = 'blackveil-evidence/v1' as const;
@@ -64,11 +65,7 @@ export function canonicalEvidenceJson(value: unknown): string {
 }
 
 /** Cryptographic integrity digest. This is not a signature or authenticity proof. */
-export async function sha256Hex(value: string): Promise<string> {
-	const bytes = new TextEncoder().encode(value);
-	const digest = await crypto.subtle.digest('SHA-256', bytes);
-	return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
-}
+export { sha256Hex };
 
 type UnsignedEvidenceSnapshot = Omit<EvidenceSnapshot, 'integrity'>;
 
