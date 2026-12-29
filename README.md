@@ -302,6 +302,206 @@ blackveil scan example.com
 
 Replace `example.com` with a domain you are authorized to assess. Supply a key through `BLACKVEIL_API_KEY` for keyed quotas. The CLI also supports policy checks, drift comparisons and evidence verification. For CI, see [BlackVeil DNS Action](https://github.com/MadaBurns/blackveil-dns-action).
 
+### Take a scan to your next business review
+
+Full scan reports suggest an owner and a next step for up to three findings, ranked by severity with one per control. For a printable copy, save the scan once and generate a business brief locally.
+
+```bash
+blackveil scan example.com --format evidence --out scan.json
+blackveil evidence brief scan.json --out brief.html
+```
+
+Open `brief.html` in a browser. Agree on an owner for each item, then rerun the scan after changes take effect. Keep the original snapshot for the complete findings. The brief omits raw finding details but includes the domain and finding titles, so review it before sharing.
+
+The second command works offline and checks the snapshot digest for changes. The digest cannot establish who created the file. Incomplete scans still produce a brief marked **Review pending** and return exit code `4`. A digest mismatch returns `1` without writing a brief.
+
+### Run a monthly business security review
+
+Keep dated evidence files for domains you are authorised to assess. A supplier can also provide a saved scan. Pass the files from a completed UTC calendar month and, optionally, the immediately preceding month to the offline review.
+
+```bash
+blackveil evidence review 2026-11 october.json november.json supplier-november.json --out review.html
+```
+
+The review groups up to 250 files by domain, counts distinct days sampled, and compares the latest supplied observations. It withholds changes when coverage, scoring versions, configuration or endpoint differ. Only supplied domains appear. Include earlier evidence to surface missing follow-ups. A missing current snapshot or incomplete current scan returns `4` and writes the report. Duplicate domain timestamps, dates outside the two months and integrity failures stop the export.
+
+Use the first page to decide which domains need attention. Use the domain pages to record owners, deadlines and rechecks. Retain the original evidence with the digest list for renewal or supplier reviews. Review the domain list and findings before sharing any portion externally.
+
+### Onboard suppliers and prepare for renewal
+
+In **Security trends → Renewal calendar**, schedule insurance renewals and supplier reassessments. Outstanding actions come from the remediation register. Saved monthly reviews need management approval by the seventh of the following month. Export the private agenda with **Export for CLI**.
+
+```bash
+blackveil renewals reminders --file renewals.json
+blackveil renewals export --file renewals.json --out renewals.ics
+blackveil evidence review 2026-11 november.json --calendar renewals.json --out monthly.html
+```
+
+Run the first command daily against a fresh export for overdue, undated and next 30 days of work in JSON. Calendar imports include display alarms 30, 7 and 1 day before each dated event. Calendar clients may ignore alerts. Replace old imports when work changes. The offline commands never send email or approve reviews.
+
+### Subscribe and escalate overdue work
+
+In **Security trends → Renewal calendar**, a verified workspace manager can create one private subscription URL. Subscribe by URL in a calendar app, or store the URL as the secret environment variable `BLACKVEIL_RENEWALS_URL` for the CLI. It expires after one year. Rotating or revoking it stops future reads. Anyone with the link can see dates, categories and opaque item references. Calendar apps set their own refresh schedule.
+
+```bash
+blackveil renewals reminders --live
+blackveil renewals export --live --out calendar.ics
+blackveil evidence review 2026-11 november.json --live --out monthly.html
+```
+
+Each live invocation fetches current dates once. Subscriptions omit identities, evidence and private policy settings, so live CLI reminders use the default 30-day window and first overdue day. The CLI never sends mail.
+
+### Assign work and review completion
+
+Managers can assign each calendar item to a verified workspace member. Only that person can acknowledge it and record a redacted evidence ID such as `TICKET-123`. Completing a renewal or supplier reassessment closes its calendar entry. Remediation evidence still requires verification in the register. Only managers can sign reviews.
+
+Enable daily delivery separately. Managers can set reminder lead time (0–90 days), overdue escalation (1–30 days) and acknowledgement time (1–30 days). The defaults are 30, 1 and 3 days respectively. Unacknowledged assignments enter reminders immediately. Missed acknowledgements and overdue thresholds trigger management escalation.
+
+Use the manager’s private **Export for CLI** file with `renewals reminders --file renewals.json` for personal assignments and policy-aware `managementEscalations`. Pass the same file to `evidence review` with `--calendar renewals.json` for open assignments at export and outcomes in the requested UTC month. Keep both files private. Evidence IDs point to records held elsewhere and do not establish independent verification.
+
+### Inspect a private evidence pack
+
+Under **Security trends → Evidence vault**, managers can upload monthly records and assignees can upload files for their own insurance or supplier tasks. Use a redacted PDF, PNG or UTF-8 text file up to 2 MiB. An independent manager must inspect it and record a decision. Use the verified evidence ID when completing the matching task.
+
+Uploads enter quarantine. Only a clean scan of the exact bytes permits download or review. A manager can retry unavailable scans and scan older files. Detected files remain blocked. Export a signed monthly pack or a pack for one renewal or reassessment. Each private JSON volume contains a manifest and up to four current, verified attachments encoded in base64. Pending, blocked, rejected and expired records appear as gaps. Store packs privately.
+
+Set `BLACKVEIL_VAULT_PUBLIC_KEY` to the trusted Ed25519 public key (base64 SPKI). Confirm its SHA-256 fingerprint separately with the issuer. The verifier never trusts a key supplied by a pack. Unsigned v1 packs must be re-exported. Recipients can also open `/evidence/verify` on the trusted BlackVeil site to verify one volume locally in their browser.
+
+```bash
+blackveil vault verify pack.json
+blackveil vault verify volume-1.json volume-2.json
+blackveil vault scan pack.json
+blackveil vault verify pack.json --sha256 "$EXPECTED_MANIFEST_DIGEST"
+blackveil vault extract pack.json "$EVIDENCE_ID" --out attachment.bin
+blackveil evidence review 2026-11 november.json --pack monthly-pack.json --out review.html
+```
+
+Verification runs offline and checks the signature, manifest and each attachment hash. The optional digest pins a specific volume. Use `vault scan` for an additional local ClamAV pass over included bytes. Exit 1 indicates failed verification or a detection, 3 includes scanner failures and 4 flags gaps, expiry or missing volumes. Extraction requires a current record and a new output path. Monthly HTML contains metadata only. A valid signature confirms issuer integrity, without guaranteeing file safety.
+
+Managers can issue a private external snapshot for auditors (monthly), insurers (one policy) or suppliers (one reassessment). Review the file labels and contents first. Snapshots omit internal notes and personal identifiers from the decision fields. Deliver the URL and random access code separately. Anyone with both can download until revoked or expired. Access ends after 1, 3 or 7 days or the earliest selected file expiry. Revocation cannot recall downloaded files.
+
+#### Continuous control evidence
+
+Workspace managers can schedule one daily collection per eligible source under Trends → Evidence vault. Select monthly evidence or an active insurance or supplier deadline, plus an optional audit date. Enable calendar reminders for manager alerts. The hourly worker reads existing connected Microsoft 365 scan results (up to seven days old), same-workspace PSA ticket delivery receipts or open remediation deadlines. It never initiates new Microsoft scans or changes tickets. Empty, stale and incomplete sources need review. The collector checks up to ten connected organisations and 500 observations per source.
+
+The vault captures a new 30-day snapshot on changed results, at month boundaries, seven days before expiry and within 14 days of the next deadline. Each capture consumes an entry in the 200-record vault and requires a clean malware scan and independent approval. Missing access, storage errors and quarantine remain visible. Stopping a schedule retains its history.
+
+```sh
+blackveil vault controls monthly.json --require m365,remediation --through 2027-01-31
+```
+
+Supply all signed volumes. The command checks the latest capture per source and obligation within this pack. Exit 4 flags missing requested sources, missing volumes, no controls, failures, unknowns, pending approval, expired sharing or evidence that will lapse by the requested UTC date. Omit `--through` to check today. The result describes signed observations only. It cannot detect a newer workspace event or predict future control performance. Use `vault verify` for integrity independently of the control outcome.
+
+#### Automated corrective actions
+
+Daily collection opens one calendar action per failed Microsoft 365 organisation and check, uncertain PSA delivery or overdue remediation record. Select a verified member and a 1–90 day target on the schedule. Existing schedules default to the scheduling manager and seven days. Earlier upcoming renewal or audit dates shorten the target. Managers can reassign actions. Stopping collection pauses follow-up and retains open tasks.
+
+The owner acknowledges the task and fixes the source. A later observation must match the original record. Microsoft 365 requires an explicit clear result, PSA delivery requires a confirmed ticket ID, and overdue remediation requires verified status. Moving the due date, accepting a risk or removing a record cannot establish resolution. A separate manager reviews the scanned proof. The next successful check confirms the source result and attachment integrity before closing the task with its vault reference. A recurrence opens a new action.
+
+```sh
+blackveil vault remediation monthly.json --require m365,remediation --through 2027-01-31
+```
+
+This offline report lists signed corrective observations, deadlines, evidence IDs and next steps. Exit 4 includes missing corrective evidence or unresolved controls. A verified proof describes the attached observation. Confirm acknowledgement and final closure against the workspace calendar. External shares omit action owners. The collector reads connected records and does not change Microsoft settings, create tickets or modify source approvals.
+
+#### Approval-based Microsoft fixes
+
+In Trends → Evidence vault → Change approvals, the acknowledged assignee proposes a change. An independent verified workspace manager has one hour to review the organisation, exact policy, impact and optional ticket request. The web Worker supports two commercial Microsoft 365 controls. It can disable default user tenant creation and restrict anonymous SharePoint sharing to authenticated external sharing. Each request starts from the matching failing setting. No user-supplied Graph path, tenant or patch is accepted.
+
+This feature is disabled without a separate web Worker secret `CONTROL_FIX_GRAPH`. Provision a JSON array of objects with `workspace` (BlackVeil workspace ID), `org` (connected Microsoft tenant UUID), `client` (dedicated application UUID) and `secret` (application credential). Keep the value in secret storage. Grant only the required Graph application permissions with administrator consent. See [authorization policy](https://learn.microsoft.com/en-us/graph/api/authorizationpolicy-update?view=graph-rest-1.0) for `Policy.ReadWrite.Authorization` and [SharePoint settings](https://learn.microsoft.com/en-us/graph/api/sharepointsettings-update?view=graph-rest-1.0) for `SharePointTenantSettings.ReadWrite.All`. Validate the selected policy in a test organisation first. Existing read-only scan credentials stay separate.
+
+Approval reserves one write and checks the setting again. The Worker sends If-Match when the provider supplies an ETag. Without a version tag the comparison and write are separate operations. A failed or ambiguous response triggers readback. Rechecking never repeats the patch. While the action remains open, a manager can request restoration within 24 hours of approval. A second manager must confirm within one hour and before the 24-hour limit. Restoration reopens the original exposure and stops on changed values or conflicting available versions.
+
+Optional ConnectWise or HaloPSA sync creates a correlated ticket at approval and reads back the linked ticket and provider status ID when available. Rechecks are read-only. Reconcile unconfirmed delivery in the PSA before intervening. BlackVeil does not automatically close external tickets. Daily collection checks the setting and ticket again while the assignment remains active. Resolution requires a later clear Microsoft scan and independently verified proof.
+
+```sh
+blackveil vault change change.json
+blackveil vault change change.json --pack evidence.json
+```
+
+Download the private signed receipt as a manager. The first command checks signature, approvals and recorded readback using the trusted vault key. The second also requires a matching reviewed observation from the same workspace, action, control and owner in the supplied internal volume. Exit 4 means the requested checks are incomplete, including pending rollback or an unconfirmed ticket. Receipts describe a point in time and cannot authenticate the current live setting.
+
+#### Security operations centre
+
+Workspace owners and admins with trend analysis can open Analytics → Trends → Operations. The dashboard refreshes stored readings every minute while visible. Editing a disruption scenario pauses refresh. Save before exporting a signed snapshot. Gross exposure combines lost contribution over the selected hours with one-off recovery costs. It does not estimate the likelihood of an incident or an insurance payout.
+
+Use the trusted vault public key described above and check the workspace and capture time. Treat snapshots and reports as confidential. They include financial assumptions and operational counts, excluding questionnaire answers and evidence files.
+
+```sh
+blackveil operations operations.json
+blackveil operations operations.json --out briefing.html
+```
+
+The first command emits verified JSON. The second creates a printable offline briefing. Exit 1 indicates verification failure. Exit 4 still emits the report and flags a capture over 24 hours old, missing sections or scenario, unavailable renewal evidence counts, an unavailable archive, or unassessed, stale, unknown or unverified control readings. Exit 0 describes completeness at capture. Failed checks can still require action. Collection freshness is 36 hours with up to seven days for underlying Microsoft observations. Review approvals in the workspace before acting.
+
+#### Incident response
+
+**Native notifications and on-call handoffs**
+
+Apply platform migration 0158 after 0157. Configure the same dedicated random 32-byte base64 `INCIDENT_CHANNEL_KEY` secret on the app and ops Workers. The optional `INCIDENT_CHANNEL_KEY_PRIOR` permits reads during rotation. Reconnect and verify destinations under the new key before retiring the old one. Keep credentials out of exported policies.
+
+1. Open Incident response → Notification channels. Managers connect the workspace Slack app with its bot token and signing secret, or Twilio with the account SID, auth token and Messaging Service SID. Replacing a provider clears its destinations. Use the displayed HTTPS callback for Slack interactivity and the Twilio Messaging Service incoming POST webhook.
+2. Each responder registers their own Slack member ID, private Teams workflow URL or consenting mobile number in international format and enters the verification code within ten minutes. The Teams workflow uses the incoming Teams webhook trigger with Anyone authentication and posts the received Adaptive Card to a private chat. Use a two-way Twilio sender. Treat workflow URLs as secrets.
+3. In Response settings → Notifications enable the verified channels and assignment notices. Under Response team order the responders. Under Escalation set unanswered minutes, then publish. New policies propose five minutes. Zero disables handoffs. Earlier policies without this field keep their existing behaviour.
+4. Accept from the Slack button, the signed-in Teams confirmation or an SMS reply containing ACK and the alert code. Provider actions are tied to the verified identity and current assignment. They expire after 24 hours. Only the current responder can acknowledge. A link preview never takes responsibility.
+
+The five-minute sweep skips unavailable or previously tried responders. The management deadline remains in force. A provider accepting a message does not acknowledge an incident. Check the queue when delivery is uncertain. Simulate routing with `blackveil response-policy simulate policy.json` before go-live. Simulation assumes the listed members are eligible and performs no sends.
+
+After applying platform migrations 0156 and 0157 in order, verified owners and admins can open Settings → General → Incident response settings or select Response settings in the incident queue. Start with the small-team or weekly-rotation preset, review the routing preview and publish. Each new incident retains its original policy. Existing incidents and workspaces without a custom policy keep their previous behaviour. Check the availability of named approvers before changing membership.
+
+Choose a priority order or a Monday 00:00 UTC rotation of up to ten responders. Critical alerts always qualify. High alerts are optional and have separate deadlines. Select management recipients, reminder intervals, email and signed webhook delivery for assignment, approval and overdue events. Webhooks require a subscribed endpoint for `incident` events or all events. The in-app queue remains available. Custom instructions cover five stages across three playbooks. Recovery can require two distinct managers, exclude the restorer and require an evidence reference. References are recorded as text.
+
+Create, validate and rehearse a private JSON draft locally. The simulation uses the current UTC time and sends nothing.
+
+```sh
+blackveil response-policy init --out policy.json
+blackveil response-policy check policy.json
+blackveil response-policy simulate policy.json credential_breach
+```
+
+Import the draft on the Start step. The workspace checks current roles and webhook availability at publication. Keep exported files private because they may contain member IDs and internal instructions.
+
+**Default workflow**
+
+Open Alerts → Incident response. Platform migration 0156 turns newly admitted, unsuppressed critical tenant alerts into incidents. The first eligible owner by ID takes responsibility, falling back to an admin. Managers can assign another verified workspace member. If nobody qualifies the incident stays unassigned. The queue polls every 15 seconds while visible and pauses during edits.
+
+Each step has its own target from entry. Acknowledge within 15 minutes, contain within an hour, record restoration within four hours, verify within 24 hours and review within seven days. Managers attest recovery and record impact, cause, lessons, a preventive action, owner and due date. Failed checks return to containment. The response timeline records attestations and evidence references. It does not execute changes or test services.
+
+The ops Worker checks up to ten due incidents every five minutes. Configure the existing email Worker for assignment notices, verification requests and overdue management reminders. Delivery can lag under load. Management notices go to up to ten eligible managers. Overdue reminders repeat daily while a stage remains unresolved.
+
+Managers can download a signed handoff. Protect it like an incident log. It includes private notes, workspace and user identifiers. Verify offline with the trusted vault public key and compare the workspace and capture time before acting.
+
+```sh
+blackveil incidents incident.json
+blackveil incidents incident.json --out response.txt
+```
+
+The default output is JSON. Text output includes the playbook, recovery times and review history. Exit 4 means the incident remains open or lacks a closing review, exit 1 indicates verification failure. Open handoffs older than 15 minutes are marked stale.
+
+#### Scanner and signer setup
+
+Run `node scripts/vault-scanner.mjs` as an isolated unprivileged service with a maintained ClamAV installation, updated virus databases and a dedicated randomly generated `VAULT_SCAN_TOKEN` of at least 32 characters. It listens on loopback port 8789 by default. Place it behind a private HTTPS proxy that limits request size, disables body and credential logging, and forwards POST requests to `/scan`. Configure the web Worker with that exact HTTPS endpoint as `VAULT_SCAN_URL` and the matching token as a secret. The scanner accepts one file at a time. Retry quarantined uploads after outages or busy responses.
+
+Provision a dedicated Ed25519 key pair in the web Worker. Use base64 PKCS#8 for the secret `VAULT_SIGNING_KEY` and base64 SPKI for `VAULT_SIGNING_PUBLIC_KEY`. Keep private keys outside source control. Archive trusted public keys for previous exports before rotating. Reissue shared links after rotation. Missing or mismatched keys disable signing.
+
+### Prepare a supplier register and insurance questions
+
+Create a text file with one supplier per line. The name and category are optional.
+
+```text
+supplier.example.test | Example Services | Billing
+partner.example.test | Example Partner | Hosting
+```
+
+```bash
+blackveil suppliers onboard --file suppliers.txt --out suppliers.json
+blackveil evidence review 2026-11 november.json --file suppliers.json --insurer chubb-nz --out renewal.html
+```
+
+The first command normalises up to 20 distinct domains offline. Paste the JSON into **Vendor inventory → Onboard a supplier register** in an entitled BlackVeil workspace to create internal checklists. Neither step contacts suppliers. The review includes registered domains even without scan evidence.
+
+Choose `chubb-nz` or `aig-nz` for selected New Zealand insurance preparation questions. Confirm the current form with your broker. Answers are never inferred from DNS or submitted. Use **Save private copy** in a browser to download an editable HTML copy containing the entered answers and follow-up notes in plain text. Keep it in approved private storage. Snapshot digests cover original evidence only.
+
 <details>
 <summary>Automation and exit codes</summary>
 

@@ -58,18 +58,11 @@ function urlOf(url: string | URL | Request): string {
 	return typeof url === 'string' ? url : url instanceof URL ? url.toString() : (url as Request).url;
 }
 
-/** The production #866 shape: crt.sh fails, Certspotter alone answers (index exhausted). */
+/** A failed first fallback degrades even an exhaustive tertiary response. */
 function mockDegradedSingleSource() {
 	globalThis.fetch = vi.fn(async (url: string | URL | Request) => {
-		const s = urlOf(url);
-		if (s.includes('crt.sh')) return Response.json({}, { status: 502 });
-		if (s.includes('certspotter.com')) {
-			return Response.json(
-				[issuance(1, ['api.example.com']), issuance(2, ['vpn.example.com']), issuance(3, ['*.example.com'])],
-				{ status: 200 },
-			);
-		}
-		return Response.json({ Status: 0, Answer: [] }, { status: 200 });
+		if (urlOf(url).includes('certspotter.com')) return Response.json({}, { status: 502 });
+		return Response.json([entry('api.example.com', 0), entry('vpn.example.com', 1), entry('*.example.com', 2)]);
 	});
 }
 
@@ -77,6 +70,7 @@ function mockDegradedSingleSource() {
 function mockHealthy() {
 	globalThis.fetch = vi.fn(async (url: string | URL | Request) => {
 		const s = urlOf(url);
+		if (s.includes('certspotter.com')) return Response.json(s.includes('after=') ? [] : [issuance(1, ['api.example.com', 'vpn.example.com', '*.example.com'])]);
 		if (s.includes('crt.sh')) {
 			return Response.json([entry('api.example.com', 0), entry('vpn.example.com', 1), entry('*.example.com', 2)], { status: 200 });
 		}
@@ -118,10 +112,10 @@ describe('discover_subdomains — degraded single-source run is a FLOOR, not a c
 
 		const result = await discoverSubdomains('example.com');
 
-		// Premise: this IS the production shape — one contributor, index exhausted, crt.sh failed.
-		expect(result.coverage?.contributing).toEqual(['certspotter']);
-		expect(result.coverage?.perSource.find((s) => s.source === 'crtsh')?.outcome).toBe('http_error');
-		expect(result.coverage?.perSource.find((s) => s.source === 'certspotter')?.indexExhausted).toBe(true);
+		// Premise: this IS the production shape — one contributor, index exhausted, CertSpotter failed.
+		expect(result.coverage?.contributing).toEqual(['crtsh']);
+		expect(result.coverage?.perSource.find((s) => s.source === 'certspotter')?.outcome).toBe('http_error');
+		expect(result.coverage?.perSource.find((s) => s.source === 'crtsh')?.indexExhausted).toBe(true);
 
 		expect(result.countBasis).toBe('floor');
 		expect(result.minSubdomainsObserved).toBe(3);
@@ -154,7 +148,7 @@ describe('discover_subdomains — degraded single-source run is a FLOOR, not a c
 		expect(caveat?.detail).toMatch(/2 concrete/);
 		expect(caveat?.detail).toMatch(/1 wildcard/);
 		// Must still name the failed source so the reader knows WHY it is a floor.
-		expect(caveat?.detail).toMatch(/crtsh/);
+		expect(caveat?.detail).toMatch(/certspotter/);
 		// Survives the 200-char compact sanitizer intact (see coverage spec).
 		expect(caveat!.detail.length).toBeLessThanOrEqual(200);
 		// Still the first issue — a display-truncated list must not drop it.

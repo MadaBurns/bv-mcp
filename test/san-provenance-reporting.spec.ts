@@ -25,7 +25,7 @@ describe('SAN provenance report plumbing preserves discovery', () => {
 				correlateSansRecursive('example.com', ['example.net'], {
 					...options,
 					fetchFn: vi.fn(async (input) =>
-						String(input).includes('certspotter')
+						String(input).includes('certspotter') && !new URL(String(input)).searchParams.has('after')
 							? Response.json([{ id: '2', tbs_sha256: 'ab'.repeat(32), dns_names: ['example.com', 'example.net'] }])
 							: Response.json([]),
 					),

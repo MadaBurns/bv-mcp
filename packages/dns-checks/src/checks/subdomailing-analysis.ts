@@ -504,11 +504,11 @@ export interface SubdomailingProbeSummary {
 }
 
 /**
- * Probe all include domains through a bounded query gate.
+ * Probe up to MAX_INCLUDE_PROBES domains in map order through a bounded query gate.
  * Returns findings for any domains with detected risks, plus how many domains were probed
  * and how many of those could not be fully assessed.
  *
- * Every domain is dispatched at once and the `PROBE_CONCURRENCY` gate — not a batch boundary —
+ * Every selected domain is dispatched at once and the `PROBE_CONCURRENCY` gate — not a batch boundary —
  * is what bounds the DNS lookups, so a domain that hangs occupies one permit instead of
  * stalling the whole remaining batch. Results are consumed in INDEX order, so the findings
  * array is ordered exactly as the sequential batches produced it.
@@ -519,7 +519,11 @@ export async function probeAllIncludes(
 	options?: { timeout?: number },
 ): Promise<SubdomailingProbeSummary> {
 	const findings: Finding[] = [];
-	const entries = Array.from(includes.entries());
+	const entries: [string, string][] = [];
+	for (const entry of includes) {
+		entries.push(entry);
+		if (entries.length === MAX_INCLUDE_PROBES) break;
+	}
 	const gatedQuery = gateQueries(queryDNS, PROBE_CONCURRENCY);
 
 	const results = await Promise.allSettled(entries.map(([domain, mechanism]) => probeIncludeDomain(domain, mechanism, gatedQuery, options)));

@@ -14,11 +14,22 @@
  */
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { IN_MEMORY_CACHE } from '../src/lib/cache';
-import { TLS_VERSION_ENRICHMENT_ENABLED } from '../src/lib/tls-probe-binding';
 import type { AnalyticsClient } from '../src/lib/analytics';
 import type { BindingDegradationSink } from '../src/lib/binding-degradation';
 
+const tls = vi.hoisted(() => ({ enabled: undefined as boolean | undefined }));
+vi.mock('../src/lib/tls-probe-binding', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('../src/lib/tls-probe-binding')>();
+	return {
+		...actual,
+		get TLS_VERSION_ENRICHMENT_ENABLED() {
+			return tls.enabled ?? actual.TLS_VERSION_ENRICHMENT_ENABLED;
+		},
+	};
+});
+
 afterEach(() => {
+	tls.enabled = undefined;
 	vi.restoreAllMocks();
 	IN_MEMORY_CACHE.clear();
 });
@@ -127,13 +138,7 @@ describe('R1 binding-degradation sink wiring (tls-probe path via handleToolsCall
 	 * SSL DNS/HTTP fetches are irrelevant to the degradation wiring. We force the
 	 * probe binding to 5xx and assert the tls_probe degradation event is emitted.
 	 *
-	 * ⚠️ Origin TLS-version enrichment is WITHDRAWN (`TLS_VERSION_ENRICHMENT_ENABLED`
-	 * = false): check_ssl short-circuits before `callTlsProbe`, so the probe is never
-	 * dispatched and this seam is unreachable. Rather than delete the emission gate —
-	 * which would let the wiring rot silently and resurface as a telemetry blind spot
-	 * the day enrichment is restored — the two expectations below are mutually
-	 * exclusive on the flag: exactly one runs, so flipping the flag back on
-	 * automatically re-arms the emission gate instead of leaving a dead test behind.
+	 * Override only the feature flag so both paths run with the real probe wrapper.
 	 */
 	function tlsProbeStatus(status: number) {
 		return { fetch: vi.fn(async () => new Response(JSON.stringify({ error: 'x' }), { status })) };
@@ -156,18 +161,21 @@ describe('R1 binding-degradation sink wiring (tls-probe path via handleToolsCall
 		return { emit, binding };
 	}
 
-	it.skipIf(!TLS_VERSION_ENRICHMENT_ENABLED)(
+	it(
 		'emits a `degradation` event (binding_5xx, component=tls_probe) on a present-but-5xx probe binding',
 		async () => {
-			const { emit } = await callCheckSslWith5xxProbe('tlsfail-probe.com');
+			tls.enabled = true;
+			const { emit, binding } = await callCheckSslWith5xxProbe('enabled.example.com');
+			expect(binding.fetch).toHaveBeenCalledTimes(1);
 			expect(emit).toHaveBeenCalledWith(expect.objectContaining({ degradationType: 'binding_5xx', component: 'tls_probe' }));
 		},
 	);
 
-	it.skipIf(TLS_VERSION_ENRICHMENT_ENABLED)(
+	it(
 		'stays SILENT while TLS-version enrichment is withdrawn — the probe is never dispatched, so nothing can degrade',
 		async () => {
-			const { emit, binding } = await callCheckSslWith5xxProbe('tls-withdrawn-probe.com');
+			tls.enabled = false;
+			const { emit, binding } = await callCheckSslWith5xxProbe('disabled.example.com');
 			expect(binding.fetch).not.toHaveBeenCalled();
 			expect(emit).not.toHaveBeenCalled();
 		},

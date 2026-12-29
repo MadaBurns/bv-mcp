@@ -3,7 +3,7 @@
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 
@@ -213,7 +213,9 @@ function makeWorkspace(): { root: string; reportsDir: string } {
 }
 
 function runQa(reportsDir: string, env: NodeJS.ProcessEnv, args: readonly string[] = []) {
-	return spawnSync(process.execPath, [qaScript, 'example.com', '--reports-dir', reportsDir, ...args], {
+	// Windows cannot launch the extensionless Node fixtures via their shebangs.
+	const preload = process.platform === 'win32' ? ['--import', pathToFileURL(join(reportsDir, '../pdf-tools.mjs')).href] : [];
+	return spawnSync(process.execPath, [...preload, qaScript, 'example.com', '--reports-dir', reportsDir, ...args], {
 		cwd: repoRoot,
 		encoding: 'utf8',
 		env: { ...process.env, ...env },
@@ -234,6 +236,23 @@ function fakePdfinfo(root: string, options: { status: number; stdout?: string; s
 		].join('\n'),
 	);
 	chmodSync(pdfinfo, 0o755);
+	if (process.platform === 'win32') {
+		writeFileSync(
+			join(root, 'pdf-tools.mjs'),
+			`
+			import childProcess from 'node:child_process';
+			import { syncBuiltinESMExports } from 'node:module';
+			import { fileURLToPath } from 'node:url';
+			const { spawnSync } = childProcess;
+			childProcess.spawnSync = (command, args, options) => {
+				if (command !== 'pdfinfo' && command !== 'pdftotext') return spawnSync(command, args, options);
+				const script = fileURLToPath(new URL('./bin/' + command, import.meta.url));
+				return spawnSync(process.execPath, [script, ...args], options);
+			};
+			syncBuiltinESMExports();
+		`,
+		);
+	}
 	return { PATH: `${binDir}${delimiter}${process.env.PATH ?? ''}` };
 }
 

@@ -13,9 +13,7 @@
  *   1. Pure-function tests: each invariant has a positive case (valid item
  *      passes) and a focused negative case (single field flipped → specific
  *      error message).
- *   2. Fixture sweep: every sprawl item across every `reports/*-discovery-report.json`
- *      sidecar currently checked into the repo must pass. This is the
- *      snapshot-style guard the task spec calls out.
+ *   2. Fixture sweep: validate synthetic data and any local discovery sidecars.
  */
 
 import { describe, expect, it } from 'vitest';
@@ -149,7 +147,7 @@ describe('assertSprawlInvariants (throwing wrapper)', () => {
 });
 
 /**
- * Snapshot-style guard: load every checked-in discovery-report sidecar and run
+ * Snapshot-style guard: load the synthetic fixture and any local sidecars and run
  * the validator against every sprawl item. If any fixture entry fails, either
  * the validator drifted out of sync with reality or a regenerated sidecar
  * regressed below the documented bar — both are signal worth a red CI line.
@@ -158,7 +156,7 @@ describe('assertSprawlInvariants (throwing wrapper)', () => {
  * vitest pool (no Node `fs` available). Pattern matches the helper already in
  * use at `test/audits/sidecar-bucket-separation.audit.test.ts`.
  */
-const SIDECAR_FILES = import.meta.glob('/reports/*-discovery-report.json', {
+const SIDECAR_FILES = import.meta.glob(['/test/fixtures/sprawl-buckets.json', '/reports/*-discovery-report.json'], {
 	query: '?raw',
 	eager: true,
 }) as Record<string, { default: string }>;
@@ -167,7 +165,7 @@ interface SidecarShape {
 	registrarSprawl?: unknown;
 }
 
-describe('checked-in sidecar fixtures satisfy the sprawl invariants', () => {
+describe('synthetic and local sidecars satisfy the sprawl invariants', () => {
 	const entries = Object.entries(SIDECAR_FILES).map(([absPath, mod]) => {
 		const rel = absPath.startsWith('/') ? absPath.slice(1) : absPath;
 		const parsed = JSON.parse(mod.default) as SidecarShape;
@@ -175,10 +173,8 @@ describe('checked-in sidecar fixtures satisfy the sprawl invariants', () => {
 		return { rel, sprawl };
 	});
 
-	// reports/ is gitignored — CI runs with zero fixtures. The fixture sweep
-	// is meaningful locally (after running brand-discovery) and vacuous in CI.
-	it.skipIf(entries.length === 0)('discovers at least one sidecar fixture (sanity check)', () => {
-		expect(entries.length).toBeGreaterThan(0);
+	it('discovers the synthetic sidecar even without local reports', () => {
+		expect(entries.map(({ rel }) => rel)).toContain('test/fixtures/sprawl-buckets.json');
 	});
 
 	it.each(entries)('$rel — every registrarSprawl item passes', ({ rel, sprawl }) => {
@@ -192,12 +188,10 @@ describe('checked-in sidecar fixtures satisfy the sprawl invariants', () => {
 		expect(failures, `${rel}: invariant failures = ${JSON.stringify(failures, null, 2)}`).toEqual([]);
 	});
 
-	it.skipIf(entries.length === 0)('total sprawl-item count across fixtures matches the audited baseline', () => {
-		// 54 items across 17 sidecars at the time of v4 sprawl schema lock-in.
-		// If this number drifts, regenerate the report set and re-audit — do not
-		// blindly bump the number. The point of this test is to surface the
-		// drift, not to track it silently.
-		const total = entries.reduce((sum, e) => sum + e.sprawl.length, 0);
-		expect(total).toBeGreaterThan(0);
+	it('checks a known sprawl item and rejects an entirely empty local report set', () => {
+		const fixture = entries.find(({ rel }) => rel === 'test/fixtures/sprawl-buckets.json');
+		expect(fixture?.sprawl.map(({ domain }) => domain)).toEqual(['store.example.test']);
+		const local = entries.filter(({ rel }) => rel.startsWith('reports/'));
+		if (local.length) expect(local.some(({ sprawl }) => sprawl.length > 0)).toBe(true);
 	});
 });

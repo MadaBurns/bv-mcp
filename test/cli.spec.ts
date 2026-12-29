@@ -3,6 +3,11 @@
 import { describe, expect, it } from 'vitest';
 import { combineBatchExitCodes, runCli, type CliIo } from '../src/cli/command';
 import { createEvidenceSnapshot } from '../src/cli/evidence';
+import {defaults} from '../src/cli/response-policy';
+import { incidentBytes, type Incident } from '../src/cli/incident-format';
+import { changeBytes, type Change } from '../src/cli/change-format';
+import {operationsBytes,type Operations} from '../src/cli/operations-format';
+import { hashBytes, manifestDigest, signingBytes, type EvidencePack } from '../src/cli/vault-format';
 
 const timestamp = '2026-09-05T00:00:00.000Z';
 
@@ -82,7 +87,482 @@ async function baselineEvidence(overrides: Record<string, unknown> = {}): Promis
 	);
 }
 
+it('creates portable response policies and simulates customised routing without live sends', async () => {
+	const h = harness();
+	expect(await runCli(['response-policy', 'init', '--out', 'policy.json'], h)).toBe(0);
+	expect(JSON.parse(h.writes.get('policy.json')!)).toEqual(defaults());
+	const p = defaults();
+	p.team = ['first', 'backup'];
+	p.slack = p.sms = p.teams = true;
+	p.rotation = 'weekly';
+	p.critical.acknowledge = 7;
+	p.guides.identity.contain = 'Contact the duty lead';
+	const deps = harness({ good: JSON.stringify(p), bad: JSON.stringify({ ...p, required: 2, approvers: ['one'] }) });
+	expect(await runCli(['response-policy', 'check', 'bad'], deps)).toBe(2);
+	expect(
+		await runCli(['response-policy', 'simulate', 'good', 'credential_breach'], { ...deps, now: () => new Date('2027-01-04T00:00:00Z') }),
+	).toBe(0);
+	expect(JSON.parse(deps.stdout.at(-1)!)).toMatchObject({
+		critical: { ackBy: '2027-01-04T00:07:00.000Z', channels: ['in-app','email','slack','teams','sms'],unanswered:[{afterMinutes:5}] },
+		high: { admitted: false },
+		playbook: { contain: 'Contact the duty lead' },
+	});
+	expect(deps.calls).toHaveLength(0);
+});
+
+it('verifies private handoffs, computes overdue stages and rejects edited timelines', async () => {
+	const at = Date.UTC(2027, 0, 1);
+	const pair = (await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify'])) as CryptoKeyPair;
+	const pub = new Uint8Array((await crypto.subtle.exportKey('spki', pair.publicKey)) as ArrayBuffer);
+	const env = { BLACKVEIL_VAULT_PUBLIC_KEY: btoa(String.fromCharCode(...pub)) };
+	const incident: Incident = {
+		id: 'alert',
+		eventType: 'credential_breach',
+		workspace: 'example.test',
+		responder: 'lead',
+		opened: at - 1200000,
+		due: at - 300000,
+		history: [],
+		escalated: null,
+		stage: 'acknowledge',
+		revision: 0,
+	};
+	async function sign(value: Incident) {
+		const snapshot = { version: 1 as const, at, incident: value };
+		return {
+			snapshot,
+			keyId: await hashBytes(pub),
+			signature: btoa(
+				String.fromCharCode(...new Uint8Array(await crypto.subtle.sign('Ed25519', pair.privateKey, incidentBytes(snapshot)))),
+			),
+		};
+	}
+	const signed = await sign(incident);
+	const closed = await sign({
+		...incident,
+		stage: 'closed',
+		due: null,
+		history: [
+			{
+				action: 'review',
+				by: 'lead',
+				at,
+				note: 'Cause agreed',
+				impact: 'Service unavailable',
+				followUp: 'Test recovery',
+				owner: 'staff',
+				due: '2027-01-08',
+			},
+		],
+	});
+	const h = harness({
+		valid: JSON.stringify(signed),
+		closed: JSON.stringify(closed),
+		bad: JSON.stringify({ ...signed, snapshot: closed.snapshot }),
+	});
+	const deps = { ...h, env, now: () => new Date(at) };
+	expect(await runCli(['incidents', 'valid', '--out', 'response.txt'], deps)).toBe(4);
+	expect(h.writes.get('response.txt')).toContain('OVERDUE');
+	expect(h.writes.get('response.txt')).toContain('Identity compromise');
+	expect(await runCli(['incidents', 'bad'], deps)).toBe(1);
+	expect(await runCli(['incidents', 'closed', '--out', 'review.txt'], deps)).toBe(0);
+	expect(h.writes.get('review.txt')).toContain('Test recovery');
+});
+
+it('verifies signed operations snapshots, escapes workspace names and flags stale reports', async () => {
+	const at = Date.UTC(2026, 11, 26);
+	const snapshot: Operations = {
+		version: 1,
+		workspace: '<script>',
+		at,
+		controls: [
+			{ source: 'm365', checked: 48, failed: 3, unknown: 0, observed: at - 900000, current: true, proof: true, unresolved: 2 },
+			{ source: 'psa', checked: 16, failed: 0, unknown: 0, observed: at - 1200000, current: true, proof: true, unresolved: 0 },
+			{ source: 'remediation', checked: 22, failed: 2, unknown: 0, observed: at - 3600000, current: true, proof: true, unresolved: 2 },
+		],
+		changes: { requests: 2, rollbacks: 1, exceptions: 0, tickets: 1, expired: 0 },
+		calendar: { overdue: 0, unassigned: 0, suppliers: 4, insurance: 2, covered: 1, next: '2027-01-18', signoffs: 1 },
+		work: { open: 22, overdue: 2 },
+		vendors: { total: 36, elevated: 3, watch: 8 },
+		drafts: [{ name: 'AIG', answered: 8, total: 12, at }],
+		scenario: { currency: 'NZD', hourly: 4500, hours: 8, recovery: 12000, updated: at },
+		review: { month: '2026-11', recorded: 30, days: 30, score: 87, scoreChange: 4, open: 18, fixes: 13, status: 'Awaiting sign-off' },
+	};
+	const pair = (await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify'])) as CryptoKeyPair;
+	const pub = new Uint8Array((await crypto.subtle.exportKey('spki', pair.publicKey)) as ArrayBuffer);
+	const env = { BLACKVEIL_VAULT_PUBLIC_KEY: btoa(String.fromCharCode(...pub)) };
+	const receipt = {
+		snapshot,
+		keyId: await hashBytes(pub),
+		signature: btoa(
+			String.fromCharCode(...new Uint8Array(await crypto.subtle.sign('Ed25519', pair.privateKey, operationsBytes(snapshot)))),
+		),
+	};
+	const h = harness({ good: JSON.stringify(receipt), bad: JSON.stringify({ ...receipt, snapshot: { ...snapshot, scenario: null } }) });
+	const deps = { ...h, env, now: () => new Date(at) };
+	expect(await runCli(['operations', 'good', '--out', 'brief.html'], deps)).toBe(0);
+	expect(h.writes.get('brief.html')).toContain('NZD 48,000');
+	expect(h.writes.get('brief.html')).not.toContain('<script>');
+	expect(await runCli(['operations', 'bad'], deps)).toBe(1);
+	expect(await runCli(['operations', 'good'], { ...deps, now: () => new Date(at + 86400001) })).toBe(4);
+});
+describe('monthly business security review', () => {
+	const args = ['evidence', 'review', '2026-09', '--out', 'review.html'];
+	const now = () => new Date('2026-10-01T00:00:00Z');
+	it('checks private evidence volumes before extracting or rendering records', async () => {
+		const id = 'EV-12345678-0000-4444-8000-000000000001';
+		const bytes = new TextEncoder().encode('proof');
+		const at = Date.UTC(2026, 8, 30);
+		const manifest: EvidencePack['manifest'] = {
+			version: 'blackveil-vault/v2', tenantId: 'demo', month: '2026-09', subjectId: null, generatedAt: at,
+			generatedBy: 'manager', volume: 1, volumes: 1, review: null,
+			records: [{ id, label: '<Private>', month: '2026-09', subject: null, format: 'txt', size: bytes.length,
+				sha256: await hashBytes(bytes), submittedAt: at, submittedBy: 'owner', expires: '2026-10-01',
+				scan: { engine: 'ClamAV', result: 'clean', at }, decision: { by: 'manager', at, result: 'verified', note: 'Inspected' } }],
+		};
+		const digest = await manifestDigest(manifest);
+		const pair = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']) as CryptoKeyPair;
+		const publicKey = new Uint8Array(await crypto.subtle.exportKey('spki', pair.publicKey) as ArrayBuffer);
+		const env = { BLACKVEIL_VAULT_PUBLIC_KEY: btoa(String.fromCharCode(...publicKey)) };
+		const change: Change = {
+			version: 'blackveil-change/v1',
+			id: crypto.randomUUID(),
+			workspace: 'demo',
+			task: 'fix/' + id.slice(3),
+			org: crypto.randomUUID(),
+			client: crypto.randomUUID(),
+			policy: 'tenant-create-allowed',
+			field: 'defaultUserRolePermissions.allowedToCreateTenants',
+			before: 'true',
+			after: 'false',
+			requested: { by: 'owner', at: at - 100 },
+			approved: { by: 'manager', at: at - 50 },
+			declined: null,
+			restoreRequested: null,
+			restoreApproved: null,
+			state: 'verified',
+			checkedAt: at,
+			verifiedAt: at,
+			ticket: 'none',
+			ticketId: null,
+			provider: null,
+			destination: null,
+		};
+		const receipt = async (c: Change) => ({
+			change: c,
+			keyId: await hashBytes(publicKey),
+			signature: btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.sign('Ed25519', pair.privateKey, changeBytes(c))))),
+		});
+		const good = await receipt(change);
+		const results = harness({
+			valid: JSON.stringify(good),
+			tampered: JSON.stringify({ ...good, change: { ...change, workspace: 'other' } }),
+			uncertain: JSON.stringify(await receipt({ ...change, state: 'uncertain' })),
+		});
+		for (const [name, code] of [
+			['valid', 0],
+			['tampered', 1],
+			['uncertain', 4],
+		] as const)
+			expect(await runCli(['vault', 'change', name], { ...results, env, now })).toBe(code);
+		const sign = async (value: string) => ({
+			algorithm: 'Ed25519',
+			keyId: await hashBytes(publicKey),
+			value: btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.sign('Ed25519', pair.privateKey, signingBytes(value))))),
+		});
+		const pack = { manifest, digest, signature: await sign(digest), files: [{ id, base64: btoa('proof') }] };
+		const changeProof = async (owner: string) => {
+			const m: EvidencePack['manifest'] = {
+				...manifest,
+				records: [
+					{
+						...manifest.records[0]!,
+						control: {
+							source: 'm365',
+							checked: 1,
+							failed: 0,
+							unknown: 0,
+							issues: [],
+							observedAt: at,
+							actions: [
+								{ id: id.slice(3), owner, code: change.policy, failedAt: at - 50, observedAt: at, due: '2026-10-01', result: 'clear' },
+							],
+						},
+					},
+				],
+			};
+			const hash = await manifestDigest(m);
+			return JSON.stringify({ ...pack, manifest: m, digest: hash, signature: await sign(hash) });
+		};
+		const linked = harness({ receipt: JSON.stringify(good), match: await changeProof('owner'), other: await changeProof('different') });
+		for (const [name, code] of [
+			['match', 0],
+			['other', 4],
+		] as const)
+			expect(await runCli(['vault', 'change', 'receipt', '--pack', name], { ...linked, now, env })).toBe(code);
+		const h = harness({ pack: JSON.stringify(pack), bad: JSON.stringify({ ...pack, files: [{ id, base64: btoa('other') }] }),
+			current: await baselineEvidence() });
+		const deps = { ...h, now, env };
+		expect(await runCli(['vault','controls','pack'],deps)).toBe(4);
+		const collected = async (failed: number,unknown=0,result?:'failed'|'clear'|'unknown',owner='<operator>') => {
+			const m: EvidencePack['manifest'] = {...manifest,records:[{...manifest.records[0]!,expires:'2026-10-30',
+				control:{source:'m365',observedAt:at,failed,unknown,checked:2,issues:failed?['failed:test']:[],
+					actions:result?[{id:id.slice(3),code:'test',due:'2026-09-29',owner,failedAt:at-86400000,observedAt:at,result}]:undefined}}]};
+			const sum=await manifestDigest(m);
+			return {...harness({current:await baselineEvidence(),observed:JSON.stringify({...pack,manifest:m,digest:sum,signature:await sign(sum)})}),now,env};
+		};
+		const clean=await collected(0);
+		const remediation=['vault','remediation','observed'];
+		expect(await runCli(remediation,clean)).toBe(4);
+		expect(await runCli(remediation,await collected(1,0,'failed'))).toBe(4);
+		expect(await runCli(remediation,await collected(0,0,'unknown'))).toBe(4);
+		expect(await runCli(remediation,await collected(0,0,'clear','manager'))).toBe(4);
+		const proof=await collected(0,0,'clear');
+		expect(await runCli(remediation,proof)).toBe(0);
+		expect(await runCli([...remediation,'--through','2026-11-01'],proof)).toBe(4);
+		expect(await runCli([...args,'current','--pack','observed'],proof)).toBe(0);
+		expect(proof.writes.get('review.html')).toContain('&lt;operator&gt;');
+		expect(proof.writes.get('review.html')).toContain('Proof verified');
+		for(const evidence of [id,'EV-incorrect']){
+			const calendar=JSON.stringify({version:'blackveil-renewals/v1',events:[],accountability:{
+				policy:{leadDays:7,overdueDays:1,ackDays:1},tasks:[{id:'fix/'+id.slice(3),kind:'remediation',title:'Resolve check',due:'2026-09-29',
+					assignee:'<operator>',assignedBy:'owner',assignedAt:at-100,ackAt:at,completedAt:at+100,endedAt:at+100,evidence,
+					corrective:{source:'m365',subject:'',key:'0'.repeat(64),code:'test',failedAt:at-86400000,state:'clear'}}]}});
+			const report=harness({calendar,current:await baselineEvidence(),observed:await proof.io.readTextFile('observed')});
+			expect(await runCli([...args,'current','--pack','observed','--calendar','calendar'],{...report,now,env})).toBe(evidence===id?0:4);
+			expect(report.writes.get('review.html')).toContain(evidence===id?'Signed proof matched':'Proof missing or inconsistent');
+		}
+		const controls=['vault','controls','observed','--require','m365'];
+		expect(await runCli([...controls,'--through','2026-10-30'],clean)).toBe(0);
+		expect(await runCli([...controls,'--through','2026-10-31'],clean)).toBe(4);
+		expect(await runCli([...controls,'--through','2026-02-30'],clean)).toBe(2);
+		expect(await runCli(['vault','controls','observed','--require','m365,psa'],clean)).toBe(4);
+		expect(await runCli(controls,await collected(0,1))).toBe(4);
+		const failed=await collected(1);
+		expect(await runCli(controls,failed)).toBe(4);
+		expect(await runCli([...args,'current','--pack','observed'],failed)).toBe(4);
+		expect(failed.writes.get('review.html')).toContain('1 failed');
+		expect(await runCli(['vault', 'verify', 'pack'], { ...deps, env: {} })).toBe(2);
+		expect(await runCli(['vault', 'scan', 'pack'], { ...deps, scanFile: async () => false })).toBe(1);
+		expect(await runCli(['vault', 'scan', 'pack'], { ...deps, scanFile: async () => true })).toBe(0);
+		expect(await runCli(['vault', 'verify', 'pack', '--sha256', digest], deps)).toBe(0);
+		expect(await runCli(['vault', 'verify', 'pack', 'pack'], deps)).toBe(1);
+		const multiple = { ...manifest, volumes: 2, records: Array.from({ length: 5 }, (_, i) => ({
+			...manifest.records[0]!, id: id.slice(0, -1) + i,
+		})) };
+		const part = async (volume: number) => {
+			const m = { ...multiple, volume };
+			return JSON.stringify({ manifest: m, digest: await manifestDigest(m), signature: await sign(await manifestDigest(m)),
+				files: m.records.slice((volume - 1) * 4, volume * 4).map((r) => ({ id: r.id, base64: btoa('proof') })) });
+		};
+		const volumes = harness({ a: await part(1), b: await part(2) });
+		expect(await runCli(['vault', 'verify', 'a'], { ...volumes, now, env })).toBe(4);
+		expect(await runCli(['vault', 'verify', 'b', 'a'], { ...volumes, now, env })).toBe(0);
+		expect(await runCli(['vault', 'verify', 'pack', '--sha256', '0'.repeat(64)], deps)).toBe(1);
+		expect(await runCli(['vault', 'verify', 'bad'], deps)).toBe(1);
+		const later = { ...deps, now: () => new Date('2026-10-02T00:00:00Z') };
+		expect(await runCli(['vault', 'verify', 'pack'], later)).toBe(4);
+		let extracted = '';
+		h.io.writePrivateFile = async (_path, content) => { extracted = new TextDecoder().decode(content); };
+		const extract = ['vault', 'extract', 'pack', id, '--out', 'evidence.bin'];
+		expect(await runCli(extract, later)).toBe(1);
+		expect(extracted).toBe('');
+		expect(await runCli(extract, deps)).toBe(0);
+		expect(extracted).toBe('proof');
+		expect(await runCli([...args, 'current', '--pack', 'pack'], deps)).toBe(0);
+		expect(h.writes.get('review.html')).toContain('&lt;Private&gt;');
+		expect(h.writes.get('review.html')).not.toContain(btoa('proof'));
+		expect(h.calls).toHaveLength(0);
+	});
+	it('applies acknowledgement deadlines and renders only the requested month of evidence', async () => {
+		const event = { id: 'item', title: '<Renewal>', kind: 'insurance', due: '2026-11-10', owner: 'Finance' };
+		const task = { ...event, assignee: 'member', assignedBy: 'admin', assignedAt: Date.UTC(2026, 7, 1),
+			ackAt: null, completedAt: null, endedAt: null, evidence: null };
+		const receipt = (month: number) => ({ ...task, id: 'past-' + month, ackAt: task.assignedAt,
+			completedAt: Date.UTC(2026, month, 3), endedAt: Date.UTC(2026, month, 3), evidence: 'DOC-' + month });
+		const source = { version: 'blackveil-renewals/v1', events: [event], accountability: {
+			policy: { leadDays: 5, ackDays: 2, overdueDays: 4 }, tasks: [task, receipt(8), receipt(7)] } };
+		const h = harness({ file: JSON.stringify(source), current: await baselineEvidence() });
+		expect(await runCli(['renewals', 'reminders', '--file', 'file'], { ...h, now })).toBe(0);
+		expect(JSON.parse(h.stdout.join(''))).toMatchObject({ managementEscalations: ['item'],
+			reminders: [{ assignee: 'member', acknowledgementOverdue: true }] });
+		expect(await runCli([...args, 'current', '--calendar', 'file'], { ...h, now })).toBe(0);
+		const html = h.writes.get('review.html')!;
+		expect(html).toContain('DOC-8');
+		expect(html).not.toContain('DOC-7');
+		expect(html).toContain('&lt;Renewal&gt;');
+	});
+	it('reads the private feed only on request, escalates yesterday and never prints its secret', async () => {
+		const url = 'https://www.blackveilsecurity.com/renewals/demo/' + 'a'.repeat(48) + '/calendar.ics';
+		const h = harness({ current: await baselineEvidence() });
+		const events = ['2026-09-30', '2026-10-01', null].map((due, i) => ({
+			id: String(i), kind: 'remediation', due, owner: '', title: 'Item ' + i,
+		}));
+		let calls = 0;
+		const fetchFn = (async (_url, init) => {
+			calls++;
+			expect(init?.redirect).toBe('error');
+			expect(init?.headers).toEqual({ Accept: 'application/vnd.blackveil.renewals+json' });
+			return Response.json({ version: 'blackveil-renewals/v1', events });
+		}) as typeof fetch;
+		const deps = { ...h, now, env: { BLACKVEIL_RENEWALS_URL: url }, fetchFn };
+		const command = ['renewals', 'reminders', '--live'];
+		expect(await runCli([...command, '--file', 'current'], deps)).toBe(2);
+		expect(await runCli(command, { ...deps, env: { BLACKVEIL_RENEWALS_URL: url + '?redirect=1' } })).toBe(2);
+		expect(calls).toBe(0);
+		expect(await runCli(command, deps)).toBe(0);
+		expect(JSON.parse(h.stdout.join('')).managementEscalations).toEqual(['0']);
+		expect(await runCli([...args, 'current', '--live'], deps)).toBe(0);
+		expect(h.writes.get('review.html')).toContain('management review · 1');
+		expect(await runCli(command, { ...deps, fetchFn: async () => { throw new Error(url); } })).toBe(3);
+		expect([...h.stdout, ...h.stderr, ...h.writes.values()].join('')).not.toContain(url);
+	});
+	it('exports folded alarms and renders current deadlines privately without fetching', async () => {
+		const title = '<Policy>,NZ\r\nBEGIN:VEVENT' + 'ā'.repeat(65);
+		const item = { id: 'p', title, owner: 'Finance', kind: 'insurance', due: '2026-10-31' };
+		const events = [item, { ...item, id: 's', due: '2026-11-01' }, { ...item, id: 'w', due: null }];
+		const file = (rows: unknown[]) => JSON.stringify({ version: 'blackveil-renewals/v1', events: rows });
+		const h = harness({ calendar: file(events), bad: file([item, item]), current: await baselineEvidence() });
+		const deps = { ...h, now };
+		expect(await runCli(['renewals', 'reminders', '--file', 'bad'], deps)).toBe(2);
+		expect(await runCli(['renewals', 'reminders', '--file', 'calendar'], deps)).toBe(0);
+		expect(JSON.parse(h.stdout.join('')).reminders).toMatchObject([{ id: 'p', days: 30 }, { id: 'w', days: null }]);
+		expect(await runCli(['renewals', 'export', '--file', 'calendar', '--out', 'dates.ics'], deps)).toBe(0);
+		const lines = h.writes.get('dates.ics')!.split('\r\n');
+		expect(lines.filter((line) => line === 'BEGIN:VEVENT')).toHaveLength(2);
+		expect(lines.filter((line) => line === 'BEGIN:VALARM')).toHaveLength(6);
+		expect(lines.every((line) => new TextEncoder().encode(line).length <= 75)).toBe(true);
+		expect(await runCli([...args, 'current', '--calendar', 'calendar'], deps)).toBe(0);
+		expect(h.writes.get('review.html')).toContain('&lt;Policy&gt;');
+		expect(h.calls).toHaveLength(0);
+	});
+	const prior = () => baselineEvidence({ timestamp: '2026-08-31T23:59:59Z', score: 80 });
+
+	it('onboards distinct suppliers offline and flags those without evidence', async () => {
+		const h = harness({ list: 'SUPPLIER.example.test. | Example & Co | Accounts\nsupplier.example.test | Example & Co | Accounts' });
+		expect(await runCli(['suppliers', 'onboard', '--file', 'list', '--out', 'roster.json'], h)).toBe(0);
+		const roster = h.writes.get('roster.json')!;
+		expect(JSON.parse(roster)).toEqual({
+			version: 'blackveil-suppliers/v1',
+			suppliers: [{ primaryDomain: 'supplier.example.test', name: 'Example & Co', category: 'Accounts' }],
+		});
+		const review = harness({ roster, current: await baselineEvidence() });
+		expect(await runCli([...args, 'current', '--file', 'roster', '--insurer', 'chubb-nz'], { ...review, now })).toBe(4);
+		const html = review.writes.get('review.html')!;
+		expect(html).toContain('Missing snapshot');
+		expect(html).toContain('Example &amp; Co');
+		expect(html).toContain('Chubb NZ Cyber ERM');
+		expect(html).toContain('Save private copy');
+		expect(html).not.toContain('AIG NZ');
+		expect(h.calls.concat(review.calls)).toHaveLength(0);
+	});
+
+	it('selects the AIG draft and rejects unknown insurers and conflicting domain owners', async () => {
+		const h = harness({ current: await baselineEvidence(), list: 'example.test|First\nexample.test|Second' });
+		expect(await runCli(['suppliers', 'onboard', '--file', 'list', '--out', 'roster.json'], h)).toBe(2);
+		expect(await runCli([...args, 'current', '--insurer', 'unknown'], { ...h, now })).toBe(2);
+		expect(h.writes.size).toBe(0);
+		expect(await runCli([...args, 'current', '--insurer', 'aig-nz'], { ...h, now })).toBe(0);
+		expect(h.writes.get('review.html')).toContain('AIG NZ CyberEdge');
+	});
+
+	it('uses the last scan per month in either order and retains the evidence trail', async () => {
+		const old = await prior();
+		const h = harness({
+			old, current: await baselineEvidence({ categoryScores: { dnssec: 80 } }),
+			earlier: await baselineEvidence({ timestamp: '2026-09-01T00:00:00Z', score: 99 }),
+		});
+		expect(await runCli([...args, 'current', 'earlier', 'old'], { ...h, now })).toBe(0);
+		const html = h.writes.get('review.html')!;
+		expect(html).toContain('+12 points');
+		expect(html).toContain('DNSSEC 100 → 80');
+		expect(html).toContain('<label>Owner');
+		expect(html).toContain('2 days sampled');
+		expect(html).toContain(JSON.parse(old).integrity.digest);
+		expect(h.calls).toHaveLength(0);
+	});
+
+	it('keeps missing supplier evidence and later incomplete scans visible', async () => {
+		const h = harness({
+			old: await prior(), current: await baselineEvidence(),
+			supplier: await baselineEvidence({ domain: 'supplier.example.test', timestamp: '2026-08-10T00:00:00Z' }),
+			last: await baselineEvidence({ timestamp: '2026-09-30T00:00:00Z', checkStatuses: { dnssec: 'timeout' } }),
+		});
+		expect(await runCli([...args, 'old', 'supplier', 'current', 'last'], { ...h, now })).toBe(4);
+		const html = h.writes.get('review.html')!;
+		expect(html).toContain('Missing snapshot');
+		expect(html).toContain('Incomplete checks');
+		expect(html).toContain('supplier.example.test');
+		expect(html).not.toContain('+12 points');
+	});
+
+	it('does not imply improvement after scoring changes', async () => {
+		const h = harness({ old: await prior(), current: await baselineEvidence({ scoringConfigHash: 'changed' }) });
+		expect(await runCli([...args, 'old', 'current'], { ...h, now })).toBe(0);
+		expect(h.writes.get('review.html')).toContain('Scoring source changed');
+		expect(h.writes.get('review.html')).not.toContain('+12 points');
+	});
+
+	it('rejects ambiguous input, unverified history and unfinished months without writing', async () => {
+		const h = harness({
+			old: await prior(), bad: (await prior()).replace('example.com', 'example.test'),
+			outside: await baselineEvidence({ timestamp: '2026-07-31T00:00:00Z' }),
+		});
+		expect(await runCli([...args, 'old', 'old'], { ...h, now })).toBe(2);
+		expect(await runCli([...args, 'old', 'bad'], { ...h, now })).toBe(1);
+		expect(await runCli([...args, 'outside'], { ...h, now })).toBe(2);
+		expect(await runCli([...args, 'old'], { ...h, now: () => new Date(timestamp) })).toBe(2);
+		expect(h.writes.size).toBe(0);
+	});
+});
+
 describe('blackveil CLI', () => {
+	it('creates a printable offline brief with bounded, escaped assignments from verified evidence', async () => {
+		const findings = ['ssl', 'spf', 'spf', 'dmarc', 'dnssec'].map((category, i) => ({
+			category, severity: ['low', 'high', 'critical', 'medium', 'high'][i],
+			title: `Item ${i} <script>alert(1)</script>`, detail: 'private detail',
+		}));
+		const file = await baselineEvidence({
+			findings,
+			categoryScores: { ssl: 80, spf: 0, dmarc: 60, dnssec: 30 },
+			checkStatuses: { ssl: 'completed', spf: 'completed', dmarc: 'completed', dnssec: 'completed' },
+			evidence: { attempted: 4, completed: 4, ratio: 1 },
+		});
+		const h = harness({ 'scan.json': file });
+		const args = ['evidence', 'brief', 'scan.json', '--out', 'brief.html'];
+		expect(await runCli(args, h)).toBe(0);
+		const html = h.writes.get('brief.html')!;
+		expect(html.match(/Item \d/g)).toEqual(['Item 2', 'Item 4', 'Item 3']);
+		expect(html).toContain('Email administrator');
+		expect(html).toContain('&lt;script&gt;');
+		expect(html).not.toMatch(/<script>|private detail/);
+		expect(html).toContain(JSON.parse(file).integrity.digest);
+		expect(await runCli(args, h)).toBe(2);
+		expect(h.calls).toHaveLength(0);
+	});
+
+	it('keeps incomplete evidence visible without assigning timed-out or inapplicable findings', async () => {
+		const file = await baselineEvidence({
+			categoryScores: { spf: null, ssl: null },
+			checkStatuses: { spf: 'completed', ssl: 'timeout' },
+			evidence: { attempted: 2, completed: 1, ratio: 0.5 },
+			notApplicableCategories: ['spf'],
+			findings: ['spf', 'ssl'].map(category => ({ category, severity: 'critical', title: 'Excluded', detail: '' })),
+		});
+		const h = harness({ 'scan.json': file });
+		expect(await runCli(['evidence', 'brief', 'scan.json', '--out', 'brief.html'], h)).toBe(4);
+		const html = h.writes.get('brief.html')!;
+		expect(html).toContain('Review pending');
+		expect(html).toContain('Pending checks &mdash; ssl');
+		expect(html).not.toMatch(/Excluded|Grade A/);
+	});
+
+	it('refuses to render tampered evidence', async () => {
+		const h = harness({ 'scan.json': (await baselineEvidence()).replace('example.com', 'example.test') });
+		expect(await runCli(['evidence', 'brief', 'scan.json', '--out', 'brief.html'], h)).toBe(1);
+		expect(h.writes.size).toBe(0);
+	});
+
 	it('publishes the documented batch precedence', () => {
 		expect(combineBatchExitCodes([0, 1])).toBe(1);
 		expect(combineBatchExitCodes([1, 4])).toBe(4);

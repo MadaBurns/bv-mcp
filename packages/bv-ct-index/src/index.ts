@@ -15,12 +15,14 @@ import { createReader } from './indexer/read';
 import { indexEntries } from './indexer/write';
 import { runTailer } from './tailer';
 import { CATCHUP_CRON, dispatchCatchup, isCatchupRequest, runCatchup, runCatchupMessage, type CatchupRequest } from './tailer/catchup';
-import { runFanout, runShard, type ShardRequest } from './tailer/fanout';
+import { runFanout, runShard, type ShardOutcome, type ShardRequest } from './tailer/fanout';
 import type { ObservationBatch, QueueEnvelope } from './types';
 
 export const ENTRIES_QUEUE = 'bv-ct-index-entries';
 export const COMPACT_QUEUE = 'bv-ct-index-compact';
 export const TAIL_QUEUE = 'bv-ct-index-tail';
+export const TAIL_QUEUE_B = 'bv-ct-index-tail-b';
+export const TAIL_QUEUE_C = 'bv-ct-index-tail-c';
 export const CATCHUP_QUEUE = 'bv-ct-index-catchup';
 
 export interface Env {
@@ -40,6 +42,8 @@ export interface Env {
 	 * Unbound, the tailer runs over every log in the cron invocation alone.
 	 */
 	TAIL?: Queue<ShardRequest>;
+	TAIL_B?: Queue<ShardRequest>;
+	TAIL_C?: Queue<ShardRequest>;
 	/**
 	 * Queue `bv-ct-index-catchup`: one message per catch-up row (src/tailer/catchup.ts), produced by its 2-minute cron.
 	 * Unbound, the cron reads the first claimable row itself.
@@ -91,17 +95,20 @@ export interface Env {
 /** Options shared by the live tailer and catch-up producer. */
 export type EntryProducerEnv = Pick<Env, 'ENTRIES' | 'CERT_DETAILS' | 'LAST_ISSUED' | 'QUEUE_COMPRESSION'>;
 
+function logShard({ shard, summary, skipped, scheduledAgeMs }: ShardOutcome, queueAgeMs?: number): void {
+	const timing = scheduledAgeMs === undefined ? {} : { scheduledAgeMs, ...(queueAgeMs === undefined ? { inline: true } : { queueAgeMs }) };
+	console.log(
+		JSON.stringify(
+			summary ? { event: 'ct_tailer_tick', shard, ...timing, ...summary } : { event: 'ct_tailer_shard_skipped', shard, skipped, ...timing },
+		),
+	);
+}
+
 /** One shard per message; never retried (max_retries 0): the next tick re-plans the same logs from their cursors. */
 async function tailShards(batch: MessageBatch<unknown>, env: Env): Promise<void> {
 	for (const message of batch.messages) {
 		const queueAgeMs = Date.now() - message.timestamp.getTime();
-		const { shard, summary, skipped, scheduledAgeMs } = await runShard(env, message.body);
-		const timing = scheduledAgeMs === undefined ? {} : { scheduledAgeMs, queueAgeMs };
-		console.log(
-			JSON.stringify(
-				summary ? { event: 'ct_tailer_tick', shard, ...timing, ...summary } : { event: 'ct_tailer_shard_skipped', shard, skipped, ...timing },
-			),
-		);
+		logShard(await runShard(env, message.body), queueAgeMs);
 		message.ack();
 	}
 }
@@ -146,7 +153,10 @@ export default {
 					console.log(JSON.stringify({ event: 'ct_tailer_tick', ...summary }));
 					break;
 				}
-				const fanout = await runFanout(env, controller.scheduledTime, env.TAIL);
+				// A scheduled retry could replay a successful dispatch. The next minute resumes from durable cursors.
+				controller.noRetry();
+				const additionalQueues = [env.TAIL_B, env.TAIL_C].filter((queue): queue is Queue<ShardRequest> => !!queue);
+				const fanout = await runFanout(env, controller.scheduledTime, env.TAIL, { onInline: logShard, additionalQueues });
 				console.log(JSON.stringify({ event: 'ct_tailer_fanout', ...fanout }));
 				break;
 			}
@@ -182,7 +192,7 @@ export default {
 	async queue(batch, env) {
 		if (batch.queue === ENTRIES_QUEUE) await indexEntries(batch, env);
 		else if (batch.queue === COMPACT_QUEUE) await runCompactionBatch(batch, env);
-		else if (batch.queue === TAIL_QUEUE) await tailShards(batch, env);
+		else if ([TAIL_QUEUE, TAIL_QUEUE_B, TAIL_QUEUE_C].includes(batch.queue)) await tailShards(batch, env);
 		else if (batch.queue === CATCHUP_QUEUE) await catchupRows(batch, env);
 		else throw new Error(`bv-ct-index has no consumer for queue ${batch.queue}`);
 	},

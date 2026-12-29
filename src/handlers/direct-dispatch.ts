@@ -223,7 +223,7 @@ const DIRECT_HANDLERS = Object.freeze(
 			});
 			// Compact is a presentation transform over the complete structured result; full is untouched.
 			const presented = effectiveFormat === 'compact' ? compactStructuredScanResult(structured) : structured;
-			return buildToolResult(formatScanReport(result, effectiveFormat), presented, effectiveFormat);
+			return buildToolResult(formatScanReport(result, effectiveFormat, structured), presented, effectiveFormat);
 		},
 		async batch_scan({ validatedArgs, effectiveFormat, scanCacheKV, runtimeOptions, ctx }) {
 			const domains = validatedArgs.domains as string[];

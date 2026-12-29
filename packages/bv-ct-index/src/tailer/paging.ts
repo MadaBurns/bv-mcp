@@ -115,7 +115,13 @@ export function retryAfterDeadline(now: number, retryAfter: string | null): numb
 /** Re-read the gap alone after a timeout. On 429, the caller also stops this tick, even for Retry-After: 0. */
 export function reduceWindow(logId: string, now: number, retryAfter: string | null = null): number {
 	const entry = pagingOf(logId);
-	if (entry.parallelism > 1 && entry.parallelism < WINDOW) entry.recoveryTicks = Math.min(MAX_SERIAL_TICKS, entry.recoveryTicks * 2);
+	// Count a burst of sibling failures once. A new refusal on the next tick matters
+	// even if the log was already serial or had just reopened the full window.
+	const sinceHold = now - entry.retryAt;
+	const recent = entry.retryAt > 0 && sinceHold >= 30_000 && sinceHold <= MAX_SERIAL_TICKS * 60_000;
+	if (recent || (entry.parallelism > 1 && entry.parallelism < WINDOW)) {
+		entry.recoveryTicks = Math.min(MAX_SERIAL_TICKS, entry.recoveryTicks * 2);
+	}
 	entry.parallelism = 1;
 	entry.cleanTicks = 0;
 	entry.good = 0;
@@ -145,13 +151,22 @@ export function isAligned(logId: string): boolean {
 
 /** Inclusive request ranges up to the exclusive visit end. After step-down the first request
  * ends on the next page boundary so the remaining requests line up with the log's cuts. */
-export function pageRanges(logId: string, start: number, visitEnd: number, fetchesLeft: number): Array<[number, number]> {
+export function pageRanges(
+	logId: string,
+	start: number,
+	visitEnd: number,
+	fetchesLeft: number,
+	alignFullPages = false,
+): Array<[number, number]> {
 	const size = pageSizeOf(logId);
-	const aligned = isAligned(logId);
+	const aligned = alignFullPages || isAligned(logId);
+	// After a step-up, finish the partial block before probing a full aligned page.
+	const probe = size === RFC6962_PAGE && (alignFullPages || paging.get(logId)?.steppedUp);
 	const count = Math.min(windowSizeOf(logId), fetchesLeft);
 	const ranges: Array<[number, number]> = [];
 	while (start < visitEnd && ranges.length < count) {
-		const stop = aligned ? start - (start % size) + size : start + size;
+		const width = probe && start % size !== 0 ? STEPPED_DOWN_PAGE : size;
+		const stop = aligned || probe ? start - (start % width) + width : start + width;
 		ranges.push([start, Math.min(stop, visitEnd) - 1]);
 		start = stop;
 	}

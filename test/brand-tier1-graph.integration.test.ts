@@ -1,43 +1,46 @@
 // SPDX-License-Identifier: BUSL-1.1
+import { describe, expect, it } from 'vitest';
+import { brandLookups, producer } from './helpers/brand-contract';
 
-/**
- * Integration tests for the Tier 1 `bv-infrastructure-graph` service-binding
- * wrapper against a stubbed binding wired through the Workers runtime.
- *
- * These tests stay `.skip`'d until the cross-worker contract is live in the
- * BlackVeil production environment (see
- *   docs/superpowers/plans/2026-05-20-brand-discovery-cross-worker-contract.md
- *   § "Implementation order")
- * and a captured fixture (PII-scrubbed) is available at
- * `test/fixtures/cross-worker/domain-related.example.json`.
- *
- * Pyramid layer: Integration. One external dependency (the bv-infra-graph
- * binding stubbed via the Workers runtime). Unit-level coverage of the same
- * function lives in `test/brand-tier1-graph.test.ts`.
- */
-
-import { describe, it } from 'vitest';
-
-describe.skip('tier1GraphLookup integration (bv-infrastructure-graph binding)', () => {
-	it.skip('happy-path call returns observations from a stubbed binding', async () => {
-		// TODO(T3 follow-up): once the binding is mocked via SELF / env in the
-		// Workers test pool, drive the wrapper end-to-end against the stub and
-		// assert observation count + freshness propagation.
+describe('Tier 1 graph lookup over a local service binding', () => {
+	it('propagates freshness and returns one observation per related domain', async () => {
+		const result = await brandLookups().tier1Lookup!('example.test');
+		expect(result).toMatchObject({
+			status: 'ok',
+			triggerTier3Fallback: false,
+			freshness: { overallStaleness: 'fresh', perSignalType: { ns: { capturedAt: 1779000000, ageHours: 2 } } },
+		});
+		expect(result.observations.map(({ candidate }) => candidate).sort()).toEqual(['pay.example.test', 'store.example.test']);
 	});
 
-	it.skip('propagates the X-Contract-Version header through the binding', async () => {
-		// TODO(T3 follow-up): assert producer-side header reception when the
-		// binding mock surfaces request headers.
+	it('sends the required X-Contract-Version header', async () => {
+		const withoutVersion = await producer.fetch('https://example.test/domain/example.test/related', {
+			headers: { Authorization: 'Bearer fixture-key' },
+		});
+		expect(withoutVersion.status).toBe(400);
+		expect(await withoutVersion.json()).toEqual({ error: 'unsupported_version' });
+		expect((await brandLookups().tier1Lookup!('example.test')).status).toBe('ok');
 	});
 
-	it.skip('handles a real producer-shaped fixture without degrading', async () => {
-		// TODO(T3 follow-up): load test/fixtures/cross-worker/domain-related.example.json
-		// (captured from prod, PII-scrubbed) and assert status === 'ok'.
+	it('combines shared signals and keeps the strongest one for a candidate', async () => {
+		const result = await brandLookups().tier1Lookup!('example.test');
+		expect(result.observations.find(({ candidate }) => candidate === 'pay.example.test')).toMatchObject({
+			tier: 1,
+			source: 'infra_graph_signal',
+			numSharedSignals: 2,
+			signalType: 'ns',
+			specificityScore: 0.8,
+			signalTypes: ['ns', 'mx'],
+		});
 	});
 
-	it.skip('degrades cleanly when the binding rejects with 401 (internal-key mismatch)', async () => {
-		// TODO(T3 follow-up): drive the wrapper against a binding that returns
-		// the contract-defined error code `internal_key_invalid` and assert
-		// status === 'degraded' + triggerTier3Fallback === true.
+	it('requests fallback when the producer rejects the internal key', async () => {
+		const result = await brandLookups('incorrect').tier1Lookup!('example.test');
+		expect(result).toMatchObject({
+			status: 'degraded',
+			observations: [],
+			degradedReason: 'http_401:internal_key_invalid',
+			triggerTier3Fallback: true,
+		});
 	});
 });

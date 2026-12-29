@@ -65,6 +65,7 @@ function coverageOf(meta: ReaderMeta, truncated: boolean) {
 		// write. freshThrough alone hides this: it moves with every write however far behind the tailer is. A caller
 		// that needs recent issuance treats a large value as "the index may be missing recent names".
 		entriesBehind: meta.entriesBehind,
+		...(meta.activeLag === undefined ? {} : { activeLag: meta.activeLag }),
 		historyWindow: 'forward-from' as const,
 		truncated,
 	};

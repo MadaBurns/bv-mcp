@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { formatCheckResult } from '../src/handlers/tool-formatters';
 import { buildCheckResult, createFinding, deriveCheckVerdict } from '../src/lib/scoring';
 import type { CheckResult } from '../src/lib/scoring';
@@ -68,10 +68,16 @@ describe('verdict on results that could not be measured', () => {
 	});
 
 	it('runCheckRetry on an unsupported category', async () => {
-		const result = await runCheckRetry('not_a_real_category' as CheckCategory, 'example.com', {} as never, 1000);
-		expect(result.checkStatus).toBe('error');
-		expect(deriveCheckVerdict(result)).toBe('not_assessed');
-		expectNotAssessed(result);
+		vi.useFakeTimers();
+		try {
+			const result = await runCheckRetry('not_a_real_category' as CheckCategory, 'example.com', {} as never, 1000);
+			expect(result.checkStatus).toBe('error');
+			expect(deriveCheckVerdict(result)).toBe('not_assessed');
+			expectNotAssessed(result);
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('the rendered headline ignores a stale stored verdict', () => {

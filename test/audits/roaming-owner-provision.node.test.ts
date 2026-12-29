@@ -7,16 +7,34 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { expiryForDays, newCredential, provisionCredential, resolveWranglerPath, validateCredentialOutput, WORKER_NAME } from '../../scripts/roaming-owner-key.mjs';
 
 const dirs: string[] = [];
+function expectPrivate(file: string) {
+	if (process.platform !== 'win32') {
+		expect(statSync(file).mode & 0o777).toBe(0o600);
+		return;
+	}
+	const check = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
+		$ErrorActionPreference = 'Stop'
+		$acl = [IO.File]::GetAccessControl($env:BV_RECORD_PATH)
+		$rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+		if (!$acl.AreAccessRulesProtected -or $rules.Count -ne 1) { exit 1 }
+		if ($rules[0].IdentityReference -ne [Security.Principal.WindowsIdentity]::GetCurrent().User) { exit 2 }
+		if ($rules[0].AccessControlType -ne 'Allow') { exit 3 }
+	`], { env: { ...process.env, BV_RECORD_PATH: file }, windowsHide: true });
+	expect(check.status, check.stderr.toString()).toBe(0);
+}
 function output() {
 	const dir = mkdtempSync(join(tmpdir(), 'roaming-owner-test-'));
 	dirs.push(dir);
 	return join(dir, 'credential.json');
 }
-function runner(second = { status: 0, stdout: '' }) {
+function runner(second = { status: 0, stdout: '' }, beforeBulk?: () => void) {
 	return vi
 		.fn()
 		.mockReturnValueOnce({ status: 0, stdout: JSON.stringify([{ name: 'BV_API_KEY', type: 'secret_text' }]) })
-		.mockReturnValueOnce(second);
+		.mockImplementationOnce(() => {
+			beforeBulk?.();
+			return second;
+		});
 }
 const options = (run: ReturnType<typeof vi.fn>) => ({
 	// This test double supplies only the UTF-8 signature and result fields consumed by provisioning.
@@ -84,7 +102,11 @@ describe('roaming owner credential provisioning', () => {
 		expect(() => expiryForDays(days)).toThrow('between 1 and 30');
 	});
 	it('sends authority only through stdin, preserves unrelated secrets, and saves a private record', () => {
-		const record = newCredential(), file = output(), run = runner();
+		const record = newCredential(), file = output();
+		const run = runner(undefined, () => {
+			expectPrivate(file);
+			expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual(record);
+		});
 		const result = provisionCredential(record, file, options(run));
 		const [, argv, spawnOptions] = run.mock.calls[1];
 		expect(argv).toContain(WORKER_NAME);
@@ -93,7 +115,7 @@ describe('roaming owner credential provisioning', () => {
 		expect(JSON.parse(spawnOptions.input)).toEqual({ BV_ROAMING_OWNER_KEY: record.key, BV_ROAMING_OWNER_EXPIRES_AT: record.expiresAt });
 		expect(Object.keys(JSON.parse(spawnOptions.input))).toHaveLength(2);
 		expect(JSON.stringify(result)).not.toContain(record.key);
-		expect(statSync(file).mode & 0o777).toBe(0o600);
+		expectPrivate(file);
 		expect(JSON.parse(readFileSync(file, 'utf8')).status).toBe('provisioned');
 	});
 	it('refuses to overwrite a remotely configured roaming credential', () => {
@@ -120,7 +142,7 @@ describe('roaming owner credential provisioning', () => {
 		expect(message).not.toContain(record.key);
 		expect(run).toHaveBeenCalledTimes(2);
 		expect(JSON.parse(readFileSync(file, 'utf8')).status).toBe('remote-state-unverified');
-		expect(statSync(file).mode & 0o777).toBe(0o600);
+		expectPrivate(file);
 	});
 	it('refuses expired records before any cloud command', () => {
 		const record = { ...newCredential(), expiresAt: '2000-01-01T00:00:00.000Z' }, run = vi.fn();

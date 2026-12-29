@@ -65,7 +65,7 @@ describe('chaos: SAN certstream-auth degradation', () => {
 			const r = make(); // throw-faults reject the fetch; status-faults resolve
 			return Promise.resolve(r);
 		});
-		const directFetch = vi.fn<typeof fetch>().mockResolvedValue(crtShResponse([{ id: 1, name_value: 'seed.com\nfallback-sibling.com' }]));
+		const directFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response(null, { status: 503 })).mockResolvedValueOnce(crtShResponse([{ id: 1, name_value: 'seed.com\nfallback-sibling.com' }]));
 		const sleepFn = vi.fn<(ms: number) => Promise<void>>().mockResolvedValue(undefined);
 
 		const result = await correlateSans('seed.com', {
@@ -79,7 +79,7 @@ describe('chaos: SAN certstream-auth degradation', () => {
 		// Degraded gracefully to the fallback — never threw, produced a valid result.
 		expect(result.queryStatus).toBe('ok');
 		expect(result.coOwnedDomains).toEqual(['fallback-sibling.com']);
-		expect(directFetch).toHaveBeenCalledTimes(1); // fallback engaged
+		expect(directFetch).toHaveBeenCalledTimes(2); // fallback engaged
 	});
 
 	it('Given a healthy certstream + token, the cached /sans path is used and crt.sh is NEVER touched (the fix)', async () => {
@@ -107,7 +107,7 @@ describe('chaos: SAN certstream-auth degradation', () => {
 	it('Given NO token (BSL self-host), the /sans call carries no auth header and still degrades cleanly on 401', async () => {
 		const { correlateSans } = await import('../../src/tenants/discovery/san-correlator');
 		const certFetch = vi.fn<typeof fetch>().mockResolvedValue(new Response('unauthorized', { status: 401 }));
-		const directFetch = vi.fn<typeof fetch>().mockResolvedValue(crtShResponse([{ id: 1, name_value: 'seed.com\nbsl-sibling.com' }]));
+		const directFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response(null, { status: 503 })).mockResolvedValueOnce(crtShResponse([{ id: 1, name_value: 'seed.com\nbsl-sibling.com' }]));
 		const result = await correlateSans('seed.com', {
 			certstream: { fetch: certFetch },
 			fetchFn: directFetch,

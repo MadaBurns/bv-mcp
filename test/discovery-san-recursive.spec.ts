@@ -110,6 +110,7 @@ describe('correlateSansRecursive', () => {
 
 		const result = await correlateSansRecursive('seed.com', firstOrder, {
 			fetchFn,
+			skipCertspotter: true,
 			maxRetries: 0,
 		});
 
@@ -123,7 +124,7 @@ describe('correlateSansRecursive', () => {
 	it('probes the names to ask first whatever their length, and says which ones got no answer', async () => {
 		const fetchFn = vi.fn(async (input: RequestInfo | URL) =>
 			// crt.sh is empty for every name; Certspotter answers for one and is down for the other.
-			String(input).includes('certspotter') && String(input).includes('long-known-name')
+			String(input).includes('after=') ? Response.json([]) : String(input).includes('certspotter') && String(input).includes('long-known-name')
 				? Response.json([{ id: '1', dns_names: ['long-known-name.com'] }])
 				: String(input).includes('certspotter')
 					? new Response('', { status: 500 })

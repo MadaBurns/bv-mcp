@@ -1,13 +1,9 @@
+// SPDX-License-Identifier: BUSL-1.1
 import { describe, expect, it } from 'vitest';
+import * as mod from '../src/package';
 
 describe('package public API', () => {
-	async function getModule() {
-		return import('../src/package');
-	}
-
-	it('exports the scanner entrypoints from the package root', async () => {
-		const mod = await getModule();
-
+	it('exports the scanner entrypoints from the package root', () => {
 		expect(mod.scanDomain).toBeTypeOf('function');
 		expect(mod.formatScanReport).toBeTypeOf('function');
 		expect(mod.checkSpf).toBeTypeOf('function');
@@ -21,8 +17,8 @@ describe('package public API', () => {
 		expect(mod.computeProfileAwareScanScore).toBeTypeOf('function');
 	});
 
-	it('supports helper-only usage without MCP transport wiring', async () => {
-		const { createFinding, buildCheckResult, explainFinding, formatExplanation } = await getModule();
+	it('supports helper-only usage without MCP transport wiring', () => {
+		const { createFinding, buildCheckResult, explainFinding, formatExplanation } = mod;
 
 		const result = buildCheckResult('spf', [
 			createFinding('spf', 'No SPF record found', 'critical', 'No SPF record found for example.com'),
@@ -39,9 +35,7 @@ describe('package public API', () => {
 	// consumer had no way to render the same customer-facing scale, or to distinguish
 	// "never measured" from a real letter, without re-implementing displayGradeFor
 	// themselves.
-	it('exports the customer-facing display-grade chokepoint, not just the internal 9-band scale', async () => {
-		const mod = await getModule();
-
+	it('exports the customer-facing display-grade chokepoint, not just the internal 9-band scale', () => {
 		expect(mod.displayGradeFor).toBeTypeOf('function');
 		expect(mod.nistScoreToGrade).toBeTypeOf('function');
 		expect(mod.scoreToGrade).toBeTypeOf('function');
@@ -49,16 +43,16 @@ describe('package public API', () => {
 		expect(mod.UNGRADED_DISPLAY).toBeTypeOf('string');
 	});
 
-	it('a null/ungraded score does NOT yield a fabricated grade through the package surface', async () => {
-		const { displayGradeFor } = await getModule();
+	it('a null/ungraded score does NOT yield a fabricated grade through the package surface', () => {
+		const { displayGradeFor } = mod;
 
 		// An ungraded scan (`overall`/`grade` both null) must stay `null` through the
 		// exported chokepoint — never collapse to `scoreToGrade`'s 'F' fallback.
 		expect(displayGradeFor({ overall: null, grade: null })).toBeNull();
 	});
 
-	it('renders a real letter for a measured scan through the package surface (control)', async () => {
-		const { displayGradeFor, scoreToGrade } = await getModule();
+	it('renders a real letter for a measured scan through the package surface (control)', () => {
+		const { displayGradeFor, scoreToGrade } = mod;
 
 		const graded = displayGradeFor({ overall: 78, grade: scoreToGrade(78) });
 		expect(graded).not.toBeNull();

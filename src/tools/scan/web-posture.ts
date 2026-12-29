@@ -51,7 +51,7 @@ import { makeQueryDNS } from '../../lib/dns-query-adapter';
 import type { QueryDnsOptions } from '../../lib/dns-types';
 import { certstreamHeaders } from '../../lib/certstream-headers';
 import { disposeUnreadResponseBody, readJsonResponseCapped } from '../../lib/response-body';
-import { isoOrUndefined, OWNED_INDEX_MAX_STALENESS_MS, parseOwnedIndexCoverage } from '../../lib/ct-coverage';
+import { isoOrUndefined, OWNED_INDEX_MAX_STALENESS_MS, ownedIndexIsLagging, parseOwnedIndexCoverage } from '../../lib/ct-coverage';
 import { buildCheckCacheKey, runWithCache } from '../../lib/cache';
 import { fetchBudgetFor } from '../../lib/fetch-budget';
 import { Semaphore } from '../../lib/semaphore';
@@ -242,7 +242,7 @@ function keyDetailsOf(row: Record<string, unknown>): Pick<CertMetadata, 'keyType
 function isCurrentOwnedIndex(raw: unknown, nowMs: number): boolean {
 	const coverage = parseOwnedIndexCoverage(raw);
 	if (coverage?.indexStartedAt === undefined || coverage.freshThrough === undefined) return false;
-	return nowMs - Date.parse(coverage.freshThrough) <= OWNED_INDEX_MAX_STALENESS_MS;
+	return !ownedIndexIsLagging(coverage, nowMs) && nowMs - Date.parse(coverage.freshThrough) <= OWNED_INDEX_MAX_STALENESS_MS;
 }
 
 /**

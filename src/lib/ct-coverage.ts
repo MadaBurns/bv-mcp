@@ -79,14 +79,14 @@ export type CtSourceOutcome =
  *
  *  - `unexpired-only`  — only currently-valid certificates are visible (crt.sh
  *                        as queried, i.e. with `exclude=expired`).
- *  - `recent-window`   — a rolling recent window only (Certspotter's free tier).
+ *  - `recent-window`   — legacy rolling-window coverage.
  *  - `forward-from`    — the owned CT index (`bv-ct-index`, US-12): it only holds
  *                        names it OBSERVED since `indexStartedAt`; nothing issued
  *                        and logged before then is visible, and it has no backfill.
  *  - `unknown`         — an upstream aggregator whose retention we do not
  *                        control or publish (a legacy certstream worker).
  */
-export type CtHistoryWindow = 'unexpired-only' | 'recent-window' | 'forward-from' | 'unknown';
+export type CtHistoryWindow = 'unexpired-only' | 'recent-window' | 'historical' | 'forward-from' | 'unknown';
 
 /** The `coverage.source` value an owned-index response carries. */
 export const OWNED_CT_INDEX_SOURCE = 'bv-ct-index';
@@ -107,8 +107,35 @@ export const OWNED_INDEX_MATURITY_DAYS = 200;
  */
 export const OWNED_INDEX_MAX_STALENESS_MS = 6 * 60 * 60 * 1000;
 
+interface IndexLag {
+	entriesBehind?: number | null;
+	activeLag?: { asOf: string; entriesBehind: number; maxEntriesBehind: number } | null;
+}
+
+function count(value: unknown): number | null {
+	return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+function parseLag(value: unknown): IndexLag['activeLag'] {
+	if (!value || typeof value !== 'object') return null;
+	const lag = value as Record<string, unknown>;
+	const asOf = isoOrUndefined(lag.asOf);
+	const entriesBehind = count(lag.entriesBehind);
+	const maxEntriesBehind = count(lag.maxEntriesBehind);
+	if (!asOf || entriesBehind === null || maxEntriesBehind === null || maxEntriesBehind > entriesBehind) return null;
+	return { asOf, entriesBehind, maxEntriesBehind };
+}
+
+// Match the tailer's per-log warning threshold. Older producers only report an all-cursor upper bound.
+export function ownedIndexIsLagging(c: IndexLag, nowMs: number): boolean {
+	if (c.activeLag === undefined) return c.entriesBehind === null || (c.entriesBehind ?? 0) >= 100_000;
+	if (!c.activeLag) return true;
+	const age = nowMs - Date.parse(c.activeLag.asOf);
+	return age < 0 || age > OWNED_INDEX_MAX_STALENESS_MS || c.activeLag.maxEntriesBehind >= 100_000;
+}
+
 /** What an owned-index (`bv-ct-index`) response says about its own coverage. */
-export interface OwnedIndexCoverage {
+export interface OwnedIndexCoverage extends IndexLag {
 	/** ISO instant the index began observing; absent when the response omitted or garbled it. */
 	indexStartedAt?: string;
 	/** ISO instant of the newest indexed batch. */
@@ -142,6 +169,8 @@ export function parseOwnedIndexCoverage(raw: unknown): OwnedIndexCoverage | null
 		...(indexStartedAt ? { indexStartedAt } : {}),
 		...(freshThrough ? { freshThrough } : {}),
 		truncated: c.truncated === true,
+		...('entriesBehind' in c ? { entriesBehind: count(c.entriesBehind) } : {}),
+		...('activeLag' in c ? { activeLag: parseLag(c.activeLag) } : {}),
 	};
 }
 
@@ -153,7 +182,7 @@ export function parseOwnedIndexCoverage(raw: unknown): OwnedIndexCoverage | null
  * as stale: no proof of maturity or freshness is not maturity or freshness.
  */
 export function ownedIndexIsPartial(c: OwnedIndexCoverage, nowMs: number = Date.now()): boolean {
-	if (c.truncated || !c.indexStartedAt || !c.freshThrough) return true;
+	if (ownedIndexIsLagging(c, nowMs) || c.truncated || !c.indexStartedAt || !c.freshThrough) return true;
 	const ageDays = (nowMs - Date.parse(c.indexStartedAt)) / 86_400_000;
 	if (!(ageDays >= OWNED_INDEX_MATURITY_DAYS)) return true;
 	return nowMs - Date.parse(c.freshThrough) > OWNED_INDEX_MAX_STALENESS_MS;
@@ -167,7 +196,7 @@ export interface CtSourceDiagnostics {
 }
 
 /** What one CT source contributed to this answer. */
-export interface CtSourceCoverage extends CtSourceDiagnostics {
+export interface CtSourceCoverage extends CtSourceDiagnostics, IndexLag {
 	source: string;
 	outcome: CtSourceOutcome;
 	/** True when this source's names are in the returned set. */
@@ -223,7 +252,7 @@ export const KNOWN_CT_SOURCES = ['certstream', 'crtsh', 'certspotter'] as const;
 /** Static per-source history bound (see {@link CtHistoryWindow}). */
 const SOURCE_HISTORY_WINDOW: Record<string, CtHistoryWindow> = {
 	crtsh: 'unexpired-only',
-	certspotter: 'recent-window',
+	certspotter: 'unexpired-only',
 	certstream: 'unknown',
 };
 
@@ -234,6 +263,7 @@ export function historyWindowFor(source: string): CtHistoryWindow {
 
 /** One recorded source attempt, as the tool observes it. */
 export interface CtSourceAttempt extends CtSourceDiagnostics {
+	historyWindow?: CtHistoryWindow;
 	source: string;
 	outcome: CtSourceOutcome;
 	contributed: boolean;
@@ -257,8 +287,10 @@ export function buildCtCoverage(attempts: CtSourceAttempt[]): CtCoverage {
 		...(a.failurePhase ? { failurePhase: a.failurePhase } : {}),
 		contributed: a.contributed,
 		...(a.indexExhausted === undefined ? {} : { indexExhausted: a.indexExhausted }),
-		historyWindow: a.ownedIndex ? 'forward-from' : historyWindowFor(a.source),
+		historyWindow: a.ownedIndex ? 'forward-from' : a.historyWindow ?? historyWindowFor(a.source),
 		...(a.ownedIndex?.indexStartedAt ? { indexStartedAt: a.ownedIndex.indexStartedAt } : {}),
+		...(a.ownedIndex?.entriesBehind === undefined ? {} : { entriesBehind: a.ownedIndex.entriesBehind }),
+		...(a.ownedIndex?.activeLag === undefined ? {} : { activeLag: a.ownedIndex.activeLag }),
 		...(a.ownedIndex?.freshThrough ? { freshThrough: a.ownedIndex.freshThrough } : {}),
 	}));
 
@@ -300,6 +332,7 @@ function coverageCaveat(contributing: string[], unavailable: string[], notConsul
 	const bounds = perSource
 		.filter((s) => (s.contributed || (s.historyWindow === 'forward-from' && s.outcome === 'empty')) && s.historyWindow !== 'unknown')
 		.map((s) => {
+			if (s.historyWindow === 'historical') return `${s.source} includes historical certificates`;
 			if (s.historyWindow === 'unexpired-only') return `${s.source} shows currently-valid certificates only`;
 			if (s.historyWindow === 'forward-from') return forwardFromBound(s);
 			return `${s.source} covers a recent rolling window only`;
@@ -313,8 +346,9 @@ function coverageCaveat(contributing: string[], unavailable: string[], notConsul
 function forwardFromBound(s: CtSourceCoverage): string {
 	const since = s.indexStartedAt ? `names observed since ${s.indexStartedAt}` : 'names observed since an unknown start date';
 	const fresh = s.freshThrough ? `, fresh through ${s.freshThrough}` : '';
+	const lag = s.activeLag ? ', active logs behind by ' + s.activeLag.entriesBehind + ' entries' : '';
 	const partial = s.indexExhausted === false ? '; its answer is partial, so older or unindexed issuance is not covered' : '';
-	return `${s.source} is the owned CT index, ${since}${fresh}${partial}`;
+	return `${s.source} is the owned CT index, ${since}${fresh}${lag}${partial}`;
 }
 
 /**

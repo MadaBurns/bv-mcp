@@ -975,6 +975,20 @@ describe('runTailer', () => {
 			expect(await cursor(RFC.log_id)).toMatchObject({ next_index: 4_096 });
 		});
 
+		it('honours 503 Retry-After on a discarded page and preserves the contiguous prefix', async () => {
+			await seed(RFC.log_id, 'rfc6962', RFC.url, 0);
+			const net = intercept(fakeNetwork({ rfcSize: 1024, pageCap: 32 }), (url) =>
+				url.includes('get-entries?start=256&') ? new Response(null, { status: 503, headers: { 'Retry-After': '180' } }) : undefined,
+			);
+			const summary = await run(net, fakeQueue());
+			expect(summary.errors[RFC.log_id]).toContain('503');
+			expect(await cursor(RFC.log_id)).toMatchObject({ next_index: 32 });
+			const retry = fakeNetwork({ rfcSize: 1024 });
+			const now = NOW + 60_000;
+			await runTailer({ CURSORS: db, ENTRIES: fakeQueue().queue }, { scheduledTime: now, now, fetch: retry.fetch });
+			expect(pagesAsked(retry)).toEqual([]);
+		});
+
 		it('keeps the longest 429 hold even when a sibling times out behind a short page', async () => {
 			await seed(RFC.log_id, 'rfc6962', RFC.url, 0);
 			const net = intercept(fakeNetwork({ rfcSize: 1_024, pageCap: 32 }), (url) => {
@@ -1182,6 +1196,21 @@ describe('runTailer', () => {
 			recovered.rfcSize += (STEP_UP_AFTER_PAGES - 1) * STEPPED_DOWN_PAGE;
 			await run(recovered, fakeQueue());
 			expect(pageSizeOf(RFC.log_id)).toBe(RFC6962_PAGE);
+		});
+
+		it('re-aligns a 32-cut window before retrying a 256-entry page', async () => {
+			await seed(RFC.log_id, 'rfc6962', RFC.url, 32);
+			const net = fakeNetwork({ rfcSize: 2048, pageCap: 256 });
+			const original = net.fetch;
+			net.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+				const url = new URL(String(input));
+				const start = Number(url.searchParams.get('start'));
+				if (start % 256 && Number(url.searchParams.get('end')) >= start + 32) url.searchParams.set('end', String(start + 31));
+				return original(url.toString(), init);
+			}) as typeof fetch;
+			await run(net, fakeQueue());
+			expect(pagesAsked(net)).toContainEqual([1024, 1279]);
+			expect(await cursor(RFC.log_id)).toMatchObject({ next_index: 2048 });
 		});
 
 		it('treats a short page cut at a 32-entry boundary as the log aligning requests, not a page cap', async () => {

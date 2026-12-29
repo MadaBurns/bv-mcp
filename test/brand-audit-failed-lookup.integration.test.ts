@@ -286,7 +286,11 @@ describe('brand watch on the real discovery lookups', () => {
 		vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
 			const url = new URL(input instanceof Request ? input.url : String(input));
 			if (url.hostname === 'crt.sh') return Response.json([]);
-			if (url.hostname === 'api.certspotter.com') return answerCertspotter(url.searchParams.get('domain')!);
+			if (url.hostname === 'api.certspotter.com') {
+				const domain = url.searchParams.get('domain')!;
+				if (url.searchParams.has('after') && !world.endless?.includes(domain)) return Response.json([]);
+				return answerCertspotter(domain);
+			}
 			const site = world.http?.[url.hostname + url.pathname] ?? world.http?.[url.hostname];
 			if (site === 'timeout') throw new DOMException('timed out', 'TimeoutError');
 			if (site && 'redirect' in site) return new Response(null, { status: 301, headers: { Location: site.redirect } });

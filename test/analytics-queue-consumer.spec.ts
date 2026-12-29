@@ -1,5 +1,13 @@
+// SPDX-License-Identifier: BUSL-1.1
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { handleAnalyticsQueue } from '../src/lib/analytics-queue-consumer';
+import { queryPtrRecords } from '../src/lib/dns';
 import { setupFetchMock } from './helpers/dns-mock';
+
+vi.mock('../src/lib/dns', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../src/lib/dns')>()),
+	queryPtrRecords: vi.fn().mockResolvedValue([]),
+}));
 
 let fetchMock: { restore: () => void };
 beforeEach(() => {
@@ -8,16 +16,15 @@ beforeEach(() => {
 afterEach(() => {
 	fetchMock?.restore();
 	vi.restoreAllMocks();
-	vi.resetModules();
+	vi.mocked(queryPtrRecords).mockClear();
 });
 
-function makeMessage(body: unknown) {
+function makeMessage<T>(body: T) {
 	return { body, ack: vi.fn(), retry: vi.fn() };
 }
 
 describe('handleAnalyticsQueue', () => {
 	it('batch-inserts one statement per message and acks each', async () => {
-		const { handleAnalyticsQueue } = await import('../src/lib/analytics-queue-consumer');
 		const batchFn = vi.fn(async (stmts: unknown[]) => stmts.map(() => ({ success: true })));
 		const bind = vi.fn(() => ({}));
 		const prepare = vi.fn(() => ({ bind }));
@@ -57,10 +64,7 @@ describe('handleAnalyticsQueue', () => {
 		expect(m1.ack).toHaveBeenCalledTimes(1);
 	});
 
-	it('skips PTR at coarse level (no reverse-DNS subrequest)', async () => {
-		const { handleAnalyticsQueue } = await import('../src/lib/analytics-queue-consumer');
-		const ptr = vi.fn();
-		vi.doMock('../src/lib/dns', () => ({ queryPtrRecords: ptr }));
+	it('skips PTR at coarse level and looks up the same IP at full level', async () => {
 		const db = {
 			prepare: () => ({ bind: () => ({}) }),
 			batch: vi.fn(async () => [{ success: true }]),
@@ -92,6 +96,11 @@ describe('handleAnalyticsQueue', () => {
 			status: null,
 		});
 		await handleAnalyticsQueue({ queue: 'mcp-analytics-queue', messages: [msg] } as unknown as MessageBatch<unknown>, { INTELLIGENCE_DB: db });
-		expect(ptr).not.toHaveBeenCalled();
+		expect(queryPtrRecords).not.toHaveBeenCalled();
+		const full = makeMessage({ ...msg.body, piiLevel: 'full' });
+		await handleAnalyticsQueue({ queue: 'mcp-analytics-queue', messages: [full] } as unknown as MessageBatch<unknown>, {
+			INTELLIGENCE_DB: db,
+		});
+		expect(queryPtrRecords).toHaveBeenCalledExactlyOnceWith('192.0.2.1');
 	});
 });

@@ -3,7 +3,7 @@
 /**
  * SAN-cert correlator (Phase-4 brand-discovery, tier-1 signal).
  *
- * Queries crt.sh for a seed domain, extracts every Subject Alternative Name
+ * Queries CT providers for a seed domain, extracts Subject Alternative Names
  * from the matched certificates, and returns a set of *sibling* discovery
  * candidates: not the seed itself, not subdomains of the seed (those are the
  * job of `discover_subdomains`), and not invalid hostnames.
@@ -15,10 +15,8 @@
  * The legacy `coOwnedDomains` field names these candidates; ownership verdicts
  * remain the responsibility of `classifyOwnership` (#1188).
  *
- * Backends (a ladder, not a fan-out): the bv-certstream binding, then direct
- * crt.sh, then — when crt.sh could not answer the co-listing question (it failed,
- * or it answered with no siblings; see Path B) — Certspotter (#1189). Every
- * call returns a {@link CtCoverage} record of which backends were asked and what
+ * Query the owned index, then CertSpotter, then crt.sh as needed. Explicit
+ * historical queries retain the unfiltered crt.sh leg. Every call returns a {@link CtCoverage} record of which backends were asked and what
  * each said, so `coOwnedDomains: []` is readable as "nothing found" vs "the
  * source that could have found it was throttled / restricted / never asked".
  *
@@ -34,34 +32,20 @@ import { isPublicSuffixApex } from '../../lib/public-suffix';
 import { disposeUnreadResponseBody, readJsonResponseCapped } from '../../lib/response-body';
 import { safeFetch } from '../../lib/safe-fetch';
 import { validateDomain } from '../../lib/sanitize';
-import { fetchCertspotterEntries } from '../../tools/discover-subdomains';
+import { fetchCertspotterEntries, rememberSourceCooldown, sourceCooldownActive } from '../../tools/discover-subdomains';
 import { buildSanCertificateProvenance, MAX_SAN_PROVENANCE_OBSERVATIONS, type SanCertificateProvenance } from './san-provenance';
 import { compareSanCertificateProvenance, type SanProvenanceComparison } from './san-provenance-comparison';
 import { certstreamHeaders } from '../../lib/certstream-headers';
 
 /**
- * Default WHOLE-CALL budget (ms): certstream + crt.sh + the Certspotter failover
+ * Default WHOLE-CALL budget (ms): the owned index, CertSpotter and crt.sh
  * all fit inside it. Callers with their own deadline pass `timeoutMs` explicitly.
  */
 const DEFAULT_TIMEOUT_MS = 15_000;
 
-/**
- * Share of the call budget the crt.sh ladder (certstream binding + direct crt.sh
- * with every retry and backoff) may spend. The remaining 40% is RESERVED for the
- * Certspotter failover (#1189).
- *
- * ⚠️ DERIVED, not chosen — same lesson as #738 item 3 in `discover-subdomains.ts`:
- * when the first source was allowed to consume the whole timeout, the second was
- * structurally unreachable exactly when it was needed (crt.sh throttling).
- * Reserving the failover's slice up front is what makes it reachable.
- */
-const CRTSH_BUDGET_SHARE = 0.6;
-
-/**
- * Share of the crt.sh window the certstream binding may take, so a hung worker
- * cannot starve the direct crt.sh path of its whole slice.
- */
-const CERTSTREAM_WINDOW_SHARE = 0.5;
+/** Cap the binding at 30% of the total, then give CertSpotter 60% of the remainder. */
+const CERTSPOTTER_BUDGET_SHARE = 0.6;
+const INDEX_BUDGET_SHARE = 0.3;
 
 /** Default cap on certs to consider per seed query. */
 const DEFAULT_MAX_CERTS = 200;
@@ -92,12 +76,9 @@ const DEFAULT_MAX_RETRIES = 2;
 const DEFAULT_INITIAL_BACKOFF_MS = 500;
 
 export interface SanCorrelationOptions {
-	/**
-	 * WHOLE-CALL budget in ms (defaults to 15000), not a per-attempt timeout: the
-	 * crt.sh ladder gets {@link CRTSH_BUDGET_SHARE} of it and the Certspotter
-	 * failover the rest. Callers pass the budget their arm actually has so the two
-	 * cannot disagree.
-	 */
+	/** Also seek historical certificate IDs via the unfiltered crt.sh query. */
+	includeHistorical?: boolean;
+	/** Whole-call budget for the index, CertSpotter and any tertiary lookup. */
 	timeoutMs?: number;
 	/** Cap on the number of CT entries (crt.sh or Certspotter) that contribute to the result. Defaults to 200. */
 	maxCertsPerDomain?: number;
@@ -132,6 +113,7 @@ export interface SanCorrelationOptions {
 	 * per-IP per-hour quota that a batch sweep exhausts).
 	 */
 	certspotterToken?: string;
+	cacheKv?: KVNamespace;
 	/**
 	 * Set true to never consult Certspotter on this call. `correlateSansRecursive`
 	 * sets it once a sibling call saw Certspotter throttle (#735: a 429 means the
@@ -558,7 +540,7 @@ export interface SanRecursiveResult {
  * 'budget_exceeded'`).
  *
  * Mutates nothing; never throws on transient failure. Each second-order query
- * reuses `attemptCertstreamSans` (preferred) → direct crt.sh (fallback) just
+ * uses the owned index, CertSpotter and crt.sh in the same order, just
  * like `correlateSans`, so retry/backoff/saturation logic is shared.
  */
 export async function correlateSansRecursive(
@@ -631,7 +613,7 @@ export async function correlateSansRecursive(
 				timeoutMs: perCallTimeout,
 				...(certspotterThrottled ? { skipCertspotter: true } : {}),
 			});
-			if (subResult.coverage.perSource.some((c) => c.source === 'certspotter' && c.outcome === 'rate_limited')) {
+			if (subResult.coverage.perSource.some((c) => c.source === 'certspotter' && (c.outcome === 'rate_limited' || c.httpStatus === 429))) {
 				certspotterThrottled = true;
 			}
 			if (sanListIsComplete(subResult)) settled.add(candidate);
@@ -674,7 +656,7 @@ export async function correlateSansRecursive(
 }
 
 /** Fixed ladder order, so `perSource` reads in attempt order whatever order they were recorded in. */
-const SAN_SOURCE_ORDER = ['certstream', 'crtsh', 'certspotter'] as const;
+const SAN_SOURCE_ORDER = ['certstream', 'certspotter', 'crtsh'] as const;
 
 /** Coverage outcome for a crt.sh / certstream answer. A clean answer naming no siblings is `empty`, not `ok`. */
 function answerOutcome(answer: SanAnswer): CtSourceOutcome {
@@ -709,7 +691,7 @@ function mergeSanAnswers(owned: SanAnswer, other: SanAnswer): SanAnswer {
 		coOwnedDomains: Array.from(new Set([...owned.coOwnedDomains, ...other.coOwnedDomains])).sort(),
 		certIds: other.certIds,
 		queryStatus: !otherAnswered || owned.queryStatus === 'partial' || other.queryStatus === 'partial' ? 'partial' : 'ok',
-		...(other.certificatesCapped ? { certificatesCapped: true } : {}),
+		...(owned.certificatesCapped || other.certificatesCapped ? { certificatesCapped: true } : {}),
 		...(provenance.length > 0 ? { certificateProvenance: provenance.slice(0, MAX_SAN_PROVENANCE_OBSERVATIONS) } : {}),
 		...(provenanceCapped || owned.certificateProvenanceTruncated || other.certificateProvenanceTruncated
 			? { certificateProvenanceTruncated: true }
@@ -729,9 +711,9 @@ async function attemptCertspotter(
 	deadlineMs: number,
 	maxCerts: number,
 	fetchFn: typeof fetch,
-	certspotterToken: string | undefined,
-	callerSignal?: AbortSignal,
+	options: SanCorrelationOptions,
 ): Promise<{
+	httpStatus?: number;
 	outcome: CtSourceOutcome;
 	siblings: string[];
 	truncated: boolean;
@@ -741,13 +723,17 @@ async function attemptCertspotter(
 }> {
 	const controller = new AbortController();
 	const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
-	const signal = callerSignal ? AbortSignal.any([controller.signal, callerSignal]) : controller.signal;
+	const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
 	try {
+		const { certspotterToken } = options;
 		const result = await fetchCertspotterEntries(seedLower, signal, {
 			fetchFn,
 			deadlineMs,
 			...(certspotterToken ? { certspotterToken } : {}),
 		});
+		if (result.outcome === 'rate_limited' || result.httpStatus === 429) {
+			await rememberSourceCooldown('certspotter', result.retryAfterSeconds, options);
+		}
 		const names: string[] = [];
 		const certificateProvenance: SanCertificateProvenance[] = [];
 		for (const entry of result.entries.slice(0, maxCerts)) {
@@ -766,6 +752,7 @@ async function attemptCertspotter(
 		const siblings = filterSiblingNames(names, seedLower);
 		const answered = result.outcome === 'ok' || result.outcome === 'empty';
 		return {
+			...(result.httpStatus === undefined ? {} : { httpStatus: result.httpStatus }),
 			outcome: answered && siblings.length === 0 ? 'empty' : result.outcome,
 			siblings,
 			certificateProvenance,
@@ -778,15 +765,7 @@ async function attemptCertspotter(
 	}
 }
 
-/**
- * Correlate sibling discovery candidates for a seed. Ladder: bv-certstream binding →
- * direct crt.sh (jittered-backoff retries) → Certspotter, the last ONLY when the
- * first two could not answer (#1189). Never throws on transient failure.
- *
- * `options.timeoutMs` is the WHOLE-CALL budget: certstream + crt.sh share
- * {@link CRTSH_BUDGET_SHARE} of it (retries and backoff included) so the Certspotter
- * attempt is always reachable inside the budget.
- */
+/** Query owned siblings, then complete SANs, retaining crt.sh for history and incomplete reads. */
 export async function correlateSans(seedDomain: string, options: SanCorrelationOptions = {}): Promise<SanCorrelationResult> {
 	const validation = validateDomain(seedDomain);
 	if (!validation.valid) {
@@ -797,8 +776,7 @@ export async function correlateSans(seedDomain: string, options: SanCorrelationO
 	const totalBudgetMs = Math.max(1, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
 	const startedAt = Date.now();
 	const deadline = startedAt + totalBudgetMs;
-	const crtshWindowMs = Math.floor(totalBudgetMs * CRTSH_BUDGET_SHARE);
-	const crtshDeadline = startedAt + crtshWindowMs;
+	const indexDeadline = startedAt + Math.floor(totalBudgetMs * INDEX_BUDGET_SHARE);
 	const maxCerts = options.maxCertsPerDomain ?? DEFAULT_MAX_CERTS;
 	const fetchFn = options.fetchFn ?? safeFetch;
 	const maxRetries = Math.max(0, options.maxRetries ?? DEFAULT_MAX_RETRIES);
@@ -813,13 +791,16 @@ export async function correlateSans(seedDomain: string, options: SanCorrelationO
 		contributed: boolean,
 		indexExhausted?: boolean,
 		ownedIndex?: OwnedIndexCoverage,
+		httpStatus?: number,
 	): void => {
 		attempts.set(source, {
+			...(source === 'crtsh' ? { historyWindow: 'historical' as const } : {}),
 			source,
 			outcome,
 			contributed,
 			...(indexExhausted === undefined ? {} : { indexExhausted }),
 			...(ownedIndex ? { ownedIndex } : {}),
+			...(httpStatus === undefined ? {} : { httpStatus }),
 		});
 	};
 	// A young or truncated owned-index (`bv-ct-index`) answer, held back instead of returned (US-12):
@@ -838,11 +819,9 @@ export async function correlateSans(seedDomain: string, options: SanCorrelationO
 	const pslApex = isPublicSuffixApex(seedLower);
 	if (pslApex) record('certspotter', 'provider_restricted', false);
 
-	// Path A: prefer the bv-certstream service binding when available. Single
-	// attempt because the worker has its own cache + crt.sh-side timeout; if
-	// it fails we drop straight to direct crt.sh (which has its own retry).
+	// The owned service binding gets the first attempt.
 	if (options.certstream) {
-		const certstreamTimeoutMs = Math.min(crtshDeadline - Date.now(), Math.floor(crtshWindowMs * CERTSTREAM_WINDOW_SHARE));
+		const certstreamTimeoutMs = indexDeadline - Date.now();
 		if (certstreamTimeoutMs > 0) {
 			const csResult = await attemptCertstreamSans(
 				seedLower,
@@ -858,8 +837,8 @@ export async function correlateSans(seedDomain: string, options: SanCorrelationO
 			if (csResult !== null) {
 				const { answer, owned } = csResult;
 				const outcome = answerOutcome(answer);
-				if (owned && ownedIndexIsPartial(owned)) {
-					record('certstream', outcome, answer.coOwnedDomains.length > 0, false, owned);
+				if (options.includeHistorical || (owned && ownedIndexIsPartial(owned))) {
+					record('certstream', outcome, answer.coOwnedDomains.length > 0, false, owned ?? undefined);
 					ownedPartial = answer;
 				} else {
 					record('certstream', outcome, answer.coOwnedDomains.length > 0, answer.queryStatus === 'ok', owned ?? undefined);
@@ -872,17 +851,31 @@ export async function correlateSans(seedDomain: string, options: SanCorrelationO
 		}
 	}
 
-	// Path B: direct crt.sh with jittered exponential-backoff retry, confined to
-	// the crt.sh window so the Certspotter failover below stays reachable.
-	//
-	// ⚠️ STRUCTURAL LIMIT (SQ-302 / #1189): crt.sh's JSON search lists in `name_value`
-	// ONLY the names that matched the query, never the certificate's full SAN list.
-	// So this path can almost never surface a sibling under a different apex — an
-	// `ok` with zero siblings means "crt.sh cannot answer the co-listing question",
-	// NOT "no sibling certificates exist". The CN (`common_name`) is the one
-	// cross-apex signal it does give, hence it is filtered alongside `name_value`.
-	// Certspotter's `dns_names` carries the full list, which is why an empty crt.sh
-	// answer falls through to Path C instead of returning.
+	// CertSpotter returns full SANs. Reserve time for the unfiltered crt.sh
+	// query when current data is absent, incomplete or history is requested.
+	let backup: SanAnswer | undefined;
+	if (!pslApex && !options.skipCertspotter && !options.signal?.aborted) {
+		const cooling = await sourceCooldownActive('certspotter', options);
+		const remaining = deadline - Date.now();
+		const budget = Math.floor(remaining * CERTSPOTTER_BUDGET_SHARE);
+		if (cooling) record('certspotter', 'rate_limited', false);
+		else if (budget > 0 && !options.signal?.aborted) {
+			const cs = await attemptCertspotter(seedLower, budget, Date.now() + budget, maxCerts, fetchFn, options);
+			const answered = cs.outcome === 'ok' || cs.outcome === 'empty';
+			record('certspotter', cs.outcome, cs.siblings.length > 0, answered ? !cs.truncated : undefined, undefined, cs.httpStatus);
+			if (answered) {
+				backup = {
+					seedDomain: seedLower, coOwnedDomains: cs.siblings, certIds: [],
+					certificateProvenance: cs.certificateProvenance,
+					certificateProvenanceTruncated: cs.certificateProvenanceTruncated,
+					queryStatus: cs.truncated ? 'partial' : 'ok',
+					...(cs.capped ? { certificatesCapped: true } : {}),
+				};
+				if (cs.siblings.length && !cs.truncated && !cs.capped && !options.includeHistorical) return withCoverage(backup);
+			}
+		}
+	}
+	const crtshDeadline = deadline;
 	const url = `https://crt.sh/?q=${encodeURIComponent(seedLower)}&output=json`;
 
 	let result: SanAnswer = emptyResult(seedLower, 'error');
@@ -910,33 +903,7 @@ export async function correlateSans(seedDomain: string, options: SanCorrelationO
 		}
 	}
 	if (crtshAttempted) record('crtsh', answerOutcome(result), result.coOwnedDomains.length > 0);
-	// crt.sh revealed a sibling (via a CN under another apex): no second source needed.
-	if (result.queryStatus === 'ok' && result.coOwnedDomains.length > 0) return withCoverage(result);
-
-	// Path C: Certspotter — after certstream (if any) returned nothing AND crt.sh
-	// either failed or could not answer the co-listing question (zero siblings).
-	// Never in parallel, never for a public-suffix apex, never once the caller has
-	// cancelled.
-	if (!pslApex && !options.skipCertspotter && !options.signal?.aborted) {
-		const remainingMs = deadline - Date.now();
-		if (remainingMs > 0) {
-			const cs = await attemptCertspotter(seedLower, remainingMs, deadline, maxCerts, fetchFn, options.certspotterToken, options.signal);
-			const answered = cs.outcome === 'ok' || cs.outcome === 'empty';
-			record('certspotter', cs.outcome, cs.siblings.length > 0, answered ? !cs.truncated : undefined);
-			if (answered) {
-				return withCoverage({
-					seedDomain: seedLower,
-					coOwnedDomains: cs.siblings,
-					certificateProvenance: cs.certificateProvenance,
-					certificateProvenanceTruncated: cs.certificateProvenanceTruncated,
-					certIds: [],
-					queryStatus: cs.truncated ? 'partial' : 'ok',
-					...(cs.capped ? { certificatesCapped: true } : {}),
-				});
-			}
-		}
-	}
-	// Certspotter did not answer (or was not consulted): report crt.sh's own answer —
-	// `ok` with no siblings, or its failure; `coverage` names what the rest said.
-	return withCoverage(result);
+	if (!backup) return withCoverage(result);
+	if (result.queryStatus !== 'ok') return withCoverage(backup);
+	return withCoverage(mergeSanAnswers(backup, result));
 }

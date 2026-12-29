@@ -193,6 +193,7 @@ describe('discover_subdomains — Certspotter pagination (defect B)', () => {
 					);
 				}
 				// Page 2: short page, no next link.
+				if (s.includes('after=102')) return Response.json([]);
 				return certspotterPage([issuance(101, ['page2-a.example.com']), issuance(102, ['page2-b.example.com'])], false);
 			}
 			return Response.json({ Status: 0, Answer: [] }, { status: 200 });
@@ -200,7 +201,8 @@ describe('discover_subdomains — Certspotter pagination (defect B)', () => {
 
 		const result = await discoverSubdomains('example.com');
 
-		expect(urls).toHaveLength(2);
+		expect(urls).toHaveLength(3);
+		expect(urls[2]).toContain('after=102');
 		// The cursor must be the LAST issuance id of the previous page.
 		expect(urls[1]).toContain('after=100');
 
@@ -213,6 +215,15 @@ describe('discover_subdomains — Certspotter pagination (defect B)', () => {
 		expect(result.sources).toContain('certspotter');
 		expect(result.sourceIndexExhausted).toBe(true);
 		expect(result.truncated).toBeFalsy();
+	});
+
+	it('stops a repeated Certspotter cursor without counting a page twice', async () => {
+		const { fetchCertspotterEntries } = await import('../src/tools/discover-subdomains');
+		const fetchFn = vi.fn(async () => certspotterPage([issuance(42, ['api.example.test'])], true));
+		const result = await fetchCertspotterEntries('example.test', new AbortController().signal, { fetchFn });
+		expect(fetchFn).toHaveBeenCalledTimes(2);
+		expect(result.entries).toHaveLength(1);
+		expect(result.enumerationComplete).toBe(false);
 	});
 
 	it('stops at MAX_CT_PAGES and reports the enumeration as incomplete', async () => {

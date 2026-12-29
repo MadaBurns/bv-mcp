@@ -1886,6 +1886,7 @@ export default {
 					whoisBinding: env.BV_WHOIS,
 					infraProbe,
 					...ctSourceOptions(env),
+					...(env.SCAN_CACHE ? { cacheKv: env.SCAN_CACHE } : {}),
 					internalCall,
 					...tierLookups,
 				};

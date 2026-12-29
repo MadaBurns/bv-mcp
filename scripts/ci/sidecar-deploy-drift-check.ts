@@ -19,6 +19,7 @@
  */
 
 import { spawnSync as nodeSpawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
@@ -88,7 +89,10 @@ export function probeSidecar(target: SidecarTarget, spawnSync: SpawnSyncLike = n
 	let deployedAtMs: number | null = null;
 	let unverifiedReason: string | null = null;
 
-	const listed = spawnSync('npx', [...WRANGLER_DEPLOYMENTS_ARGV, ...target.deploymentsSelector], {
+	// npx.cmd is not a native executable. Use Wrangler's CLI entry point on Windows.
+	const direct = process.platform === 'win32' && spawnSync === nodeSpawnSync;
+	const prefix = direct ? [createRequire(import.meta.url).resolve('wrangler'), ...WRANGLER_DEPLOYMENTS_ARGV.slice(1)] : WRANGLER_DEPLOYMENTS_ARGV;
+	const listed = spawnSync(direct ? process.execPath : 'npx', [...prefix, ...target.deploymentsSelector], {
 		encoding: 'utf8',
 		timeout: WRANGLER_TIMEOUT_MS,
 	});

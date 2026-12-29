@@ -12,11 +12,12 @@
  */
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { correlateSans } from '../../../src/tenants/discovery/san-correlator';
+import { correlateSans, sanListIsComplete } from '../../../src/tenants/discovery/san-correlator';
 
 describe('additive per-certificate SAN provenance', () => {
 	it('caps retained certificate provenance without capping discovered candidates', async () => {
 		const result = await correlateSans('example.com', {
+			skipCertspotter: true,
 			fetchFn: vi.fn(async () =>
 				jsonResponse(
 					Array.from({ length: 65 }, (_, i) => ({
@@ -51,6 +52,32 @@ describe('additive per-certificate SAN provenance', () => {
 		expect(result.certificateProvenance?.[0]).toMatchObject({ coverage: 'unknown', registrableDomainCount: null });
 	});
 
+	it('never calls the list complete when CertSpotter hit the certificate cap, even after crt.sh answers cleanly', async () => {
+		const run = (maxCertsPerDomain: number) =>
+			correlateSans('example.com', {
+				fetchFn: vi.fn(async (input) => {
+					if (!String(input).includes('certspotter') || String(input).includes('after=')) return jsonResponse([]);
+					return jsonResponse([
+						{ id: '1', dns_names: ['example.com', 'example.net'] },
+						{ id: '2', dns_names: ['example.com', 'example.org'] },
+					]);
+				}),
+				maxRetries: 0,
+				maxCertsPerDomain,
+			});
+
+		const capped = await run(1);
+		expect(capped.coOwnedDomains).toEqual(['example.net']);
+		expect(capped.coverage.perSource.map((s) => s.source)).toEqual(['certspotter', 'crtsh']);
+		expect(capped.certificatesCapped).toBe(true);
+		expect(sanListIsComplete(capped)).toBe(false);
+
+		// Control: the same certificates under the cap are a complete list.
+		const uncapped = await run(2);
+		expect(uncapped.coOwnedDomains).toEqual(['example.net', 'example.org']);
+		expect(sanListIsComplete(uncapped)).toBe(true);
+	});
+
 	it('keeps aggregate certstream candidates as unknown provenance', async () => {
 		const result = await correlateSans('example.com', {
 			certstream: { fetch: vi.fn(async () => jsonResponse({ names: ['example.com', 'example.net'], timedOut: false })) },
@@ -70,7 +97,7 @@ describe('additive per-certificate SAN provenance', () => {
 		const { correlateSansRecursive } = await import('../../../src/tenants/discovery/san-correlator');
 		const result = await correlateSansRecursive('example.com', ['example.net'], {
 			fetchFn: vi.fn(async (input) =>
-				String(input).includes('certspotter')
+				String(input).includes('after=') ? jsonResponse([]) : String(input).includes('certspotter')
 					? jsonResponse([{ id: '2', tbs_sha256: 'ab'.repeat(32), dns_names: ['example.com', 'example.net'] }])
 					: jsonResponse([]),
 			),
@@ -90,7 +117,7 @@ describe('additive per-certificate SAN provenance', () => {
 		const query = async (cursor: string, tbsSha256: unknown) =>
 			correlateSans('example.com', {
 				fetchFn: vi.fn(async (input) =>
-					String(input).includes('certspotter')
+					String(input).includes('after=') ? jsonResponse([]) : String(input).includes('certspotter')
 						? jsonResponse([{ id: cursor, tbs_sha256: tbsSha256, dns_names: ['example.com', '*.example.net'] }])
 						: jsonResponse([{ id: 1, name_value: 'example.com' }]),
 				),
@@ -162,7 +189,7 @@ function mockFetchOk(entries: CrtShFixtureEntry[]): typeof fetch {
 describe('correlateSans', () => {
 	it('returns sibling SANs from a single cert (happy path)', async () => {
 		const fetchFn = mockFetchOk([{ id: 1, name_value: 'foo.com\nbar.com\nbaz.com' }]);
-		const result = await correlateSans('foo.com', { fetchFn });
+		const result = await correlateSans('foo.com', { skipCertspotter: true, fetchFn });
 		expect(result.queryStatus).toBe('ok');
 		expect(result.coOwnedDomains).toEqual(['bar.com', 'baz.com']);
 		expect(result.seedDomain).toBe('foo.com');
@@ -170,7 +197,7 @@ describe('correlateSans', () => {
 
 	it('drops wildcards and subdomains of the seed', async () => {
 		const fetchFn = mockFetchOk([{ id: 1, name_value: '*.example.com\nexample.com\nshop.example.com' }]);
-		const result = await correlateSans('example.com', { fetchFn });
+		const result = await correlateSans('example.com', { skipCertspotter: true, fetchFn });
 		expect(result.queryStatus).toBe('ok');
 		expect(result.coOwnedDomains).toEqual([]);
 	});
@@ -180,7 +207,7 @@ describe('correlateSans', () => {
 			{ id: 1, name_value: 'foo.com\nbar.com\ncharlie.com' },
 			{ id: 2, name_value: 'foo.com\nbar.com\nalpha.com' },
 		]);
-		const result = await correlateSans('foo.com', { fetchFn });
+		const result = await correlateSans('foo.com', { skipCertspotter: true, fetchFn });
 		expect(result.queryStatus).toBe('ok');
 		expect(result.coOwnedDomains).toEqual(['alpha.com', 'bar.com', 'charlie.com']);
 	});
@@ -194,7 +221,7 @@ describe('correlateSans', () => {
 			});
 		}
 		const fetchFn = mockFetchOk(entries);
-		const result = await correlateSans('foo.com', { fetchFn, maxCertsPerDomain: 10 });
+		const result = await correlateSans('foo.com', { skipCertspotter: true, fetchFn, maxCertsPerDomain: 10 });
 		expect(result.queryStatus).toBe('ok');
 		// Streaming processes first 10 entries from the "server" response.
 		expect(result.coOwnedDomains.length).toBe(10);
@@ -214,7 +241,7 @@ describe('correlateSans', () => {
 		entries.push({ id: 999, name_value: 'foo.com\nnever-found.com' });
 
 		const fetchFn = mockFetchOk(entries);
-		const result = await correlateSans('foo.com', { fetchFn, maxCertsPerDomain: 500 });
+		const result = await correlateSans('foo.com', { skipCertspotter: true, fetchFn, maxCertsPerDomain: 500 });
 		expect(result.queryStatus).toBe('ok');
 		expect(result.coOwnedDomains).toEqual(['sibling.com']);
 		expect(result.coOwnedDomains).not.toContain('never-found.com');
@@ -225,7 +252,7 @@ describe('correlateSans', () => {
 	});
 
 	it('returns rate_limited status on 429 without throwing', async () => {
-		// Fresh response per call: crt.sh 429s, then the Certspotter failover (#1189) 429s too.
+		// Both providers refuse, in fallback order.
 		const cancels: Array<ReturnType<typeof vi.spyOn>> = [];
 		const fetchFn = vi.fn(async () => {
 			const response = new Response('rate', { status: 429 });
@@ -237,7 +264,7 @@ describe('correlateSans', () => {
 		expect(result.coOwnedDomains).toEqual([]);
 		expect(cancels).toHaveLength(2);
 		// The unread crt.sh body is cancelled, not leaked.
-		expect(cancels[0]).toHaveBeenCalledOnce();
+		expect(cancels[1]).toHaveBeenCalledOnce();
 	});
 
 	it('keeps the direct crt.sh timeout active while the body stalls after headers', async () => {
@@ -250,7 +277,7 @@ describe('correlateSans', () => {
 			return new Response(body, { status: 200 });
 		}) as unknown as typeof fetch;
 
-		const result = await correlateSans('foo.com', { fetchFn, maxRetries: 0, timeoutMs: 5 });
+		const result = await correlateSans('foo.com', { skipCertspotter: true, fetchFn, maxRetries: 0, timeoutMs: 5 });
 
 		expect(result.queryStatus).toBe('timeout');
 		expect(requestSignal?.aborted).toBe(true);
@@ -260,28 +287,28 @@ describe('correlateSans', () => {
 		const abortErr = new Error('aborted');
 		abortErr.name = 'AbortError';
 		const fetchFn = vi.fn().mockRejectedValue(abortErr) as unknown as typeof fetch;
-		const result = await correlateSans('foo.com', { fetchFn, maxRetries: 0 });
+		const result = await correlateSans('foo.com', { skipCertspotter: true, fetchFn, maxRetries: 0 });
 		expect(result.queryStatus).toBe('timeout');
 		expect(result.coOwnedDomains).toEqual([]);
 	});
 
 	it('returns error status on a generic network failure without throwing', async () => {
 		const fetchFn = vi.fn().mockRejectedValue(new TypeError('network down')) as unknown as typeof fetch;
-		const result = await correlateSans('foo.com', { fetchFn, maxRetries: 0 });
+		const result = await correlateSans('foo.com', { skipCertspotter: true, fetchFn, maxRetries: 0 });
 		expect(result.queryStatus).toBe('error');
 		expect(result.coOwnedDomains).toEqual([]);
 	});
 
 	it('silently drops invalid SAN entries while keeping valid ones', async () => {
 		const fetchFn = mockFetchOk([{ id: 1, name_value: 'valid.com\nnot a domain\nfoo.com' }]);
-		const result = await correlateSans('foo.com', { fetchFn });
+		const result = await correlateSans('foo.com', { skipCertspotter: true, fetchFn });
 		expect(result.queryStatus).toBe('ok');
 		expect(result.coOwnedDomains).toEqual(['valid.com']);
 	});
 
 	it('drops the seed itself even when present in SAN list', async () => {
 		const fetchFn = mockFetchOk([{ id: 1, name_value: 'foo.com\nFoo.com\nbar.com' }]);
-		const result = await correlateSans('foo.com', { fetchFn });
+		const result = await correlateSans('foo.com', { skipCertspotter: true, fetchFn });
 		expect(result.queryStatus).toBe('ok');
 		expect(result.coOwnedDomains).toEqual(['bar.com']);
 	});
@@ -294,7 +321,7 @@ describe('correlateSans', () => {
 			.mockResolvedValueOnce(new Response('boom', { status: 503 }))
 			.mockResolvedValueOnce(okResponse);
 		const sleepFn = vi.fn<(ms: number) => Promise<void>>().mockResolvedValue(undefined);
-		const result = await correlateSans('foo.com', { fetchFn, sleepFn, maxRetries: 2, initialBackoffMs: 1 });
+		const result = await correlateSans('foo.com', { skipCertspotter: true, fetchFn, sleepFn, maxRetries: 2, initialBackoffMs: 1 });
 		expect(result.queryStatus).toBe('ok');
 		expect(result.coOwnedDomains).toEqual(['bar.com']);
 		expect(fetchFn).toHaveBeenCalledTimes(3);
@@ -304,10 +331,10 @@ describe('correlateSans', () => {
 	it('retries on rate_limited (429) before giving up', async () => {
 		const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(new Response('rate', { status: 429 }));
 		const sleepFn = vi.fn<(ms: number) => Promise<void>>().mockResolvedValue(undefined);
-		const result = await correlateSans('foo.com', { fetchFn, sleepFn, maxRetries: 2, initialBackoffMs: 1 });
+		const result = await correlateSans('foo.com', { skipCertspotter: true, fetchFn, sleepFn, maxRetries: 2, initialBackoffMs: 1 });
 		expect(result.queryStatus).toBe('rate_limited');
-		// 3 crt.sh attempts + 1 Certspotter failover (#1189), which also 429s.
-		expect(fetchFn).toHaveBeenCalledTimes(4);
+
+		expect(fetchFn).toHaveBeenCalledTimes(3);
 		expect(sleepFn).toHaveBeenCalledTimes(2);
 	});
 
@@ -318,11 +345,11 @@ describe('correlateSans', () => {
 			.mockResolvedValueOnce(new Response('rate', { status: 429 }))
 			.mockRejectedValueOnce(new TypeError('third'));
 		const sleepFn = vi.fn<(ms: number) => Promise<void>>().mockResolvedValue(undefined);
-		const result = await correlateSans('foo.com', { fetchFn, sleepFn, maxRetries: 2, initialBackoffMs: 1 });
+		const result = await correlateSans('foo.com', { skipCertspotter: true, fetchFn, sleepFn, maxRetries: 2, initialBackoffMs: 1 });
 		// Last attempt rejected → 'error' status
 		expect(result.queryStatus).toBe('error');
-		// 3 crt.sh attempts + 1 Certspotter failover (#1189; the unscripted 4th call yields no Response).
-		expect(fetchFn).toHaveBeenCalledTimes(4);
+
+		expect(fetchFn).toHaveBeenCalledTimes(3);
 	});
 
 	it('uses bv-certstream service binding when provided and returns siblings', async () => {
@@ -376,7 +403,7 @@ describe('correlateSans', () => {
 		const sleepFn = vi.fn<(ms: number) => Promise<void>>().mockResolvedValue(undefined);
 		const result = await correlateSans('foo.com', {
 			certstream: { fetch: csFetch },
-			fetchFn: directFetch,
+			skipCertspotter: true, fetchFn: directFetch,
 			sleepFn,
 			maxRetries: 0,
 		});
@@ -399,7 +426,7 @@ describe('correlateSans', () => {
 
 		const result = await correlateSans('foo.com', {
 			certstream: { fetch: csFetch },
-			fetchFn: directFetch,
+			skipCertspotter: true, fetchFn: directFetch,
 			maxRetries: 0,
 			// Whole-call budget: certstream may take 30% of it, then crt.sh still has its own slice.
 			timeoutMs: 200,
@@ -418,7 +445,7 @@ describe('correlateSans', () => {
 
 		const result = await correlateSans('foo.com', {
 			certstream: { fetch: csFetch },
-			fetchFn: directFetch,
+			skipCertspotter: true, fetchFn: directFetch,
 			sleepFn,
 			maxRetries: 0,
 		});
@@ -435,7 +462,7 @@ describe('correlateSans', () => {
 		const directFetch = mockFetchOk([{ id: 1, name_value: 'foo.com\nrecovered.com' }]);
 		const result = await correlateSans('foo.com', {
 			certstream: { fetch: csFetch },
-			fetchFn: directFetch,
+			skipCertspotter: true, fetchFn: directFetch,
 			maxRetries: 0,
 		});
 		expect(result.queryStatus).toBe('ok');
@@ -456,7 +483,7 @@ describe('correlateSans', () => {
 		const directFetch = vi.fn() as unknown as typeof fetch;
 		const result = await correlateSans('foo.com', {
 			certstream: { fetch: csFetch },
-			fetchFn: directFetch,
+			skipCertspotter: true, fetchFn: directFetch,
 			maxRetries: 0,
 		});
 
@@ -483,6 +510,7 @@ interface RoutedFetch {
 
 /** One fetch mock serving both CT backends, so call counts are attributable per backend. */
 function routedFetch(handlers: {
+	multiPage?: boolean;
 	crtsh: (init?: RequestInit) => Response | Promise<Response>;
 	certspotter?: (init?: RequestInit) => Response | Promise<Response>;
 }): RoutedFetch {
@@ -495,6 +523,7 @@ function routedFetch(handlers: {
 		if (url.startsWith(CRTSH_PREFIX)) return handlers.crtsh(init);
 		if (url.startsWith(CERTSPOTTER_PREFIX)) {
 			if (!handlers.certspotter) throw new Error('unexpected Certspotter fetch: ' + url);
+			if (url.includes('after=') && !handlers.multiPage) return jsonResponse([]);
 			return handlers.certspotter(init);
 		}
 		throw new Error('unexpected url ' + url);
@@ -519,7 +548,7 @@ describe('correlateSans — Certspotter failover and CT coverage (#1189)', () =>
 		vi.useRealTimers();
 	});
 
-	it('(a) crt.sh 429 on every attempt, Certspotter answers: sibling surfaces, status ok, coverage names both', async () => {
+	it('(a) CertSpotter answers before crt.sh and returns a sibling with complete coverage', async () => {
 		const routed = routedFetch({
 			crtsh: () => new Response('rate', { status: 429 }),
 			certspotter: () => certspotterIssuances([['foo.com', 'www.foo.com', 'sibling.com']]),
@@ -533,12 +562,10 @@ describe('correlateSans — Certspotter failover and CT coverage (#1189)', () =>
 		expect(result.coOwnedDomains).toEqual(['sibling.com']);
 		expect(result.queryStatus).toBe('ok');
 		expect(result.coverage.contributing).toEqual(['certspotter']);
-		const crtsh = result.coverage.perSource.find((s) => s.source === 'crtsh');
-		expect(crtsh).toMatchObject({ outcome: 'rate_limited', contributed: false });
-		expect(result.coverage.degraded).toBe(true);
-		// Default retries: 3 crt.sh attempts, then exactly one Certspotter attempt.
-		expect(routed.crtshCalls()).toBe(3);
-		expect(routed.certspotterCalls()).toBe(1);
+		expect(result.coverage.notConsulted).toContain('crtsh');
+		expect(result.coverage.unavailable).toEqual([]);
+		expect(routed.crtshCalls()).toBe(0);
+		expect(routed.certspotterCalls()).toBe(2);
 		// Request shape is the shared one from discover_subdomains: dns_names expansion + bearer token.
 		const csUrl = routed.urls.find((u) => u.startsWith(CERTSPOTTER_PREFIX)) as string;
 		expect(csUrl).toContain('domain=foo.com');
@@ -548,7 +575,7 @@ describe('correlateSans — Certspotter failover and CT coverage (#1189)', () =>
 		expect((csInit?.headers as Record<string, string>).Authorization).toBe('Bearer cs-token');
 	});
 
-	it('(b) crt.sh reveals a sibling via common_name: Certspotter is NOT fetched and stays notConsulted', async () => {
+	it('(b) crt.sh reveals a sibling via common_name after CertSpotter fails', async () => {
 		const routed = routedFetch({
 			crtsh: () => jsonResponse([{ id: 1, name_value: 'foo.com', common_name: 'brand-alt.com' }]),
 		});
@@ -556,9 +583,9 @@ describe('correlateSans — Certspotter failover and CT coverage (#1189)', () =>
 
 		expect(result.coOwnedDomains).toEqual(['brand-alt.com']);
 		expect(result.queryStatus).toBe('ok');
-		expect(routed.certspotterCalls()).toBe(0);
+		expect(routed.certspotterCalls()).toBe(1);
 		expect(result.coverage.contributing).toEqual(['crtsh']);
-		expect(result.coverage.notConsulted).toContain('certspotter');
+		expect(result.coverage.unavailable).toContain('certspotter');
 	});
 
 	it('crt.sh 200 naming only the seed cannot answer the co-listing question: Certspotter IS fetched and contributes', async () => {
@@ -569,12 +596,12 @@ describe('correlateSans — Certspotter failover and CT coverage (#1189)', () =>
 		});
 		const result = await correlateSans('foo.com', { fetchFn: routed.fetchFn, sleepFn: noSleep });
 
-		expect(routed.crtshCalls()).toBe(1);
-		expect(routed.certspotterCalls()).toBe(1);
+		expect(routed.crtshCalls()).toBe(0);
+		expect(routed.certspotterCalls()).toBe(2);
 		expect(result.coOwnedDomains).toEqual(['foo-sibling.net']);
 		expect(result.queryStatus).toBe('ok');
 		expect(result.coverage.contributing).toEqual(['certspotter']);
-		expect(result.coverage.perSource.find((s) => s.source === 'crtsh')).toMatchObject({ outcome: 'empty', contributed: false });
+		expect(result.coverage.notConsulted).toContain('crtsh');
 	});
 
 	it('crt.sh empty and Certspotter throttled: status stays ok (crt.sh answered) and coverage records the throttle', async () => {
@@ -602,13 +629,14 @@ describe('correlateSans — Certspotter failover and CT coverage (#1189)', () =>
 
 		expect(result.queryStatus).toBe('rate_limited');
 		expect(result.coOwnedDomains).toEqual([]);
-		expect(result.coverage.unavailable).toEqual(['crtsh', 'certspotter']);
+		expect(result.coverage.unavailable).toEqual(['certspotter', 'crtsh']);
 		expect(result.coverage.contributing).toEqual([]);
 	});
 
 	it('Certspotter pagination cut short is reported as partial', async () => {
 		let page = 0;
 		const routed = routedFetch({
+			multiPage: true,
 			crtsh: () => new Response('boom', { status: 500 }),
 			certspotter: () => {
 				page++;
@@ -656,7 +684,7 @@ describe('correlateSans — Certspotter failover and CT coverage (#1189)', () =>
 		expect(result.coverage.notConsulted).toContain('certspotter');
 	});
 
-	it('(d) timeoutMs bounds the crt.sh ladder so a Certspotter attempt starts well before the deadline', async () => {
+	it('(d) CertSpotter has a bounded slice and leaves time for crt.sh', async () => {
 		vi.useFakeTimers();
 		const t0 = Date.now();
 		const startedAt: { crtsh: number[]; certspotter: number[] } = { crtsh: [], certspotter: [] };
@@ -665,13 +693,13 @@ describe('correlateSans — Certspotter failover and CT coverage (#1189)', () =>
 				init?.signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true });
 			});
 		const routed = routedFetch({
-			crtsh: (init) => {
+			crtsh: () => {
 				startedAt.crtsh.push(Date.now() - t0);
-				return hangUntilAborted(init);
+				return jsonResponse([{ id: 1, name_value: 'foo.com', common_name: 'late-sibling.com' }]);
 			},
-			certspotter: () => {
+			certspotter: (init) => {
 				startedAt.certspotter.push(Date.now() - t0);
-				return certspotterIssuances([['foo.com', 'late-sibling.com']]);
+				return hangUntilAborted(init);
 			},
 		});
 
@@ -679,14 +707,10 @@ describe('correlateSans — Certspotter failover and CT coverage (#1189)', () =>
 		await vi.advanceTimersByTimeAsync(1000);
 		const result = await pending;
 
-		// crt.sh (all retries together) was confined to 60% of the 1000ms budget...
-		expect(startedAt.crtsh.length).toBeGreaterThanOrEqual(1);
-		// ...so Certspotter started inside the budget, with time left to answer.
-		expect(startedAt.certspotter).toHaveLength(1);
-		expect(startedAt.certspotter[0]).toBeGreaterThanOrEqual(600);
-		expect(startedAt.certspotter[0]).toBeLessThan(1000);
+		expect(startedAt.certspotter).toEqual([0]);
+		expect(startedAt.crtsh).toEqual([600]);
 		expect(result.coOwnedDomains).toEqual(['late-sibling.com']);
-		expect(result.coverage.perSource.find((s) => s.source === 'crtsh')).toMatchObject({ outcome: 'timeout' });
+		expect(result.coverage.perSource.find((s) => s.source === 'certspotter')).toMatchObject({ outcome: 'timeout' });
 	});
 });
 
@@ -744,7 +768,7 @@ describe('correlateSans — owned CT index (bv-ct-index) honest coverage (SQ-345
 		expect(result.coverage.caveat).toContain(`fresh through ${coverage.freshThrough}`);
 	});
 
-	it('(b) a young index answer with zero siblings does not short-circuit: crt.sh AND Certspotter are still consulted', async () => {
+	it('(b) a young index answer with zero siblings does not short-circuit: CertSpotter is consulted before crt.sh', async () => {
 		const csFetch = vi.fn<typeof fetch>().mockResolvedValue(Response.json(ownedSans([], ownedCoverage(30))));
 		const routed = routedFetch({
 			crtsh: () => jsonResponse([{ id: 1, name_value: 'foo.com' }]),
@@ -752,11 +776,11 @@ describe('correlateSans — owned CT index (bv-ct-index) honest coverage (SQ-345
 		});
 		const result = await correlateSans('foo.com', { certstream: { fetch: csFetch }, fetchFn: routed.fetchFn, sleepFn: noSleep });
 
-		expect(routed.crtshCalls()).toBe(1);
-		expect(routed.certspotterCalls()).toBe(1);
+		expect(routed.crtshCalls()).toBe(0);
+		expect(routed.certspotterCalls()).toBe(2);
 		expect(result.coOwnedDomains).toEqual(['late-sibling.net']);
 		// Both are on the record, in ladder order; the index contributed nothing and is not exhaustive.
-		expect(result.coverage.perSource.map((s) => s.source)).toEqual(['certstream', 'crtsh', 'certspotter']);
+		expect(result.coverage.perSource.map((s) => s.source)).toEqual(['certstream', 'certspotter']);
 		expect(result.coverage.perSource[0]).toMatchObject({
 			outcome: 'empty',
 			contributed: false,
@@ -778,8 +802,8 @@ describe('correlateSans — owned CT index (bv-ct-index) honest coverage (SQ-345
 		expect(result.queryStatus).toBe('ok');
 		expect(result.coverage.contributing).toEqual(['certstream', 'crtsh']);
 		expect(result.coverage.perSource[0]).toMatchObject({ source: 'certstream', contributed: true, indexExhausted: false });
-		// crt.sh revealed a sibling, so the existing "no second source needed" rule still applies.
-		expect(routed.certspotterCalls()).toBe(0);
+		// CertSpotter failed before the historical lookup.
+		expect(routed.certspotterCalls()).toBe(1);
 	});
 
 	it('(b) a young index answer survives every direct source failing (it is a floor, not an error)', async () => {
@@ -800,8 +824,8 @@ describe('correlateSans — owned CT index (bv-ct-index) honest coverage (SQ-345
 		expect(result.queryStatus).toBe('partial');
 		expect(result.coverage.contributing).toEqual(['certstream']);
 		// Both direct sources were ASKED and failed; at HEAD the short-circuit left them notConsulted.
-		expect(result.coverage.perSource.map((s) => s.source)).toEqual(['certstream', 'crtsh', 'certspotter']);
-		expect(result.coverage.unavailable).toEqual(['crtsh', 'certspotter']);
+		expect(result.coverage.perSource.map((s) => s.source)).toEqual(['certstream', 'certspotter', 'crtsh']);
+		expect(result.coverage.unavailable).toEqual(['certspotter', 'crtsh']);
 		expect(result.coverage.notConsulted).toEqual([]);
 		expect(result.coverage.degraded).toBe(true);
 	});
@@ -870,7 +894,7 @@ describe('correlateSans — owned CT index (bv-ct-index) honest coverage (SQ-345
 				});
 
 				expect(routed.crtshCalls()).toBe(1);
-				expect(routed.certspotterCalls()).toBe(1);
+				expect(routed.certspotterCalls()).toBe(2);
 				expect(result.coverage.perSource[0]).toMatchObject({ source: 'certstream', indexExhausted: false });
 			});
 		}

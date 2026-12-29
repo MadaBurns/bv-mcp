@@ -67,6 +67,7 @@ describe('discoverSubdomains — public-suffix apex ladder (#1004)', () => {
 			}
 			if (url.includes('certspotter.com')) {
 				consulted.push('certspotter');
+				if (url.includes('after=')) return Response.json([]);
 				return Response.json([], { status: 200 });
 			}
 			return Response.json({}, { status: 404 });
@@ -115,6 +116,7 @@ describe('discoverSubdomains — public-suffix apex ladder (#1004)', () => {
 			}
 			if (url.includes('certspotter.com')) {
 				consulted.push('certspotter');
+				if (url.includes('after=')) return Response.json([]);
 				return Response.json([{ id: '1', dns_names: ['api.example.com'], not_before: '', not_after: '' }], { status: 200 });
 			}
 			return Response.json({}, { status: 404 });
@@ -132,7 +134,7 @@ describe('discoverSubdomains — public-suffix apex ladder (#1004)', () => {
 			vi.useRealTimers();
 		}
 
-		expect(consulted).toEqual(['crtsh', 'certspotter']);
+		expect(consulted).toEqual(['certspotter', 'certspotter']);
 		expect(result.totalSubdomains).toBe(1);
 		// Untouched by the PSL-apex branch: still the shared 14s slot.
 		expect(CERTSPOTTER_TIMEOUT_MS).toBe(14_000);

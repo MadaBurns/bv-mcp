@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 /**
- * The tailer fanned out: each `* * * * *` tick splits the tailed logs into shards and sends one message per shard to
- * the `bv-ct-index-tail` queue, whose consumer runs that shard's tick (src/tailer/index.ts) over its own logs, with
+ * Each minute the scheduler can run the shared Nimbus shard itself and send the remaining shards to
+ * independent tail queues, whose consumers run each shard's tick (src/tailer/index.ts) over its own logs, with
  * its own cursors, kill-switch check and ledger row update.
  *
  * Why a queue: an invocation can have only HEADER_SLOTS requests waiting for headers, and one invocation could not
@@ -12,17 +12,19 @@
  */
 
 import type { EntryProducerEnv, Env } from '../index';
-import { describeError, loadPlanInputs, runTailer, type TickSummary } from './index';
+import { describeError, FETCH_PHASE_MS, loadPlanInputs, runTailer, type TickSummary } from './index';
 
 /** Shards a tick fans out to. */
 export const SHARDS = 4;
 /**
- * A shard message older than this is dropped unread: the next minute's tick has already sent a fresh one for the same
- * logs, and running both would read the same entries twice. Queue consumers that are slow to scale out shed load here.
+ * Stop starting requests at second 50 of the scheduled minute. Reserve five seconds for in-flight
+ * reads and five for final sends and cursor commits before the next tick can read these same ranges.
  */
 export const STALE_SHARD_MS = 50_000;
 
 export interface ShardPlan {
+	/** Existing shard containing the paced Nimbus group, if any. */
+	nimbusShard?: number;
 	killed: boolean;
 	/** Log ids per shard; empty shards are left out. */
 	shards: string[][];
@@ -43,11 +45,15 @@ export interface FanoutSummary {
 	logs: number;
 	backlog: number;
 	shards: number;
-	/** Why the shard messages could not be sent, if they could not; this tick then reads nothing. */
+	/** Dispatch failure or the failed inline shard. A queued shard is never dispatched again. */
 	failed: string | null;
 }
 
 interface FanoutOptions {
+	/** Spread distinct shards over independent consumers. A single queue still works during rollout. */
+	additionalQueues?: Pick<Queue<ShardRequest>, 'sendBatch'>[];
+	/** Opt into running the Nimbus shard in this invocation after dispatch. */
+	onInline?: (outcome: ShardOutcome) => void;
 	now?: number;
 	fetch?: typeof fetch;
 	shards?: number;
@@ -57,11 +63,24 @@ interface FanoutOptions {
  * Deals the logs out to `shards` shards, most behind first, round-robin, so the deep backlogs land on different
  * shards. A log with no cursor yet counts as not behind.
  */
-export function partitionLogs(logIds: readonly string[], behind: ReadonlyMap<string, number>, shards: number): string[][] {
+export function partitionLogs(
+	logIds: readonly string[],
+	behind: ReadonlyMap<string, number>,
+	shards: number,
+	groups = new Map<string, string>(),
+): string[][] {
 	const lag = (logId: string) => behind.get(logId) ?? 0;
 	const sorted = [...logIds].sort((a, b) => lag(b) - lag(a) || byId(a, b));
 	const out: string[][] = Array.from({ length: Math.max(1, shards) }, () => []);
-	sorted.forEach((logId, i) => out[i % out.length]!.push(logId));
+	// One shard owns each shared throttle so an observed 429 stops sibling requests immediately.
+	const assigned = new Map<string, number>();
+	let next = 0;
+	for (const id of sorted) {
+		const group = groups.get(id);
+		const shard = (group ? assigned.get(group) : undefined) ?? next++ % out.length;
+		if (group) assigned.set(group, shard);
+		out[shard]!.push(id);
+	}
 	return out.filter((shard) => shard.length > 0);
 }
 
@@ -75,15 +94,18 @@ function byId(a: string, b: string): number {
 export async function planShards(env: EntryProducerEnv & Pick<Env, 'CURSORS'>, options: FanoutOptions = {}): Promise<ShardPlan> {
 	const inputs = await loadPlanInputs(env, options);
 	if (inputs.killed) return { killed: true, shards: [], logs: 0, backlog: 0 };
+	const shards = partitionLogs(inputs.logIds, inputs.behind, options.shards ?? SHARDS, inputs.groups);
+	const nimbusShard = shards.findIndex((ids) => ids.some((id) => inputs.groups?.has(id)));
 	return {
 		killed: false,
-		shards: partitionLogs(inputs.logIds, inputs.behind, options.shards ?? SHARDS),
+		shards,
+		...(nimbusShard >= 0 ? { nimbusShard } : {}),
 		logs: inputs.logIds.length,
 		backlog: [...inputs.behind.values()].reduce((sum, n) => sum + n, 0),
 	};
 }
 
-/** One tick fanned out: plan the shards and send them, one message each, to the tail queue. */
+/** Preserve shard IDs and exactly one dispatch path per shard, even if the queue send fails. */
 export async function runFanout(
 	env: EntryProducerEnv & Pick<Env, 'CURSORS'>,
 	scheduledTime: number,
@@ -93,10 +115,27 @@ export async function runFanout(
 	const plan = await planShards(env, options);
 	const summary: FanoutSummary = { killed: plan.killed, logs: plan.logs, backlog: plan.backlog, shards: plan.shards.length, failed: null };
 	if (plan.shards.length === 0) return summary;
-	try {
-		await tail.sendBatch(plan.shards.map((logIds, shard) => ({ body: { scheduledTime, shard, logIds }, contentType: 'json' as const })));
-	} catch (error) {
-		summary.failed = describeError(error);
+	const requests = plan.shards.map((logIds, shard) => ({ scheduledTime, shard, logIds }));
+	const inline = options.onInline && plan.nimbusShard !== undefined ? requests[plan.nimbusShard] : undefined;
+	const queued = requests.filter((request) => request !== inline);
+	const queues = [tail, ...(options.additionalQueues ?? [])];
+	const sends = await Promise.allSettled(
+		queues.map(async (queue, index) => {
+			const batch = queued.filter((_, i) => i % queues.length === index);
+			if (batch.length) await queue.sendBatch(batch.map((body) => ({ body, contentType: 'json' as const })));
+		}),
+	);
+	const failed = sends.find((send) => send.status === 'rejected');
+	if (failed) {
+		summary.failed = describeError(failed.reason);
+		return summary;
+	}
+	if (inline && options.onInline) {
+		try {
+			options.onInline(await runShard(env, inline, options));
+		} catch (error) {
+			summary.failed = `inline shard ${inline.shard}: ${describeError(error)}`;
+		}
 	}
 	return summary;
 }
@@ -131,9 +170,12 @@ export async function runShard(
 ): Promise<ShardOutcome> {
 	if (!isShardRequest(body)) return { shard: -1, summary: null, skipped: 'malformed' };
 	const scheduledAgeMs = (options.now ?? Date.now()) - body.scheduledTime;
-	if (scheduledAgeMs > STALE_SHARD_MS) return { shard: body.shard, summary: null, skipped: 'stale', scheduledAgeMs };
+	if (scheduledAgeMs >= STALE_SHARD_MS) return { shard: body.shard, summary: null, skipped: 'stale', scheduledAgeMs };
 	const summary = await runTailer(env, {
 		scheduledTime: body.scheduledTime,
+		fetchPhaseMs: Math.min(FETCH_PHASE_MS, STALE_SHARD_MS - scheduledAgeMs),
+		// Slow reads may finish up to second 55, leaving five seconds to flush and commit.
+		readBudgetMs: STALE_SHARD_MS + 5_000 - Math.max(0, scheduledAgeMs),
 		now: options.now,
 		fetch: options.fetch,
 		logIds: new Set(body.logIds),

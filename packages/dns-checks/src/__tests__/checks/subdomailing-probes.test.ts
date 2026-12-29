@@ -8,17 +8,8 @@
  * behaviour at the bottom — this file otherwise only drives the two probe functions directly
  * with a mocked `DNSQueryFunction`.
  *
- * Two source-behavior notes surfaced while writing these tests (not fixed — TEST-ONLY scope,
- * see #1094c):
- *
- * 1. `probeAllIncludes` does not itself enforce `MAX_INCLUDE_PROBES` — the 15-domain cap is
- *    applied upstream, in `replayIncludeWalk`, before the `Map` it receives is built. Handing
- *    `probeAllIncludes` 16 entries directly probes all 16. See the skipped test below for a
- *    repro.
- * 2. `SubdomailingRiskType` includes `'expired_domain'` and `titleForRisk` has a case for it,
- *    but nothing in `probeIncludeDomain` ever returns that riskType (confirmed by grep — the
- *    string appears only in the type union and the switch). It cannot be exercised through the
- *    public API with any DNS shape. See the skipped test below.
+ * Direct callers and SPF walks share the same domain limit. DNS-only probes
+ * can report a missing SPF record, but cannot establish registration expiry.
  */
 
 import { describe, it, expect, vi } from 'vitest';
@@ -177,10 +168,11 @@ describe('probeIncludeDomain', () => {
 		expect(result.detail).toContain('no takeover risk detected');
 	});
 
-	it.skip(
-		"exercises 'expired_domain' via probeIncludeDomain — no DNS shape can produce it: the riskType exists in the type union and in titleForRisk's switch, but nothing in probeIncludeDomain's CNAME/NS/TXT sequence ever returns it (grep-confirmed, see file header note). Unreachable through the public API.",
-		() => {},
-	);
+	it('reports a void include without inferring registration expiry from empty DNS answers', async () => {
+		const result = await probeIncludeDomain('empty.example.test', 'include:empty.example.test', createMockDNS({}));
+		expect(result.riskType).toBe('void_include');
+		expect(result.detail).not.toMatch(/expired/i);
+	});
 
 	describe('a probe that never reached the origin is not recorded the same way as a real answered-empty result', () => {
 		it('an answered-empty TXT lookup (real NOERROR/NXDOMAIN-shaped negative) is worded as a measured absence', async () => {
@@ -231,18 +223,15 @@ describe('probeAllIncludes', () => {
 		expect(MAX_INCLUDE_PROBES).toBe(15);
 	});
 
-	it.skip(
-		'does NOT itself cap probes at MAX_INCLUDE_PROBES — the 15-domain cap is enforced upstream in replayIncludeWalk/extractSpfIncludeChain before the map is built, not inside probeAllIncludes. Repro: pass a 16-entry Map directly and count distinct probed domains — it probes all 16, not 15.',
-		async () => {
-			const calls: RecordedCall[] = [];
-			const includes = new Map<string, string>();
-			for (let i = 0; i < 16; i++) includes.set(`inc${i}.example.com`, `include:inc${i}.example.com`);
-			const queryDNS = createMockDNS({}, calls);
-			await probeAllIncludes(includes, queryDNS);
-			const probedDomains = new Set(calls.map((c) => c.domain));
-			expect(probedDomains.size).toBe(15);
-		},
-	);
+	it('caps direct calls at MAX_INCLUDE_PROBES in map order', async () => {
+		const calls: RecordedCall[] = [];
+		const includes = new Map<string, string>();
+		for (let i = 0; i <= MAX_INCLUDE_PROBES; i++) includes.set(`inc${i}.example.com`, `include:inc${i}.example.com`);
+		const summary = await probeAllIncludes(includes, createMockDNS({}, calls));
+		const probedDomains = new Set(calls.map((c) => c.domain));
+		expect([...probedDomains]).toEqual([...includes.keys()].slice(0, MAX_INCLUDE_PROBES));
+		expect(summary.probedCount).toBe(MAX_INCLUDE_PROBES);
+	});
 
 	it('de-duplicates because the input Map cannot hold two entries for the same domain key', async () => {
 		const calls: RecordedCall[] = [];

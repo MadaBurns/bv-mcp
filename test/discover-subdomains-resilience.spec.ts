@@ -12,6 +12,7 @@
 //      stale-on-total-failure fallback.
 
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
+import { correlateSans } from '../src/tenants/discovery/san-correlator';
 import { setupFetchMock } from './helpers/dns-mock';
 
 const { restore } = setupFetchMock();
@@ -148,7 +149,7 @@ describe('discoverSubdomains — multi-source resilience', () => {
 
 		// First pass must be one attempt per source, in failover order — NOT
 		// ['crtsh','crtsh',...].
-		expect(order.slice(0, 2)).toEqual(['crtsh', 'certspotter']);
+		expect(order.slice(0, 2)).toEqual(['certspotter', 'crtsh']);
 	});
 
 	it('emits a per-source health log line for each attempted CT source', async () => {
@@ -241,6 +242,39 @@ describe('discoverSubdomains — multi-source resilience', () => {
 		expect(outcomes).not.toContain('http_error');
 	});
 
+	it('does not retry a Certspotter 429 in the same lookup without KV', async () => {
+		const { discoverSubdomains } = await import('../src/tools/discover-subdomains');
+		const requests: string[] = [];
+		globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+			const host = new URL(input instanceof Request ? input.url : input).hostname;
+			requests.push(host);
+			return new Response(null, { status: host === 'crt.sh' ? 502 : 429 });
+		});
+		const result = await discoverSubdomains('example.test');
+		expect(requests).toEqual(['api.certspotter.com', 'crt.sh', 'crt.sh']);
+		expect(result.coverage?.perSource.find((s) => s.source === 'certspotter')).toMatchObject({
+			outcome: 'rate_limited',
+			httpStatus: 429,
+		});
+	});
+
+	it('persists short Certspotter cooldowns in KV without extending the retry deadline', async () => {
+		const { discoverSubdomains } = await import('../src/tools/discover-subdomains');
+		const kv = makeKv();
+		const put = vi.spyOn(kv, 'put');
+		globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+			if (String(input).includes('crt.sh')) return Response.json([]);
+			return new Response(null, { status: 429, headers: { 'Retry-After': '15' } });
+		});
+		const start = Date.now();
+		await discoverSubdomains('example.test', undefined, undefined, { cacheKv: asKv(kv) });
+		const key = 'cooldown:ct-source:certspotter';
+		expect(put).toHaveBeenCalledWith(key, expect.any(String), { expirationTtl: 60 });
+		const marker = JSON.parse(kv.store.get(key)!);
+		expect(marker.until).toBeGreaterThanOrEqual(start + 15_000);
+		expect(marker.until).toBeLessThanOrEqual(Date.now() + 15_000);
+	});
+
 	it('shares a Certspotter Retry-After cooldown across domains instead of extending the lockout', async () => {
 		const { discoverSubdomains } = await import('../src/tools/discover-subdomains');
 		const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
@@ -260,9 +294,16 @@ describe('discoverSubdomains — multi-source resilience', () => {
 		expect(first.coverage?.perSource.some((s) => s.source === 'certspotter' && s.outcome === 'rate_limited')).toBe(true);
 		expect(certspotterCalls).toBe(1);
 
+		const san = await correlateSans('example.com', { cacheKv: asKv(kv), maxRetries: 0, fetchFn: globalThis.fetch });
+		expect(san.coverage.perSource).toContainEqual(expect.objectContaining({ source: 'certspotter', outcome: 'rate_limited' }));
 		const second = await discoverSubdomains('second.example.com', undefined, undefined, { cacheKv: asKv(kv) });
 		expect(second.coverage?.perSource.some((s) => s.source === 'certspotter' && s.outcome === 'rate_limited')).toBe(true);
 		expect(certspotterCalls).toBe(1);
+		const another = makeKv();
+		await correlateSans('example.com', { cacheKv: asKv(another), maxRetries: 0, fetchFn: globalThis.fetch });
+		expect(certspotterCalls).toBe(2);
+		await discoverSubdomains('third.example.com', undefined, undefined, { cacheKv: asKv(another) });
+		expect(certspotterCalls).toBe(2);
 		const diagnostics = logSpy.mock.calls
 			.map(([line]) => String(line))
 			.filter((line) => line.includes('"category":"ct_source"') && line.includes('"source":"certspotter"'))
@@ -292,7 +333,7 @@ describe('discoverSubdomains — multi-source resilience', () => {
 	});
 
 	it('preserves earlier results and honors Retry-After when a subsequent page is throttled', async () => {
-		const { discoverSubdomains } = await import('../src/tools/discover-subdomains');
+		const { discoverSubdomains, formatSubdomainDiscovery } = await import('../src/tools/discover-subdomains');
 		const kv = makeKv();
 		const options = { cacheKv: asKv(kv), certspotterToken: 'synthetic-provider-key' };
 		let pages = 0;
@@ -310,7 +351,14 @@ describe('discoverSubdomains — multi-source resilience', () => {
 		const partial = await discoverSubdomains('example.com', undefined, undefined, options);
 		expect(partial.subdomains.map((s) => s.subdomain)).toEqual(['api.example.com']);
 		expect(partial.sourceIndexExhausted).toBe(false);
+		expect([...kv.store.values()].some((v) => v.includes('api.example.com'))).toBe(false);
+		expect(partial.coverage?.perSource.find(({ source }) => source === 'certspotter')).toMatchObject({
+			httpStatus: 429,
+			indexExhausted: false,
+			contributed: true,
+		});
 		expect(partial.countBasis).toBe('floor');
+		expect(formatSubdomainDiscovery(partial)).toContain('CertSpotter rate-limited a later page (HTTP 429)');
 		expect(pages).toBe(2);
 		await discoverSubdomains('other.example.com', undefined, undefined, options);
 		expect(pages).toBe(2);
@@ -535,7 +583,7 @@ describe('discovery handler — caller result and Analytics Engine wire format',
 		await discover();
 		expect(ctFetchCount(followup)).toBeGreaterThan(0);
 		expect(calls.map(({ blobs, units }) => [blobs[1], blobs[2], blobs[7], blobs[15], ...units])).toEqual([
-			['pass', 'ok', 'miss', 'completed', 1, 1],
+			['pass', 'ok', 'miss', 'completed', 2, 1],
 			['pass', 'ok', 'hit', 'completed', 0, 0],
 			['pass', 'ok', 'stale', 'upstream_rate_limited', 2, 0],
 			['pass', 'ok', 'stale', 'upstream_rate_limited', 1, 0],

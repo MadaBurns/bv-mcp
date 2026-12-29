@@ -4,8 +4,8 @@
  * service binding's `getDomainEvidence` RPC.
  *
  * Layer rationale: pure wrapper logic (call binding, parse, map). The binding
- * itself is mocked — real RPC round-trips live in the `.integration.test.ts`
- * placeholders.
+ * itself is mocked. The companion integration suite exercises RPC
+ * round-trips with a local fixture Worker.
  */
 
 import { describe, it, expect, vi } from 'vitest';

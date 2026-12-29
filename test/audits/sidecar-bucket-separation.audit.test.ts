@@ -27,7 +27,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-const SIDECAR_FILES = import.meta.glob('/reports/*-discovery-report.json', {
+const SIDECAR_FILES = import.meta.glob(['/test/fixtures/sprawl-buckets.json', '/reports/*-discovery-report.json'], {
 	query: '?raw',
 	eager: true,
 }) as Record<string, { default: string }>;
@@ -69,10 +69,10 @@ const entries = Object.entries(SIDECAR_FILES).map(([path, mod]) => {
 });
 
 describe('sidecar vendor / shadowIt bucket separation', () => {
-	// reports/ is gitignored — CI runs with zero fixtures. The audit is meaningful
-	// locally (after running brand-discovery) and vacuous in CI; both are valid.
-	it.skipIf(entries.length === 0)('finds at least one discovery-report sidecar to audit', () => {
-		expect(entries.length).toBeGreaterThan(0);
+	it('includes a non-empty synthetic example of each bucket alongside local reports', () => {
+		const fixture = entries.find(({ path }) => path === 'test/fixtures/sprawl-buckets.json')?.parsed;
+		expect(domainSet(fixture?.registrarSprawl)).toEqual(new Set(['store.example.test']));
+		expect(domainSet(fixture?.vendorDependencies)).toEqual(new Set(['supplier.example.test']));
 	});
 
 	for (const { path, parsed } of entries) {
