@@ -691,7 +691,7 @@ function mergeSanAnswers(owned: SanAnswer, other: SanAnswer): SanAnswer {
 		coOwnedDomains: Array.from(new Set([...owned.coOwnedDomains, ...other.coOwnedDomains])).sort(),
 		certIds: other.certIds,
 		queryStatus: !otherAnswered || owned.queryStatus === 'partial' || other.queryStatus === 'partial' ? 'partial' : 'ok',
-		...(other.certificatesCapped ? { certificatesCapped: true } : {}),
+		...(owned.certificatesCapped || other.certificatesCapped ? { certificatesCapped: true } : {}),
 		...(provenance.length > 0 ? { certificateProvenance: provenance.slice(0, MAX_SAN_PROVENANCE_OBSERVATIONS) } : {}),
 		...(provenanceCapped || owned.certificateProvenanceTruncated || other.certificateProvenanceTruncated
 			? { certificateProvenanceTruncated: true }

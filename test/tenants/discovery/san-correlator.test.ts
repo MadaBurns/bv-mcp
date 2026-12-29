@@ -12,7 +12,7 @@
  */
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { correlateSans } from '../../../src/tenants/discovery/san-correlator';
+import { correlateSans, sanListIsComplete } from '../../../src/tenants/discovery/san-correlator';
 
 describe('additive per-certificate SAN provenance', () => {
 	it('caps retained certificate provenance without capping discovered candidates', async () => {
@@ -50,6 +50,32 @@ describe('additive per-certificate SAN provenance', () => {
 		expect(result.coOwnedDomains).toEqual(['example.net']);
 		expect(result.queryStatus).toBe('partial');
 		expect(result.certificateProvenance?.[0]).toMatchObject({ coverage: 'unknown', registrableDomainCount: null });
+	});
+
+	it('never calls the list complete when CertSpotter hit the certificate cap, even after crt.sh answers cleanly', async () => {
+		const run = (maxCertsPerDomain: number) =>
+			correlateSans('example.com', {
+				fetchFn: vi.fn(async (input) => {
+					if (!String(input).includes('certspotter') || String(input).includes('after=')) return jsonResponse([]);
+					return jsonResponse([
+						{ id: '1', dns_names: ['example.com', 'example.net'] },
+						{ id: '2', dns_names: ['example.com', 'example.org'] },
+					]);
+				}),
+				maxRetries: 0,
+				maxCertsPerDomain,
+			});
+
+		const capped = await run(1);
+		expect(capped.coOwnedDomains).toEqual(['example.net']);
+		expect(capped.coverage.perSource.map((s) => s.source)).toEqual(['certspotter', 'crtsh']);
+		expect(capped.certificatesCapped).toBe(true);
+		expect(sanListIsComplete(capped)).toBe(false);
+
+		// Control: the same certificates under the cap are a complete list.
+		const uncapped = await run(2);
+		expect(uncapped.coOwnedDomains).toEqual(['example.net', 'example.org']);
+		expect(sanListIsComplete(uncapped)).toBe(true);
 	});
 
 	it('keeps aggregate certstream candidates as unknown provenance', async () => {
