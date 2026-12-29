@@ -4,6 +4,12 @@ All notable changes to `@blackveil/dns-checks` are documented here. The format i
 
 ## [Unreleased]
 
+## [2.21.2]
+
+### Fixed
+
+- DMARC findings now identify missing records and policies set to `none` in `metadata.dmarcWeakness` so consumers can recognize them after wording changes. Scores are unchanged.
+
 ## [2.21.1]
 
 ### Fixed
