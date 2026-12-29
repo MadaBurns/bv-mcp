@@ -105,7 +105,11 @@ const LEAD_SIGNALS: ReadonlySet<BrandEvidenceSignal> = new Set([
 /** `dmarc_rua` stays here for listing: a report address is often a processor, so it needs a second signal. */
 const MEDIUM_SIGNALS: ReadonlySet<BrandEvidenceSignal> = new Set(['dmarc_rua', 'mx_overlap', 'san']);
 
-const WEAK_SIGNALS: ReadonlySet<BrandEvidenceSignal> = new Set(['markov_gen', 'active_lookalike']);
+const GENERATED_SEEDS: ReadonlySet<string> = new Set<BrandEvidenceSignal>(['markov_gen', 'active_lookalike']);
+
+export function isGeneratedSeedSignal(signal: string): boolean {
+	return GENERATED_SEEDS.has(signal);
+}
 
 const BROAD_MX_PLATFORMS = new Set([
 	'm365',
@@ -137,12 +141,11 @@ export function evidenceTier(signal: BrandEvidenceSignal, metadata?: Record<stri
 	if (signal === 'app_links' || signal === 'bounty_scope') return 'strong';
 	if (LEAD_SIGNALS.has(signal)) return 'lead';
 	if (MEDIUM_SIGNALS.has(signal)) return 'medium';
-	if (WEAK_SIGNALS.has(signal)) return 'weak';
 	return 'weak';
 }
 
 function isSeedObservation(observation: BrandEvidenceObservation): boolean {
-	return observation.signal === 'markov_gen' || observation.signal === 'active_lookalike';
+	return isGeneratedSeedSignal(observation.signal);
 }
 
 /**

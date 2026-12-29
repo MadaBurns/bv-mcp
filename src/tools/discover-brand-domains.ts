@@ -68,7 +68,7 @@ import { buildBrandCandidateUniverse, type BrandAuditDepth, type CandidateSeedSo
 import { planBrandDiscoverySignals, type BrandDiscoverySignalPlan } from '../lib/brand-discovery-planner';
 import { domainLabelSimilarity as defaultDomainLabelSimilarity } from '../lib/domain-similarity';
 import { checkLookalikes as defaultCheckLookalikes } from './check-lookalikes';
-import { clearsReviewGate, type BrandEvidenceObservation } from '../lib/brand-evidence';
+import { clearsReviewGate, isGeneratedSeedSignal, type BrandEvidenceObservation } from '../lib/brand-evidence';
 import { detectAppLinks } from '../tenants/discovery/app-links-detector';
 import { detectBountyScope, type BountyPlatform } from '../tenants/discovery/bounty-scope-detector';
 import { generateVariants } from './check-shadow-domains';
@@ -602,10 +602,6 @@ export function discoveryCompleteness(result: CheckResult): 'complete' | 'incomp
  * primary-degradation gate below cannot drift apart about which signals matter.
  */
 export const PRIMARY_DISCOVERY_SIGNALS: readonly DiscoverSignal[] = ['san', 'san_recursive'];
-
-function isGeneratedSeedSignal(signal: DiscoverSignal): boolean {
-	return signal === 'markov_gen' || signal === 'active_lookalike';
-}
 
 function tierFromSource(source: unknown): 0 | 1 | 2 | 3 | 4 | undefined {
 	if (!source || typeof source !== 'object' || Array.isArray(source)) return undefined;

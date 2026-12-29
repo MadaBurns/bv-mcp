@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: BUSL-1.1
 
 import { describe, expect, it } from 'vitest';
-import { clearsReviewGate, evidenceTier, type BrandEvidenceObservation, type BrandEvidenceSignal } from '../src/lib/brand-evidence';
+import { clearsReviewGate, evidenceTier, isGeneratedSeedSignal, type BrandEvidenceObservation, type BrandEvidenceSignal } from '../src/lib/brand-evidence';
 
 describe('brand evidence tier policy', () => {
+	it('distinguishes generated seeds from independent signals, including weak platform matches', () => {
+		expect(['markov_gen', 'active_lookalike', 'mx_platform', 'san', 'spf_include_seed', 'unknown'].filter(isGeneratedSeedSignal))
+			.toEqual(['markov_gen', 'active_lookalike']);
+	});
+
 	it('treats broad shared MX platforms as weak evidence', () => {
 		expect(evidenceTier('mx_platform', { sharedMxPlatform: 'm365' })).toBe('weak');
 		expect(evidenceTier('mx_platform', { sharedMxPlatform: 'google_workspace' })).toBe('weak');
