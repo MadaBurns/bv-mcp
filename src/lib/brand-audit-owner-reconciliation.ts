@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 
+import { sha256Hex } from './sha256-hex';
 import { computeClassificationHash } from './brand-audit-classification-diff';
 import type { CheckResult } from './scoring';
 
@@ -149,11 +150,6 @@ async function recoverAnonymousWatchBaseline(db: D1Database, watch: AnonymousWat
 		}
 	}
 	throw new Error('Anonymous brand-audit watch baseline recovery failed');
-}
-
-async function sha256Hex(value: string): Promise<string> {
-	const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)));
-	return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
 async function fingerprintWebhookToken(webhookUrl: string | null): Promise<string | null> {
