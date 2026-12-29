@@ -12,6 +12,17 @@
 import type { DNSQueryFunction, Finding } from '../types';
 import { createFinding } from '../check-utils';
 import { isInconclusiveRcode, queryWithRcode } from '../dns-rcode';
+import {
+	type AddressFamily,
+	type AddressRange,
+	addressRange,
+	coveredFamily,
+	everyAddress,
+	hostTermKey,
+	type HostTerm,
+	type HostTermMatches,
+	hostTerms,
+} from './spf-address-coverage';
 
 /** Known risky SPF mechanisms that allow broad sending. */
 export const RISKY_MECHANISMS = ['+all', '?all'];
@@ -392,75 +403,140 @@ export function unreadableSpfTargets(targets: Map<string, SpfTargetObservation>)
 	return [...targets].filter(([target, observed]) => observed.status === 'unreadable' && !target.includes('%')).map(([target]) => target);
 }
 
+/** What lets every server in: an `all` that passes, or ranges that cover every address of a family. */
+type OpenBy = 'all' | AddressFamily;
+
 /**
- * What a record answers for a server it does not list. `via` names the include and redirect
- * targets that lead to the `+all`, nearest first. `unknown` means a lookup that was not answered
- * could decide the result. `not-asked` means the walk stopped before a name the evaluation needs.
+ * What a record answers for a server that no narrower rule lists. `via` names the include and
+ * redirect targets that lead to the open rule, nearest first. `unknown` means a lookup that was not
+ * answered could decide the result. `not-asked` means the walk stopped before a name the evaluation
+ * needs. `ranges` are addresses that pass although the result is not a pass for everyone.
  */
-type UnlistedSenderResult = { result: 'pass'; via: string[] } | { result: 'no-pass' | 'permerror' | 'unknown' | 'not-asked' };
+type UnlistedSenderResult =
+	| { result: 'pass'; via: string[]; by: OpenBy }
+	| { result: 'no-pass' | 'permerror' | 'unknown' | 'not-asked'; ranges: AddressRange[] };
+
+/** What one evaluation reads and counts. */
+interface SpfEvaluation {
+	targets: Map<string, SpfTargetObservation>;
+	hosts: HostTermMatches;
+	lookups: number;
+}
 
 /** The result at one name, from what the lookup walk observed there. */
-function evaluateTarget(target: string, targets: Map<string, SpfTargetObservation>, lookups: { used: number }): UnlistedSenderResult {
+function evaluateTarget(target: string, evaluation: SpfEvaluation): UnlistedSenderResult {
 	// A macro target is expanded per message, so the literal name says nothing.
-	if (target.includes('%')) return { result: 'unknown' };
-	const observed = targets.get(target);
-	if (observed === undefined) return { result: 'not-asked' };
-	if (observed.status === 'unreadable') return { result: 'unknown' };
-	if (observed.status === 'no-record' || observed.multiple) return { result: 'permerror' };
-	const nested = evaluateUnlistedSender(observed.record, targets, lookups);
-	return nested.result === 'pass' ? { result: 'pass', via: [target, ...nested.via] } : nested;
+	if (target.includes('%')) return { result: 'unknown', ranges: [] };
+	const observed = evaluation.targets.get(target);
+	if (observed === undefined) return { result: 'not-asked', ranges: [] };
+	if (observed.status === 'unreadable') return { result: 'unknown', ranges: [] };
+	if (observed.status === 'no-record' || observed.multiple) return { result: 'permerror', ranges: [] };
+	const nested = evaluateUnlistedSender(observed.record, target, evaluation);
+	return nested.result === 'pass' ? { ...nested, via: [target, ...nested.via] } : nested;
 }
 
 /**
- * Evaluate a record as RFC 7208 does for a server that no address term lists: the first
- * `all`, or include whose target passes, decides, and `redirect=` applies only when none did.
- * Asks nothing: it reads what the lookup walk already observed. A loop ends at the lookup limit.
+ * Evaluate a record as RFC 7208 does for a server that no address term lists, then for its address
+ * terms together. Ranges that a term lets in are settled where the term stands, so nothing after
+ * them, a PermError included, takes them back.
  */
-function evaluateUnlistedSender(
-	spfRecord: string,
-	targets: Map<string, SpfTargetObservation>,
-	lookups: { used: number },
-): UnlistedSenderResult {
-	if (findSpfSyntaxErrors(spfRecord).length > 0) return { result: 'permerror' };
+function evaluateUnlistedSender(spfRecord: string, name: string, evaluation: SpfEvaluation): UnlistedSenderResult {
+	if (findSpfSyntaxErrors(spfRecord).length > 0) return { result: 'permerror', ranges: [] };
+	const outcome = evaluateTerms(spfRecord, name, evaluation);
+	if (outcome.result === 'pass') return outcome;
+	const family = coveredFamily(outcome.ranges);
+	return family ? { result: 'pass', via: [], by: family } : outcome;
+}
 
+/** The addresses that a passing `ip4:`, `ip6:`, `a` or `mx` term lets in, and whether a lookup it needed was not answered. */
+function termAddresses(term: string, name: string, hosts: HostTermMatches): { ranges: AddressRange[]; unread: boolean } {
+	const range = addressRange(term);
+	if (range) return { ranges: [range], unread: false };
+	const readings = hostTerms(term, name).map((host) => ({ family: host.family, match: hosts.get(hostTermKey(host)) ?? 'unread' }));
+	return {
+		ranges: readings.filter(({ match }) => match === 'match').map(({ family }) => everyAddress(family)),
+		unread: readings.some(({ match }) => match === 'unread'),
+	};
+}
+
+/**
+ * The terms in order: the first `all`, or include whose target passes, decides, and `redirect=`
+ * applies only when none did. Asks nothing: it reads what the lookups already observed. A loop ends
+ * at the lookup limit.
+ */
+function evaluateTerms(spfRecord: string, name: string, evaluation: SpfEvaluation): UnlistedSenderResult {
 	const isRedirect = (term: string) => /^redirect=/i.test(term);
 	const terms = withoutIgnoredRedirect(spfRecord).split(/\s+/);
+	const ranges: AddressRange[] = [];
 	let unread = false;
+	// A term that refuses some servers takes them out of any range after it, so no later range counts.
+	let refused = false;
 	for (const term of [...terms.filter((t) => !isRedirect(t)), ...terms.filter(isRedirect)]) {
 		const passes = !/^[?~-]/.test(term);
 		if (/^[+?~-]?all$/i.test(term)) {
-			if (passes) return { result: 'pass', via: [] };
+			if (passes) return { result: 'pass', via: [], by: 'all' };
 			break;
 		}
-		if (analyzeSpfLookupBudget(term).count > 0 && ++lookups.used > SPF_LOOKUP_LIMIT) return { result: 'permerror' };
+		if (analyzeSpfLookupBudget(term).count > 0 && ++evaluation.lookups > SPF_LOOKUP_LIMIT) return { result: 'permerror', ranges };
+		if (!passes) refused = true;
 
 		const { includes, redirect } = extractLookupDomains(term);
 		const target = redirect ?? includes[0];
-		if (target === undefined) continue;
-		const nested = evaluateTarget(target, targets, lookups);
-		if (nested.result === 'permerror' || nested.result === 'not-asked') return nested;
-		if (nested.result === 'pass') {
-			if (passes) return nested;
-			break;
+		if (target === undefined) {
+			const matched = termAddresses(term, name, evaluation.hosts);
+			if (passes && !refused) ranges.push(...matched.ranges);
+			unread ||= passes && matched.unread;
+			continue;
 		}
+		const nested = evaluateTarget(target, evaluation);
+		if (nested.result === 'pass') {
+			if (!passes) break;
+			if (nested.by === 'all' || !refused) return nested;
+			continue;
+		}
+		if (passes && !refused) ranges.push(...nested.ranges);
+		if (nested.result === 'permerror' || nested.result === 'not-asked') return { result: nested.result, ranges };
 		if (nested.result === 'unknown') {
 			// A working rule behind a plain include either passes or is stepped over, so a later
 			// pass still holds. One with a qualifier could refuse the server first.
-			if (!passes) return nested;
+			if (!passes) return { result: 'unknown', ranges };
 			unread = true;
 		}
 	}
-	return { result: unread ? 'unknown' : 'no-pass' };
+	return { result: unread ? 'unknown' : 'no-pass', ranges };
+}
+
+/** Where a record that lets every server send is, and what in it does. */
+export interface OpenSpf {
+	/** The names from the domain to that record. The domain alone means its own record, with what it includes. */
+	path: string[];
+	by: OpenBy;
 }
 
 /**
- * The names from `domain` to the record whose `+all` lets every server pass SPF for it, or
- * `undefined` when nothing shows that every server does. `[domain]` alone means its own record.
- * `observed` holds what each name answered, `domain` included, keyed in lower case.
+ * What lets every server pass SPF for `domain`, or `undefined` when nothing shows that every server
+ * does. `observed` holds what each name answered, `domain` included, keyed in lower case. `hosts`
+ * holds what was looked up for {@link openHostTerms}; without it no `a` or `mx` term counts.
  */
+export function findOpenSpf(
+	domain: string,
+	observed: Map<string, SpfTargetObservation>,
+	hosts: HostTermMatches = new Map(),
+): OpenSpf | undefined {
+	const evaluated = evaluateTarget(domain.toLowerCase(), { targets: observed, hosts, lookups: 0 });
+	return evaluated.result === 'pass' ? { path: evaluated.via, by: evaluated.by } : undefined;
+}
+
+/** The `path` of {@link findOpenSpf}. */
 export function findOpenSpfPath(domain: string, observed: Map<string, SpfTargetObservation>): string[] | undefined {
-	const evaluated = evaluateTarget(domain.toLowerCase(), observed, { used: 0 });
-	return evaluated.result === 'pass' ? evaluated.via : undefined;
+	return findOpenSpf(domain, observed)?.path;
+}
+
+/** The terms in the observed records that let every server in when their name has an address. */
+export function openHostTerms(observed: Map<string, SpfTargetObservation>): HostTerm[] {
+	return [...observed].flatMap(([name, seen]) =>
+		seen.status === 'record' ? seen.record.split(/\s+/).flatMap((term) => hostTerms(term, name)) : [],
+	);
 }
 
 /**
