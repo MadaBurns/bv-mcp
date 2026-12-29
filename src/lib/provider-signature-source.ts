@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 
+import { sha256Hex } from './sha256-hex';
 import { validateOutboundUrl } from './sanitize';
 import { disposeUnreadResponseBody, readBoundedOrNull } from './response-body';
 
@@ -86,11 +87,6 @@ export function validateRuntimeSourceUrl(sourceUrl: string, allowedHosts: string
 	}
 
 	return url;
-}
-
-async function sha256Hex(input: string): Promise<string> {
-	const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
-	return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
 function normalizeDomain(value: string): string {

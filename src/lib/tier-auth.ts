@@ -10,6 +10,7 @@
  * 3. bv-web service binding (cache miss fallback)
  */
 
+import { bytesToHex } from './sha256-hex';
 import { clientRateKey } from './client-ip';
 import type { McpApiKeyTier } from './config';
 import { OAUTH_JWT_CLOCK_SKEW_SECONDS, OAUTH_JWT_TTL_SECONDS, parseOwnerAllowIps, TRIAL_KEY_CACHE_TTL } from './config';
@@ -95,9 +96,7 @@ const AUTH_RESOLUTION_RATE_KEY_DIGEST_BYTES = 16;
  */
 async function authResolutionRateKey(clientIp: string | undefined): Promise<string> {
 	const digest = (await hashTokenRaw(clientRateKey(clientIp ?? 'unknown'))).subarray(0, AUTH_RESOLUTION_RATE_KEY_DIGEST_BYTES);
-	const hex = Array.from(digest)
-		.map((b) => b.toString(16).padStart(2, '0'))
-		.join('');
+	const hex = bytesToHex(digest);
 	return `${AUTH_RESOLUTION_RATE_KEY_PREFIX}${hex}`;
 }
 
@@ -440,9 +439,7 @@ export async function resolveTier(
 	// allowlist. Match before every other authentication path so invalid/expired
 	// configuration cannot fall through to a cached entitlement or aliased key.
 	const tokenRaw = await hashTokenRaw(token);
-	const keyHash = Array.from(tokenRaw)
-		.map((b) => b.toString(16).padStart(2, '0'))
-		.join('');
+	const keyHash = bytesToHex(tokenRaw);
 	if (await matchesStaticKey(tokenRaw, env.BV_ROAMING_OWNER_KEY)) {
 		const expiry = env.BV_ROAMING_OWNER_EXPIRES_AT;
 		const expiresAt = expiry ? Date.parse(expiry) : NaN;
@@ -531,10 +528,7 @@ export async function resolveTier(
 				const quotaPrincipal = emaTenantId
 					? await deriveCanonicalOAuthPrincipal(issuer, `${EMA_SUBJECT_PREFIX}${emaTenantId}`, principalKind)
 					: undefined;
-				const legacyOwnerId = Array.from(await hashTokenRaw(token))
-					.map((b) => b.toString(16).padStart(2, '0'))
-					.join('')
-					.slice(0, 16);
+				const legacyOwnerId = keyHash.slice(0, 16);
 				// D2 contract-flag entitlement — carried as a boolean JWT claim by
 				// bv-web-prod once the developer-claim carve-out lands. Absent today →
 				// undefined (falsy); the gate stays inert until both the claim and

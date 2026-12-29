@@ -14,6 +14,7 @@
  * `handleToolsCall`.
  */
 
+import { sha256Hex } from '../lib/sha256-hex';
 import { Hono } from 'hono';
 import { drizzle } from 'drizzle-orm/d1';
 import { ZodError } from 'zod';
@@ -163,25 +164,6 @@ function extractTenantHeader(c: { req: { header(name: string): string | undefine
  * tenant entry are mandatory; the header may only narrow that scope.
  */
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
-
-/**
- * hex(SHA-256(value)) — the SAME 64-hex-char credential-hash convention as the
- * full `keyHash` derived in `src/lib/tier-auth.ts` (`hex(SHA-256(rawToken))`).
- *
- * TODO(reuse): this duplicates the hex-SHA-256 logic in `tier-auth.ts` (line ~155,
- * `hashTokenRaw` + the hex map). It is kept local because there is NO cleanly
- * importable hex-SHA-256 helper today: `tier-auth.ts`'s `hashTokenRaw` is private
- * and returns raw bytes (not hex), `lib/analytics.ts`'s hashers are FNV-1a (not
- * SHA-256), and `lib/auth.ts`'s comparator returns a boolean. If/when an exported
- * `hex(SHA-256(...))` helper lands, import it here so the hash convention has ONE
- * source.
- */
-async function sha256Hex(value: string): Promise<string> {
-	const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
-	return Array.from(new Uint8Array(digest))
-		.map((b) => b.toString(16).padStart(2, '0'))
-		.join('');
-}
 
 /** Parse an `X-Tenant-Scope` header into a set of allowed sub-tenant ids. */
 function parseScopeHeader(raw: string | undefined): Set<string> | null {
