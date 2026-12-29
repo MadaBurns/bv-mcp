@@ -670,7 +670,7 @@ describe('handleTenantWeeklyRescan', () => {
 		const tenantEnum = registry.calls.find((c) => callMatches(c.sql, ACTIVE_TENANTS_SQL));
 		const dueEnum = tenant.calls.find((c) => callMatches(c.sql, DUE_DOMAINS_SQL));
 		expect(tenantEnum?.sql).toContain('LIMIT ?');
-		expect(tenantEnum?.binds).toEqual([100]);
+		expect(tenantEnum?.binds).toEqual([0, 100]);
 		expect(dueEnum?.sql).toContain('LIMIT ?');
 		// SQ-496: the due cutoff carries the 6h grace for scans that complete just after their tick.
 		expect(dueEnum?.binds).toEqual([168, 1 + 6 * 3600 * 1000, 500]);
