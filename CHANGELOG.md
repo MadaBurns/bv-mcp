@@ -8,6 +8,22 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.141.2] - 2026-12-29
+
+The scoring model stays at 2.16.0. The bundled package is dns-checks 2.21.2.
+
+### Fixed
+
+- Scan maintenance commands report partial results and exit with an error when the server queues or completes fewer domains than requested. Batch requests stream directly to curl and keep credentials out of failure messages.
+- The scanner queue retries tenant lookup outages and reports exhausted attempts. An inactive or missing tenant is acknowledged after the retry budget.
+- Alert delivery and reconciliation rotate through pages of up to 100 cycles every 15 minutes so repeatedly failing cycles cannot block the rest.
+- Vault controls and corrective actions use observation time to resolve simultaneous submissions. Unresolved findings take precedence on exact ties, and stale corrective evidence blocks readiness through the review date.
+- Both deployment drift checks run the installed Wrangler CLI directly through Node on Windows and other platforms.
+
+### Changed
+
+- CI and local preflight run the maintenance scan regression tests.
+
 ## [3.141.1] - 2026-12-29
 
 The scoring model stays at 2.16.0. The bundled package is dns-checks 2.21.2.
