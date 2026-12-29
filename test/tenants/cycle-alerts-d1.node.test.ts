@@ -103,6 +103,17 @@ afterEach(async () => {
 	await runtime?.dispose();
 });
 
+it('rotates past a full page of pending alerts even when the first page stays retryable', async () => {
+	for (let i = 0; i < 101; i++) await cycle('pending-' + String(i).padStart(3, '0'), 1, 0, null);
+	const tick = 15 * 60 * 1000;
+	const sent = () => registry.prepare('SELECT id FROM tenant_cycles WHERE alert_sent_at IS NOT NULL ORDER BY id').all();
+	await handleTenantCycleAlerts(environment(), ctx, { now: () => 2 * tick });
+	expect((await sent()).results).toHaveLength(100);
+	await registry.prepare('UPDATE tenant_cycles SET alert_sent_at = NULL, alert_outcome = NULL').run();
+	await handleTenantCycleAlerts(environment(), ctx, { now: () => 3 * tick });
+	expect((await sent()).results).toEqual([{ id: 'pending-100' }]);
+});
+
 describe('Tenant cycle lifecycle against real D1', () => {
 	it("never moves another tenant's cycle, even when a caller names its id", async () => {
 		await registry

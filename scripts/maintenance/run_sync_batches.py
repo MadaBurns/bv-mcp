@@ -1,17 +1,10 @@
+# SPDX-License-Identifier: BUSL-1.1
 import json
 import os
-import subprocess
 import sys
-import tempfile
 import time
 
-
-def require_env(name: str) -> str:
-    value = os.getenv(name)
-    if not value:
-        raise SystemExit(f"Missing required environment variable: {name}")
-    return value
-
+from tenant_scan import ScanFailure, post_scan, require_env
 
 BASE_URL = require_env("BV_TENANT_SCAN_BASE_URL").rstrip("/")
 TENANT_ID = require_env("BV_TENANT_ID")
@@ -28,9 +21,11 @@ for entry in content:
             domains.append(row["domain"])
 
 limit = int(os.getenv("BV_SYNC_LIMIT", "10000"))
-domains = domains[:limit]
+domains = list(dict.fromkeys(domains))[:limit]
 
 CHUNK_SIZE = int(os.getenv("BV_SYNC_CHUNK_SIZE", "50"))
+if not 1 <= CHUNK_SIZE <= 50:
+    raise SystemExit("BV_SYNC_CHUNK_SIZE must be between 1 and 50")
 total_chunks = (len(domains) + CHUNK_SIZE - 1) // CHUNK_SIZE
 
 print(f"Starting {total_chunks} sync batches for {len(domains)} domains...")
@@ -41,35 +36,16 @@ for i in range(total_chunks):
     chunk = domains[i * CHUNK_SIZE:(i + 1) * CHUNK_SIZE]
     payload = {"mode": "sync", "domains": chunk, "concurrency": 10}
 
-    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
-        json.dump(payload, f)
-        batch_file = f.name
-
-    print(f"[{i + 1}/{total_chunks}] Dispatching {len(chunk)} domains...", end=" ")
-    sys.stdout.flush()
-
-    cmd = [
-        "curl",
-        "-s",
-        "-X",
-        "POST",
-        f"{BASE_URL}/internal/tenants/scan",
-        "-H",
-        f"X-Tenant: {TENANT_ID}",
-        "-H",
-        f"Authorization: Bearer {INTERNAL_KEY}",
-        "-H",
-        "Content-Type: application/json",
-        "-d",
-        f"@{batch_file}",
-    ]
+    print(f"[{i + 1}/{total_chunks}] Dispatching {len(chunk)} domains...", flush=True)
+    start_time = time.monotonic()
     try:
-        start_time = time.time()
-        result = subprocess.check_output(cmd, text=True)
-        duration = time.time() - start_time
-        print(f"Done in {duration:.1f}s: {result[:50]}...")
+        post_scan(BASE_URL, TENANT_ID, INTERNAL_KEY, payload)
         success_count += len(chunk)
-    except Exception as e:
-        print(f"ERROR: {e}")
+        print(f"Done in {time.monotonic() - start_time:.1f}s")
+    except ScanFailure as error:
+        success_count += error.completed
+        print(f"ERROR: {error}", file=sys.stderr)
 
 print(f"\nCompleted {success_count} domains via sync.")
+if success_count != len(domains):
+    raise SystemExit(1)

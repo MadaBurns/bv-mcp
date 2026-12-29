@@ -301,6 +301,13 @@ function buildTenantDb(env: ResolverEnv, row: { d1_db_id: string; routing_mode: 
 	return makeConventionHandle(d1);
 }
 
+// Only a successful registry read can establish that a tenant is gone.
+export class TenantInactiveOrMissingError extends Error {
+	constructor(id: string) {
+		super(`Tenant not found: ${id}`);
+	}
+}
+
 /**
  * Resolve a sub-tenant id to its binding + namespacing prefixes.
  *
@@ -336,11 +343,11 @@ export async function resolveTenant(env: ResolverEnv, subTenantId: string): Prom
 			const liveRow = await env.TENANT_REGISTRY_DB.prepare(ACTIVE_PROBE_SQL).bind(subTenantId).first<{ active: number | boolean }>();
 			if (!liveRow || !liveRow.active) {
 				CACHE.delete(subTenantId);
-				throw new Error(`Tenant not found: ${subTenantId}`);
+				throw new TenantInactiveOrMissingError(subTenantId);
 			}
 			return cached.value;
 		} catch (err) {
-			if (err instanceof Error && err.message.startsWith('Tenant not found')) {
+			if (err instanceof TenantInactiveOrMissingError) {
 				throw err;
 			}
 			// Transient registry read failure — serve the still-valid cached entry
@@ -407,11 +414,8 @@ async function loadResolvedTenant(env: ResolverEnv, subTenantId: string): Promis
 		row = fallback ? { ...fallback, routing_mode: null } : null;
 	}
 
-	if (!row) {
-		throw new Error(`Tenant not found: ${subTenantId}`);
-	}
-	if (!row.active) {
-		throw new Error(`Tenant not found: ${subTenantId}`);
+	if (!row?.active) {
+		throw new TenantInactiveOrMissingError(subTenantId);
 	}
 
 	// SQ-289: `acme-corp` and `acme_corp` both satisfy TENANT_ID_REGEX yet share one

@@ -619,12 +619,12 @@ describe('processScanMessage', () => {
 		expect(handleToolsCallMock).not.toHaveBeenCalled();
 	});
 
-	it('returns ack when the tenant resolver still throws on the final attempt', async () => {
+	it('keeps missing registry configuration retryable at the attempt limit', async () => {
 		const { processScanMessage, MAX_ATTEMPTS } = await import('../../src/tenants/queue-consumer');
 		const customEnv = { ...env };
 
 		const outcome = await processScanMessage(validMsg, MAX_ATTEMPTS, customEnv, makeCtx());
-		expect(outcome).toBe('ack');
+		expect(outcome).toBe('retry');
 		expect(handleToolsCallMock).not.toHaveBeenCalled();
 	});
 
@@ -932,13 +932,13 @@ describe('handleScanQueue', () => {
 		domain: 'example.com',
 	};
 
-	function makeMessageBatch(bodies: unknown[]) {
+	function makeMessageBatch(bodies: unknown[], attempts = 1) {
 		const acks: number[] = [];
 		const retries: number[] = [];
 		const messages = bodies.map((body, i) => ({
 			id: `msg-${i}`,
 			body,
-			attempts: 1,
+			attempts,
 			timestamp: new Date(),
 			ack: () => acks.push(i),
 			retry: () => retries.push(i),
@@ -955,6 +955,26 @@ describe('handleScanQueue', () => {
 		} as unknown as MessageBatch<unknown>;
 		return { batch, acks, retries };
 	}
+
+	it.each(['inactive', 'missing', 'outage', 'binding'])('counts exhausted tenant resolution failures (%s)', async (reason) => {
+		const { handleScanQueue, MAX_ATTEMPTS } = await import('../../src/tenants/queue-consumer');
+		const registry = makeMockD1({ rowsBySql: { [REGISTRY_LOOKUP_SQL]: reason === 'inactive' ? [{ active: 0 }] : [] } });
+		if (reason === 'outage') vi.spyOn(registry.db, 'prepare').mockImplementation(() => {
+			throw new Error('offline');
+		});
+		const { customEnv } = buildEnv(reason === 'binding' ? { [TEST_TENANT_BINDING]: undefined } : { TENANT_REGISTRY_DB: registry.db });
+		const { batch, acks, retries } = makeMessageBatch([validMsg], MAX_ATTEMPTS);
+		const counters = { poison: 0, resolutionFailures: 0 };
+		const spy = vi.spyOn(console, 'log').mockImplementation(() => {});
+		await handleScanQueue(batch, customEnv, createExecutionContext(), counters);
+		const terminal = reason === 'inactive' || reason === 'missing';
+		expect(acks).toEqual(terminal ? [0] : []);
+		expect(retries).toEqual(terminal ? [] : [0]);
+		expect(counters).toEqual({ poison: 0, resolutionFailures: 1 });
+		expect(getConsoleLogs(spy)).toContainEqual(expect.objectContaining({
+			details: expect.objectContaining({ message: 'tenant_queue_resolution_failed', terminal }),
+		}));
+	});
 
 	it('routes ack/retry per-message based on processScanMessage outcome', async () => {
 		handleToolsCallMock.mockImplementation(async (_call, _kv, runtimeOptions) => {

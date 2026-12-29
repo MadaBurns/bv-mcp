@@ -7,7 +7,7 @@ import {defaults} from '../src/cli/response-policy';
 import { incidentBytes, type Incident } from '../src/cli/incident-format';
 import { changeBytes, type Change } from '../src/cli/change-format';
 import {operationsBytes,type Operations} from '../src/cli/operations-format';
-import { hashBytes, manifestDigest, signingBytes, type EvidencePack } from '../src/cli/vault-format';
+import { controlReadiness, correctiveActions, type VaultRecord, hashBytes, manifestDigest, signingBytes, type EvidencePack } from '../src/cli/vault-format';
 
 const timestamp = '2026-09-05T00:00:00.000Z';
 
@@ -209,6 +209,52 @@ it('verifies signed operations snapshots, escapes workspace names and flags stal
 describe('monthly business security review', () => {
 	const args = ['evidence', 'review', '2026-09', '--out', 'review.html'];
 	const now = () => new Date('2026-10-01T00:00:00Z');
+	it('uses observation time and breaks exact ties conservatively in either input order', () => {
+		for (const delta of [-1, 0, 1]) {
+			const clear = capture(-2, 'clear');
+			const failed = capture(delta - 2, 'failed');
+			for (const records of [[clear, failed], [failed, clear]]) {
+				const ids = new Set(records.map((r) => r.id));
+				const at = now().getTime();
+				expect(controlReadiness(records, at)[0]?.ready).toBe(delta < 0);
+				expect(correctiveActions(records, ids, at, '2026-10-01')[0]?.verified).toBe(delta < 0);
+			}
+		}
+	});
+
+	it('requires embedded corrections to remain current through the review date', () => {
+		for (const days of [30, 42]) {
+			const record = capture(-days * 86400000, 'clear');
+			const at = now().getTime();
+			record.control!.observedAt = at;
+			for (const through of ['2026-10-01', '2026-10-02']) {
+				const current = days === 30 && through === '2026-10-01';
+				expect(controlReadiness([record], at, through)[0]?.ready).toBe(current);
+				expect(correctiveActions([record], new Set([record.id]), at, through)[0]?.verified).toBe(current);
+			}
+		}
+	});
+
+	function capture(delta: number, result: 'clear' | 'failed'): VaultRecord {
+		const submittedAt = now().getTime();
+		const observedAt = submittedAt + delta;
+		const failed = Number(result === 'failed');
+		return {
+			id: 'EV-12345678-0000-4444-8000-00000000000' + failed,
+			label: 'Proof', month: '2026-09', subject: null, format: 'txt', size: 1, sha256: '0'.repeat(64),
+			submittedBy: 'owner', submittedAt, expires: '2026-11-01',
+			scan: { result: 'clean', at: submittedAt, engine: 'test' },
+			decision: { by: 'reviewer', at: submittedAt, note: 'checked', result: 'verified' },
+			control: {
+				source: 'm365', observedAt, checked: 1, failed, unknown: 0, issues: [],
+				actions: [{
+					id: '12345678-0000-4444-8000-000000000002', owner: 'owner', code: 'test', due: '2026-10-01',
+					failedAt: observedAt - 1, observedAt, result,
+				}],
+			},
+		};
+	}
+
 	it('checks private evidence volumes before extracting or rendering records', async () => {
 		const id = 'EV-12345678-0000-4444-8000-000000000001';
 		const bytes = new TextEncoder().encode('proof');
