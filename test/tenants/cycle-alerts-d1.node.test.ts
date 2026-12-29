@@ -4,7 +4,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { URL } from 'node:url';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { handleTenantCycleAlerts, handleTenantWeeklyRescan } from '../../src/tenants/scheduled-handlers';
+import { handleTenantCycleAlerts, handleTenantWeeklyRescan, weeklyTenantBatch } from '../../src/tenants/scheduled-handlers';
 import { synchronizeCycleProgress } from '../../src/tenants/cycle-progress';
 import { resetTenantResolverCache, resolveTenantUncached } from '../../src/tenants/tenant-resolver';
 import type { TenantCycleAlert } from '../../src/schemas/tenant-alerts';
@@ -772,6 +772,23 @@ describe('Tenant weekly rescan coverage against real D1 (SQ-496)', () => {
 			emitScanCapture(runtimeOptions as never, call.arguments.domain, { score: 81, grade: 'B+' });
 			return { isError: false, content: [{ type: 'text', text: 'ok' }] };
 		});
+	});
+
+	it('rotates the capped weekly window to reach tenant 101 and keeps retries stable', async () => {
+		await registry.batch(
+			Array.from({ length: 100 }, (_, i) =>
+				registry.prepare('INSERT INTO sub_tenants (id, super_tenant_id, name, d1_db_id, created_at) VALUES (?, ?, ?, ?, ?)')
+					.bind('early-' + i, 'super-1', 'Synthetic ' + i, 'db-' + i, 1),
+			),
+		);
+		const now = 101 * WEEK_MS;
+		const first = await weeklyTenantBatch(registry, now);
+		expect(first).toHaveLength(100);
+		expect(await weeklyTenantBatch(registry, now + 1000)).toEqual(first);
+		const second = await weeklyTenantBatch(registry, now + WEEK_MS);
+		expect(second).toHaveLength(100);
+		expect(second[0].id).toBe('tenant-1');
+		expect(new Set([...first, ...second].map((row) => row.id)).size).toBe(101);
 	});
 
 	it('scans all 600 watched domains over two weekly ticks; the second tick picks the 100 the first left', async () => {
