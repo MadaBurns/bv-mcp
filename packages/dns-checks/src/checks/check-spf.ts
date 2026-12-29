@@ -148,28 +148,36 @@ async function getTrustSurfaceDmarcContext(domain: string, queryDNS: DNSQueryFun
 
 const FAMILY_NAMES: Record<AddressFamily, string> = { '4': 'IPv4', '6': 'IPv6' };
 
-/** The words for a domain that every server can send as, when its own record does not end in `+all`. */
-function describeOpenSpf(domain: string, { path, by }: OpenSpf): { title: string; detail: string } {
+/** The finding for a domain that every server can send as, when its own record does not end in `+all`. */
+function openSpfFinding(domain: string, { path, by }: OpenSpf, metadata: Record<string, unknown>): Finding {
 	const via = path.slice(1);
 	const last = via[via.length - 1];
 	if (by === 'all') {
-		return {
-			title: 'Permissive SPF: +all',
-			detail: `The SPF record of ${domain} leads to ${via.join(', then ')}, whose record uses "+all". That allows any server to send email as ${domain}. Remove the include or redirect, or have the owner of ${last} end that record with "-all" or "~all".`,
-		};
+		return createFinding(
+			'spf',
+			'Permissive SPF: +all',
+			'critical',
+			`The SPF record of ${domain} leads to ${via.join(', then ')}, whose record uses "+all". That allows any server to send email as ${domain}. Remove the include or redirect, or have the owner of ${last} end that record with "-all" or "~all".`,
+			metadata,
+		);
 	}
-	const every = `every ${FAMILY_NAMES[by]} address`;
-	const title = `Permissive SPF: ${every}`;
+	const family = FAMILY_NAMES[by];
 	if (last === undefined) {
-		return {
-			title,
-			detail: `The SPF record of ${domain}, with any record it includes or redirects to, allows ${every}. That allows any server to send email as ${domain}, whatever "all" term ends the record. Replace the address range with the addresses of your own mail servers.`,
-		};
+		return createFinding(
+			'spf',
+			`Permissive SPF: every ${family} address`,
+			'critical',
+			`The SPF record of ${domain}, with any record it includes or redirects to, allows every ${family} address. That allows any server to send email as ${domain}, whatever "all" term ends the record. Replace the address range with the addresses of your own mail servers.`,
+			metadata,
+		);
 	}
-	return {
-		title,
-		detail: `The SPF record of ${domain} leads to ${via.join(', then ')}, whose record allows ${every}. That allows any server to send email as ${domain}. Remove the include or redirect, or have the owner of ${last} replace the address range with the addresses of their mail servers.`,
-	};
+	return createFinding(
+		'spf',
+		`Permissive SPF: every ${family} address`,
+		'critical',
+		`The SPF record of ${domain} leads to ${via.join(', then ')}, whose record allows every ${family} address. That allows any server to send email as ${domain}. Remove the include or redirect, or have the owner of ${last} replace the address range with the addresses of their mail servers.`,
+		metadata,
+	);
 }
 
 /** The record without the ranges that the open finding already reports, so that one fault costs marks once. */
@@ -311,14 +319,14 @@ export async function checkSPF(domain: string, queryDNS: DNSQueryFunction, optio
 	const openTerms = openHostTerms(state.targets!);
 	const hosts = await readHostTerms(openTerms, queryDNS, timeout);
 	const open = findOpenSpf(domain, state.targets!, hosts);
-	const openFinding = open && allQualifier !== '+all' ? describeOpenSpf(domain, open) : undefined;
 
 	// Read through `spfAllowsAnySender()`. Only a record that passes everyone carries it: never `?all`,
 	// nor a `+all` that receivers do not reach, such as one beside a second SPF record.
 	const openMetadata = open ? { ...spfMetadata, allowsAnySender: true } : spfMetadata;
+	const openFinding = open && allQualifier !== '+all' ? openSpfFinding(domain, open, openMetadata) : undefined;
 
 	if (openFinding) {
-		findings.push(createFinding('spf', openFinding.title, 'critical', openFinding.detail, openMetadata));
+		findings.push(openFinding);
 	}
 
 	if (allQualifier !== undefined) {
