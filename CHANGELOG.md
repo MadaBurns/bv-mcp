@@ -10,7 +10,7 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ### Fixed
 
-- `check_spf`, `resolve_spf_chain`, `assess_spoofability`, the maturity stage and `explain_finding` treat an SPF record whose addresses cover every server, such as `ip4:0.0.0.0/0`, `ip6:::/0` or `a/0`, like one that ends in `+all`. Scores move; see the dns-checks changelog. `resolve_spf_chain` looks up no addresses, so it does not judge `a/0` or `mx/0`.
+- `check_spf`, `assess_spoofability`, `simulate_attack_paths`, the maturity stage and `explain_finding` treat an SPF record whose addresses cover every server, such as `ip4:0.0.0.0/0`, `ip6:::/0` or `a/0`, like one that ends in `+all`. Scores move; see the dns-checks changelog. `resolve_spf_chain` does so for a range that an include or redirect leads to. It looks up no addresses, so it does not judge `a/0` or `mx/0`.
 
 ## [3.141.0] - 2026-12-29
 
