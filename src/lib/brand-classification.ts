@@ -29,6 +29,7 @@ import {
 	brandPublishedEvidence,
 	clearsReviewGate,
 	clearsTier1GraphEvidence,
+	isGeneratedSeedSignal,
 	namedInBrandSpf,
 	type BrandEvidenceObservation,
 	type NameserverVerification,
@@ -260,10 +261,6 @@ function registrarGap(source: RegistrarSource | undefined): { note: string; reas
 
 function hasSharedInfrastructureSignal(c: CandidateInput): boolean {
 	return c.signals.some((signal) => SHARED_INFRA_SIGNALS.has(signal));
-}
-
-function isGeneratedSeedSignal(signal: string): boolean {
-	return signal === 'markov_gen' || signal === 'active_lookalike';
 }
 
 function nonGeneratedSignals(signals: string[]): string[] {
