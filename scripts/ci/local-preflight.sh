@@ -86,6 +86,7 @@ step 'workflow mirror is current' workflow_drift
 step 'build dns-checks' npm run build --workspace=packages/dns-checks
 step 'lint' npm run lint
 step 'offline chaos harness tests' python3 -m unittest discover -s scripts/chaos -p 'test_*.py'
+step 'maintenance scan tests' python3 -m unittest discover -s scripts/maintenance -p 'test_*.py'
 step 'check:bindings' npm run check:bindings
 step 'check:scoring-contract-change' env SCORING_CONTRACT_BASE_REF="$base_ref" npm run check:scoring-contract-change
 step 'check:dns-checks-version-bump' env DNS_CHECKS_BASE_REF="$base_ref" npm run check:dns-checks-version-bump

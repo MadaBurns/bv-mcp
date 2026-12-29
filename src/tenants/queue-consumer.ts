@@ -31,7 +31,7 @@ import { parseScoringConfigCached } from '../lib/scoring-config';
 import { parseCacheTtl, parsePerCheckTimeout, parseScanTimeout } from '../lib/config';
 import { ScanQueueMessageSchema, TENANT_ID_REGEX, type ScanQueueMessage } from '../schemas/tenant-internal';
 import { synchronizeCycleProgressIfDue } from './cycle-progress';
-import { resolveTenant, type ResolverEnv, type TenantDbHandle, type TenantPreparedStatement } from './tenant-resolver';
+import { resolveTenant, TenantInactiveOrMissingError, type ResolverEnv, type TenantDbHandle, type TenantPreparedStatement } from './tenant-resolver';
 import { certificateIndexOptions, type CertificateIndexEnv } from '../worker/runtime-config';
 import { resolveAccumulatorShardModeFromEnv } from '../lib/profile-accumulator';
 import { computeScoringConfigHash } from '../lib/scoring-version';
@@ -497,6 +497,7 @@ export async function processScanMessage(
 	ctx: {
 		waitUntil: (p: Promise<unknown>) => void;
 		onPoisonAck?: () => void;
+		onResolutionFailure?: () => void;
 		dnsQuery?: DnsQueryFn;
 		/** Test seam: clock for `scans.scan_at` and the stamp. Defaults to `Date.now`. */
 		now?: () => number;
@@ -515,10 +516,18 @@ export async function processScanMessage(
 	let tenant;
 	try {
 		tenant = await resolveTenant(env, parsed.sub_tenant_id);
-	} catch {
-		// Registry or tenant-binding resolution can fail transiently. Retry before
-		// the final attempt so a brief D1/binding outage does not silently drop work.
-		return attempts >= MAX_ATTEMPTS ? 'ack' : 'retry';
+	} catch (err) {
+		if (attempts < MAX_ATTEMPTS) return 'retry';
+		// No tenant DB is available for a marker. Only a confirmed missing or
+		// disabled tenant can be discarded. Leave other failures to queue retries.
+		const terminal = err instanceof TenantInactiveOrMissingError;
+		ctx.onResolutionFailure?.();
+		logError('Tenant resolution failed', {
+			severity: 'error',
+			category: 'tenant.queue',
+			details: { message: 'tenant_queue_resolution_failed', cycleId: parsed.cycle_id, attempts, terminal },
+		});
+		return terminal ? 'ack' : 'retry';
 	}
 
 	// Phase 4: the resolver returns a backend-agnostic handle; an absent backend
@@ -674,7 +683,7 @@ export async function handleScanQueue(
 	batch: MessageBatch<unknown>,
 	env: ScanQueueConsumerEnv,
 	ctx: ExecutionContext,
-	counters?: { poison: number },
+	counters?: { poison: number; resolutionFailures?: number },
 ): Promise<void> {
 	for (const message of batch.messages) {
 		const attempts = message.attempts ?? 1;
@@ -682,6 +691,9 @@ export async function handleScanQueue(
 		try {
 			outcome = await processScanMessage(message.body, attempts, env, {
 				waitUntil: (p) => ctx.waitUntil(p),
+				onResolutionFailure: () => {
+					if (counters) counters.resolutionFailures = (counters.resolutionFailures ?? 0) + 1;
+				},
 				onPoisonAck: counters
 					? () => {
 							counters.poison += 1;

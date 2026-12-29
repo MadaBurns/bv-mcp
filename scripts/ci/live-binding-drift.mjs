@@ -27,6 +27,7 @@
 // (an empty live set is never reported as clean).
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { WRANGLER_CLI, WRANGLER_TIMEOUT_MS } from './wrangler-command.mjs';
 import { readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -159,9 +160,18 @@ function parseArgs(argv) {
 	return args;
 }
 
-function wranglerJson(args) {
+/**
+ * @param {string[]} args
+ * @param {(file: string, argv: string[], opts: import('node:child_process').ExecFileSyncOptionsWithStringEncoding) => string} [run]
+ */
+export function wranglerJson(args, run = execFileSync) {
 	return JSON.parse(
-		execFileSync('npx', ['wrangler', ...args, '--json'], { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }),
+		run(process.execPath, [WRANGLER_CLI, ...args, '--json'], {
+			cwd: repoRoot,
+			encoding: 'utf8',
+			stdio: ['ignore', 'pipe', 'ignore'],
+			timeout: WRANGLER_TIMEOUT_MS,
+		}),
 	);
 }
 

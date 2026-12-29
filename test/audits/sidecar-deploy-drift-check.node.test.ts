@@ -21,6 +21,7 @@
  * safe only because that file guards its `main()` behind an argv check.
  */
 
+import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -58,15 +59,15 @@ describe('sidecar drift CLI — process contract', () => {
 	it('reads bv-whois by its explicit pinned `--name` (read-only `wrangler deployments list --json`)', () => {
 		const spawn = fakeSpawn((command) => ({
 			status: 0,
-			stdout: command === 'npx' ? OK_DEPLOYMENTS : '',
+			stdout: command === process.execPath ? OK_DEPLOYMENTS : '',
 			stderr: '',
 		}));
 
 		probeSidecar(WHOIS, spawn);
 
 		const [command, args] = spawn.mock.calls[0]!;
-		expect(command).toBe('npx');
-		expect(args).toEqual(['wrangler', 'deployments', 'list', '--json', '--name', 'bv-whois']);
+		expect(command).toBe(process.execPath);
+		expect(args).toEqual([createRequire(import.meta.url).resolve('wrangler'), 'deployments', 'list', '--json', '--name', 'bv-whois']);
 		// Explicitly: nothing that mutates. The name is pinned next to the cf config and the SSOT audit
 		// below proves it equals the config's `name`, so the read and the `cf deploy` write cannot
 		// disagree about which Worker this is.
@@ -79,15 +80,15 @@ describe('sidecar drift CLI — process contract', () => {
 	it('reads bv-infra-probe by its explicit pinned `--name` (Wrangler cannot load its cf config)', () => {
 		const spawn = fakeSpawn((command) => ({
 			status: 0,
-			stdout: command === 'npx' ? OK_DEPLOYMENTS : '',
+			stdout: command === process.execPath ? OK_DEPLOYMENTS : '',
 			stderr: '',
 		}));
 
 		probeSidecar(INFRA_PROBE, spawn);
 
 		const [command, args] = spawn.mock.calls[0]!;
-		expect(command).toBe('npx');
-		expect(args).toEqual(['wrangler', 'deployments', 'list', '--json', '--name', 'bv-infra-probe']);
+		expect(command).toBe(process.execPath);
+		expect(args).toEqual([createRequire(import.meta.url).resolve('wrangler'), 'deployments', 'list', '--json', '--name', 'bv-infra-probe']);
 		expect(args).not.toContain('--config');
 		expect(args).not.toContain('deploy');
 		expect(args).not.toContain('upload');
@@ -107,13 +108,13 @@ describe('sidecar drift CLI — process contract', () => {
 	});
 
 	it('exports the argv prefix as data so it cannot drift silently', () => {
-		expect([...WRANGLER_DEPLOYMENTS_ARGV]).toEqual(['wrangler', 'deployments', 'list', '--json']);
+		expect([...WRANGLER_DEPLOYMENTS_ARGV]).toEqual([createRequire(import.meta.url).resolve('wrangler'), 'deployments', 'list', '--json']);
 	});
 
 	it('reads git history for the watched paths against HEAD, not origin/main', () => {
 		// `deploy:prod` uploads the WORKING TREE, and check:deploy-freshness has
 		// already proven HEAD ⊇ origin/main by the time this gate runs.
-		const spawn = fakeSpawn((command) => ({ status: 0, stdout: command === 'npx' ? OK_DEPLOYMENTS : '', stderr: '' }));
+		const spawn = fakeSpawn((command) => ({ status: 0, stdout: command === process.execPath ? OK_DEPLOYMENTS : '', stderr: '' }));
 		probeSidecar(WHOIS, spawn);
 
 		const [command, args] = spawn.mock.calls[1]!;
@@ -128,7 +129,7 @@ describe('sidecar drift CLI — process contract', () => {
 		// With a bad token wrangler exits 1 but still prints ~199 bytes of auth
 		// banner on STDOUT. Status is the only reliable signal.
 		const spawn = fakeSpawn((command) =>
-			command === 'npx'
+			command === process.execPath
 				? {
 						status: 1,
 						stdout: '📎 It looks like you are authenticating Wrangler via a custom API token.',
@@ -147,9 +148,9 @@ describe('sidecar drift CLI — process contract', () => {
 	});
 
 	it('a wrangler call that times out BLOCKS and names the timeout (#SQ-25)', () => {
-		const timeoutError = Object.assign(new Error('spawnSync npx ETIMEDOUT'), { code: 'ETIMEDOUT' });
+		const timeoutError = Object.assign(new Error('spawnSync node ETIMEDOUT'), { code: 'ETIMEDOUT' });
 		const spawn = fakeSpawn((command) =>
-			command === 'npx' ? { status: null, stdout: '', stderr: '', error: timeoutError } : { status: 0, stdout: '', stderr: '' },
+			command === process.execPath ? { status: null, stdout: '', stderr: '', error: timeoutError } : { status: 0, stdout: '', stderr: '' },
 		);
 
 		const probe = probeSidecar(WHOIS, spawn);
@@ -163,7 +164,7 @@ describe('sidecar drift CLI — process contract', () => {
 
 	it('a wrangler call killed with SIGTERM (timeout, no ETIMEDOUT error) still BLOCKS (#SQ-25)', () => {
 		const spawn = fakeSpawn((command) =>
-			command === 'npx' ? { status: null, stdout: '', stderr: '', signal: 'SIGTERM' } : { status: 0, stdout: '', stderr: '' },
+			command === process.execPath ? { status: null, stdout: '', stderr: '', signal: 'SIGTERM' } : { status: 0, stdout: '', stderr: '' },
 		);
 
 		const probe = probeSidecar(WHOIS, spawn);
@@ -172,8 +173,8 @@ describe('sidecar drift CLI — process contract', () => {
 
 	it('a wrangler that will not launch BLOCKS', () => {
 		const spawn = vi.fn((command: string) =>
-			command === 'npx'
-				? { status: null, stdout: '', stderr: '', error: new Error('spawn npx ENOENT') }
+			command === process.execPath
+				? { status: null, stdout: '', stderr: '', error: new Error('spawn node ENOENT') }
 				: { status: 0, stdout: '', stderr: '' },
 		) as never;
 		const verdict = runSidecarDriftCheck(spawn, {});
@@ -183,7 +184,7 @@ describe('sidecar drift CLI — process contract', () => {
 
 	it('a failed `git log` BLOCKS rather than degrading to an empty commit list', () => {
 		const spawn = fakeSpawn((command) =>
-			command === 'npx'
+			command === process.execPath
 				? { status: 0, stdout: OK_DEPLOYMENTS, stderr: '' }
 				: { status: 128, stdout: '', stderr: 'fatal: not a git repository' },
 		);
@@ -193,7 +194,7 @@ describe('sidecar drift CLI — process contract', () => {
 	});
 
 	it('passes only when every sidecar probes clean, and honours the override env', () => {
-		const clean = fakeSpawn((command) => ({ status: 0, stdout: command === 'npx' ? OK_DEPLOYMENTS : '', stderr: '' }));
+		const clean = fakeSpawn((command) => ({ status: 0, stdout: command === process.execPath ? OK_DEPLOYMENTS : '', stderr: '' }));
 		expect(runSidecarDriftCheck(clean, {}).code).toBe('fresh');
 
 		const broken = fakeSpawn(() => ({ status: 1, stdout: '', stderr: 'nope' }));
@@ -208,7 +209,7 @@ describe('sidecar drift CLI — process contract', () => {
 		// the ORIGINAL side-branch commit (and its side-branch committer date), not
 		// the merge that landed it on main — `--first-parent` is what fixes that
 		// (see the real temp-repo reproduction below).
-		const spawn = fakeSpawn((command) => ({ status: 0, stdout: command === 'npx' ? OK_DEPLOYMENTS : '', stderr: '' }));
+		const spawn = fakeSpawn((command) => ({ status: 0, stdout: command === process.execPath ? OK_DEPLOYMENTS : '', stderr: '' }));
 		probeSidecar(WHOIS, spawn);
 
 		const [command, args] = spawn.mock.calls[1]!;
@@ -270,7 +271,7 @@ describe('verifyHeadContainsUpstream — HEAD ⊇ origin/main proof (#981 item 1
 		const spawn = fakeSpawn((command, args) => {
 			if (command === 'git' && args[0] === 'fetch') return { status: 0, stdout: '', stderr: '' };
 			if (command === 'git' && args[0] === 'merge-base') return { status: 1, stdout: '', stderr: '' }; // HEAD behind
-			if (command === 'npx') return { status: 0, stdout: OK_DEPLOYMENTS, stderr: '' };
+			if (command === process.execPath) return { status: 0, stdout: OK_DEPLOYMENTS, stderr: '' };
 			return { status: 0, stdout: '', stderr: '' }; // git log: no drift visible from a stale HEAD
 		});
 
@@ -284,7 +285,7 @@ describe('verifyHeadContainsUpstream — HEAD ⊇ origin/main proof (#981 item 1
 		// git-freshness override (BV_ALLOW_STALE_DEPLOY) must not reach it.
 		const spawn = fakeSpawn((command, args) => {
 			if (command === 'git' && args[0] === 'merge-base') return { status: 1, stdout: '', stderr: '' };
-			if (command === 'npx') return { status: 0, stdout: OK_DEPLOYMENTS, stderr: '' };
+			if (command === process.execPath) return { status: 0, stdout: OK_DEPLOYMENTS, stderr: '' };
 			return { status: 0, stdout: '', stderr: '' };
 		});
 		expect(runSidecarDriftCheck(spawn, { BV_ALLOW_STALE_SIDECARS: '1' }).code).toBe('override');
@@ -293,7 +294,7 @@ describe('verifyHeadContainsUpstream — HEAD ⊇ origin/main proof (#981 item 1
 	it("a probe's own failure reason is reported over the shared HEAD-ancestry reason", () => {
 		const spawn = fakeSpawn((command, args) => {
 			if (command === 'git' && args[0] === 'merge-base') return { status: 1, stdout: '', stderr: '' };
-			if (command === 'npx') return { status: 1, stdout: '', stderr: 'Authentication error [code: 10000]' };
+			if (command === process.execPath) return { status: 1, stdout: '', stderr: 'Authentication error [code: 10000]' };
 			return { status: 0, stdout: '', stderr: '' };
 		});
 		const verdict = runSidecarDriftCheck(spawn, {});
@@ -352,7 +353,7 @@ describe('probeSidecar uses the merge date, not the side-branch committer date (
 			// Deployed BETWEEN the two dates — the exact #526 shape.
 			const deployedAt = '2026-07-22T00:00:00+12:00';
 			const spawn = fakeSpawn((command, args) => {
-				if (command === 'npx') return { status: 0, stdout: JSON.stringify([{ created_on: deployedAt }]), stderr: '' };
+				if (command === process.execPath) return { status: 0, stdout: JSON.stringify([{ created_on: deployedAt }]), stderr: '' };
 				try {
 					return { status: 0, stdout: execFileSync(command, args, { cwd: repo, encoding: 'utf8' }), stderr: '' };
 				} catch (error) {
@@ -408,7 +409,7 @@ describe('probeSidecar ignores test-only commits under a watched directory (3.11
 				deployCommand: 'npm run deploy:fixture',
 			};
 			const spawn = fakeSpawn((command, args) => {
-				if (command === 'npx') return { status: 0, stdout: JSON.stringify([{ created_on: '2026-02-01T00:00:00Z' }]), stderr: '' };
+				if (command === process.execPath) return { status: 0, stdout: JSON.stringify([{ created_on: '2026-02-01T00:00:00Z' }]), stderr: '' };
 				return { status: 0, stdout: execFileSync(command, args, { cwd: repo, encoding: 'utf8' }), stderr: '' };
 			});
 

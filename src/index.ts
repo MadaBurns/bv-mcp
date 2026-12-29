@@ -1755,7 +1755,7 @@ export default {
 		// SQ-196: scanner-queue poison-message acks (schema-parse failures) are
 		// counted here so the queue_batch AE row's failureCount reflects them even
 		// though handleScanQueue itself ack/retries per-message without throwing.
-		const scanQueueCounters = { poison: 0 };
+		const scanQueueCounters = { poison: 0, resolutionFailures: 0 };
 		// Messages this dispatch destroyed because a binding it needs is
 		// unprovisioned. Counted into the AE row's `failureCount` — NOT into
 		// `outcome`, which stays 'ok' because nothing threw and Cloudflare therefore
@@ -1932,12 +1932,12 @@ export default {
 				messageCount,
 				// Whole-batch throw → every message will be retried; report the batch
 				// size as the failure count. A clean dispatch reports its scanner-queue
-				// poison-message ack count (SQ-196), 0 for every other handler.
+				// poison acks (SQ-196) and exhausted tenant resolution failures.
 				// Binding-missing acks join that same counter: they are per-message
 				// destroys without a throw, which is exactly the shape `queryQueueFailures`
 				// exists to catch, and `outcome` cannot represent it (nothing threw, so
 				// Cloudflare will not redeliver).
-				failureCount: queueOutcome === 'error' ? messageCount : scanQueueCounters.poison + bindingDrops,
+				failureCount: queueOutcome === 'error' ? messageCount : scanQueueCounters.poison + scanQueueCounters.resolutionFailures + bindingDrops,
 			});
 		}
 	},

@@ -9,7 +9,8 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { compareLiveBindings, expectedBindings, liveBindings, main, scanCodeEnvNames } from '../../scripts/ci/live-binding-drift.mjs';
+import { createRequire } from 'node:module';
+import { wranglerJson, compareLiveBindings, expectedBindings, liveBindings, main, scanCodeEnvNames } from '../../scripts/ci/live-binding-drift.mjs';
 import { mergeOverlay, parseJsonc } from '../../scripts/lib/overlay-merge.mjs';
 import { readFileSync } from 'node:fs';
 
@@ -17,6 +18,20 @@ import { readFileSync } from 'node:fs';
 type Json = Record<string, any>;
 
 const root = process.cwd();
+it('runs the installed Wrangler via Node with bounded, shell-free JSON reads', () => {
+	const args = ['deployments', 'status', '--name', 'example'];
+	const calls: unknown[][] = [];
+	expect(wranglerJson(args, (...call: unknown[]) => {
+		calls.push(call);
+		return '{"versions":[]}';
+	})).toEqual({ versions: [] });
+	expect(calls).toEqual([[
+		process.execPath,
+		[createRequire(import.meta.url).resolve('wrangler'), ...args, '--json'],
+		{ cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 30_000 },
+	]]);
+});
+
 const publicPath = join(root, 'wrangler.jsonc');
 const examplePath = join(root, 'wrangler.private.example.jsonc');
 const merged = (): Json => mergeOverlay(parseJsonc(readFileSync(publicPath, 'utf8')), parseJsonc(readFileSync(examplePath, 'utf8')));

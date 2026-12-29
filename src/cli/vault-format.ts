@@ -65,51 +65,71 @@ export const recordSchema = vaultInput
 		(r) => !r.decision || (r.decision.by !== r.submittedBy && r.decision.by !== r.subject?.assignedTo && r.decision.at >= r.submittedAt),
 	);
 export type VaultRecord = z.infer<typeof recordSchema>;
+type Correction = NonNullable<NonNullable<VaultRecord['control']>['actions']>[number];
+const proofLifetime = 30 * 86400000;
+
+function currentCorrection(action: Correction, record: VaultRecord, through: string) {
+	return (
+		action.result === 'clear' &&
+		action.owner !== record.decision?.by &&
+		action.observedAt <= record.submittedAt &&
+		Date.parse(through) <= action.observedAt + proofLifetime
+	);
+}
+
+type Capture = { record: VaultRecord; observedAt: number; accepted: boolean };
+
+// An exact timestamp tie must never hide an unresolved finding. Use the
+// immutable record ID only when both observations agree on readiness.
+function supersedes(next: Capture, prior: Capture | undefined) {
+	if (!prior) return true;
+	if (next.record.submittedAt !== prior.record.submittedAt) return next.record.submittedAt > prior.record.submittedAt;
+	if (next.observedAt !== prior.observedAt) return next.observedAt > prior.observedAt;
+	if (next.accepted !== prior.accepted) return !next.accepted;
+	return next.record.id > prior.record.id;
+}
+
 /** Keep older findings in the signed history, but gate readiness on the latest capture per scope. */
 export function controlReadiness(records: VaultRecord[], now: number, through = new Date(now).toISOString().slice(0, 10)) {
-	const latest = new Map<string, VaultRecord>();
-	for (const r of records) {
-		if (!r.control) continue;
-		const key = JSON.stringify([r.control.source, r.subject?.id ?? null]);
-		const prior = latest.get(key);
-		if (!prior || prior.submittedAt < r.submittedAt) latest.set(key, r);
-	}
-	return [...latest.values()].map((r) => {
-		const c = r.control!;
-		const status = statusOf(r, now);
-		const ready =
-			status === 'verified' &&
+	const latest = new Map<string, Capture>();
+	for (const record of records) {
+		const c = record.control;
+		if (!c) continue;
+		const key = JSON.stringify([c.source, record.subject?.id ?? null]);
+		const accepted =
+			statusOf(record, now) === 'verified' &&
 			!c.failed &&
 			!c.unknown &&
-			!c.actions?.some((a) => a.result !== 'clear' || a.observedAt > r.submittedAt || a.owner === r.decision?.by) &&
-			r.expires >= through &&
-			c.observedAt <= r.submittedAt &&
-			r.submittedAt <= now &&
-			Date.parse(through) <= c.observedAt + 30 * 86400000;
-		return { ...c, id: r.id, subjectId: r.subject?.id ?? null, expires: r.expires, status, ready };
-	});
+			!c.actions?.some((a) => !currentCorrection(a, record, through)) &&
+			record.expires >= through &&
+			c.observedAt <= record.submittedAt &&
+			record.submittedAt <= now &&
+			Date.parse(through) <= c.observedAt + proofLifetime;
+		const capture = { record, observedAt: c.observedAt, accepted };
+		if (supersedes(capture, latest.get(key))) latest.set(key, capture);
+	}
+	return [...latest.values()].map(({ record: r, accepted: ready }) => ({
+		...r.control!, id: r.id, subjectId: r.subject?.id ?? null, expires: r.expires, status: statusOf(r, now), ready,
+	}));
 }
 /** A reviewed observation proves a source result. The live ledger separately requires acknowledgement. */
 export function correctiveActions(records: VaultRecord[], included: Set<string>, now: number, through: string) {
-	const history = new Map<string, { record: VaultRecord; action: NonNullable<NonNullable<VaultRecord['control']>['actions']>[number] }>();
+	const history = new Map<string, Capture & { action: Correction }>();
 	for (const record of records) {
 		for (const action of record.control?.actions ?? []) {
-			const prior = history.get(action.id);
-			if (!prior || prior.record.submittedAt < record.submittedAt) history.set(action.id, { record, action });
+			const accepted =
+				currentCorrection(action, record, through) &&
+				statusOf(record, now) === 'verified' &&
+				record.expires >= through &&
+				record.submittedAt <= now &&
+				included.has(record.id);
+			const capture = { record, action, observedAt: action.observedAt, accepted };
+			if (supersedes(capture, history.get(action.id))) history.set(action.id, capture);
 		}
 	}
 	return [...history.values()]
-		.map(({ record, action }) => {
+		.map(({ record, action, accepted: verified }) => {
 			const status = statusOf(record, now);
-			const verified =
-				action.result === 'clear' &&
-				status === 'verified' &&
-				record.expires >= through &&
-				record.submittedAt <= now &&
-				action.observedAt <= record.submittedAt &&
-				Date.parse(through) <= action.observedAt + 30 * 86400000 &&
-				record.decision?.by !== action.owner &&
-				included.has(record.id);
 			const next =
 				action.result === 'failed'
 					? 'Correct the source record'

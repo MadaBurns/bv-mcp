@@ -137,10 +137,17 @@ const INSERT_CYCLE_SQL = `
 const RECENT_CYCLE_SQL = 'SELECT id FROM tenant_cycles WHERE sub_tenant_id = ? AND started_at > ? ORDER BY started_at DESC LIMIT 1';
 const INCREMENT_ERRORED_SQL =
 	'UPDATE tenant_cycles SET errored_total = errored_total + ? WHERE id = ?';
+// Rotate one bounded page per 15-minute tick. A retrying page cannot
+// monopolize reconciliation or delivery. Stable IDs break started_at ties.
+const ALERT_TICK_MS = 15 * 60 * 1000;
+function cyclePage(comparison: '<' | '>=', order: 'ASC' | 'DESC'): string {
+	const filter = `FROM tenant_cycles WHERE alert_sent_at IS NULL AND completed_total + errored_total ${comparison} expected_total`;
+	const size = MAX_CYCLES_PER_ALERT_TICK;
+	return `${filter} ORDER BY started_at ${order}, id ASC
+		LIMIT ? OFFSET (? % MAX(1, (SELECT (COUNT(*) + ${size - 1}) / ${size} ${filter}))) * ${size}`;
+}
 const UNSETTLED_CYCLES_SQL = `
-	SELECT id, super_tenant_id, sub_tenant_id, started_at FROM tenant_cycles
-	WHERE alert_sent_at IS NULL AND completed_total + errored_total < expected_total
-	ORDER BY started_at DESC LIMIT ?
+	SELECT id, super_tenant_id, sub_tenant_id, started_at ${cyclePage('<', 'DESC')}
 `;
 /**
  * A cycle still short of `expected_total` this long after it started will not
@@ -177,11 +184,7 @@ const FIND_BASELINE_CYCLE_SQL =
 	'SELECT id FROM tenant_cycles WHERE sub_tenant_id = ? AND alert_sent_at IS NOT NULL ORDER BY started_at DESC LIMIT 1';
 const PENDING_CYCLES_SQL = `
 	SELECT id, super_tenant_id, sub_tenant_id, started_at, expected_total, completed_total, errored_total, baseline_cycle_id
-	FROM tenant_cycles
-	WHERE alert_sent_at IS NULL
-	  AND completed_total + errored_total >= expected_total
-	ORDER BY started_at ASC
-	LIMIT ?
+	${cyclePage('>=', 'ASC')}
 `;
 // Guarded so only the sweep whose UPDATE changes the row owns the cycle's alert
 // stage. Overlapping sweeps can both list the same pending cycle (SQ-197).
@@ -878,11 +881,11 @@ async function abandonCycleIfPastRetryBudget(
  * Per-cycle alert sweep. Runs alongside the existing fuzzing scan on the
  * 15-minute trigger.
  *
- * First, every unsettled cycle is reconciled against its tenant D1. Past
+ * First, reconcile a page of unsettled cycles against tenant D1. Past
  * {@link STALLED_CYCLE_SETTLE_MS} a measured cycle is settled partial, and one
  * whose progress cannot be read is escalated once as unreconcilable.
  *
- * For each settled cycle without an alert:
+ * For each settled cycle on this tick’s pending page:
  *   1. Pull current findings (`scan_id IN (SELECT id FROM scans WHERE cycle_id = ?)`)
  *   2. Pull each measured domain's latest successful prior findings when a
  *      baseline exists; skipped and failed domains retain their prior knowledge.
@@ -912,12 +915,13 @@ export async function handleTenantCycleAlerts(
 
 	const now = options.now ?? (() => Date.now());
 	const send = options.sendAlert ?? sendTenantAlert;
+	const tick = Math.floor(now() / ALERT_TICK_MS);
 
 	// Recover completion writes lost during a registry outage, including when the
 	// queue exhausted delivery retries after the tenant scan was already durable.
 	try {
 		const unsettled = await env.TENANT_REGISTRY_DB.prepare(UNSETTLED_CYCLES_SQL)
-			.bind(MAX_CYCLES_PER_ALERT_TICK)
+			.bind(MAX_CYCLES_PER_ALERT_TICK, tick)
 			.all<UnsettledCycleRow>();
 		for (const cycle of unsettled.results ?? []) {
 			const stalled = now() - cycle.started_at > STALLED_CYCLE_SETTLE_MS;
@@ -954,7 +958,7 @@ export async function handleTenantCycleAlerts(
 	let pending: PendingCycleRow[];
 	try {
 		const result = await env.TENANT_REGISTRY_DB.prepare(PENDING_CYCLES_SQL)
-			.bind(MAX_CYCLES_PER_ALERT_TICK)
+			.bind(MAX_CYCLES_PER_ALERT_TICK, tick)
 			.all<PendingCycleRow>();
 		pending = result.results ?? [];
 	} catch (err) {

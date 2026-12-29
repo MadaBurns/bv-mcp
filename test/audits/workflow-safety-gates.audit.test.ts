@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import ciWorkflow from '../../.github/workflows/ci.yml?raw';
+import localPreflight from '../../scripts/ci/local-preflight.sh?raw';
 import securityWorkflow from '../../.github/workflows/security.yml?raw';
 import hygieneWorkflow from '../../.github/workflows/repo-hygiene.yml?raw';
 import registryDriftWorkflow from '../../.github/workflows/registry-drift-check.yml?raw';
@@ -14,6 +16,12 @@ const activeWorkflowModules = import.meta.glob('../../.github/workflows/*.yml', 
 const activeWorkflows = Object.entries(activeWorkflowModules) as Array<[string, string]>;
 
 describe('workflow safety gates', () => {
+	it('runs maintenance scan regressions in CI and local preflight', () => {
+		const command = "python3 -m unittest discover -s scripts/maintenance -p 'test_*.py'";
+		expect(ciWorkflow).toContain('run: ' + command);
+		expect(localPreflight).toContain("step 'maintenance scan tests' " + command);
+	});
+
 	it('dns-checks publication leaves an explicit manual promotion handoff without cross-repo credentials or dispatch', () => {
 		expect(dnsChecksReleaseWorkflow).toContain('Record manual bv-web-prod promotion handoff');
 		expect(dnsChecksReleaseWorkflow).toContain('Manual bv-web-prod promotion required');

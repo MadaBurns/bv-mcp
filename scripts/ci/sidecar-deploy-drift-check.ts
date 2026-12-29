@@ -19,7 +19,7 @@
  */
 
 import { spawnSync as nodeSpawnSync } from 'node:child_process';
-import { createRequire } from 'node:module';
+import { WRANGLER_CLI, WRANGLER_TIMEOUT_MS } from './wrangler-command.mjs';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
@@ -43,7 +43,7 @@ import {
  * never inferred; the audit pins each one to the `name` in its config, which is
  * also what the deploy commands use, so the read and the write cannot disagree.
  */
-export const WRANGLER_DEPLOYMENTS_ARGV = ['wrangler', 'deployments', 'list', '--json'] as const;
+export const WRANGLER_DEPLOYMENTS_ARGV = [WRANGLER_CLI, 'deployments', 'list', '--json'] as const;
 
 /** `git log` format: `<sha>\t<committer date ISO>\t<subject>`; `%x09` is a literal tab. */
 export const GIT_LOG_FORMAT = '--format=%H%x09%cI%x09%s';
@@ -57,7 +57,6 @@ const UPSTREAM = 'origin/main';
  * the full 30s network budget; `git log`/`git merge-base` are purely local
  * and get a much shorter leash.
  */
-const WRANGLER_TIMEOUT_MS = 30_000;
 const GIT_FETCH_TIMEOUT_MS = 30_000;
 const GIT_LOCAL_TIMEOUT_MS = 5_000;
 
@@ -89,10 +88,7 @@ export function probeSidecar(target: SidecarTarget, spawnSync: SpawnSyncLike = n
 	let deployedAtMs: number | null = null;
 	let unverifiedReason: string | null = null;
 
-	// npx.cmd is not a native executable. Use Wrangler's CLI entry point on Windows.
-	const direct = process.platform === 'win32' && spawnSync === nodeSpawnSync;
-	const prefix = direct ? [createRequire(import.meta.url).resolve('wrangler'), ...WRANGLER_DEPLOYMENTS_ARGV.slice(1)] : WRANGLER_DEPLOYMENTS_ARGV;
-	const listed = spawnSync(direct ? process.execPath : 'npx', [...prefix, ...target.deploymentsSelector], {
+	const listed = spawnSync(process.execPath, [...WRANGLER_DEPLOYMENTS_ARGV, ...target.deploymentsSelector], {
 		encoding: 'utf8',
 		timeout: WRANGLER_TIMEOUT_MS,
 	});
