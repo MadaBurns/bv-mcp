@@ -45,27 +45,28 @@ const sidecarEntries = Object.entries(sidecars);
  * three relationship buckets, regardless of nesting (ownedPortfolio nests
  * tenantDeclared/graphSurfaced/declaredEvidence/inferred sub-arrays).
  */
-function* walkLeaves(value: unknown, path = ''): Generator<{ path: string; key: string; value: unknown }> {
-	if (value === null || value === undefined) return;
+function* walkLeaves(value: unknown, path = '', key = path): Generator<{ path: string; key: string; value: unknown }> {
 	if (Array.isArray(value)) {
 		for (let i = 0; i < value.length; i++) {
-			yield* walkLeaves(value[i], `${path}[${i}]`);
+			yield* walkLeaves(value[i], `${path}[${i}]`, String(i));
 		}
-		return;
-	}
-	if (typeof value === 'object') {
-		for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-			const childPath = path ? `${path}.${k}` : k;
-			if (v !== null && typeof v === 'object') {
-				yield* walkLeaves(v, childPath);
-			} else {
-				yield { path: childPath, key: k, value: v };
-			}
+	} else if (value !== null && typeof value === 'object') {
+		for (const [k, v] of Object.entries(value)) {
+			yield* walkLeaves(v, path ? `${path}.${k}` : k, k);
 		}
+	} else {
+		yield { path, key, value };
 	}
 }
 
 describe('brand-discovery sidecar registrar-label hygiene', () => {
+	it('visits primitive labels inside nested arrays as well as object properties', () => {
+		const paths = [...walkLeaves({ labels: [['lookup_failed'], { registrar: 'lookup_failed' }] })]
+			.filter((leaf) => leaf.value === 'lookup_failed')
+			.map((leaf) => leaf.path);
+		expect(paths).toEqual(['labels[0][0]', 'labels[1].registrar']);
+	});
+
 	it('discovers sidecars to audit (or no-ops cleanly in CI without reports/)', () => {
 		// Smoke: when sidecars exist, count must be > 0 and finite.
 		expect(Array.isArray(sidecarEntries)).toBe(true);
