@@ -52,6 +52,14 @@ const NOTHING = 'No action is needed for this finding.';
 const ROWS: Record<string, Row[]> = {
 	SPF: [
 		[
+			'ALLOWS_EVERY_ADDRESS',
+			/\ballows every IPv[46] address/i,
+			'SPF Lets Any Server Send Through an Address Range',
+			'The address ranges in this domain\'s SPF record, or in a record it includes or redirects to, cover every IPv4 or every IPv6 address. Every server that sends over that protocol passes SPF for this domain, whatever "all" term ends the record.',
+			'Replace the range with the addresses of the servers that send your mail. When the range is in an included or redirected record, remove the include or redirect until its owner has fixed it.',
+			'Any server can send mail that passes SPF for this domain, and that pass can satisfy DMARC.',
+		],
+		[
 			'TARGET_ALLOWS_ANY',
 			/\bThe SPF record of \S+ leads to /i,
 			'SPF Lets Any Server Send Through an Include or Redirect',

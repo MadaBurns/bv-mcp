@@ -64,7 +64,7 @@ function unmeasured(category: CheckCategory): CheckResult {
 }
 
 describe('open SPF earns no credit', () => {
-	it.each(['v=spf1 +all', 'v=spf1 redirect=_spf.example.net'])('mail ladder: %s with DMARC p=reject stays at stage 0', async (record) => {
+	it.each(['v=spf1 +all', 'v=spf1 redirect=_spf.example.net', 'v=spf1 ip4:0.0.0.0/0 -all'])('mail ladder: %s with DMARC p=reject stays at stage 0', async (record) => {
 		const spfCheck = await checkSPF(DOMAIN, txt({ [DOMAIN]: [record], '_spf.example.net': ['v=spf1 +all'] }));
 		const stage = computeMaturityStage([spfCheck, await dmarc('v=DMARC1; p=reject')]);
 		expect(stage.stage).toBe(0);

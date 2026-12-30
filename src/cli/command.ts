@@ -732,12 +732,12 @@ async function verifyChange(parsed: ParsedArgs, deps: CliDependencies, path: str
 		);
 		if (
 			applied &&
-			change.approved &&
+			change.verifiedAt !== null &&
 			action?.verified &&
 			action.source === 'm365' &&
 			action.code === change.policy &&
-			action.failedAt >= change.approved.at &&
-			action.observedAt > change.approved.at &&
+			action.failedAt <= change.requested.at &&
+			action.observedAt >= change.verifiedAt &&
 			action.owner === change.requested.by
 		)
 			evidence = action.record;
@@ -951,7 +951,8 @@ const runVault: CommandHandler = async (parsed, _rest, deps) => {
 	const required = parsed.values.get('--require')?.split(',') ?? [];
 	if(required.some(s=>!['m365','psa','remediation'].includes(s)))throw new CliUsageError('Expected m365, psa or remediation in --require');
 	const missing=required.filter(s=>!controls.some(c=>c.source===s));
-	const controlsReady=!!controls.length && !missing.length && !expired && volumes.size===manifest.volumes && controls.every(c=>c.ready&&included.has(c.id));
+	const sharingValid = !manifest.disclosure || manifest.disclosure.expiresAt > Math.max(now, Date.parse(through));
+	const controlsReady=!!controls.length && !missing.length && sharingValid && volumes.size===manifest.volumes && controls.every(c=>c.ready&&included.has(c.id));
 	if(mode==='remediation'){
 		const proofReady=controlsReady && actions.length>0 && actions.every(a=>a.verified);
 		await emit(deps.io,parsed,JSON.stringify({signature:'verified',month:manifest.month,through,expired,missing,proofReady,actions},null,2));

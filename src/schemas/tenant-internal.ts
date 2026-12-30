@@ -48,10 +48,10 @@ export type PortfolioRequest = z.infer<typeof PortfolioRequestSchema>;
 /**
  * POST /internal/tenants/scan request body.
  *
- * All four fields are optional. Resolution priority inside the handler:
+ * Only known options are accepted. A typo must never select the watched portfolio.
  *   1. `domain_ids` → look up rows from per-tenant `domains` table
  *   2. `domains` → use the explicit list (validated via `validateDomain`)
- *   3. neither → fan out across the full portfolio (everything in `domains`)
+ *   3. neither → fan out across the watched portfolio
  */
 export const ScanRequestSchema = z
 	.object({
@@ -70,7 +70,11 @@ export const ScanRequestSchema = z
 		 */
 		mode: z.enum(['sync', 'queue']).optional(),
 	})
-	.passthrough();
+	.strict()
+	.refine((body) => !(body.domain_ids && body.domains), {
+		path: ['domains'],
+		message: 'Choose either domains or domain_ids',
+	});
 
 export type ScanRequest = z.infer<typeof ScanRequestSchema>;
 

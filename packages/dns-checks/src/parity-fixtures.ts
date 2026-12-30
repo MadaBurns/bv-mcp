@@ -40,7 +40,7 @@ export interface DmarcParityFixture {
 }
 
 /** Must equal the package version (asserted by both repos' version-lock). */
-export const PARITY_CORPUS_VERSION = '2.21.2';
+export const PARITY_CORPUS_VERSION = '2.22.0';
 
 /**
  * MX parity fixture. No-MX scoring is SPF-context (NIST SP 800-177r1 §4.4.2):
@@ -582,6 +582,22 @@ export const SPF_PARITY_FIXTURES: SpfParityFixture[] = [
 		name: 'open redirect',
 		domain: 'example.com',
 		txtByName: { 'example.com': ['v=spf1 redirect=spf.example.com'], 'spf.example.com': ['v=spf1 +all'] },
+		expectedScore: 60,
+		expectedMissingControl: false,
+	},
+	{
+		check: 'spf',
+		name: 'every IPv4 address',
+		domain: 'example.com',
+		txtByName: { 'example.com': ['v=spf1 ip4:0.0.0.0/0 -all'] },
+		expectedScore: 60,
+		expectedMissingControl: false,
+	},
+	{
+		check: 'spf',
+		name: 'every IPv4 address behind an include',
+		domain: 'example.com',
+		txtByName: { 'example.com': ['v=spf1 include:spf.example.com -all'], 'spf.example.com': ['v=spf1 ip4:0.0.0.0/0 -all'] },
 		expectedScore: 60,
 		expectedMissingControl: false,
 	},

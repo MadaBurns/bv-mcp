@@ -27,7 +27,7 @@ type TestEnv = typeof env & {
 	[k: string]: unknown;
 };
 
-function makeMockD1(rowsBySql: Record<string, unknown[]> = {}) {
+function makeMockD1(rowsBySql: Record<string, unknown[]> = {}, failWrites = 0) {
 	const calls: Array<{ sql: string; binds: unknown[] }> = [];
 	const db: D1Database = {
 		prepare(sql: string) {
@@ -48,6 +48,7 @@ function makeMockD1(rowsBySql: Record<string, unknown[]> = {}) {
 					return { results: rows as T[], success: true, meta: {} } as unknown as D1Result<T>;
 				},
 				async run() {
+					if (sql.includes('INSERT INTO domains') && failWrites-- > 0) throw new Error('D1 unavailable');
 					calls.push({ sql, binds });
 					return { success: true, meta: {} } as unknown as D1Response;
 				},
@@ -58,11 +59,11 @@ function makeMockD1(rowsBySql: Record<string, unknown[]> = {}) {
 	return { db, calls };
 }
 
-function buildEnv() {
+function buildEnv(failWrites = 0) {
 	const registry = makeMockD1({
 		[REGISTRY_LOOKUP_SQL]: [{ id: TEST_TENANT_ID, super_tenant_id: 'super-tenant-1', d1_db_id: 'fake-d1-uuid', active: 1 }],
 	});
-	const tenant = makeMockD1();
+	const tenant = makeMockD1({}, failWrites);
 	const customEnv = {
 		...env,
 		BV_MCP_TENANT_KEY: TEST_INTERNAL_KEY,
@@ -70,7 +71,7 @@ function buildEnv() {
 		TENANT_REGISTRY_DB: registry.db,
 		[TEST_TENANT_BINDING]: tenant.db,
 	} as TestEnv;
-	return { customEnv, tenantCalls: tenant.calls };
+	return { customEnv, tenantCalls: tenant.calls, registryCalls: registry.calls };
 }
 
 function makeReq(body: unknown): Request {
@@ -161,6 +162,16 @@ describe('FINDING #8: /discover domain validation', () => {
 		const calledDomains = spy.mock.calls.map((call) => call[0]);
 		expect(calledDomains).toContain('good.com');
 		expect(calledDomains).not.toContain('169.254.169.254');
+	});
+
+	it('retains discovery results and surfaces a failed auto-import', async () => {
+		const { customEnv, registryCalls } = buildEnv(1);
+		vi.spyOn(discovery, 'discoverBrandDomains').mockResolvedValue({
+			findings: [{ metadata: { candidate: 'candidate.example.com', combinedConfidence: 0.95, signals: ['app_links'] } }],
+		} as unknown as Awaited<ReturnType<typeof discovery.discoverBrandDomains>>);
+		const res = await send(makeReq({ seed_domains: ['example.com'], auto_import: true }), customEnv);
+		expect(await res.json()).toMatchObject({ imported: 0, imports_failed: 1, candidates: [expect.anything()] });
+		expect(registryCalls.find((c) => c.sql.includes('audit_events'))?.binds).toContain('error');
 	});
 
 	it('still imports a valid high-confidence candidate (no regression)', async () => {

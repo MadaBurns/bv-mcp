@@ -83,9 +83,9 @@ type Capture = { record: VaultRecord; observedAt: number; accepted: boolean };
 // immutable record ID only when both observations agree on readiness.
 function supersedes(next: Capture, prior: Capture | undefined) {
 	if (!prior) return true;
-	if (next.record.submittedAt !== prior.record.submittedAt) return next.record.submittedAt > prior.record.submittedAt;
 	if (next.observedAt !== prior.observedAt) return next.observedAt > prior.observedAt;
 	if (next.accepted !== prior.accepted) return !next.accepted;
+	if (next.record.submittedAt !== prior.record.submittedAt) return next.record.submittedAt > prior.record.submittedAt;
 	return next.record.id > prior.record.id;
 }
 

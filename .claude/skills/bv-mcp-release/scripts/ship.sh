@@ -23,8 +23,6 @@ die() { printf '\nSHIP FAILED at: %s\n' "$1" >&2; exit "${2:-1}"; }
 step() { printf '\n==> %s\n' "$1"; }
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-VERIFY="$SCRIPT_DIR/verify-release.sh"
-[ -x "$VERIFY" ] || [ -f "$VERIFY" ] || die "verify-release.sh not found beside this script" 2
 COMMON_DIR="$(git -C "$SCRIPT_DIR" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || die "not inside the bv-mcp repo" 2
 MAIN="$(dirname "$COMMON_DIR")"
 TAG="v$VERSION"
@@ -32,6 +30,8 @@ WT="$MAIN/.worktrees/ship-$TAG"
 # Through the pinned release's operator door, so the quota retry needs no key. Only that retry uses
 # the door, so a door that cannot open must not stop a release: the check then runs without it.
 DOOR="$WT/scripts/operator-door.mjs"
+# Resolve the inventory and dependencies from the exact version being shipped.
+VERIFY="$WT/.claude/skills/bv-mcp-release/scripts/verify-release.sh"
 # An interrupt (exit above 128) is not a closed door: it stops the release.
 verify() {
 	local rc=0
@@ -65,6 +65,7 @@ fi
 mkdir -p "$WT/.dev" && cp "$MAIN/.dev/wrangler.deploy.jsonc" "$WT/.dev/wrangler.deploy.jsonc" || die "copy .dev/wrangler.deploy.jsonc"
 chmod 600 "$WT/.dev/wrangler.deploy.jsonc"
 cd "$WT" || die "cd $WT"
+[ -f "$VERIFY" ] || die "verify-release.sh missing from the tagged worktree" 2
 
 NODE_TARGET="$(cat .nvmrc)" || die "read .nvmrc" 2
 step "3. Node $NODE_TARGET + dependencies"

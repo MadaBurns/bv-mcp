@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # verify-release.sh <X.Y.Z> [--before-publish] [--probes N]
 #
-# Post-deploy check for a bv-mcp release, run against the LIVE service (no repo state is read).
+# Post-deploy check for a bv-mcp release, run against the LIVE service from the release checkout with dependencies installed.
 # Replaces the probe script that used to be re-improvised for every release.
 #
 # Checks, each printed as PASS/FAIL:
@@ -11,7 +11,7 @@
 #      the operator door when run as `node scripts/operator-door.mjs -- bash <this file> X.Y.Z`, else
 #      with BV_VERIFY_KEY if you set it. With neither it reports SKIP, not FAIL: a spent quota says
 #      nothing about the release.
-#   3. tools/list: every tool publishes additionalProperties:false, and the tool count equals the
+#   3. tools/list: exact public inventory, unique strict schemas, and a tool count matching the
 #      "N MCP tools" claim in serverInfo.description
 #   4. MCP Registry /versions/latest == X.Y.Z, active, isLatest       (skipped with --before-publish)
 #   5. GitHub Release vX.Y.Z exists and is not a draft                 (skipped with --before-publish)
@@ -52,6 +52,16 @@ done
 [[ "$PROBES" =~ ^[1-9][0-9]*$ ]] || { echo "--probes requires a positive integer" >&2; exit 2; }
 for bin in curl node; do command -v "$bin" >/dev/null 2>&1 || { echo "missing prerequisite: $bin" >&2; exit 2; }; done
 
+# Derive the expected names from the release checkout, independently of both live responses.
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd) || exit 2
+EXPECTED_TOOLS=$(cd "$ROOT" && node --import tsx --input-type=module -e '
+	import { TOOLS } from "./src/schemas/tool-definitions.ts";
+	import { isInternalOnlyTool } from "./src/lib/config.ts";
+	const names = TOOLS.map(t => t.name).filter(name => !isInternalOnlyTool(name));
+	if (!names.length || new Set(names).size !== names.length) process.exit(1);
+	process.stdout.write(JSON.stringify(names));
+') || { echo "Cannot load public tool inventory from release checkout" >&2; exit 2; }
+
 HOSTS="https://dns-mcp.blackveilsecurity.com https://bv-dns-security-mcp.bv-edge.workers.dev"
 REGISTRY="https://registry.modelcontextprotocol.io/v0/servers/com.blackveilsecurity%2Fdns/versions/latest"
 REPO="MadaBurns/bv-mcp"
@@ -83,10 +93,22 @@ post() { # host session body -> JSON-RPC object on stdout
 		-H "mcp-session-id: $2" -H 'mcp-protocol-version: 2025-06-18' -d "$3" | rpc_json
 }
 
-open_session() { # host -> sets sid, writes $TMP/init.out
-	curl -sS --max-time 30 -D "$TMP/hdr" -o "$TMP/init.out" -X POST "$1/mcp" -H @"$HDR" -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' -d "$INIT"
+open_session() { # Validate each new session, including retries, before sending tool calls.
+	sid=""
+	: > "$TMP/hdr"
+	: > "$TMP/init.out"
+	curl -sS --max-time 30 -D "$TMP/hdr" -o "$TMP/init.out" -X POST "$1/mcp" -H @"$HDR" -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' -d "$INIT" || {
+		fail "$1 initialization failed"; return 1
+	}
 	sid=$(awk -F': ' 'tolower($1)=="mcp-session-id"{print $2}' "$TMP/hdr" | tr -d '\r')
-	[ -n "$sid" ] && post "$1" "$sid" '{"jsonrpc":"2.0","method":"notifications/initialized"}' >/dev/null
+	[ -n "$sid" ] || { fail "$1 missing mcp-session-id"; return 1; }
+	desc=$(rpc_json <"$TMP/init.out" | node -e '
+		const info = JSON.parse(require("fs").readFileSync(0, "utf8")).result.serverInfo;
+		if (info.version !== process.argv[1]) process.exit(1);
+		process.stdout.write(info.description || "");' "$VERSION" 2>/dev/null) || {
+		fail "$1 invalid session or version mismatch (expected $VERSION)"; return 1
+	}
+	post "$1" "$sid" '{"jsonrpc":"2.0","method":"notifications/initialized"}' >/dev/null
 }
 
 INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"verify-release","version":"1"}}}'
@@ -106,9 +128,7 @@ for H in $HOSTS; do
 	if [ "$matched" -eq "$PROBES" ]; then pass "$H serverInfo.version $VERSION ($PROBES/$PROBES probes)"; else fail "$H serverInfo.version: saw [$seen ] want $VERSION"; fi
 
 	# session for the tool probes
-	open_session "$H"
-	if [ -z "$sid" ]; then fail "$H no mcp-session-id on initialize; tool probes skipped"; continue; fi
-	desc=$(rpc_json <"$TMP/init.out" | node -e 'try{process.stdout.write(JSON.parse(require("fs").readFileSync(0,"utf8")).result.serverInfo.description||"")}catch(e){}')
+	open_session "$H" || continue
 
 	# 2. unknown argument rejected
 	CALL='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"check_spf","arguments":{"domain":"isc.org","verify_release_bogus":1}}}'
@@ -117,13 +137,17 @@ for H in $HOSTS; do
 		# Observed 2026-10-25 on the custom domain: a session minted by initialize was not yet
 		# recognised by the next request. Retry once on a fresh session and say so.
 		echo "NOTE  $H fresh session was rejected as expired; retrying once on a new session"
-		open_session "$H"; r=$(post "$H" "$sid" "$CALL") ;;
+		open_session "$H" || continue; r=$(post "$H" "$sid" "$CALL") ;;
 	esac
 	retried=0
 	case "$r" in *'"code":-32029'*)
 		if [ -s "$AUTH_HDR" ]; then
 			echo "NOTE  $H anonymous quota spent (-32029); retrying once on an authenticated session"
-			retried=1; HDR="$AUTH_HDR"; open_session "${BV_DOOR_URL:-$H}"; r=$(post "${BV_DOOR_URL:-$H}" "$sid" "$CALL"); HDR="$NOAUTH_HDR"
+			retried=1
+			HDR="$AUTH_HDR"
+			if ! open_session "${BV_DOOR_URL:-$H}"; then HDR="$NOAUTH_HDR"; continue; fi
+			r=$(post "${BV_DOOR_URL:-$H}" "$sid" "$CALL")
+			HDR="$NOAUTH_HDR"
 			tier=$(awk -F': ' 'tolower($1)=="x-quota-tier"{print $2}' "$TMP/post.hdr" | tr -d '\r')
 			echo "NOTE  $H authenticated retry resolved to tier: ${tier:-unreported}"
 		fi ;;
@@ -135,16 +159,19 @@ for H in $HOSTS; do
 	*) fail "$H unknown argument NOT rejected: $(printf %s "$r" | cut -c1-160)" ;;
 	esac
 	# Later probes reuse this session; re-open anonymously so check 3 stays an anonymous-tier read.
-	[ "$retried" -eq 1 ] && open_session "$H"
+	if [ "$retried" -eq 1 ]; then open_session "$H" || continue; fi
 
 	# 3. tools/list shape vs the advertised count
 	post "$H" "$sid" '{"jsonrpc":"2.0","id":3,"method":"tools/list"}' >"$TMP/tools.json"
-	out=$(DESC="$desc" node -e '
+	out=$(DESC="$desc" EXPECTED_TOOLS="$EXPECTED_TOOLS" node -e '
 		const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const ts=j.result.tools;
 		const loose=ts.filter(t=>t.inputSchema?.additionalProperties!==false).map(t=>t.name);
 		const m=/(\d+) MCP tools/.exec(process.env.DESC||"");const claim=m?Number(m[1]):null;
-		const ok=loose.length===0&&claim===ts.length;
-		console.log((ok?"ok":"bad")+" tools="+ts.length+" advertised="+claim+" non-strict="+(loose.join(",")||"none"));' "$TMP/tools.json" 2>&1)
+		const expected=JSON.parse(process.env.EXPECTED_TOOLS);
+		const names=new Set(ts.map(t=>t.name));
+		const missing=expected.filter(name=>!names.has(name));
+		const ok=loose.length===0&&claim===ts.length&&ts.length===expected.length&&names.size===ts.length&&!missing.length;
+		console.log((ok?"ok":"bad")+" tools="+ts.length+" advertised="+claim+" non-strict="+(loose.join(",")||"none")+" missing="+(missing.join(",")||"none"));' "$TMP/tools.json" 2>&1)
 	case "$out" in ok*) pass "$H tools/list ${out#ok }" ;; *) fail "$H tools/list $out" ;; esac
 done
 

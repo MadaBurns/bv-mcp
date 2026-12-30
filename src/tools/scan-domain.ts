@@ -51,6 +51,7 @@ import { createRobotsFetchMemo } from '../lib/robots-memo';
 import { fetchBudgetFor } from '../lib/fetch-budget';
 import { isSatisfiedControl } from '../lib/control-presence';
 import { isCompletedCheck } from '../lib/ungraded-display';
+import { unreadSpfTargets } from '../lib/partly-measured';
 import {
 	getAdaptiveWeights,
 	publishAdaptiveWeightSummary,
@@ -805,9 +806,11 @@ export async function scanDomain(domain: string, kv?: KVNamespace, runtimeOption
 	// (test/characterization/scan-result-contract.spec.ts caught this on the first cut).
 	// A single errored category on an otherwise graded scan is ordinary partial
 	// degradation and keeps caching exactly as before — no new heuristic.
-	// One exception on the graded side: a scan with lookups still refused (HTTP 429) is not cached.
+	// Two exceptions on the graded side: a scan with lookups still refused (HTTP 429) is not cached.
 	// The scan queue asks again after a wait, and a cached copy would hand it the same result.
-	const isCacheableResult = result.score.overall !== null && !result.refusedLookups;
+	// Nor is a scan whose SPF check could not read an include: a copy would hide what the next lookup
+	// may show, such as an include that lets any server send.
+	const isCacheableResult = result.score.overall !== null && !result.refusedLookups && unreadSpfTargets(result.checks).length === 0;
 	if (isCacheableResult) {
 		// Defer the write via waitUntil when available to avoid blocking the response.
 		if (parentSignal?.aborted) throw parentSignal.reason ?? new Error('scan_aborted');

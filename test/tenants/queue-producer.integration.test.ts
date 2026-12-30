@@ -181,6 +181,20 @@ describe('POST /internal/tenants/scan (mode=queue producer)', () => {
 		expect(queueSend).toHaveBeenCalledOnce();
 	});
 
+	it.each([
+		{ domainIds: ['example.com'] },
+		{ domain: ['example.com'] },
+		{ domains: ['example.com'], domain_ids: ['example.com'] },
+	])('never expands an ambiguous selector into a scan: %j', async (selector) => {
+		const kv = makeRateLimitKv();
+		const { customEnv, queueSend, tenantCalls } = buildEnvWithQueue(kv);
+		const res = await sendRequest(makeReq({ mode: 'queue', ...selector }), customEnv);
+		expect(res.status).toBe(400);
+		expect(tenantCalls).toHaveLength(0);
+		expect(queueSend).not.toHaveBeenCalled();
+		expect(kv._store.has(dailyScanQuotaKey())).toBe(false);
+	});
+
 	it('reports and audits a completely unavailable queue', async () => {
 		const { customEnv, queueSend, registryCalls } = buildEnvWithQueue();
 		queueSend.mockRejectedValue(new Error('offline'));

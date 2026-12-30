@@ -7,10 +7,14 @@
  */
 
 import { KNOWN_SUBDOMAINS } from '@blackveil/dns-checks';
-import type { Finding } from '@blackveil/dns-checks/scoring';
+import type { CheckResult, Finding } from '@blackveil/dns-checks/scoring';
+import { sanitizeOutputText } from './output-sanitize';
 
 /** Stands for the names a takeover sweep takes from the certificate index. The built-in names are swept without it. */
 const INDEX_NAMES = '*';
+
+const MAX_LISTED_NAMES = 5;
+const MAX_NAME_CHARS = 253;
 
 type Observation = Pick<Finding, 'category' | 'title' | 'metadata'>;
 
@@ -41,6 +45,24 @@ export function unreadParts(findings: readonly Observation[]): Map<string, strin
 		if (found.length > 0) parts.set(finding.category, [...new Set([...(parts.get(finding.category) ?? []), ...found])]);
 	}
 	return parts;
+}
+
+/**
+ * The names an SPF check could not look up. Read from the check's metadata, not from `partial`: a
+ * scan's post-processing rebuilds a check without that flag and keeps the metadata.
+ */
+export function unreadSpfTargets(checks: readonly Pick<CheckResult, 'category' | 'metadata'>[]): string[] {
+	const spf = checks.find((check) => check.category === 'spf');
+	return namesIn(spf?.metadata?.unreadableTargets).map((name) => sanitizeOutputText(name, MAX_NAME_CHARS));
+}
+
+/** One sentence that says what an SPF check could not read, or null when it read everything. */
+export function unreadSpfNote(checks: readonly Pick<CheckResult, 'category' | 'metadata'>[]): string | null {
+	const names = unreadSpfTargets(checks);
+	if (names.length === 0) return null;
+	const more = names.length > MAX_LISTED_NAMES ? ` and ${names.length - MAX_LISTED_NAMES} more` : '';
+	const listed = names.slice(0, MAX_LISTED_NAMES).join(', ');
+	return `SPF was only partly checked: the DNS lookup did not complete for ${listed}${more}. Which servers that allows is unknown.`;
 }
 
 /** `Weak RSA key: selector1` is the issue `Weak RSA key` at the subject `selector1`. */

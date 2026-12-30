@@ -529,11 +529,12 @@ tenantRoutes.post('/portfolio', async (c) => {
 			action: 'portfolio.upsert',
 			resourceType: 'sub_tenant',
 			resourceId: tenantOrErr,
-			outcome: 'success',
+			outcome: skipped ? 'error' : 'success',
 			blob: { inserted, updated, skipped, total: sanitized.length },
 		});
 
-		return c.json({ inserted, updated, skipped, total: sanitized.length });
+		const summary = { inserted, updated, skipped, total: sanitized.length };
+		return c.json(summary, skipped > 0 && skipped === sanitized.length ? 503 : 200);
 	} catch (err) {
 		const message = err instanceof Error ? err.message.slice(0, 256) : 'unknown';
 		dispatchAudit(c, {
@@ -1134,6 +1135,7 @@ tenantRoutes.post('/discover', async (c) => {
 		const candidates = Array.from(candidatesMap.values()).sort((a, b) => b.confidence - a.confidence);
 
 		let imported = 0;
+		let importsFailed = 0;
 		if (body.auto_import) {
 			const now = Date.now();
 			for (const cand of candidates) {
@@ -1154,19 +1156,23 @@ tenantRoutes.post('/discover', async (c) => {
 							imported += 1;
 						}
 					} catch {
-						// Skip on DB error.
+						importsFailed += 1;
 					}
 				}
 			}
 		}
 
+		const importSummary = body.auto_import ? { imported, imports_failed: importsFailed } : { imported };
 		dispatchAudit(c, {
 			action: 'discovery.start',
 			resourceType: 'sub_tenant',
 			resourceId: tenantOrErr,
-			// Nothing was looked up at all, so this is not a successful discovery.
-			outcome: seedsFailed === seeds.length ? 'error' : 'success',
-			blob: { seeds: seeds.length, seeds_failed: seedsFailed, seeds_incomplete: seedsIncomplete, candidates: candidates.length, imported },
+			// Return discovered candidates even when optional portfolio writes fail.
+			outcome: seedsFailed === seeds.length || importsFailed > 0 ? 'error' : 'success',
+			blob: {
+				seeds: seeds.length, seeds_failed: seedsFailed, seeds_incomplete: seedsIncomplete,
+				candidates: candidates.length, ...importSummary,
+			},
 		});
 
 		return c.json({
@@ -1176,7 +1182,7 @@ tenantRoutes.post('/discover', async (c) => {
 			/** Seeds for which at least one lookup failed or was cut short. */
 			seeds_incomplete: seedsIncomplete,
 			candidates,
-			imported,
+			...importSummary,
 		});
 	} catch (err) {
 		const message = err instanceof Error ? err.message.slice(0, 256) : 'unknown';

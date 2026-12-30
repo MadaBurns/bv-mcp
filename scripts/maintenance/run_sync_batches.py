@@ -8,7 +8,7 @@ from tenant_scan import ScanFailure, positive_limit, post_scan, require_env, uni
 
 BASE_URL = require_env("BV_TENANT_SCAN_BASE_URL").rstrip("/")
 TENANT_ID = require_env("BV_TENANT_ID")
-INTERNAL_KEY = require_env("BV_WEB_INTERNAL_KEY")
+INTERNAL_KEY = require_env("BV_MCP_TENANT_KEY")
 DOMAINS_JSON = os.getenv("BV_DOMAINS_JSON", "test/data/domains.json")
 
 limit = positive_limit("BV_SYNC_LIMIT", 10000)

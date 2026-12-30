@@ -7,7 +7,7 @@ from tenant_scan import MAX_PORTFOLIO_DOMAINS, positive_limit, post_scan, requir
 
 BASE_URL = require_env("BV_TENANT_SCAN_BASE_URL").rstrip("/")
 TENANT_ID = require_env("BV_TENANT_ID")
-INTERNAL_KEY = require_env("BV_WEB_INTERNAL_KEY")
+INTERNAL_KEY = require_env("BV_MCP_TENANT_KEY")
 TENANT_DB_NAME = require_env("BV_TENANT_DB_NAME")
 LIMIT = positive_limit("BV_RESCAN_LIMIT", 500)
 if LIMIT > MAX_PORTFOLIO_DOMAINS:

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 
+import { hasUnreadSpfTargets } from './scan-coverage';
+
 // Keep this projection independent of the Worker and scoring engine. Saved
 // evidence and live scans must produce the same shortlist without rescoring.
 interface BriefInput {
@@ -11,6 +13,8 @@ interface BriefInput {
 	checkStatuses: Record<string, string>;
 	categoryScores: Record<string, number | null>;
 	inconclusiveCategories: string[];
+	/** Names an SPF check could not look up. */
+	unreadSpfTargets?: string[];
 	notApplicableCategories: string[];
 	findings: Array<{ category: string; title: string; severity: 'critical' | 'high' | 'medium' | 'low' | 'info' }>;
 	error?: string;
@@ -88,7 +92,13 @@ export function businessBrief(scan: BriefInput) {
 	const { completed, attempted } = scan.evidence;
 	const measured = scan.measured && completed > 0 && completed <= attempted && !scan.error;
 	const incomplete =
-		!measured || scan.evidenceInsufficient || scan.grade === null || scan.score === null || completed !== attempted || gaps.size > 0;
+		!measured ||
+		scan.evidenceInsufficient ||
+		scan.grade === null ||
+		scan.score === null ||
+		completed !== attempted ||
+		gaps.size > 0 ||
+		hasUnreadSpfTargets(scan);
 	const excluded = new Set(scan.notApplicableCategories);
 	const ranked = scan.findings
 		.filter(

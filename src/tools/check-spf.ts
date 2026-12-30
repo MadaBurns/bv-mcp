@@ -13,6 +13,8 @@ import { isCompletedCheck } from '../lib/ungraded-display';
 import type { CheckResult, Finding } from '../lib/scoring';
 import { sanitizeMetadataString } from '@blackveil/dns-checks/scoring';
 import { sanitizeOutputText } from '../lib/output-sanitize';
+import { unreadSpfTargets } from '../lib/partly-measured';
+import { withholdCleanVerdict } from '../lib/unmeasured-result';
 import { analyzeTrustSurface, type TrustSurfaceContext } from './spf-trust-surface';
 
 /** Cap on the SPF record text returned in result metadata. */
@@ -27,13 +29,21 @@ const SPF_RECORD_MAX_CHARS = 512;
  * structured CheckResult instead of a thrown error — see buildDnsErrorResult.
  * The `checkStatus: 'error'` shape (not `missingControl`) is what makes
  * scan_domain's transient-zero retry fire for a one-off SPF DNS hiccup.
+ *
+ * A direct call that could not read an include is not clean. Inside a scan (`inScan`) the verdict
+ * stays, because a withheld one would drop SPF from the score; the scan report names what was not read.
  */
-export async function checkSpf(domain: string, dnsOptions?: QueryDnsOptions, options?: { includeRecord?: boolean }): Promise<CheckResult> {
+export async function checkSpf(
+	domain: string,
+	dnsOptions?: QueryDnsOptions,
+	options?: { includeRecord?: boolean; inScan?: boolean },
+): Promise<CheckResult> {
 	try {
 		const core = (await checkSPF(domain, makeQueryDNS(dnsOptions), {
 			timeout: dnsOptions?.timeoutMs ?? 5000,
 		})) as CheckResult;
-		return await augmentTrustSurface(core, domain, dnsOptions, options?.includeRecord === true);
+		const result = await augmentTrustSurface(core, domain, dnsOptions, options?.includeRecord === true);
+		return !options?.inScan && unreadSpfTargets([result]).length > 0 ? withholdCleanVerdict(result) : result;
 	} catch (err) {
 		return buildDnsErrorResult('spf', 'SPF', err);
 	}

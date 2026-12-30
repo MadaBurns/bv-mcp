@@ -188,6 +188,23 @@ describe('a failed lookup against unchanged DNS', () => {
 		expect(await changes(removed, [removed, failed, good])).toEqual([]);
 	});
 
+	it.each([
+		['its own +all', { 'example.com TXT': ['"v=spf1 include:_spf.google.com +all"'] }],
+		['the include that failed', { '_spf.google.com TXT': ['"v=spf1 +all"'] }],
+	])('reports once that anyone can send, by %s, when every earlier scan read SPF only in part', async (_by, opened) => {
+		zone = SOFT_FAIL;
+		failing = '_spf.google.com TXT';
+		const partial = await storedScan();
+		expect(partial.unmeasured).toContain('spf');
+		zone = { ...SOFT_FAIL, ...opened };
+		failing = null;
+		const complete = await storedScan();
+		const spfChanges = async (after: TenantScanSnapshot, earlier: TenantScanSnapshot[]) =>
+			(await changes(after, earlier)).filter((change) => change.startsWith('gained spf'));
+		expect(await spfChanges(complete, [partial, partial])).toEqual(['gained spf Permissive SPF: +all']);
+		expect(await spfChanges(complete, [complete, partial, partial])).toEqual([]);
+	});
+
 	it('still reports a DMARC record removed in the week the MX lookup failed', async () => {
 		zone = SOFT_FAIL;
 		const good = await storedScan();
