@@ -8,6 +8,22 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.141.3] - 2026-12-30
+
+The scoring model stays at 2.16.0. The bundled package is dns-checks 2.21.2.
+
+### Fixed
+
+- Weekly rescans select the comparison baseline when creating the cycle. A temporary registry failure can no longer erase that baseline. Alerts remain eligible for retry when an active tenant's database binding is unavailable.
+- Maintenance scripts reject zero and negative scan limits and empty batches. Production rescans use the installed Wrangler CLI through Node so they also run on Windows.
+- Monthly reviews stay incomplete until outstanding corrective actions have verified evidence. Future-dated scans and reviews cannot establish readiness early.
+- Live renewal reminders accept the requested vendor JSON media type and standard JSON, including charset parameters.
+- Deployment checks detect changes to service entrypoints. Release verification requires a matching version from every probe, including when another probe returns an empty result.
+
+### Changed
+
+- Operators must set `BV_TEST_DOMAIN` to an enrolled domain before running either maintenance smoke script.
+
 ## [3.141.2] - 2026-12-29
 
 The scoring model stays at 2.16.0. The bundled package is dns-checks 2.21.2.
