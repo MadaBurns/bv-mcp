@@ -266,18 +266,14 @@ export async function checkSubdomainTakeover(
 	}
 
 	// Some probes answered: the clean verdict stands, narrowed to the subdomains that were
-	// actually swept so the scope of the claim stays auditable. An inconclusive finding does
-	// not suppress it — a subdomain whose target could not be resolved (#983) is disclosed
-	// through `subdomainsUnmeasured` exactly like a subdomain whose CNAME query threw, and
-	// without this the result would carry only an "it failed" note and no verdict at all.
-	if (findings.every((f) => (f.metadata as { inconclusive?: boolean } | undefined)?.inconclusive === true)) {
-		const clean = getNoTakeoverFinding(domain, { aRecordVectorSampled, sweep, assessedCount: answeredCount });
-		findings.push(
-			unmeasured.length > 0
-				? { ...clean, metadata: { ...(clean.metadata ?? {}), subdomainsUnmeasured: unmeasured } }
-				: clean,
-		);
-	}
+	// actually swept so the scope of the claim stays auditable. The `info` findings left here do
+	// not suppress it: a subdomain whose target could not be resolved (#983) is disclosed
+	// through `subdomainsUnmeasured` exactly like a subdomain whose CNAME query threw, and a
+	// stopped Azure site is not dangling. Without this the result would carry no verdict at all.
+	const clean = getNoTakeoverFinding(domain, { aRecordVectorSampled, sweep, assessedCount: answeredCount });
+	findings.push(
+		unmeasured.length > 0 ? { ...clean, metadata: { ...(clean.metadata ?? {}), subdomainsUnmeasured: unmeasured } } : clean,
+	);
 
 	return finishSweep(findings);
 }

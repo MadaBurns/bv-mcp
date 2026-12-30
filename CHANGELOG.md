@@ -8,8 +8,12 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+The scoring model moves to 2.17.0 and the bundled package to dns-checks 2.22.0. Scores move in both directions; see the dns-checks changelog.
+
 ### Fixed
 
+- `check_subdomain_takeover` and `scan_domain` report a stopped Azure site as stopped instead of as a takeover signal, no longer read a host name that contains "altname" as a certificate fault, and no longer call a dead API Management or Container Apps name safe because it has a TXT record.
+- `check_spf` marks its result `partial` when an include or redirect could not be read, so a passing lookup fault is not cached.
 - `check_spf`, `assess_spoofability`, `simulate_attack_paths`, the maturity stage and `explain_finding` treat an SPF record whose addresses cover every server, such as `ip4:0.0.0.0/0`, `ip6:::/0` or `a/0`, like one that ends in `+all`. Scores move; see the dns-checks changelog. `resolve_spf_chain` does so for a range that an include or redirect leads to. It looks up no addresses, so it does not judge `a/0` or `mx/0`.
 
 ## [3.141.3] - 2026-12-30

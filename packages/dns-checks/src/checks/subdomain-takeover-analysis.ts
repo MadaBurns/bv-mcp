@@ -185,7 +185,15 @@ interface FingerprintEntry {
 	statuses?: number[];
 	/** Response headers (lower-case name -> expected lower-case value substring) the provider sets for an unclaimed host. */
 	headers?: Record<string, string>;
+	/** Returned on a match instead of the service's display name. */
+	display?: string;
 }
+
+/**
+ * Returned by {@link probeHttpFingerprint} for an Azure site that its owner has stopped. The app
+ * still holds its name, so callers must not treat this one as evidence of a dangling record.
+ */
+export const STOPPED_AZURE_SITE_DISPLAY = 'Azure site stopped by its owner';
 
 /**
  * Provider-specific "this endpoint has been deprovisioned" body fragments.
@@ -240,8 +248,11 @@ const TAKEOVER_FINGERPRINTS: FingerprintEntry[] = [
 	},
 	{
 		service: 'azurewebsites.net',
-		patterns: ['<title>404 Web Site not found</title>', '<title>Web App - Unavailable</title>', 'web-app-not-found.html'],
+		patterns: ['<title>404 Web Site not found</title>', 'web-app-not-found.html'],
 	},
+	// Azure serves this 403 page for an app that still exists. The page title, "Web App -
+	// Unavailable", is left out: it is not a sign of a deleted app, whose name does not resolve.
+	{ service: 'azurewebsites.net', patterns: ['This web app is stopped'], display: STOPPED_AZURE_SITE_DISPLAY },
 	{
 		service: 'blob.core.windows.net',
 		patterns: [
@@ -359,26 +370,28 @@ const SERVICE_DISPLAY_NAMES: Record<string, string> = {
 	'bitbucket.io': 'Bitbucket Pages',
 };
 
+/** An App Service verification ID: 64 hexadecimal digits. Any other text, such as a wildcard's SPF record, is not one. */
+const APP_SERVICE_VERIFICATION_ID = /^"?[0-9a-f]{64}"?$/i;
+
 /**
- * When the owner published Azure's `asuid` (or, for API Management, `apimuid`) TXT record at
- * the source name, the alias was bound by them. Returns the label found, or null. A failed
- * lookup counts as not found, so the original finding stands rather than being downgraded.
+ * True when an App Service alias has a verification ID at `asuid.<name>`. Microsoft documents that
+ * no other subscription can then bind the name, and says so for App Service only: API Management's
+ * `apimuid` record belongs to its managed certificate. A failed lookup counts as not found, so the
+ * original finding stands rather than being downgraded.
  */
-async function findAzureOwnershipRecord(
+async function hasAppServiceOwnershipRecord(
 	fqdn: string,
 	cname: string,
 	queryDNS: DNSQueryFunction,
 	timeout: number | undefined,
-): Promise<string | null> {
-	for (const label of azureOwnershipLabels(cname)) {
-		try {
-			const txt = await queryDNS(`${label}.${fqdn}`, 'TXT', { timeout });
-			if (txt.length > 0) return label;
-		} catch {
-			// not found -> keep the original finding
-		}
+): Promise<boolean> {
+	if (!hasSuffix(cname, ['azurewebsites.net'])) return false;
+	try {
+		const txt = await queryDNS(`asuid.${fqdn}`, 'TXT', { timeout });
+		return txt.some((record) => APP_SERVICE_VERIFICATION_ID.test(record.trim()));
+	} catch {
+		return false;
 	}
-	return null;
 }
 
 export function createTakeoverFinding(
@@ -435,14 +448,6 @@ function hasSuffix(host: string, suffixes: readonly string[]): boolean {
 /** True when `cname` sits under a suffix whose absent answer is not evidence of a dangling name. */
 export function isWildcardAnswerTarget(cname: string): boolean {
 	return hasSuffix(cname.replace(/\.$/, '').toLowerCase(), WILDCARD_ANSWER_SUFFIXES);
-}
-
-/** Azure suffixes whose owner publishes an `asuid` / `apimuid` TXT record when binding a custom domain. */
-const AZURE_OWNERSHIP_RECORD_SUFFIXES = ['azurewebsites.net', 'azure-api.net', 'azurecontainerapps.io'];
-
-function azureOwnershipLabels(cname: string): string[] {
-	if (!hasSuffix(cname, AZURE_OWNERSHIP_RECORD_SUFFIXES)) return [];
-	return hasSuffix(cname, ['azure-api.net']) ? ['apimuid', 'asuid'] : ['asuid'];
 }
 
 function serviceDisplayName(cname: string): string {
@@ -597,14 +602,14 @@ async function fetchAndMatchFingerprint(
 	if (body === null) return null;
 
 	const lowerBody = body.toLowerCase();
-	for (const { service, patterns, statuses, headers } of matchingEntries) {
+	for (const { service, patterns, statuses, headers, display } of matchingEntries) {
 		if (statuses && !statuses.includes(response.status)) continue;
 		if (headers && !Object.entries(headers).every(([name, value]) => (response.headers.get(name) ?? '').toLowerCase().includes(value))) {
 			continue;
 		}
 		for (const pattern of patterns) {
 			if (lowerBody.includes(pattern.toLowerCase())) {
-				return SERVICE_DISPLAY_NAMES[service] ?? service;
+				return display ?? SERVICE_DISPLAY_NAMES[service] ?? service;
 			}
 		}
 	}
@@ -619,6 +624,9 @@ async function fetchAndMatchFingerprint(
  * signal type for the operator-visible finding text.
  */
 export const TLS_SNI_MISMATCH_DISPLAY = 'TLS-SNI mismatch (deprovision signal)';
+
+/** Error text can hold the host name, so "altname" counts only as a word of its own, never as part of `www.altname-shop.example`. */
+const ALTNAME_WORD = /(?<![\w.-])(?:altnames?|err_tls_cert_altname_invalid)(?![\w-]|\.\w)/;
 
 /**
  * Detect TLS cert SAN/altname mismatch error strings across runtimes:
@@ -636,8 +644,7 @@ export function isTlsCertAltnameMismatch(message: string): boolean {
 	if (!message) return false;
 	const lower = message.toLowerCase();
 	return (
-		lower.includes('altname') ||
-		lower.includes('err_tls_cert_altname_invalid') ||
+		ALTNAME_WORD.test(lower) ||
 		lower.includes('certificate subject name') ||
 		lower.includes('subject name matches') ||
 		lower.includes('hostname mismatch') ||
@@ -728,19 +735,18 @@ export async function scanSubdomainForTakeoverInternal(
 						);
 						continue;
 					}
-					const ownershipLabel = await findAzureOwnershipRecord(fqdn, cname, queryDNS, timeout);
-					if (ownershipLabel) {
+					if (await hasAppServiceOwnershipRecord(fqdn, cname, queryDNS, timeout)) {
 						findings.push(
 							createFinding(
 								'subdomain_takeover',
 								`Stale DNS record (ownership record present): ${fqdn} → ${cname}`,
 								'low',
-								`Subdomain ${fqdn} points to ${cname}, which does not resolve. The owner's Azure ownership record (${ownershipLabel}.${fqdn}) is published, so the name is tied to their subscription. This is a stale record to tidy up, not a takeover risk.`,
+								`Subdomain ${fqdn} points to ${cname}, which does not resolve. The owner's Azure ownership record (asuid.${fqdn}) is published, so the name is tied to their subscription. This is a stale record to tidy up, not a takeover risk.`,
 								{
 									verificationStatus: 'not_exploitable',
 									evidence: ['cname_target_unresolved', 'azure_ownership_record_present'],
 									severityRationale: 'ownership_record_present',
-									ownershipRecord: ownershipLabel,
+									ownershipRecord: 'asuid',
 									...(cnameTtl !== undefined ? { ttl: cnameTtl } : {}),
 								},
 							),
@@ -776,7 +782,18 @@ export async function scanSubdomainForTakeoverInternal(
 				}
 
 				const vulnerableService = await probeHttpFingerprint(fqdn, cname, fetchFn);
-				if (vulnerableService) {
+				if (vulnerableService === STOPPED_AZURE_SITE_DISPLAY) {
+					findings.push(
+						createTakeoverFinding(
+							`Stopped Azure site: ${fqdn} → ${cname}`,
+							'info',
+							`Subdomain ${fqdn} points to ${cname}, which answers that this web app is stopped. The site still exists in Azure and holds its name, so nobody else can claim it. If the site is no longer needed, remove this DNS record before deleting the site.`,
+							'not_exploitable',
+							['cname_resolves', 'azure_site_stopped'],
+							{ severityRationale: 'azure_site_stopped' },
+						),
+					);
+				} else if (vulnerableService) {
 					findings.push(
 						createTakeoverFinding(
 							`Subdomain possible takeover signal (${vulnerableService})`,

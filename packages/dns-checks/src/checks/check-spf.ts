@@ -436,6 +436,8 @@ export async function checkSPF(domain: string, queryDNS: DNSQueryFunction, optio
 	// Informational trust-surface findings should not suppress the clean SPF status.
 	const issueFindings = findings.filter((f) => !(f.metadata?.trustSurface && f.severity === 'info'));
 	const defects = findSpfDefects(spf, state.targets!, spfMetadata, openFinding !== undefined);
+	const unreadHosts = openTerms.filter((term) => hosts.get(hostTermKey(term)) === 'unread').map(({ host }) => host);
+	const unread = [...new Set([...unreadableSpfTargets(state.targets!), ...unreadHosts])];
 	if (issueFindings.length === 0 && defects.length > 0) {
 		// These take the place of the clean status; applicability reads that from the marker.
 		findings.push(...defects.map((f) => ({ ...f, metadata: { ...f.metadata, spfRecordOtherwiseClean: true } })));
@@ -443,8 +445,6 @@ export async function checkSPF(domain: string, queryDNS: DNSQueryFunction, optio
 		findings.push(...defects);
 	} else if (issueFindings.length === 0) {
 		const shown = `${spf.substring(0, 100)}${spf.length > 100 ? '...' : ''}`;
-		const unreadHosts = openTerms.filter((term) => hosts.get(hostTermKey(term)) === 'unread').map(({ host }) => host);
-		const unread = [...new Set([...unreadableSpfTargets(state.targets!), ...unreadHosts])];
 		findings.push(
 			unread.length === 0
 				? createFinding('spf', 'SPF record configured', 'info', `SPF record found and properly configured: ${shown}`, spfMetadata)
@@ -461,5 +461,9 @@ export async function checkSPF(domain: string, queryDNS: DNSQueryFunction, optio
 	// controlPresent/recordPresent stay deliberately unset for spf — adding them here
 	// would change what `isUnrebuttedAbsence` and the control-satisfaction predicates
 	// conclude, which is a behaviour change, not a new signal. Only metadata is added.
-	return buildCheckResult('spf', findings, undefined, undefined, { spfAll });
+	if (unread.length === 0) return buildCheckResult('spf', findings, undefined, undefined, { spfAll });
+
+	// The domain's own record was read, so what it shows still counts and the score stands. What an
+	// unread name authorizes is unknown: `partial` says so and keeps a passing fault out of the cache.
+	return { ...buildCheckResult('spf', findings, undefined, undefined, { spfAll, unreadableTargets: unread }), partial: true };
 }
