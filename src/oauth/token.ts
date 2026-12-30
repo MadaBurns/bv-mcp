@@ -374,6 +374,30 @@ async function tryStart(c: Context<AppEnv>, first: RenewalCode, clientId: string
 	}
 }
 
+/**
+ * Run one bv-web call of a renewal. An outage or a rejected key leaves one warning naming the step, then
+ * is rethrown for the 503. Logged here because mintAccessToken renders a failed `renew` itself. The
+ * error's text is fixed apart from the HTTP status, so it carries no code, handle or key. A refusal is an
+ * ordinary answer and is not logged.
+ */
+async function logIfUnavailable<T>(step: 'check' | 'renew', asked: Promise<T>): Promise<T> {
+	try {
+		return await asked;
+	} catch (error) {
+		if (error instanceof KeptSignInUnavailableError) {
+			logEvent({
+				timestamp: new Date().toISOString(),
+				severity: 'warn',
+				category: 'oauth',
+				result: 'kept_sign_in_not_renewed',
+				error: error.message,
+				details: { step },
+			});
+		}
+		throw error;
+	}
+}
+
 /** One description for every refused renewal, so the text never says which check failed. */
 const RENEWAL_REFUSED = 'Sign-in ended. Authorize again.';
 
@@ -391,7 +415,7 @@ async function handleRenewalGrant(c: Context<AppEnv>, body: Record<string, strin
 		const signingSecret = requireSigningSecret(env.OAUTH_SIGNING_SECRET);
 		const clientId = parsed.data.client_id;
 		const current = parseRenewalCode(parsed.data.refresh_token);
-		const entitlement = current && (await checkKeptSignIn(env, current, clientId));
+		const entitlement = current && (await logIfUnavailable('check', checkKeptSignIn(env, current, clientId)));
 		if (!entitlement) throw new TokenEndpointError('invalid_grant', RENEWAL_REFUSED);
 		return await mintAccessToken(c, env, {
 			subject: entitlement.subject,
@@ -404,7 +428,8 @@ async function handleRenewalGrant(c: Context<AppEnv>, body: Record<string, strin
 				// The subject was revoked after this code was issued.
 				if (current.version !== tokenVersion) throw new TokenEndpointError('invalid_grant', RENEWAL_REFUSED);
 				const next = await nextRenewalCode(current, signingSecret);
-				if (!(await renewKeptSignIn(env, current, next, clientId))) throw new TokenEndpointError('invalid_grant', RENEWAL_REFUSED);
+				const renewed = await logIfUnavailable('renew', renewKeptSignIn(env, current, next, clientId));
+				if (!renewed) throw new TokenEndpointError('invalid_grant', RENEWAL_REFUSED);
 				return { renewalCode: next.code };
 			},
 		});

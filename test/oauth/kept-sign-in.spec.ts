@@ -1,9 +1,10 @@
 import { env, createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from '../../src/index';
 import { OAUTH_JWT_TTL_SECONDS, OAUTH_KV_PREFIX } from '../../src/lib/config';
 import { verifyJwt } from '../../src/oauth/jwt';
 import { firstRenewalCode, grantedScope, nextRenewalCode, parseRenewalCode } from '../../src/oauth/kept-sign-in';
+import { sha256Hex } from '../../src/oauth/jwks';
 import { bumpTokenVersion } from '../../src/oauth/storage';
 import { clearKvPrefix } from '../helpers/kv';
 
@@ -278,6 +279,69 @@ describe('renewal', () => {
 	it('is retryable when the binding is missing', async () => {
 		const code = firstRenewalCode(HANDLE, 1).code;
 		expect((await renew('client', code, { ...onEnv, BV_WEB: undefined } as unknown as TestEnv)).status).toBe(503);
+	});
+});
+
+describe('the log line for a failed renewal', () => {
+	/** Everything written to the console while `run` runs, and the structured warnings among it. */
+	async function logged<T>(run: () => Promise<T>) {
+		const lines: string[] = [];
+		const spies = (['log', 'info', 'warn', 'error'] as const).map((method) =>
+			vi.spyOn(console, method).mockImplementation((...args: unknown[]) => void lines.push(args.map(String).join(' '))),
+		);
+		try {
+			const answer = await run();
+			const warnings = lines.filter((line) => line.includes('"severity":"warn"')).map((line) => JSON.parse(line) as unknown);
+			return { answer, text: lines.join('\n'), warnings };
+		} finally {
+			for (const spy of spies) spy.mockRestore();
+		}
+	}
+
+	const failures: [string, (secrets: string) => Response, string][] = [
+		[
+			'is unreachable',
+			(secrets) => {
+				throw new Error(`connect failed ${secrets}`);
+			},
+			'kept sign-in call failed',
+		],
+		['rejects the key', (secrets) => new Response(secrets, { status: 401 }), 'kept sign-in answer unusable (status 401)'],
+	];
+	const cases = failures.flatMap(([what, fault, error]) => ['check', 'renew'].map((step) => ({ what, fault, error, step })));
+
+	it.each(cases)('is one warning without secrets when bv-web $what at the $step step', async ({ fault, error, step }) => {
+		const { clientId, body } = await signIn();
+		const current = parseRenewalCode(body.refresh_token ?? '')!;
+		const next = await nextRenewalCode(current, SIGNING_SECRET);
+		const secrets = [current.code, next.code, await sha256Hex(current.code), await sha256Hex(next.code), HANDLE, WEB_KEY, SIGNING_SECRET];
+		web.faultOn = step;
+		web.fault = () => fault(secrets.join(' '));
+
+		const { answer, text, warnings } = await logged(() => renew(clientId, current.code));
+		expect(answer).toMatchObject({ status: 503, body: { error: 'temporarily_unavailable' } });
+		expect(warnings).toEqual([
+			{ timestamp: expect.any(String), severity: 'warn', category: 'oauth', result: 'kept_sign_in_not_renewed', error, details: { step } },
+		]);
+		for (const secret of secrets) expect(text).not.toContain(secret);
+	});
+
+	it('is one warning when the key is not configured', async () => {
+		const { code } = firstRenewalCode(HANDLE, 1);
+		const { answer, warnings } = await logged(() =>
+			renew('client', code, { ...onEnv, BV_WEB_INTERNAL_KEY: undefined } as unknown as TestEnv),
+		);
+		expect(answer.status).toBe(503);
+		expect(warnings).toMatchObject([{ result: 'kept_sign_in_not_renewed', error: 'BV_WEB is not configured' }]);
+	});
+
+	it.each(['check', 'renew'])('is absent when bv-web refuses at the %s step', async (step) => {
+		const { clientId, body } = await signIn();
+		web.faultOn = step;
+		web.fault = () => Response.json({ ok: false });
+		const { answer, warnings } = await logged(() => renew(clientId, body.refresh_token));
+		expect(answer).toMatchObject({ status: 400, body: { error: 'invalid_grant' } });
+		expect(warnings).toEqual([]);
 	});
 });
 
