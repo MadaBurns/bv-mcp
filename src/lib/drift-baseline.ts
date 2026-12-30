@@ -28,7 +28,8 @@ export function driftBaselineFromScan(scan: SavedScanLike): Record<string, unkno
 		grade: scan.grade,
 		categoryScores: Object.fromEntries(Object.entries(scan.categoryScores).filter((entry): entry is [string, number] => entry[1] !== null)),
 		findings: scan.findings,
-		...(Array.isArray(scan.unreadSpfTargets) ? { unreadSpfTargets: scan.unreadSpfTargets } : {}),
+		// Kept when malformed too, so that the gate refuses it instead of reading it as a complete scan.
+		...(scan.unreadSpfTargets !== undefined ? { unreadSpfTargets: scan.unreadSpfTargets } : {}),
 		...(typeof scan.timestamp === 'string' ? { timestamp: scan.timestamp } : {}),
 	};
 }

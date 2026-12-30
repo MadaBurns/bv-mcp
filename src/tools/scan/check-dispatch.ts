@@ -131,7 +131,7 @@ type CheckRunner = (
 // their `dns` parameter — see CHECKS_WITHOUT_DNS_POOL below. Not part of the
 // public runtime contract; use CHECK_DISPATCH[cat](...) only, never re-key it.
 export const CHECK_DISPATCH: Record<string, CheckRunner> = {
-	spf: (d, dns) => checkSpf(d, dns, { inScan: true }),
+	spf: (d, dns) => checkSpf(d, dns, { inScan: true, includeRecord: true }),
 	dmarc: (d, dns) => checkDmarc(d, dns),
 	dkim: (d, dns) => checkDkim(d, undefined, dns),
 	dnssec: (d, dns, _rt, _sig, zone) => checkDnssec(d, dns, zone),

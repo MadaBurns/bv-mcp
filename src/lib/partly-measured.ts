@@ -6,7 +6,7 @@
  * that finding resolved, and must still report what the check did read.
  */
 
-import { KNOWN_SUBDOMAINS } from '@blackveil/dns-checks';
+import { findOpenSpf, KNOWN_SUBDOMAINS, type SpfTargetObservation } from '@blackveil/dns-checks';
 import type { CheckResult, Finding } from '@blackveil/dns-checks/scoring';
 import { sanitizeOutputText } from './output-sanitize';
 
@@ -53,7 +53,7 @@ export function unreadParts(findings: readonly Observation[]): Map<string, strin
  */
 export function unreadSpfTargets(checks: readonly Pick<CheckResult, 'category' | 'metadata'>[]): string[] {
 	const spf = checks.find((check) => check.category === 'spf');
-	return namesIn(spf?.metadata?.unreadableTargets).map((name) => sanitizeOutputText(name, MAX_NAME_CHARS));
+	return namesIn(spf?.metadata?.unreadableTargets).map((name) => sanitizeOutputText(name, MAX_NAME_CHARS) || 'unknown');
 }
 
 /** One sentence that says what an SPF check could not read, or null when it read everything. */
@@ -73,26 +73,60 @@ export function unreadSpfNoteFor(names: readonly string[]): string | null {
 const SPF_FAULTS_BEHIND_NAMES =
 	/^(Permissive SPF: (\+all|every IPv[46] address)$|Circular SPF include|Too many DNS lookups|SPF lookup budget|SPF (include|redirect) (points to|target allows))/;
 
+/** True when the domain's own record opens every address of `family`, whatever its includes, redirect and hosts answer. */
+function ownRangesOpen(record: string, targets: readonly string[], domain: string, family: string): boolean {
+	const observed = new Map<string, SpfTargetObservation>(targets.map((target) => [target, { status: 'record', record: 'v=spf1 -all' }]));
+	observed.set(domain, { status: 'record', record });
+	return findOpenSpf(domain, observed)?.by === family;
+}
+
+/** The hosts that an own `a` or `mx` term opens every address of `family` for, such as `a:host.example/0`. */
+function ownOpenHosts(record: string, domain: string, family: string): string[] {
+	return record.split(/\s+/).flatMap((term) => {
+		const match = /^\+?(?:a|mx)(?::([^/]+))?(?:\/(\d+))?(?:\/\/(\d+))?$/i.exec(term);
+		const prefix = family === '4' ? match?.[2] : match?.[3];
+		return match && prefix !== undefined && Number(prefix) === 0 ? [(match[1] ?? domain).toLowerCase().replace(/\.$/, '')] : [];
+	});
+}
+
 /**
  * True when a scan of `domain` that could not look up the `unread` names may have missed this SPF
  * finding of a later scan. False when that scan had read what the finding is about, so that the
- * finding is a change of the domain.
+ * finding is a change of the domain. `ownRecord` is the domain's record in the later scan. When it
+ * is not known in full, a finding that needs it counts as missed.
  */
-export function restsOnUnreadSpf({ title, detail, metadata }: Finding, unread: unknown, domain: string): boolean {
+export function restsOnUnreadSpf({ title, detail, metadata }: Finding, unread: unknown, domain: string, ownRecord?: string): boolean {
 	const names = namesIn(unread).map((name) => name.toLowerCase());
 	if (names.length === 0 || !SPF_FAULTS_BEHIND_NAMES.test(title)) return false;
+	const apex = domain.toLowerCase();
+	const record = ownRecord?.endsWith('...') ? undefined : ownRecord;
+	const path = / leads to (.+), whose record /.exec(detail)?.[1].toLowerCase().split(', then ');
+	// Without a path it is the domain's own `+all`, and the earlier scan had read that record.
+	if (title === 'Permissive SPF: +all') return path !== undefined && path.some((name) => names.includes(name));
+
 	// `includeDomains` and `redirectDomain` are what the domain's own record names.
 	const own = [...namesIn(metadata?.includeDomains), ...namesIn([metadata?.redirectDomain])];
-	// Without any, only an address of the domain itself (`a/0`) can have been unread.
-	if (Array.isArray(metadata?.includeDomains) && own.length === 0) return names.includes(domain.toLowerCase());
-	if (title === 'Permissive SPF: +all') {
-		const path = / leads to (.+), whose record /.exec(detail)?.[1].toLowerCase().split(', then ');
-		return path !== undefined && path.some((name) => names.includes(name));
+	const family = /every IPv([46]) address$/.exec(title)?.[1];
+	if (family !== undefined) {
+		if (path !== undefined || record === undefined) return true;
+		if (ownRangesOpen(record, own, apex, family)) return false;
+		// Then an own host opens it, or, when there is none, ranges that an include completes.
+		const hosts = ownOpenHosts(record, apex, family);
+		return hosts.length === 0 || hosts.some((host) => names.includes(host));
+	}
+
+	// The rest is about the names a record leads to, and an unread address (`a/0`) hides none of those.
+	if (Array.isArray(metadata?.includeDomains) && own.length === 0) return false;
+	const ownTerms = record?.toLowerCase().split(/\s+/);
+	if (title.startsWith('Circular')) return !ownTerms?.some((term) => term.replace(/^[+?~-]/, '') === `include:${apex}`);
+	const limit = title.startsWith('Too many') ? 11 : title.startsWith('SPF lookup budget') ? 9 : undefined;
+	if (limit !== undefined) {
+		const ownLookups = ownTerms?.filter((term) => /^[+?~-]?(?:(?:include|exists):|(?:a|mx|ptr)(?:[:/]|$))/.test(term));
+		return ownLookups === undefined || ownLookups.length < limit;
 	}
 	const target = / (?:target|redirects to) ([^\s,]+)/.exec(detail)?.[1].toLowerCase();
-	if (/^SPF (include|redirect) /.test(title) && target !== undefined && own.includes(target)) return names.includes(target);
-	// A lookup count, a loop, a range or a name further down does not say which record it rests on.
-	return true;
+	// A name further down does not say which record names it.
+	return target === undefined || !own.includes(target) || names.includes(target);
 }
 
 /** `Weak RSA key: selector1` is the issue `Weak RSA key` at the subject `selector1`. */

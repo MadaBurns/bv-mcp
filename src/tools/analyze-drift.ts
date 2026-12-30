@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 
-import { hasUnreadSpfTargets } from '../lib/scan-coverage';
+import { hasUnreadSpfTargets, isUnreadSpfMarker } from '../lib/scan-coverage';
 
 /**
  * Drift analysis tool (drift-over-time).
@@ -124,6 +124,7 @@ export function isUsableDriftBaseline(value: unknown): value is ScanScore & { ov
 	if (!isGraded(candidate)) return false;
 	if (typeof candidate.overall !== 'number' || !Number.isFinite(candidate.overall)) return false;
 	if (typeof candidate.grade !== 'string' || !REAL_GRADE_LETTERS.has(candidate.grade)) return false;
+	if (!isUnreadSpfMarker((candidate as { unreadSpfTargets?: unknown }).unreadSpfTargets)) return false;
 	return Array.isArray(candidate.findings);
 }
 
@@ -184,17 +185,19 @@ export function classifyDrift(scoreDelta: number | null, newCriticalHighCount: n
  * issue the current scan could not look up.
  * Same finding with different severity is reported as changed.
  *
+ * @param current - The later scan. `spfRecord` is the domain's own record, when there is exactly one.
  * @param baselineTakenAt - When the baseline was scanned; untrusted, may be anything.
  */
 export function computeDrift(
 	domain: string,
 	baseline: ScanScore & { unreadSpfTargets?: unknown },
-	current: ScanScore & { unreadSpfTargets?: string[] },
+	current: ScanScore & { unreadSpfTargets?: string[]; spfRecord?: string },
 	baselineTakenAt?: unknown,
 ): DriftReport {
 	const unreadCurrentSpf = hasUnreadSpfTargets(current);
 	const partialSpf = unreadCurrentSpf || hasUnreadSpfTargets(baseline);
 	const unreadBySpfBefore = baseline.unreadSpfTargets;
+	const ownSpfRecord = current.spfRecord;
 	const now = Date.now();
 	const takenAt = typeof baselineTakenAt === 'string' ? Date.parse(baselineTakenAt) : Number.NaN;
 	const hasTakenAt = Number.isFinite(takenAt) && takenAt <= now;
@@ -306,7 +309,7 @@ export function computeDrift(
 		// Issues in current but not in baseline → regressions (new issues), unless the baseline could not have shown them
 		for (const [key, f] of currentMap) {
 			if (!baselineMap.has(key) && f.severity !== 'info') {
-				const mayBeOlder = f.category === 'spf' && restsOnUnreadSpf(f, unreadBySpfBefore, domain);
+				const mayBeOlder = f.category === 'spf' && restsOnUnreadSpf(f, unreadBySpfBefore, domain, ownSpfRecord);
 				const list = mayBeOlder ? newlyMeasured : regressions;
 				list.push({ category: f.category, title: f.title, severity: f.severity, detail: f.detail });
 			}

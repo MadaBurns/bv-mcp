@@ -13,14 +13,23 @@ import { createDohResponse, httpResponse, setupFetchMock } from './helpers/dns-m
 const { restore } = setupFetchMock();
 const TYPES: Record<string, number> = { A: 1, NS: 2, MX: 15, TXT: 16 };
 
-beforeEach(() => IN_MEMORY_CACHE.clear());
-afterEach(() => restore());
+beforeEach(() => {
+	IN_MEMORY_CACHE.clear();
+	// Every lookup opens a deadline that stays until it passes, and the runtime allows 10,000 at a time. The answers here come at once.
+	vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => new AbortController().signal);
+});
+afterEach(() => {
+	vi.restoreAllMocks();
+	restore();
+});
 
-/** example.com publishes `record`; b.example answers its TXT lookup with `target`, and c.example with `other`. */
-function mockDomain(record: string | string[], target: string | 'SERVFAIL', other = READ) {
+/** example.com publishes `record`; b.example answers its TXT lookup with `target`, and c.example with `other`. The address lookup of `down` fails. */
+function mockDomain(record: string | string[], target: string | 'SERVFAIL', other = READ, down?: string) {
 	const zone: Record<string, string[]> = {
 		'example.com TXT': [record].flat().map((text) => `"${text}"`),
 		'c.example TXT': [`"${other}"`],
+		'b.example A': ['192.0.2.2'],
+		'c.example A': ['192.0.2.3'],
 		'b.example TXT': target === '' ? [] : [`"${target}"`],
 		'example.com NS': ['ns1.example.com.', 'ns2.example.com.'],
 		'example.com MX': ['10 mail.example.com.'],
@@ -33,14 +42,15 @@ function mockDomain(record: string | string[], target: string | 'SERVFAIL', othe
 		const asked = url.searchParams.get('type') ?? 'A';
 		const label = Object.keys(TYPES).find((key) => key === asked || String(TYPES[key]) === asked) ?? asked;
 		const type = TYPES[label] ?? Number(asked);
-		if (name === 'b.example' && target === 'SERVFAIL') return Promise.resolve(createDohResponse([{ name, type }], [], { status: 2 }));
+		if ((name === 'b.example' && target === 'SERVFAIL') || (name === down && label === 'A'))
+			return Promise.resolve(createDohResponse([{ name, type }], [], { status: 2 }));
 		const answers = (zone[`${name} ${label}`] ?? []).map((data) => ({ name, type, TTL: 300, data }));
 		return Promise.resolve(createDohResponse([{ name, type }], answers));
 	});
 }
 
-const scan = (record: string | string[], target: string, other?: string) => {
-	mockDomain(record, target, other);
+const scan = (record: string | string[], target: string, other?: string, down?: string) => {
+	mockDomain(record, target, other, down);
 	return scanDomain('example.com', undefined, { forceRefresh: true });
 };
 const INCLUDE = 'v=spf1 include:b.example ~all';
@@ -89,7 +99,7 @@ describe.each([
 
 /** Scan A cannot read b.example. B and C read everything and find the same DNS. */
 describe('three scans in a row, the first with an unread include', () => {
-	type Zone = [record: string | string[], target: string, other?: string];
+	type Zone = [record: string | string[], target: string, other?: string, down?: string];
 	const step = async (before: Zone, after: Zone) => {
 		const baseline = JSON.stringify(buildStructuredScanResult(await scan(...before)));
 		mockDomain(...after);
@@ -126,9 +136,109 @@ describe('three scans in a row, the first with an unread include', () => {
 		expect(await step(zone, zone)).toEqual(SAME);
 	});
 
+	/** `~all` with the terms given, while the address of `down` cannot be looked up. */
+	const failing = (terms: string, down: string): Zone => [`v=spf1 ${terms} ~all`, READ, READ, down];
+
+	it.each<[string, Zone, Zone, string, string?]>([
+		['+all after an unread a/0', failing('a/0', 'example.com'), ['v=spf1 +all', READ], 'Permissive SPF: +all', 'mixed'],
+		['+all beside the a/0 that was unread', failing('a/0', 'example.com'), ['v=spf1 a/0 +all', READ], 'Permissive SPF: +all', 'mixed'],
+		[
+			'an own range beside the include',
+			[INCLUDE, 'SERVFAIL'],
+			['v=spf1 include:b.example ip4:0.0.0.0/0 ~all', READ],
+			'Permissive SPF: every IPv4 address',
+		],
+		[
+			'an own a/0 beside the include',
+			[INCLUDE, 'SERVFAIL'],
+			['v=spf1 include:b.example a/0 ~all', READ],
+			'Permissive SPF: every IPv4 address',
+		],
+		[
+			'another host than the unread one',
+			failing('a:b.example/0', 'b.example'),
+			['v=spf1 a:c.example/0 ~all', READ],
+			'Permissive SPF: every IPv4 address',
+		],
+		[
+			'too many own lookups after an unread a/0',
+			failing('a/0', 'example.com'),
+			[`v=spf1 ${lookups(11)} ~all`, READ],
+			'Too many DNS lookups',
+		],
+		[
+			'too many own lookups beside the include',
+			[INCLUDE, 'SERVFAIL'],
+			[`v=spf1 include:b.example ${lookups(11)} ~all`, READ],
+			'Too many DNS lookups',
+		],
+		[
+			'an include of the domain itself',
+			[INCLUDE, 'SERVFAIL'],
+			['v=spf1 include:b.example include:example.com ~all', READ],
+			'Circular SPF include detected',
+		],
+	])(
+		'an own change that the unread name cannot have hidden is a real change: %s',
+		async (_label, before, changed, title, verdict = 'regressing') => {
+			expect(await step(before, changed)).toEqual({ verdict, worse: [title], measured: [] });
+			expect(await step(changed, changed)).toEqual(SAME);
+		},
+	);
+
+	it.each([
+		['the domain itself', 'a/0', 'example.com'],
+		['another host', 'a:b.example/0', 'b.example'],
+		['another host, written with capitals and a dot', 'a:B.Example./0', 'b.example'],
+		['another host beside an include', 'a:b.example/0 include:c.example', 'b.example'],
+	])('an unchanged open range is newly measured when its host becomes readable: %s', async (_label, terms, down) => {
+		const same: Zone = [`v=spf1 ${terms} ~all`, READ];
+		const title = 'Permissive SPF: every IPv4 address';
+		expect(await step(failing(terms, down), same)).toEqual({ verdict: 'inconclusive', worse: [], measured: [title] });
+		expect(await step(same, same)).toEqual(SAME);
+	});
+
+	it('an open range in a record too long to keep whole is newly measured, as its cause is not known', async () => {
+		const long = `v=spf1 ${Array.from({ length: 40 }, (_, i) => `ip4:192.0.2.${i}`).join(' ')} include:b.example ip4:0.0.0.0/0 ~all`;
+		expect(await step([INCLUDE, 'SERVFAIL'], [long, READ])).toMatchObject({
+			worse: ['TXT RRset exceeds UDP limit'],
+			measured: ['Permissive SPF: every IPv4 address'],
+		});
+	});
+
 	it('a problem inside an include that was read each time is a real change', async () => {
 		const opened: Zone = [BOTH, READ, 'v=spf1 +all'];
 		expect(await step([BOTH, 'SERVFAIL'], opened)).toEqual({ verdict: 'regressing', worse: ['Permissive SPF: +all'], measured: [] });
 		expect(await step(opened, opened)).toEqual(SAME);
+	});
+});
+
+describe('a baseline whose list of unread names is malformed', () => {
+	const MALFORMED = ['b.example', '', 7, true, null, {}, [7], [null], [''], ['  '], ['b.example', 7], [['b.example']]];
+	const compare = async (edit: (saved: Record<string, unknown>) => unknown) => {
+		const saved = JSON.parse(JSON.stringify(buildStructuredScanResult(await scan(INCLUDE, READ)))) as Record<string, unknown>;
+		const args = { domain: 'example.com', baseline: JSON.stringify(edit(saved)), force_refresh: true };
+		const result = await handleToolsCall({ name: 'analyze_drift', arguments: args });
+		return { refused: result.isError === true, text: JSON.stringify(result.content) };
+	};
+	const bare = ({ score, grade, categoryScores, findings }: Record<string, unknown>) => ({
+		overall: score,
+		grade,
+		categoryScores,
+		findings,
+	});
+
+	it.each(MALFORMED.map((marker) => [JSON.stringify(marker), marker]))('is refused with the reason: %s', async (_label, marker) => {
+		for (const shape of [(saved: Record<string, unknown>) => saved, bare]) {
+			const { refused, text } = await compare((saved) => ({ ...shape(saved), unreadSpfTargets: marker }));
+			expect(refused).toBe(true);
+			expect(text).toContain('Invalid baseline: unreadSpfTargets must be a list of names');
+		}
+	});
+
+	it.each([[undefined], [[]], [['b.example']]])('is accepted when it is well formed: %j', async (marker) => {
+		for (const shape of [(saved: Record<string, unknown>) => saved, bare]) {
+			expect((await compare((saved) => ({ ...shape(saved), unreadSpfTargets: marker }))).refused).toBe(false);
+		}
 	});
 });

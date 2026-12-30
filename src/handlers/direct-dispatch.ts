@@ -29,6 +29,7 @@ import { mapSupplyChain, formatSupplyChain } from '../tools/map-supply-chain';
 import { generateRolloutPlan, formatRolloutPlan } from '../tools/generate-rollout-plan';
 import { isGraded } from '../lib/scoring';
 import { unreadSpfTargets } from '../lib/partly-measured';
+import { isUnreadSpfMarker } from '../lib/scan-coverage';
 import { normalizeDriftBaselineInput, savedScanDomain } from '../lib/drift-baseline';
 import { computeDrift, formatDriftReport, isUsableDriftBaseline } from '../tools/analyze-drift';
 import { resolveSpfChain, formatSpfChain } from '../tools/resolve-spf-chain';
@@ -562,6 +563,11 @@ const DIRECT_HANDLERS = Object.freeze(
 						return buildToolErrorResult('Invalid baseline: the saved scan is for a different domain.');
 					}
 					const parsed = normalizeDriftBaselineInput(raw);
+					if (!isUnreadSpfMarker((parsed as { unreadSpfTargets?: unknown } | null)?.unreadSpfTargets)) {
+						return buildToolErrorResult(
+							'Invalid baseline: unreadSpfTargets must be a list of names, as in a saved scan_domain result. Leave it out only when that scan read all of SPF.',
+						);
+					}
 					// Same gate as the cached path: a caller-supplied baseline whose grade is
 					// a placeholder rather than a real letter fabricates the identical delta.
 					if (!isUsableDriftBaseline(parsed)) {
@@ -603,7 +609,13 @@ const DIRECT_HANDLERS = Object.freeze(
 					`Domain ${validDomain} could not be scored on this run (it does not resolve, or its zone is unresolvable), so there is nothing to compare against the baseline. Drift cannot be measured.`,
 				);
 			}
-			const current = { ...scanResult.score, unreadSpfTargets: unreadSpfTargets(scanResult.checks ?? []) };
+			const checks = scanResult.checks ?? [];
+			const spfRecord = checks.find((check) => check.category === 'spf')?.metadata?.spfRecord;
+			const current = {
+				...scanResult.score,
+				unreadSpfTargets: unreadSpfTargets(checks),
+				...(typeof spfRecord === 'string' ? { spfRecord } : {}),
+			};
 			const drift = computeDrift(validDomain, baselineScore, current, baselineTakenAt);
 			const logResult = drift.classification;
 			const logDetails = drift;
