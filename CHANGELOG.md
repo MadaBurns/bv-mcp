@@ -8,7 +8,9 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
-Some website (`ssl`) scores change, in both directions. The main change is downward: a site that sends HTTPS visitors back to plain HTTP at a later step scored 100 when its first answer carried HSTS, and now scores 60 in that check. The other changes concern rare answers. The dns-checks changelog lists each case.
+## [3.143.0] - 2026-12-31
+
+Some website (`ssl`) scores change, in both directions (scoring model 2.18.0, dns-checks 2.23.0). The main change is downward: a site that sends HTTPS visitors back to plain HTTP at a later step scored 100 when its first answer carried HSTS, and now scores 60 in that check. The other changes concern rare answers. The dns-checks changelog lists each case.
 
 Two things can need a change on your side. `analyze_drift` refuses some baselines that it accepted before. And `blackveil drift compare` can return another exit code when the new scan could not read all of SPF. See Changed and Fixed.
 

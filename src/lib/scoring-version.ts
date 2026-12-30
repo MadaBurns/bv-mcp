@@ -1019,8 +1019,24 @@
  *   that could not be read now makes the result `partial`; its score does not move. Population impact is
  *   UNMEASURED against the corpus. No scoring weights, severity penalties, thresholds or profile rules
  *   changed.
+ * - 2.18.0 — `ssl` follows a redirect to its end and reads its steps as browsers do (dns-checks
+ *   2.23.0). SCORE-BEARING for affected sites, BOTH directions. The scores are for the `ssl` category
+ *   with no other finding.
+ *   (1) DOWN: a later step to plain HTTP is found also when the first answer carries HSTS, 100 to 60,
+ *   and so is a first step to a target in capitals (`HTTP://`).
+ *   (2) Only 301, 302, 303, 307 and 308 are redirects. A 300, 305 or 306 is a page. UP: on the HTTPS
+ *   address with an `http://` target, 60 to 100 with HSTS and 45 to 85 without. DOWN: on the plain
+ *   address with an `https://` target, 100 to 85, and on the HTTPS address without HSTS, with a target
+ *   that has it, 100 to 85.
+ *   (3) UP: a 304 or 405 on the plain address is not assessed, and a redirect there to `HTTPS://` in
+ *   capitals is a good one, 85 to 100 each.
+ *   (4) Left out of the score: a 304 on the HTTPS address and, without HSTS on the first answer, a
+ *   redirect that ends in 304 or 405 or on a port other than 443. The overall score can then move
+ *   either way.
+ *   The dns-checks changelog lists every case. Population impact is UNMEASURED. No scoring weights,
+ *   severity penalties, thresholds or profile rules changed.
  */
-export const SCORING_MODEL_VERSION = '2.17.0';
+export const SCORING_MODEL_VERSION = '2.18.0';
 
 /** Marker returned for an unset / default (un-overridden) scoring config. */
 const DEFAULT_CONFIG_MARKER = 'default';
