@@ -70,6 +70,14 @@ describe.each([
 		expect(unread).toBeUndefined();
 	});
 
+	it('is newly measured, not new, when the earlier scan could not read that name', async () => {
+		const baseline = JSON.stringify(buildStructuredScanResult(await scan(record, 'SERVFAIL')));
+		mockDomain(record, fault);
+		const args = { domain: 'example.com', baseline, force_refresh: true };
+		const report = (await handleToolsCall({ name: 'analyze_drift', arguments: args })).structuredContent;
+		expect(report).toMatchObject({ classification: 'inconclusive', regressions: [], newlyMeasured: [{ title }] });
+	});
+
 	it('is listed as not measured in the saved scan of a tenant', async () => {
 		expect(toTenantScanSnapshot(await scan(record, 'SERVFAIL')).unmeasured).toContain('spf');
 		const read = toTenantScanSnapshot(await scan(record, READ)).unmeasured ?? [];

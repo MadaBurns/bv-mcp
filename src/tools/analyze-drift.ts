@@ -72,6 +72,8 @@ export interface DriftReport {
 	regressions: DriftFinding[];
 	/** Empty if either scan is ungraded. */
 	changed: Array<DriftFinding & { previousSeverity: string }>;
+	/** SPF issues in the current scan only, when the baseline scan could not read all of SPF. They may be older. Absent when there are none. */
+	newlyMeasured?: DriftFinding[];
 	/** Names the current SPF check could not look up. Absent when it read everything. */
 	unreadSpfTargets?: string[];
 	/** When the baseline was scanned, or `null` when the baseline carries no usable timestamp. */
@@ -174,7 +176,8 @@ export function classifyDrift(scoreDelta: number | null, newCriticalHighCount: n
  * Compute drift between a baseline and current ScanScore.
  *
  * Matches findings by `category + title`. New issues (in current but not baseline)
- * are regressions; vanished issues (in baseline but not current) are improvements.
+ * are regressions, except SPF issues after a baseline that read SPF only in part;
+ * vanished issues (in baseline but not current) are improvements.
  * `info` findings are observations ("SPF record configured"), not issues, so neither
  * list carries them. A category whose control the current scan measured as absent
  * resolves nothing: the old record's weaknesses vanished with the record. Neither does an
@@ -190,7 +193,8 @@ export function computeDrift(
 	baselineTakenAt?: unknown,
 ): DriftReport {
 	const unreadCurrentSpf = hasUnreadSpfTargets(current);
-	const partialSpf = unreadCurrentSpf || hasUnreadSpfTargets(baseline);
+	const unreadBaselineSpf = hasUnreadSpfTargets(baseline);
+	const partialSpf = unreadCurrentSpf || unreadBaselineSpf;
 	const now = Date.now();
 	const takenAt = typeof baselineTakenAt === 'string' ? Date.parse(baselineTakenAt) : Number.NaN;
 	const hasTakenAt = Number.isFinite(takenAt) && takenAt <= now;
@@ -219,6 +223,7 @@ export function computeDrift(
 	const categoryDeltas: DriftReport['categoryDeltas'] = {};
 	const improvements: DriftFinding[] = [];
 	const regressions: DriftFinding[] = [];
+	const newlyMeasured: DriftFinding[] = [];
 	const changed: DriftReport['changed'] = [];
 	/** Some of the score change comes from a check that one of the scans could not read in full. */
 	let pointsUncertain = false;
@@ -298,10 +303,11 @@ export function computeDrift(
 			if ((categoryDeltas[cat]?.delta ?? 0) > 0 && !improvements.some((f) => f.category === cat)) delete categoryDeltas[cat];
 		}
 
-		// Issues in current but not in baseline → regressions (new issues)
+		// Issues in current but not in baseline → regressions (new issues), unless the baseline could not have shown them
 		for (const [key, f] of currentMap) {
 			if (!baselineMap.has(key) && f.severity !== 'info') {
-				regressions.push({ category: f.category, title: f.title, severity: f.severity, detail: f.detail });
+				const list = unreadBaselineSpf && f.category === 'spf' ? newlyMeasured : regressions;
+				list.push({ category: f.category, title: f.title, severity: f.severity, detail: f.detail });
 			}
 		}
 	}
@@ -334,12 +340,15 @@ export function computeDrift(
 		improvements,
 		regressions,
 		changed,
+		...(newlyMeasured.length > 0 ? { newlyMeasured } : {}),
 		...(current.unreadSpfTargets?.length ? { unreadSpfTargets: current.unreadSpfTargets } : {}),
 		baselineTimestamp: hasTakenAt ? new Date(takenAt).toISOString() : null,
 		baselineAgeSeconds: hasTakenAt ? Math.floor((now - takenAt) / 1000) : null,
 		timestamp: new Date(now).toISOString(),
 	};
 }
+
+const NEWLY_MEASURED_NOTE = 'The earlier scan read SPF only in part, so it may have missed this.';
 
 /** Format a drift report as readable text for MCP clients. */
 export function formatDriftReport(report: DriftReport, format: OutputFormat = 'full'): string {
@@ -402,6 +411,10 @@ function formatDriftCompact(report: DriftReport): string {
 			`New issues (${report.regressions.length}): ${report.regressions.map((f) => `[${f.severity.toUpperCase()}] ${sanitizeOutputText(f.title, 60)}`).join(', ')}`,
 		);
 	}
+	if (report.newlyMeasured?.length) {
+		const listed = report.newlyMeasured.map((f) => `[${f.severity.toUpperCase()}] ${sanitizeOutputText(f.title, 60)}`).join(', ');
+		lines.push(`Newly measured, not proven new (${report.newlyMeasured.length}): ${listed}. ${NEWLY_MEASURED_NOTE}`);
+	}
 	if (report.changed.length > 0) {
 		lines.push(
 			`Changed (${report.changed.length}): ${report.changed.map((f) => `${sanitizeOutputText(f.title, 60)} (${f.previousSeverity}->${f.severity})`).join(', ')}`,
@@ -456,6 +469,16 @@ function formatDriftFull(report: DriftReport): string {
 		lines.push('');
 	}
 
+	// Problems the earlier scan could not have shown
+	if (report.newlyMeasured?.length) {
+		lines.push('### 🔎 Newly measured, not proven new', NEWLY_MEASURED_NOTE);
+		for (const f of report.newlyMeasured) {
+			lines.push(`- **[${f.severity.toUpperCase()}]** ${sanitizeOutputText(f.title, 120)}`);
+			if (f.detail) lines.push(`  ${sanitizeOutputText(f.detail, 200)}`);
+		}
+		lines.push('');
+	}
+
 	// Changed severity
 	if (report.changed.length > 0) {
 		lines.push('### 🔄 Severity Changes');
@@ -466,7 +489,7 @@ function formatDriftFull(report: DriftReport): string {
 	}
 
 	// Summary
-	if (report.improvements.length === 0 && report.regressions.length === 0 && report.changed.length === 0) {
+	if (report.improvements.length === 0 && report.regressions.length === 0 && report.changed.length === 0 && !report.newlyMeasured) {
 		lines.push('No individual finding changes detected.');
 	}
 

@@ -13,6 +13,10 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 - The grade badge shows `partial` when SPF was only partly read, and its title says so. The grade and colour stay the same.
 - `analyze_drift` names what SPF could not read in the current scan, in its text and in the new field `unreadSpfTargets`.
 
+### Fixed
+
+- `analyze_drift` no longer calls an SPF problem new when the earlier scan read SPF only in part. It lists the problem as newly measured, in the new field `newlyMeasured` instead of `regressions`, and answers `inconclusive` unless something else got worse.
+
 ## [3.142.1] - 2026-12-30
 
 Some SPF and subdomain takeover scores change, in both directions (scoring model 2.17.0, dns-checks 2.22.0). On made-up domains, one cause moved the overall score by at most 6 points down or 8 points up. The dns-checks changelog lists each case.
