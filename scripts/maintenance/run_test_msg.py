@@ -4,7 +4,7 @@ from tenant_scan import post_scan, require_env
 
 BASE_URL = require_env("BV_TENANT_SCAN_BASE_URL").rstrip("/")
 TENANT_ID = require_env("BV_TENANT_ID")
-INTERNAL_KEY = require_env("BV_WEB_INTERNAL_KEY")
+INTERNAL_KEY = require_env("BV_MCP_TENANT_KEY")
 DOMAIN = require_env("BV_TEST_DOMAIN").strip()
 
 payload = {"mode": "queue", "domains": [DOMAIN], "concurrency": 1}
