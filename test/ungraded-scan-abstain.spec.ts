@@ -480,7 +480,7 @@ describe('analyze_drift cached baseline — ungraded cached scan is rejected', (
 	it('still accepts a caller-supplied JSON baseline carrying a real grade letter (control)', async () => {
 		installResolvingDnsFetch();
 		const { handleToolsCall } = await import('../src/handlers/tools');
-		const baseline = JSON.stringify({ overall: 78, grade: 'B', categoryScores: {}, findings: [], summary: 'Grade: B' });
+		const baseline = JSON.stringify({ overall: 78, grade: 'B', categoryScores: { spf: 100 }, findings: [], summary: 'Grade: B' });
 
 		const result = await handleToolsCall({ name: 'analyze_drift', arguments: { domain: 'example.com', baseline } }, makeKv());
 

@@ -9,6 +9,7 @@
 import { KNOWN_SUBDOMAINS } from '@blackveil/dns-checks';
 import type { CheckResult, Finding } from '@blackveil/dns-checks/scoring';
 import { sanitizeOutputText } from './output-sanitize';
+import { isDnsName } from './scan-coverage';
 
 /** Stands for the names a takeover sweep takes from the certificate index. The built-in names are swept without it. */
 const INDEX_NAMES = '*';
@@ -49,20 +50,43 @@ export function unreadParts(findings: readonly Observation[]): Map<string, strin
 
 /**
  * The names an SPF check could not look up. Read from the check's metadata, not from `partial`: a
- * scan's post-processing rebuilds a check without that flag and keeps the metadata.
+ * scan's post-processing rebuilds a check without that flag and keeps the metadata. A record can
+ * name anything, so a target that is no DNS name is given as `unknown`.
  */
 export function unreadSpfTargets(checks: readonly Pick<CheckResult, 'category' | 'metadata'>[]): string[] {
 	const spf = checks.find((check) => check.category === 'spf');
-	return namesIn(spf?.metadata?.unreadableTargets).map((name) => sanitizeOutputText(name, MAX_NAME_CHARS));
+	const names = namesIn(spf?.metadata?.unreadableTargets).map((target) => {
+		const name = sanitizeOutputText(target, MAX_NAME_CHARS + 1).replace(/\.$/, '');
+		return isDnsName(name) ? name : 'unknown';
+	});
+	return [...new Set(names)];
 }
 
 /** One sentence that says what an SPF check could not read, or null when it read everything. */
 export function unreadSpfNote(checks: readonly Pick<CheckResult, 'category' | 'metadata'>[]): string | null {
-	const names = unreadSpfTargets(checks);
+	return unreadSpfNoteFor(unreadSpfTargets(checks));
+}
+
+/** {@link unreadSpfNote} for names that {@link unreadSpfTargets} gave. */
+export function unreadSpfNoteFor(names: readonly string[]): string | null {
 	if (names.length === 0) return null;
 	const more = names.length > MAX_LISTED_NAMES ? ` and ${names.length - MAX_LISTED_NAMES} more` : '';
 	const listed = names.slice(0, MAX_LISTED_NAMES).join(', ');
 	return `SPF was only partly checked: the DNS lookup did not complete for ${listed}${more}. Which servers that allows is unknown.`;
+}
+
+/** The SPF faults that an include, redirect or host can cause. The check reads every other one from the domain's own record. */
+const SPF_FAULTS_BEHIND_NAMES =
+	/^(Permissive SPF: (\+all|every IPv[46] address)$|Circular SPF include|Too many DNS lookups|SPF lookup budget|SPF (include|redirect) (points to|target allows))/;
+
+/**
+ * True when a scan that could not read all of SPF may have missed this finding, so that it may be
+ * older than that scan. It does not say what the cause is: use it to mark a finding, never to leave one out.
+ */
+export function mayHaveBeenUnread({ category, title, detail }: Pick<Finding, 'category' | 'title' | 'detail'>): boolean {
+	if (category !== 'spf' || !SPF_FAULTS_BEHIND_NAMES.test(title)) return false;
+	// The domain's own `+all` is reported whatever its includes answer.
+	return title !== 'Permissive SPF: +all' || detail.includes(' leads to ');
 }
 
 /** `Weak RSA key: selector1` is the issue `Weak RSA key` at the subject `selector1`. */

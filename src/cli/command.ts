@@ -12,6 +12,7 @@ import { renderMonthlyReview, type ReviewSnapshot } from './monthly-review';
 import { reminderAgenda, calendarFile, calendarSchema } from './renewals';
 import { supplierRoster } from './supplier-roster';
 import { driftBaselineFromScan } from '../lib/drift-baseline';
+import { hasUnreadSpfTargets } from '../lib/scan-coverage';
 import { createEvidenceSnapshot, verifyEvidenceSnapshot, type EvidenceSnapshot } from './evidence';
 import { DEFAULT_MCP_ENDPOINT, McpClientError, McpHttpClient, type ListedTool, type ToolCallResult } from './mcp-http-client';
 import {
@@ -540,7 +541,8 @@ async function runDriftCompare(parsed: ParsedArgs, deps: CliDependencies): Promi
 	const structured = DriftResultSchema.safeParse(requireStructured(result, 'analyze_drift'));
 	if (!structured.success) throw new McpClientError('analyze_drift returned malformed structuredContent', 'protocol');
 	await emit(deps.io, parsed, await renderedOutput({ result, format, tool: 'analyze_drift', client, now: deps.now ?? (() => new Date()) }));
-	return structured.data.classification === 'inconclusive' ? 4 : 0;
+	// As for `scan`: a verdict can stand while the evidence of the new scan is incomplete.
+	return structured.data.classification === 'inconclusive' || hasUnreadSpfTargets(structured.data) ? 4 : 0;
 }
 
 async function runEvidenceVerify(parsed: ParsedArgs, deps: CliDependencies): Promise<CliExitCode> {

@@ -8,6 +8,25 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+Two things can need a change on your side. `analyze_drift` refuses some baselines that it accepted before. And `blackveil drift compare` can return another exit code when the new scan could not read all of SPF. See Changed and Fixed.
+
+### Added
+
+- `analyze_drift` marks an SPF problem in `regressions` with `"evidence": "incomplete_before"` when the earlier scan could not read all of SPF and may have missed it. Both text formats add: "Part of SPF could not be read last time, so this may be older." The mark is a caution, not a finding about the cause: a problem that is new can carry it too. It does not change the verdict or move a problem out of `regressions`. As before, `regressions` covers only categories that both scans measured.
+- `analyze_drift` names what SPF could not read in the current scan, in its text and in the new field `unreadSpfTargets`.
+
+### Changed
+
+- The grade badge shows `partial` when SPF was only partly read, and its title says so. The grade and colour stay the same.
+- `unreadSpfTargets` in `scan_domain` gives each name once and without a dot at the end. A target that is not a DNS name is given as `unknown`.
+- `analyze_drift`: when SPF was read only in part in one of the scans, a new problem of medium severity or higher now gives `regressing`, or `mixed` beside a fix. This covers problems in every category that both scans measured. A medium problem gave `inconclusive` before.
+- `blackveil drift compare` returns exit code 4, incomplete evidence, whenever the new scan could not read all of SPF. It returned 0 for such a scan when the verdict was `regressing`, `mixed` or `improving`. With complete scans nothing changes: the code is 0 for every verdict except `inconclusive`, also for `regressing`, so read `classification` to act on a regression. Command line versions before this one go by the verdict alone, so they return 0 instead of 4 where a medium problem now gives `regressing` or `mixed`.
+
+### Fixed
+
+- `analyze_drift` refuses a baseline whose `unreadSpfTargets` is not a list of DNS names, and says so. Earlier versions accepted text that is not a name, and read a value that is not a list as a complete scan. One dot at the end of a name is accepted, because scans saved by 3.142.1 and 3.142.2 can have it. A scan that these versions saved with a target that is not a name, such as `mail.example.com/24`, is refused: take a new scan in that case.
+- `analyze_drift` refuses a baseline that has no category in `categoryScores`, or a score there that is not a number, and says so. Earlier versions accepted a baseline without categories and then left out every new problem, even an SPF record with its own `+all`. In a baseline with an `overall` score, a category with `null` is still compared by its findings, but no longer gives a score change from `null`.
+
 ## [3.142.2] - 2026-12-31
 
 ### Fixed

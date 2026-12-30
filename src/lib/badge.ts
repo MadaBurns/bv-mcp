@@ -118,9 +118,10 @@ export interface BadgeEvidence {
  *   so a regression would colour correctly and stay invisible; the wiring is pinned by
  *   `test/audits/display-grade-ssot.audit.test.ts`.
  * @param evidence - Optional scan coverage; annotates when `completed < attempted`
+ * @param spfPartlyRead - The SPF check completed but could not look up an include, redirect or host
  * @returns SVG string
  */
-export function gradeBadge(grade: string | null, evidence?: BadgeEvidence): string {
+export function gradeBadge(grade: string | null, evidence?: BadgeEvidence, spfPartlyRead = false): string {
 	if (grade === null) {
 		return renderBadge('DNS Security', 'unknown', ERROR_COLOR);
 	}
@@ -129,15 +130,14 @@ export function gradeBadge(grade: string | null, evidence?: BadgeEvidence): stri
 	// `attempted > 0` guards the degenerate zero-check scan, which would otherwise
 	// render "0 of 0 checks measured" as though coverage were the story. Mirrors the
 	// same guard format-report.ts applies before its own coverage line.
-	const isPartial = evidence !== undefined && evidence.attempted > 0 && evidence.completed < evidence.attempted;
-	if (!isPartial) return renderBadge('DNS Security', grade, color);
+	const reasons: string[] = [];
+	if (evidence !== undefined && evidence.attempted > 0 && evidence.completed < evidence.attempted) {
+		reasons.push(`${evidence.completed} of ${evidence.attempted} checks measured`);
+	}
+	if (spfPartlyRead) reasons.push('SPF was only partly read');
+	if (reasons.length === 0) return renderBadge('DNS Security', grade, color);
 
-	return renderBadge(
-		'DNS Security',
-		`${grade} partial`,
-		color,
-		`DNS Security: ${grade} — ${evidence.completed} of ${evidence.attempted} checks measured`,
-	);
+	return renderBadge('DNS Security', `${grade} partial`, color, `DNS Security: ${grade} — ${reasons.join(', ')}`);
 }
 
 /**

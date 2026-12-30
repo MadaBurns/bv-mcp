@@ -5,7 +5,7 @@ import { IN_MEMORY_CACHE, buildScanCacheKey } from '../src/lib/cache';
 import { setupFetchMock, createDohResponse } from './helpers/dns-mock';
 import { nistScoreToGrade, scoreToGrade } from '@blackveil/dns-checks/scoring';
 import { normalizeDriftBaselineInput } from '../src/lib/drift-baseline';
-import { computeDrift, classifyDrift } from '../src/tools/analyze-drift';
+import { computeDrift, classifyDrift, formatDriftReport } from '../src/tools/analyze-drift';
 import { displayGradeFor } from '../src/lib/ungraded-display';
 
 function makeFinding(category: string, title: string, severity: string): Finding {
@@ -29,8 +29,13 @@ function makeScanScore(overall: number, grade: string, categories: Record<string
 
 describe('analyzeDrift', () => {
 	describe('computeDrift', () => {
+		const throughInclude: Finding = {
+			...makeFinding('spf', 'Permissive SPF: +all', 'critical'),
+			detail: 'The SPF record of example.com leads to include.example.com, whose record uses "+all".',
+		};
+
 		it('withholds SPF resolutions and points while retaining directly observed problems', () => {
-			const baseline = makeScanScore(60, 'D+', { spf: 0 }, [makeFinding('spf', 'Permissive SPF', 'critical')]);
+			const baseline = makeScanScore(60, 'D+', { spf: 0 }, [throughInclude]);
 			const partial = { ...makeScanScore(80, 'B', { spf: 100 }, []), unreadSpfTargets: ['include.example.com'] };
 			const report = computeDrift('example.com', baseline, partial);
 			expect(report).toMatchObject({ scoreDelta: null, improvements: [], classification: 'inconclusive' });
@@ -39,10 +44,56 @@ describe('analyzeDrift', () => {
 				score: 80, grade: 'B', findings: [], categoryScores: { spf: 100 }, unreadSpfTargets: partial.unreadSpfTargets,
 			}) as ScanScore;
 			const observed = computeDrift('example.com', saved, baseline);
-			expect(observed.regressions).toHaveLength(1);
+			expect(observed.regressions).toMatchObject([{ title: throughInclude.title, evidence: 'incomplete_before' }]);
 			expect(observed.scoreDelta).toBeNull();
 			expect(observed.classification).toBe('regressing');
 			expect(computeDrift('example.com', baseline, { ...partial, unreadSpfTargets: [] }).scoreDelta).toBe(20);
+		});
+
+		describe('after an earlier scan that read SPF only in part', () => {
+			const open = throughInclude;
+			const noDmarc = makeFinding('dmarc', 'No DMARC record found', 'high');
+			const before = (findings: Finding[] = [], unreadSpfTargets = ['include.example.com']) => ({
+				...makeScanScore(80, 'B', { spf: 100, dmarc: 100 }, findings), unreadSpfTargets,
+			});
+			const now = (findings: Finding[]) => makeScanScore(60, 'D+', { spf: 0, dmarc: 100 }, findings);
+
+			it('keeps an SPF problem in the regressions and says that it may be older', () => {
+				const report = computeDrift('example.com', before(), now([open, noDmarc]));
+				expect(report.classification).toBe('regressing');
+				expect(report.regressions.map((f) => [f.title, f.evidence])).toEqual([
+					[open.title, 'incomplete_before'],
+					[noDmarc.title, undefined],
+				]);
+				expect(report.regressions[1]).not.toHaveProperty('evidence');
+				for (const format of ['full', 'compact'] as const) {
+					const text = formatDriftReport(report, format);
+					const [marked, unmarked] = [text.indexOf('Permissive SPF: +all'), text.indexOf(noDmarc.title)];
+					const note = text.indexOf('Part of SPF could not be read last time, so this may be older.');
+					expect(marked).toBeGreaterThan(-1);
+					expect(note).toBeGreaterThan(marked);
+					expect(unmarked).toBeGreaterThan(note);
+					expect(text.split('may be older')).toHaveLength(2);
+				}
+			});
+
+			it('is mixed when something else was fixed', () => {
+				const report = computeDrift('example.com', before([noDmarc]), now([open]));
+				expect(report.improvements.map((f) => f.title)).toEqual([noDmarc.title]);
+				expect(report.classification).toBe('mixed');
+			});
+
+			it('is regressing when a medium problem outside SPF is new', () => {
+				const report = computeDrift('example.com', before(), now([open, makeFinding('dmarc', 'Weak DMARC', 'medium')]));
+				expect(report.classification).toBe('regressing');
+			});
+
+			it('is regressing when the earlier scan read all of SPF', () => {
+				const report = computeDrift('example.com', before([], []), now([open]));
+				expect(report.regressions.map((f) => f.title)).toEqual([open.title]);
+				expect(report.regressions[0]).not.toHaveProperty('evidence');
+				expect(report.classification).toBe('regressing');
+			});
 		});
 
 		it('detects improving drift when score increases', () => {

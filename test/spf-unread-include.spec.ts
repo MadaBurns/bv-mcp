@@ -6,7 +6,9 @@
  * domain's own record was read, so inside a scan SPF keeps its score.
  */
 
+import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import worker from '../src';
 import type { CheckResult, Finding } from '../src/lib/scoring';
 import { buildCheckResult, computeScanScore, createFinding } from '../src/lib/scoring';
 import { IN_MEMORY_CACHE } from '../src/lib/cache';
@@ -109,6 +111,24 @@ describe('a scan', () => {
 	it('is cached when the include was read', async () => {
 		expect((await scan('v=spf1 include:b.example -all', READ)).cached).toBe(false);
 		expect((await scan('v=spf1 include:b.example -all', READ)).cached).toBe(true);
+	});
+});
+
+describe('the badge', () => {
+	const badge = async (include: string) => {
+		mockDomain('v=spf1 include:b.example -all', include);
+		const ctx = createExecutionContext();
+		const request = new Request('http://example.com/badge/example.com', { headers: { 'cf-connecting-ip': '203.0.113.71' } });
+		const response = await worker.fetch(request, env, ctx);
+		const svg = await response.text();
+		await waitOnExecutionContext(ctx);
+		expect(response.status).toBe(200);
+		return svg;
+	};
+
+	it('says that SPF was only partly read, and only then', async () => {
+		expect(await badge('SERVFAIL')).toMatch(/<title>DNS Security: [A-F]\+? — .*SPF was only partly read<\/title>/);
+		expect(await badge(READ)).not.toContain('SPF');
 	});
 });
 
