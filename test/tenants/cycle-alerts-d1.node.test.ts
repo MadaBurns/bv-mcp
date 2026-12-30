@@ -350,6 +350,43 @@ describe('Tenant cycle lifecycle against real D1', () => {
 			expect(await alertFor(2)).toEqual([]);
 		});
 
+		describe('SPF that no earlier week read in full', () => {
+			const softFail: Row = ['spf', 'low', 'SPF soft fail (~all)'];
+			const open: Row = ['spf', 'critical', 'Permissive SPF: +all'];
+			const broad: Row = ['spf', 'high', 'Overly broad IP range'];
+
+			it('sends a serious problem once, in the first week that sees it', async () => {
+				await week(1, [softFail], ['spf']);
+				await week(2, [softFail], ['spf']);
+				await week(3, [softFail, open], []);
+				await week(4, [softFail, open], []);
+				await week(5, [softFail], ['spf']);
+				await week(6, [softFail, open], []);
+				expect(await alertFor(2)).toEqual([]);
+				expect(await alertFor(3)).toEqual(['gained spf Permissive SPF: +all']);
+				for (const n of [4, 5, 6]) expect(await alertFor(n)).toEqual([]);
+			});
+
+			it('sends one entry for each kind of serious problem, and none for lesser ones', async () => {
+				await week(1, [softFail], ['spf']);
+				await week(2, [softFail, open, broad, broad, broad, ['spf', 'medium', "No 'all' mechanism"], spf], []);
+				expect(await alertFor(2)).toEqual(['gained spf Permissive SPF: +all', 'gained spf Overly broad IP range']);
+				await week(3, [softFail], ['spf']);
+				await tenant.prepare("DELETE FROM findings WHERE scan_id = 'w2'").run();
+				await tenant.prepare("DELETE FROM scans WHERE id = 'w2'").run();
+				await week(4, [softFail, broad, broad], ['spf']);
+				expect(await alertFor(4)).toEqual(['gained spf Overly broad IP range']);
+			});
+
+			it('does not repeat a problem that an incomplete week already showed', async () => {
+				await week(1, [softFail], ['spf']);
+				await week(2, [softFail, open], ['spf']);
+				await week(3, [softFail, open], []);
+				expect(await alertFor(2)).toEqual(['gained spf Permissive SPF: +all']);
+				expect(await alertFor(3)).toEqual([]);
+			});
+		});
+
 		it('sends nothing for a scan whose findings were not all stored, also after a failed week', async () => {
 			await week(1, [spf, ...dmarc], []);
 			await week(2, [spf], ['dmarc']);
