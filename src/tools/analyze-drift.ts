@@ -129,14 +129,14 @@ export function isUsableDriftBaseline(value: unknown): value is ScanScore & { ov
 }
 
 /**
- * True when the baseline has a score for at least one category that scans measure, and no score that
- * is not a number. A comparison leaves out every category that one side did not measure, so without
- * these scores it would find nothing, whatever the domain shows now.
+ * True when the baseline names at least one category that scans measure, and every score is a number
+ * or `null`. A comparison leaves out every category that one side does not name, so without them it
+ * would find nothing, whatever the domain shows now. A category with `null` is compared by its findings.
  */
 export function hasCategoryScores({ categoryScores }: { categoryScores?: unknown }): boolean {
 	if (typeof categoryScores !== 'object' || categoryScores === null) return false;
 	const known = Object.keys(categoryScores).some((category) => Object.hasOwn(CATEGORY_DISPLAY_WEIGHTS, category));
-	return known && Object.values(categoryScores).every(Number.isFinite);
+	return known && Object.values(categoryScores).every((score) => score === null || Number.isFinite(score));
 }
 
 /** Severity rank for comparing two severities (higher = worse). Unknown severities rank 0. */
@@ -245,8 +245,8 @@ export function computeDrift(
 		// excluded from categoryScores rather than zeroed), so it has nothing to diff against.
 		// Defaulting the missing side to 0 rendered `100 -> 0` and ticked its findings off as
 		// "Resolved" (SQ-291). Such a category is not comparable: no delta, no finding diff.
-		const baseScores = (baseline.categoryScores ?? {}) as Record<string, number>;
-		const curScores = (current.categoryScores ?? {}) as Record<string, number>;
+		const baseScores = (baseline.categoryScores ?? {}) as Record<string, number | null>;
+		const curScores = (current.categoryScores ?? {}) as Record<string, number | null>;
 		const notComparable = new Set<string>();
 		for (const cat of new Set([...Object.keys(baseScores), ...Object.keys(curScores)])) {
 			if (!(cat in baseScores) || !(cat in curScores)) {
@@ -256,6 +256,8 @@ export function computeDrift(
 			const baseVal = baseScores[cat];
 			const curVal = curScores[cat];
 			if (cat === 'spf' && partialSpf) continue;
+			// `null` is no score, so there is no change to give.
+			if (baseVal === null || curVal === null) continue;
 			if (baseVal !== curVal) {
 				categoryDeltas[cat] = { from: baseVal, to: curVal, delta: curVal - baseVal };
 			}

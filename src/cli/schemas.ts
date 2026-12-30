@@ -93,6 +93,7 @@ export const DriftResultSchema = z
 		classification: z.enum(['improving', 'stable', 'regressing', 'mixed', 'inconclusive']),
 		scoreDelta: z.number().nullable(),
 		gradeChange: z.object({ from: z.string().nullable(), to: z.string().nullable() }).passthrough(),
+		unreadSpfTargets: z.array(z.string()).optional(),
 		timestamp: z.string().datetime(),
 	})
 	.passthrough();

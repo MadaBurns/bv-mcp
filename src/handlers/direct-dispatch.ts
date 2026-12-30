@@ -565,7 +565,7 @@ const DIRECT_HANDLERS = Object.freeze(
 					const parsed = normalizeDriftBaselineInput(raw);
 					if (!isUnreadSpfMarker((parsed as { unreadSpfTargets?: unknown } | null)?.unreadSpfTargets)) {
 						return buildToolErrorResult(
-							'Invalid baseline: unreadSpfTargets must be a list of names such as mail.example.com, without a dot at the end. Take it from a new scan_domain result, and leave it out only when that scan read all of SPF.',
+							'Invalid baseline: unreadSpfTargets must be a list of names such as mail.example.com. Take it from a new scan_domain result, and leave it out only when that scan read all of SPF.',
 						);
 					}
 					// Same gate as the cached path: a caller-supplied baseline whose grade is

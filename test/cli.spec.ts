@@ -866,6 +866,27 @@ describe('blackveil CLI', () => {
 		expect(JSON.parse(h.stdout.join(''))).toMatchObject(drift);
 	});
 
+	it.each([
+		['regressing', undefined, 0],
+		['regressing', [], 0],
+		['inconclusive', undefined, 4],
+		['regressing', ['b.example'], 4],
+		['mixed', ['b.example'], 4],
+		['improving', ['b.example'], 4],
+	])('drift compare that is %s with %j unread exits %i and still prints the report', async (classification, unreadSpfTargets, exit) => {
+		const drift = {
+			domain: 'example.com',
+			classification,
+			scoreDelta: null,
+			gradeChange: { from: 'A', to: 'B' },
+			timestamp,
+			...(unreadSpfTargets ? { unreadSpfTargets } : {}),
+		};
+		const h = harness({ baseline: await baselineEvidence({}) }, [toolResult(drift)]);
+		expect(await runCli(['drift', 'compare', 'example.com', '--baseline', 'baseline', '--format', 'json'], h)).toBe(exit);
+		expect(JSON.parse(h.stdout.join(''))).toMatchObject({ classification });
+	});
+
 	it('returns integrity failure before drift makes a remote request', async () => {
 		const h = harness({
 			baseline: JSON.stringify({

@@ -41,18 +41,20 @@ export function driftBaselineFromScan(scan: SavedScanLike): Record<string, unkno
 
 /**
  * Normalise caller-supplied baseline JSON: a parsed object with a numeric `score` and no
- * `overall` is treated as a saved scan result. In any other object only the categories without
- * a score are left out.
+ * `overall` is treated as a saved scan result. Any other object keeps its shape. In both, one dot at
+ * the end of an unread SPF name is taken off: scans saved by 3.142.1 and 3.142.2 can have it.
  */
 export function normalizeDriftBaselineInput(parsed: unknown): unknown {
 	if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return parsed;
-	const obj = parsed as Record<string, unknown>;
-	const categoryScores = isPlainObject(obj.categoryScores) ? measuredScores(obj.categoryScores) : {};
-	if (obj.overall !== undefined || typeof obj.score !== 'number')
-		return isPlainObject(obj.categoryScores) ? { ...obj, categoryScores } : parsed;
+	const obj = { ...(parsed as Record<string, unknown>) };
+	if (Array.isArray(obj.unreadSpfTargets)) {
+		obj.unreadSpfTargets = obj.unreadSpfTargets.map((name: unknown) => (typeof name === 'string' ? name.replace(/\.$/, '') : name));
+	}
+	if (obj.overall !== undefined || typeof obj.score !== 'number') return obj;
 	// Never invent an empty findings list: without the saved findings every current finding would
 	// read as new. Leave the input as it is so the gate refuses it.
-	if (!Array.isArray(obj.findings)) return parsed;
+	if (!Array.isArray(obj.findings)) return obj;
+	const categoryScores = isPlainObject(obj.categoryScores) ? measuredScores(obj.categoryScores) : {};
 	return (
 		driftBaselineFromScan({
 			score: obj.score,
@@ -61,7 +63,7 @@ export function normalizeDriftBaselineInput(parsed: unknown): unknown {
 			findings: obj.findings,
 			unreadSpfTargets: obj.unreadSpfTargets,
 			timestamp: obj.timestamp,
-		}) ?? parsed
+		}) ?? obj
 	);
 }
 

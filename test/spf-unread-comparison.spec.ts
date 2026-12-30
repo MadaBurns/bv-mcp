@@ -268,12 +268,13 @@ describe('a baseline whose list of unread names is malformed', () => {
 		[['b.example']],
 		['not a name'],
 		['b.example c.example'],
-		['b.example.'],
+		['b.example..'],
+		['.'],
 		[' b.example'],
 		['b..example'],
 		['.b.example'],
 		['b.example/24'],
-		['b.example', 'c.example.'],
+		['b.example', 'c.example..'],
 		['x'.repeat(254)],
 	];
 	const compare = async (edit: (saved: Record<string, unknown>) => unknown) => {
@@ -297,10 +298,28 @@ describe('a baseline whose list of unread names is malformed', () => {
 		}
 	});
 
-	it.each([[undefined], [[]], [['b.example']]])('is accepted when it is well formed: %j', async (marker) => {
-		for (const shape of [(saved: Record<string, unknown>) => saved, bare]) {
-			expect((await compare((saved) => ({ ...shape(saved), unreadSpfTargets: marker }))).refused).toBe(false);
-		}
+	it.each([[undefined], [[]], [['b.example']], [['b.example.']], [['b.example', '_spf.c.example.']]])(
+		'is accepted when it is well formed: %j',
+		async (marker) => {
+			for (const shape of [(saved: Record<string, unknown>) => saved, bare]) {
+				expect((await compare((saved) => ({ ...shape(saved), unreadSpfTargets: marker }))).refused).toBe(false);
+			}
+		},
+	);
+});
+
+describe('a scan that 3.142.1 or 3.142.2 saved', () => {
+	it.each([true, false])('is accepted with a dot at the end of a name, in both shapes: whole result %s', async (whole) => {
+		const record = 'v=spf1 include:b.example. ~all';
+		const saved = JSON.parse(JSON.stringify(buildStructuredScanResult(await scan(record, 'SERVFAIL')))) as Record<string, unknown>;
+		saved.unreadSpfTargets = ['b.example.'];
+		const { score, grade, categoryScores, findings, unreadSpfTargets: unread } = saved;
+		const baseline = JSON.stringify(whole ? saved : { overall: score, grade, categoryScores, findings, unreadSpfTargets: unread });
+		mockDomain(record, 'v=spf1 +all');
+		const result = await handleToolsCall({ name: 'analyze_drift', arguments: { domain: 'example.com', baseline, force_refresh: true } });
+		expect(result.isError).toBeFalsy();
+		const report = result.structuredContent as unknown as DriftReport;
+		expect(report.regressions).toEqual([expect.objectContaining({ title: 'Permissive SPF: +all', evidence: 'incomplete_before' })]);
 	});
 });
 
@@ -322,26 +341,18 @@ describe('a baseline without usable category scores', () => {
 	});
 	const saved = async () => JSON.parse(JSON.stringify(buildStructuredScanResult(await scan(INCLUDE, READ)))) as Record<string, unknown>;
 
-	it.each([
-		[undefined],
-		[null],
-		[{}],
-		[[]],
-		[[50]],
-		['spf'],
-		[{ spf: null }],
-		[{ spf: '100' }],
-		[{ spf: 100, dmarc: 'x' }],
-		[{ other: 100 }],
-	])('is refused with the reason: %j', async (categoryScores) => {
-		const complete = await saved();
-		mockDomain('v=spf1 +all', READ);
-		for (const shape of [(scanned: Record<string, unknown>) => scanned, bare]) {
-			const { refused, text } = await compare({ ...shape(complete), categoryScores });
-			expect(refused).toBe(true);
-			expect(text).toContain('Invalid baseline: categoryScores must give');
-		}
-	});
+	it.each([[undefined], [null], [{}], [[]], [[50]], ['spf'], [{ spf: '100' }], [{ spf: 100, dmarc: 'x' }], [{ other: 100 }]])(
+		'is refused with the reason: %j',
+		async (categoryScores) => {
+			const complete = await saved();
+			mockDomain('v=spf1 +all', READ);
+			for (const shape of [(scanned: Record<string, unknown>) => scanned, bare]) {
+				const { refused, text } = await compare({ ...shape(complete), categoryScores });
+				expect(refused).toBe(true);
+				expect(text).toContain('Invalid baseline: categoryScores must give');
+			}
+		},
+	);
 
 	it('shows a direct +all when they are there, also beside a category that was not measured', async () => {
 		const complete = await saved();
@@ -352,5 +363,21 @@ describe('a baseline without usable category scores', () => {
 			expect(report.regressions.map((f) => f.title)).toContain('Permissive SPF: +all');
 			expect(report.categoryDeltas).not.toHaveProperty('ssl');
 		}
+	});
+
+	it.each([[{ spf: null }], [{ spf: null, dmarc: 100 }]])('shows a new +all beside an overall score with %j', async (categoryScores) => {
+		const complete = await saved();
+		mockDomain('v=spf1 +all', READ);
+		const { refused, report } = await compare({ ...bare(complete), categoryScores });
+		expect(refused).toBe(false);
+		expect(report.regressions.map((f) => f.title)).toContain('Permissive SPF: +all');
+		expect(['regressing', 'mixed']).toContain(report.classification);
+		expect(report.categoryDeltas).not.toHaveProperty('spf');
+	});
+
+	it('refuses a saved scan that measured no category', async () => {
+		const { refused, text } = await compare({ ...(await saved()), categoryScores: { spf: null } });
+		expect(refused).toBe(true);
+		expect(text).toContain('Invalid baseline: categoryScores must give');
 	});
 });
