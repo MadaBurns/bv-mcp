@@ -68,7 +68,7 @@
 		"check:scoring-contract-change": "tsx scripts/ci/scoring-contract-change-check.ts",
 		"check:dns-checks-version-bump": "tsx scripts/ci/dns-checks-version-bump-check.ts",
 		"prepack": "npm run check:release-integrity:publish",
-		"publish:registry": "npm run check:release-integrity:publish && mcp-publisher publish",
+		"publish:registry": "npm run check:release-integrity:publish && bash scripts/dispatch-registry.sh",
 		"precheck:bindings": "npm -w packages/dns-checks run build",
 		"check:bindings": "node scripts/check-bindings.mjs",
 		"ci:local": "bash scripts/ci/local-preflight.sh",

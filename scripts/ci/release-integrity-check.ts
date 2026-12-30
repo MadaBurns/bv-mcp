@@ -5,7 +5,7 @@
  *
  * Wired into the two local shipping paths, which are the ones CI never sees:
  *   - `npm run deploy:prod` (via `check:release-integrity`)
- *   - `npm run publish:registry` → `mcp-publisher publish`
+ *   - `npm run publish:registry` dispatches the protected Registry workflow
  *   - the root package's `prepack`, which npm runs for `npm publish` / `npm pack`
  *
  * `--mode publish` also reads the version embedded in the built `dist/index.js`

@@ -122,7 +122,7 @@ function buildEnvWithQueue(rateLimit?: KVNamespace) {
 	const registry = makeMockD1({
 		[REGISTRY_LOOKUP_SQL]: [{ id: TEST_TENANT_ID, super_tenant_id: 'super-tenant-1', d1_db_id: 'fake-d1-uuid', active: 1 }],
 	});
-	const tenant = makeMockD1();
+	const tenant = makeMockD1({ 'SELECT domain FROM domains WHERE watch = 1': [{ domain: 'example.com' }] });
 	const queueSend = vi.fn(async (_message: { cycle_id: string; sub_tenant_id: string; domain: string }) => {});
 	const customEnv = {
 		...env,
@@ -140,7 +140,7 @@ function buildEnvWithQueue(rateLimit?: KVNamespace) {
 		// Atomic weighted coordinator semantics have a dedicated DO regression.
 		QUOTA_COORDINATOR: undefined,
 	} as TestEnv;
-	return { customEnv, queueSend, tenantCalls: tenant.calls };
+	return { customEnv, queueSend, registryCalls: registry.calls, tenantCalls: tenant.calls };
 }
 
 async function sendRequest(req: Request, customEnv: TestEnv): Promise<Response> {
@@ -171,6 +171,25 @@ afterEach(() => {
 });
 
 describe('POST /internal/tenants/scan (mode=queue producer)', () => {
+	it.each(['domains', 'domain_ids'])('rejects empty %s without scanning watched domains', async (key) => {
+		const kv = makeRateLimitKv();
+		const { customEnv, queueSend } = buildEnvWithQueue(kv);
+		expect((await sendRequest(makeReq({ mode: 'queue', [key]: [] }), customEnv)).status).toBe(400);
+		expect(queueSend).not.toHaveBeenCalled();
+		expect(kv._store.has(dailyScanQuotaKey())).toBe(false);
+		expect((await sendRequest(makeReq({ mode: 'queue' }), customEnv)).status).toBe(202);
+		expect(queueSend).toHaveBeenCalledOnce();
+	});
+
+	it('reports and audits a completely unavailable queue', async () => {
+		const { customEnv, queueSend, registryCalls } = buildEnvWithQueue();
+		queueSend.mockRejectedValue(new Error('offline'));
+		const res = await sendRequest(makeReq({ mode: 'queue', domains: ['example.com'] }), customEnv);
+		expect(res.status).toBe(503);
+		expect(await res.json()).toMatchObject({ total: 1, queued: 0 });
+		expect(registryCalls.find((c) => c.sql.includes('audit_events'))?.binds).toContain('error');
+	});
+
 	it('returns 202 with cycle_id, total, queued, started_at and no completed/errored fields', async () => {
 		const { customEnv } = buildEnvWithQueue();
 		const res = await sendRequest(makeReq({ mode: 'queue', domains: ['example.com', 'foo.com'] }), customEnv);
@@ -228,8 +247,9 @@ describe('POST /internal/tenants/scan (mode=queue producer)', () => {
 	it('default mode (unspecified) hits the sync path and returns completed/errored fields', async () => {
 		const { mockTxtRecords } = await import('../helpers/dns-mock');
 		mockTxtRecords(['v=spf1 -all']);
-		const { customEnv, queueSend } = buildEnvWithQueue();
-		const res = await sendRequest(makeReq({ domains: ['example.com'] }), customEnv);
+		const kv = makeRateLimitKv();
+		const { customEnv, queueSend } = buildEnvWithQueue(kv);
+		const res = await sendRequest(makeReq({ domains: Array(51).fill('example.com') }), customEnv);
 		expect(res.status).toBe(200);
 		const body = (await res.json()) as Record<string, unknown>;
 		expect(body).toHaveProperty('completed');
@@ -237,6 +257,7 @@ describe('POST /internal/tenants/scan (mode=queue producer)', () => {
 		expect(body).toHaveProperty('finished_at');
 		expect(body).not.toHaveProperty('queued');
 		expect(queueSend).not.toHaveBeenCalled();
+		expect(kv._store.get(dailyScanQuotaKey())).toBe('1');
 	});
 
 	it('default mode auto-queues large domain sets instead of running synchronously', async () => {
@@ -283,7 +304,7 @@ describe('POST /internal/tenants/scan (mode=queue producer)', () => {
 
 	it('queues 250 domains in groups of at most 100 and counts only the groups that were accepted', async () => {
 		const groups: string[][] = [];
-		const { customEnv } = buildEnvWithQueue();
+		const { customEnv, registryCalls } = buildEnvWithQueue();
 		customEnv.BV_SCANNER_QUEUE = {
 			sendBatch: async (messages) => {
 				groups.push(messages.map((message) => (message.body as { domain: string }).domain));
@@ -296,16 +317,19 @@ describe('POST /internal/tenants/scan (mode=queue producer)', () => {
 		expect(await res.json()).toMatchObject({ total: 250, queued: 150 });
 		expect(groups.map((group) => group.length)).toEqual([100, 100, 50]);
 		expect(groups.flat()).toEqual(domains);
+		expect(registryCalls.find((c) => c.sql.includes('audit_events'))?.binds).toContain('error');
 	});
 
 	it('queues a repeated domain once, in first-seen order, and counts what it sent', async () => {
-		const { customEnv, queueSend } = buildEnvWithQueue();
+		const kv = makeRateLimitKv();
+		const { customEnv, queueSend } = buildEnvWithQueue(kv);
 		// Sanitising folds case, so the third entry is the first one again.
 		const domains = ['b.example.com', 'a.example.com', 'B.Example.com', 'a.example.com'];
 		const res = await sendRequest(makeReq({ mode: 'queue', domains }), customEnv);
 		expect(res.status).toBe(202);
 		expect(queueSend.mock.calls.map(([message]) => message.domain)).toEqual(['b.example.com', 'a.example.com']);
 		expect(await res.json()).toMatchObject({ total: 2, queued: 2 });
+		expect(kv._store.get(dailyScanQuotaKey())).toBe('2');
 	});
 
 	it('returns 400 when mode=queue but BV_SCANNER_QUEUE binding is absent', async () => {

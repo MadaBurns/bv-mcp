@@ -66,7 +66,7 @@ class TenantScanTest(unittest.TestCase):
         env = {"BV_TENANT_SCAN_BASE_URL": "https://example.test", "BV_TENANT_ID": "synthetic",
                "BV_WEB_INTERNAL_KEY": "synthetic", "BV_TENANT_DB_NAME": "synthetic"}
         for script, key, values in [
-            ("run_rescan_prod", "BV_RESCAN_LIMIT", ["0", "-1", "abc"]),
+            ("run_rescan_prod", "BV_RESCAN_LIMIT", ["0", "-1", "abc", "10001"]),
             ("run_sync_batches", "BV_SYNC_LIMIT", ["0", "-1", "abc"]),
             ("run_sync_test", "BV_TEST_DOMAIN", [None, "  "]),
             ("run_test_msg", "BV_TEST_DOMAIN", [None, "  "]),
@@ -79,6 +79,29 @@ class TenantScanTest(unittest.TestCase):
                         runpy.run_path(str(Path(__file__).with_name(script + ".py")))
                     call.assert_not_called()
                     opened.assert_not_called()
+
+    def test_canonical_targets_before_limit_and_chunking(self):
+        rows = [{"domain": domain} for domain in ["BÜCHER.example.com.", "xn--bcher-kva.example.com", "Example.COM"]]
+        for size in (1, 2):
+            env = {"BV_TENANT_SCAN_BASE_URL": "https://example.test", "BV_TENANT_ID": "synthetic",
+                   "BV_WEB_INTERNAL_KEY": "synthetic", "BV_SYNC_CHUNK_SIZE": str(size), "BV_SYNC_LIMIT": "2"}
+            with patch.dict(os.environ, env), patch("builtins.print"), \
+                    patch("builtins.open", mock_open(read_data=json.dumps([{"results": rows}]))), \
+                    patch("subprocess.check_output", return_value=json.dumps({"total": size, "completed": size, "errored": 0})) as call:
+                runpy.run_path(str(Path(__file__).with_name("run_sync_batches.py")))
+                self.assertEqual([d for c in call.call_args_list for d in json.loads(c.kwargs["input"])["domains"]],
+                                 ["bücher.example.com", "example.com"])
+
+    def test_queue_canonical_count_and_request_bounds(self):
+        from tenant_scan import post_scan
+        with patch("subprocess.check_output", return_value='{"total":1,"queued":1}') as call:
+            post_scan("", "", "", {"mode": "queue", "domains": ["Example.COM.", "example.com"]})
+            self.assertEqual(json.loads(call.call_args.kwargs["input"])["domains"], ["example.com"])
+            call.reset_mock()
+            for count, length in [(10001, 1), (4000, 60)]:
+                with self.assertRaisesRegex(SystemExit, "limit"):
+                    post_scan("", "", "", {"mode": "queue", "domains": [f"{'a'*length}.{i}.example.com" for i in range(count)]})
+                call.assert_not_called()
 
     def test_empty_sync_batch_fails_without_dispatch(self):
         env = {"BV_TENANT_SCAN_BASE_URL": "https://example.test", "BV_TENANT_ID": "synthetic",

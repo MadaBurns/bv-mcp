@@ -91,6 +91,9 @@ jobs:
         if: steps.wasmpack.outputs.cache-hit != 'true'
         run: cargo install wasm-pack --version 0.15.1 --locked
 
+      - name: Test Rust permission policy
+        run: bash scripts/ci/test-wasm-core.sh
+
       - name: Build WASM
         run: npm run build:wasm
 

@@ -148,7 +148,8 @@ function taskSection(data: Accountability, month: string, pack: EvidencePack | u
 			const matched =
 				record &&
 				proof &&
-				t.corrective &&
+				t.corrective?.state === 'clear' &&
+				t.corrective.subject === (record.subject?.id ?? '') &&
 				proof.result === 'clear' &&
 				proof.owner === t.assignee &&
 				record.control?.source === t.corrective.source &&
@@ -201,7 +202,7 @@ function packSection({ manifest, digest, files }: EvidencePack, now: number) {
 	const signals = controls
 		.map(
 			(c) =>
-				`<li>${c.source} · ${c.failed} failed · ${c.unknown} unknown of ${c.checked} checked · ${c.ready && files.some((f) => f.id === c.id) ? 'Current' : 'Needs attention'} · ${c.id}</li>`,
+				`<li>${c.source}${c.subjectKind ? ' / ' + c.subjectKind + ' ' + escapeText(c.subjectId ?? '') : ''} · ${c.failed} failed · ${c.unknown} unknown of ${c.checked} checked · ${c.ready && files.some((f) => f.id === c.id) ? 'Current' : 'Needs attention'} · ${c.id}</li>`,
 		)
 		.join('');
 	const html = `<section><h2>Evidence vault</h2><p>Ed25519 signature verified · Volume ${manifest.volume} of ${manifest.volumes} · ${files.length} attachment checks passed. Files remain in the private pack.</p>

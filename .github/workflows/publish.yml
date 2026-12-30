@@ -162,12 +162,8 @@ jobs:
   # Neither ever published successfully — 3.60.0-3.62.0 runs FAILED and
   # 3.63.0/3.64.0 runs PARKED on the `environment: production` reviewer (a
   # required reviewer had not approved), holding the
-  # concurrency group each time. The AUTHORITATIVE publish path is the manual
-  # one: from a worktree pinned to the release tag, `npm run publish:registry`
-  # (gate: check:release-integrity:publish — refuses a dirty/untagged tree,
-  # with NO override for publish). Drift is monitored by
-  # registry-drift-check.yml every 12h, which opens/escalates an issue if the
-  # registry falls behind live prod. npm publishing stays gated off (#719).
+  # concurrency group each time. Operators now dispatch mcp-registry-publish.yml
+  # after production and npm verification. registry-drift-check.yml monitors lag.
   #
   # MEASURED 2026-09-20, correcting two claims previously recorded here and in
   # the bv-mcp-release skill:

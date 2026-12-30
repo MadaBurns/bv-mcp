@@ -56,8 +56,8 @@ export type PortfolioRequest = z.infer<typeof PortfolioRequestSchema>;
 export const ScanRequestSchema = z
 	.object({
 		cycle_id: z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/).optional(),
-		domain_ids: z.array(z.string().min(1).max(253)).max(MAX_PORTFOLIO_DOMAINS).optional(),
-		domains: z.array(z.string().min(1).max(253)).max(MAX_PORTFOLIO_DOMAINS).optional(),
+		domain_ids: z.array(z.string().min(1).max(253)).min(1).max(MAX_PORTFOLIO_DOMAINS).optional(),
+		domains: z.array(z.string().min(1).max(253)).min(1).max(MAX_PORTFOLIO_DOMAINS).optional(),
 		concurrency: z.number().int().min(1).max(50).optional(),
 		/**
 		 * If true, bypasses the Phase 6 fingerprint pre-flight and forces a cold scan.

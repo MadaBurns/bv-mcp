@@ -92,6 +92,7 @@ step 'check:scoring-contract-change' env SCORING_CONTRACT_BASE_REF="$base_ref" n
 step 'check:dns-checks-version-bump' env DNS_CHECKS_BASE_REF="$base_ref" npm run check:dns-checks-version-bump
 step 'check:tool-surface' npm run check:tool-surface
 if [ "$with_wasm" -eq 1 ]; then
+	step 'Rust permission policy' bash scripts/ci/test-wasm-core.sh
 	step 'build:wasm' npm run build:wasm
 	step 'wasm integration test' npx vitest run test/wasm-integration.test.ts
 else
