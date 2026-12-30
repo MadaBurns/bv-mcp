@@ -201,4 +201,10 @@ describe('web-only HSTS comes from the HTTPS probe', () => {
 		expect(stage.stage).toBe(3);
 		expect(stage.nextStep).toBe('Add HSTS to reach full hardening.');
 	});
+
+	it('still asks for HSTS when the plain address refused the scanner', async () => {
+		const probe = await checkSSL(DOMAIN, async (url: string) => new Response(null, { status: url.startsWith('http://') ? 403 : 200 }));
+		const stage = computeMaturityStage([probe, inEffect('dnssec'), inEffect('caa'), await spf('v=spf1 -all')], 'web_only');
+		expect(stage.nextStep).toBe('Add HSTS to reach full hardening.');
+	});
 });

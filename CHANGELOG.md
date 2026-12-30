@@ -8,6 +8,8 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+Some website (`ssl`) scores change, in both directions. The main change is downward: a site that sends HTTPS visitors back to plain HTTP at a later step scored 100 when its first answer carried HSTS, and now scores 60 in that check. The other changes concern rare answers. The dns-checks changelog lists each case.
+
 Two things can need a change on your side. `analyze_drift` refuses some baselines that it accepted before. And `blackveil drift compare` can return another exit code when the new scan could not read all of SPF. See Changed and Fixed.
 
 ### Added
@@ -26,6 +28,12 @@ Two things can need a change on your side. `analyze_drift` refuses some baseline
 
 - `analyze_drift` refuses a baseline whose `unreadSpfTargets` is not a list of DNS names, and says so. Earlier versions accepted text that is not a name, and read a value that is not a list as a complete scan. One dot at the end of a name is accepted, because scans saved by 3.142.1 and 3.142.2 can have it. A scan that these versions saved with a target that is not a name, such as `mail.example.com/24`, is refused: take a new scan in that case.
 - `analyze_drift` refuses a baseline that has no category in `categoryScores`, or a score there that is not a number, and says so. Earlier versions accepted a baseline without categories and then left out every new problem, even an SPF record with its own `+all`. In a baseline with an `overall` score, a category with `null` is still compared by its findings, but no longer gives a score change from `null`.
+- `check_ssl` and `scan_domain` follow a redirect from one HTTPS address to another to its end, also when the first answer carries HSTS. A step to plain HTTP is reported as "HTTPS redirects to HTTP" at any step, on any port and in any spelling. The plain HTTP target of such a step is never contacted, and neither is an HTTPS target on a port other than 443. When the end could not be seen, the result says so and no longer says "HTTPS and HSTS properly configured".
+- `check_ssl` says "HTTP to HTTPS redirect not assessed" when the plain HTTP address does not answer, or answers 202, 204, 205, 401, 403, 429 or 5xx. Before, the result said nothing about the redirect. The score does not change. The verdict line says that HTTPS was measured.
+- A 304 or a 405 is not read as a page. On the plain address it no longer costs points. On the HTTPS address, a 304 leaves the check out of the score, and so does a redirect that ends in 304 or 405 when the first answer carried no HSTS.
+- A 300, 305 or 306 is not read as a redirect, because browsers do not follow it. On the plain address with an HTTPS target it now counts as a missing redirect (85 instead of 100). On the HTTPS address the score can go up or down.
+- A plain address that redirects to `HTTPS://` in capitals no longer counts as a missing redirect.
+- The text of "HTTPS redirects to HTTP" no longer says that traffic is exposed to interception. It names the risk for software that follows the address as written.
 
 ## [3.142.2] - 2026-12-31
 

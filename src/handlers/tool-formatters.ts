@@ -168,7 +168,13 @@ function appendVerdict(lines: string[], result: CheckResult): void {
 	// The verdict leads the headline, ahead of status and score. Plain words, no severity icons:
 	// compact mode is asserted to carry none in its status lines. A result without the field
 	// (re-read from a cache written before it existed) is derived, never assumed clean.
-	lines.push(`**Verdict:** ${VERDICT_LABEL[deriveCheckVerdict(result)]}`);
+	const verdict = deriveCheckVerdict(result);
+	// A completed website check read HTTPS and HSTS. Without a verdict, only a redirect stayed unknown.
+	const onlyRedirectUnknown =
+		verdict === 'not_assessed' && result.category === 'ssl' && isCompletedCheck(result) && !result.verdictWithheld;
+	lines.push(
+		`**Verdict:** ${onlyRedirectUnknown ? 'Partly assessed. HTTPS was measured, a redirect could not be checked' : VERDICT_LABEL[verdict]}`,
+	);
 	// A check that did not COMPLETE has no verdict to report. `buildCheckResult` derives
 	// `passed`/`score` from finding severities, so a lane that was never measured -- whose only
 	// finding is an `info` "unavailable" note -- renders as "✅ Passed / 100/100": an affirmative

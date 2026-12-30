@@ -95,8 +95,8 @@ export async function checkSsl(
 		 *
 		 * With a budget, each fetch is bounded by what the earlier ones left, so the
 		 * check degrades by dropping its LAST probe instead of losing everything. The
-		 * dropped leg emits no finding — `checkHttpRedirect` swallows a failed probe by
-		 * design — so the effect is an absent `medium`, never a fabricated one.
+		 * dropped leg emits an `info` "not assessed" finding, so the effect is an absent
+		 * `medium` that is said, never a fabricated one.
 		 *
 		 * Absent (every direct `check_ssl` call) → unchanged behaviour.
 		 */
