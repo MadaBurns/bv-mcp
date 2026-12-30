@@ -15,6 +15,8 @@ function expectedMode(tool: (typeof TOOLS)[number]): string {
 
 describe('WASM permission policy SSOT audit', () => {
 	it('uses generated permissions instead of a hand-maintained match list', () => {
+		expect(wasmLib).toContain('mod permissions;');
+		expect(wasmLib).not.toMatch(/(?:enum PermissionMode|struct PermissionPolicy)\b/);
 		expect(wasmLib).toContain('generated_tool_permissions::required_mode_for_tool');
 		expect(wasmLib).not.toContain('"check_mx" | "check_spf"');
 	});

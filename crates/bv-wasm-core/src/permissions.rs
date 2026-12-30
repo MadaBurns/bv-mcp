@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: BUSL-1.1
 use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
@@ -71,12 +72,7 @@ impl PermissionPolicy {
     pub fn authorize(&self, tool_name: &str) -> bool {
         let current_mode = self.active_mode;
         let required_mode = self.required_mode_for(tool_name);
-        
-        if current_mode == PermissionMode::Allow || current_mode >= required_mode {
-            return true;
-        }
-        
-        false
+        current_mode == PermissionMode::Allow || current_mode >= required_mode
     }
 }
 
