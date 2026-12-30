@@ -196,8 +196,7 @@ export function computeDrift(
 ): DriftReport {
 	const unreadCurrentSpf = hasUnreadSpfTargets(current);
 	const partialSpf = unreadCurrentSpf || hasUnreadSpfTargets(baseline);
-	const unreadBySpfBefore = baseline.unreadSpfTargets;
-	const ownSpfRecord = current.spfRecord;
+	const spfReadings = { domain, before: baseline.unreadSpfTargets, now: current.unreadSpfTargets, ownRecord: current.spfRecord };
 	const now = Date.now();
 	const takenAt = typeof baselineTakenAt === 'string' ? Date.parse(baselineTakenAt) : Number.NaN;
 	const hasTakenAt = Number.isFinite(takenAt) && takenAt <= now;
@@ -309,7 +308,7 @@ export function computeDrift(
 		// Issues in current but not in baseline → regressions (new issues), unless the baseline could not have shown them
 		for (const [key, f] of currentMap) {
 			if (!baselineMap.has(key) && f.severity !== 'info') {
-				const mayBeOlder = f.category === 'spf' && restsOnUnreadSpf(f, unreadBySpfBefore, domain, ownSpfRecord);
+				const mayBeOlder = f.category === 'spf' && restsOnUnreadSpf(f, spfReadings);
 				const list = mayBeOlder ? newlyMeasured : regressions;
 				list.push({ category: f.category, title: f.title, severity: f.severity, detail: f.detail });
 			}

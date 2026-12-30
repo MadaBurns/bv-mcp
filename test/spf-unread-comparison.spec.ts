@@ -30,6 +30,7 @@ function mockDomain(record: string | string[], target: string | 'SERVFAIL', othe
 		'c.example TXT': [`"${other}"`],
 		'b.example A': ['192.0.2.2'],
 		'c.example A': ['192.0.2.3'],
+		'c.example MX': ['10 c.example.'],
 		'b.example TXT': target === '' ? [] : [`"${target}"`],
 		'example.com NS': ['ns1.example.com.', 'ns2.example.com.'],
 		'example.com MX': ['10 mail.example.com.'],
@@ -196,6 +197,67 @@ describe('three scans in a row, the first with an unread include', () => {
 		const title = 'Permissive SPF: every IPv4 address';
 		expect(await step(failing(terms, down), same)).toEqual({ verdict: 'inconclusive', worse: [], measured: [title] });
 		expect(await step(same, same)).toEqual(SAME);
+	});
+
+	const OPEN = 'v=spf1 ip4:0.0.0.0/0 -all';
+	const RANGE = 'Permissive SPF: every IPv4 address';
+	const own = (terms: string, other = READ, down?: string): Zone => [`v=spf1 ${terms}`, 'SERVFAIL', other, down];
+
+	it.each<[string, Zone, Zone, string, string?]>([
+		['a host', own('a:b.example/0 ~all'), own('a:b.example/0 a:c.example/0 ~all'), RANGE],
+		['a mail host', own('mx:b.example/0 ~all'), own('mx:b.example/0 mx:c.example/0 ~all'), RANGE],
+		['an include, and another opens a range', own('include:b.example ~all'), own('include:b.example include:c.example ~all', OPEN), RANGE],
+		['a redirect, and an include opens a range', own('redirect=b.example'), own('include:c.example redirect=b.example', OPEN), RANGE],
+		['a redirect, and a host opens a range', own('redirect=b.example'), own('a:c.example/0 redirect=b.example'), RANGE],
+		[
+			'an include, and another needs too many lookups',
+			own('include:b.example ~all'),
+			own('include:b.example include:c.example ~all', `v=spf1 ${lookups(11)} -all`),
+			'Too many DNS lookups',
+		],
+		[
+			'an include, and another leads back',
+			own('include:b.example ~all'),
+			own('include:b.example include:c.example ~all', 'v=spf1 include:example.com -all'),
+			'Circular SPF include detected',
+		],
+		[
+			'an include, and another names a domain without SPF',
+			own('include:b.example ~all'),
+			own('include:b.example include:c.example ~all', 'v=spf1 include:d.example -all'),
+			'SPF include points to a name without SPF',
+			'inconclusive',
+		],
+		[
+			'two hosts',
+			own('a:b.example/0 a/0 ~all', READ, 'example.com'),
+			own('a:b.example/0 a/0 a:c.example/0 ~all', READ, 'example.com'),
+			RANGE,
+		],
+		[
+			'one of two hosts, and the other is gone',
+			own('a:b.example/0 a/0 ~all', READ, 'example.com'),
+			own('a:b.example/0 a:c.example/0 ~all'),
+			RANGE,
+		],
+	])(
+		'a name that is still unread is not the cause of a new problem: %s',
+		async (_label, before, changed, title, verdict = 'regressing') => {
+			expect(await step(before, changed)).toEqual({ verdict, worse: [title], measured: [] });
+			expect(await step(changed, changed)).toMatchObject({ worse: [], measured: [] });
+		},
+	);
+
+	it.each<[string, Zone, Zone, string]>([
+		['the other of two hosts', own('a:b.example/0 a/0 ~all', READ, 'example.com'), own('a:b.example/0 a/0 ~all'), RANGE],
+		[
+			'the record of a name whose address stays unread',
+			own('include:b.example a:b.example/0 ~all'),
+			['v=spf1 include:b.example a:b.example/0 ~all', `v=spf1 ${lookups(11)} -all`, READ, 'b.example'],
+			'Too many DNS lookups',
+		],
+	])('a problem is newly measured when one name became readable and another did not: %s', async (_label, before, after, title) => {
+		expect(await step(before, after)).toEqual({ verdict: 'inconclusive', worse: [], measured: [title] });
 	});
 
 	it('an open range in a record too long to keep whole is newly measured, as its cause is not known', async () => {

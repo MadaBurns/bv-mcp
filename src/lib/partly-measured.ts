@@ -80,29 +80,54 @@ function ownRangesOpen(record: string, targets: readonly string[], domain: strin
 	return findOpenSpf(domain, observed)?.by === family;
 }
 
-/** The hosts that an own `a` or `mx` term opens every address of `family` for, such as `a:host.example/0`. */
-function ownOpenHosts(record: string, domain: string, family: string): string[] {
-	return record.split(/\s+/).flatMap((term) => {
-		const match = /^\+?(?:a|mx)(?::([^/]+))?(?:\/(\d+))?(?:\/\/(\d+))?$/i.exec(term);
-		const prefix = family === '4' ? match?.[2] : match?.[3];
-		return match && prefix !== undefined && Number(prefix) === 0 ? [(match[1] ?? domain).toLowerCase().replace(/\.$/, '')] : [];
+/** The hosts that an own `a` or `mx` term opens every address of a family for, such as `a:host.example/0`. */
+function ownOpenHosts(terms: readonly string[], domain: string, families: string): string[] {
+	return terms.flatMap((term) => {
+		const match = /^\+?(?:a|mx)(?::([^/]+))?(?:\/(\d+))?(?:\/\/(\d+))?$/.exec(term);
+		const opens = (family: string, prefix?: string) => families.includes(family) && prefix !== undefined && Number(prefix) === 0;
+		return match && (opens('4', match[2]) || opens('6', match[3])) ? [(match[1] ?? domain).replace(/\.$/, '')] : [];
 	});
 }
 
+/** What {@link restsOnUnreadSpf} knows of the two scans. */
+interface SpfReadings {
+	domain: string;
+	/** The names that the earlier scan could not look up. */
+	before: unknown;
+	/** The names that the later scan could not look up. */
+	now?: unknown;
+	/** The domain's own record in the later scan. When it is not known in full, a finding that needs it counts as missed. */
+	ownRecord?: string;
+}
+
 /**
- * True when a scan of `domain` that could not look up the `unread` names may have missed this SPF
- * finding of a later scan. False when that scan had read what the finding is about, so that the
- * finding is a change of the domain. `ownRecord` is the domain's record in the later scan. When it
- * is not known in full, a finding that needs it counts as missed.
+ * True when the earlier scan may have missed this SPF finding of the later scan, because of a name
+ * it could not look up. False when it had read what the finding is about, so that the finding is a
+ * change of the domain. A name that is unread in both scans shows nothing in either, so it is not a cause.
  */
-export function restsOnUnreadSpf({ title, detail, metadata }: Finding, unread: unknown, domain: string, ownRecord?: string): boolean {
-	const names = namesIn(unread).map((name) => name.toLowerCase());
+export function restsOnUnreadSpf({ title, detail, metadata }: Finding, { domain, before, now, ownRecord }: SpfReadings): boolean {
+	const lower = (value: unknown) => namesIn(value).map((name) => name.toLowerCase());
+	const names = lower(before);
 	if (names.length === 0 || !SPF_FAULTS_BEHIND_NAMES.test(title)) return false;
 	const apex = domain.toLowerCase();
 	const record = ownRecord?.endsWith('...') ? undefined : ownRecord;
+	const terms = record?.toLowerCase().split(/\s+/) ?? [];
+
 	const path = / leads to (.+), whose record /.exec(detail)?.[1].toLowerCase().split(', then ');
-	// Without a path it is the domain's own `+all`, and the earlier scan had read that record.
-	if (title === 'Permissive SPF: +all') return path !== undefined && path.some((name) => names.includes(name));
+	const target = / (?:target|redirects to) ([^\s,]+)/.exec(detail)?.[1].toLowerCase();
+	// The later scan read each record that the finding names.
+	if ([...(path ?? []), target].some((name) => name !== undefined && names.includes(name))) return true;
+	// Any other `+all` is the domain's own, or in a record that the earlier scan had read or did not need.
+	if (title === 'Permissive SPF: +all') return false;
+
+	const stillUnread = lower(now);
+	const openHosts = ownOpenHosts(terms, apex, '46');
+	// `include:x a:x/0` looks up x twice, and the list does not say which of the two stayed unread.
+	const usedTwice = (name: string) =>
+		openHosts.includes(name) && terms.some((term) => /^[+?~-]?(?:include:|redirect=)(.+)$/.exec(term)?.[1] === name);
+	const mayShow = (name: string) => !stillUnread.includes(name) || usedTwice(name);
+	const causes = names.filter(mayShow);
+	if (causes.length === 0) return false;
 
 	// `includeDomains` and `redirectDomain` are what the domain's own record names.
 	const own = [...namesIn(metadata?.includeDomains), ...namesIn([metadata?.redirectDomain])];
@@ -111,22 +136,18 @@ export function restsOnUnreadSpf({ title, detail, metadata }: Finding, unread: u
 		if (path !== undefined || record === undefined) return true;
 		if (ownRangesOpen(record, own, apex, family)) return false;
 		// Then an own host opens it, or, when there is none, ranges that an include completes.
-		const hosts = ownOpenHosts(record, apex, family);
-		return hosts.length === 0 || hosts.some((host) => names.includes(host));
+		const hosts = ownOpenHosts(terms, apex, family).filter(mayShow);
+		return hosts.length === 0 || hosts.some((host) => causes.includes(host));
 	}
 
 	// The rest is about the names a record leads to, and an unread address (`a/0`) hides none of those.
 	if (Array.isArray(metadata?.includeDomains) && own.length === 0) return false;
-	const ownTerms = record?.toLowerCase().split(/\s+/);
-	if (title.startsWith('Circular')) return !ownTerms?.some((term) => term.replace(/^[+?~-]/, '') === `include:${apex}`);
+	if (title.startsWith('Circular')) return !terms.some((term) => term.replace(/^[+?~-]/, '') === `include:${apex}`);
 	const limit = title.startsWith('Too many') ? 11 : title.startsWith('SPF lookup budget') ? 9 : undefined;
-	if (limit !== undefined) {
-		const ownLookups = ownTerms?.filter((term) => /^[+?~-]?(?:(?:include|exists):|(?:a|mx|ptr)(?:[:/]|$))/.test(term));
-		return ownLookups === undefined || ownLookups.length < limit;
-	}
-	const target = / (?:target|redirects to) ([^\s,]+)/.exec(detail)?.[1].toLowerCase();
+	if (limit !== undefined)
+		return terms.filter((term) => /^[+?~-]?(?:(?:include|exists):|(?:a|mx|ptr)(?:[:/]|$))/.test(term)).length < limit;
 	// A name further down does not say which record names it.
-	return target === undefined || !own.includes(target) || names.includes(target);
+	return target === undefined || !own.includes(target);
 }
 
 /** `Weak RSA key: selector1` is the issue `Weak RSA key` at the subject `selector1`. */
