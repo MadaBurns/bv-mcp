@@ -128,7 +128,7 @@ const KNOWN_CYCLE_WINDOW_MS = 7 * 24 * 3600 * 1000;
 const KNOWN_CYCLE_SQL =
 	'SELECT 1 AS known WHERE EXISTS (SELECT 1 FROM tenant_cycles WHERE id = ? AND sub_tenant_id = ?) ' +
 	"OR EXISTS (SELECT 1 FROM audit_events WHERE sub_tenant_id = ? AND timestamp > ? AND action = 'scan.start' " +
-	"AND outcome = 'success' AND resource_id = ?)";
+	"AND outcome IN ('success', 'error') AND resource_id <> '<unknown>' AND resource_id = ?)";
 
 /** Translate Zod errors to "Invalid <field>: <msg>" — matches SAFE_ERROR_PREFIXES. */
 function zodToError(err: ZodError): string {

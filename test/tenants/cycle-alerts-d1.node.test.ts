@@ -1329,6 +1329,7 @@ describe('The scan answer agrees with the cycle report, against real D1', () => 
 			return { isError: false, content: [{ type: 'text', text: 'ok' }] };
 		});
 		const refused = await scanCycle('refused');
+		expect(await reportDomains('refused')).toEqual({ status: 200, domains: 0 });
 		expect(await registry.prepare("SELECT outcome FROM audit_events WHERE resource_id = 'refused'").first('outcome')).toBe('error');
 		expect(refused).toMatchObject({ status: 200, body: { total: 1, completed: 0, errored: 1, not_in_portfolio: [] } });
 		expect(await rows('SELECT id FROM scans')).toEqual([]);
