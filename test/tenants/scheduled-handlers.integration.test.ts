@@ -35,7 +35,6 @@ const SQL_TAGS = {
 	UPDATE_FINGERPRINT: 'UPDATE domains SET fingerprint = ?',
 	INSERT_CYCLE: 'INSERT INTO tenant_cycles',
 	INCREMENT_ERRORED: 'UPDATE tenant_cycles SET errored_total',
-	FIND_BASELINE: 'alert_sent_at IS NOT NULL ORDER BY started_at DESC',
 	PENDING_CYCLES: 'completed_total + errored_total >= expected_total',
 	STAMP_ALERT: 'UPDATE tenant_cycles SET alert_sent_at = ?',
 	// SQ-197: the claiming sweep records the delivery result over its own `sending` claim.
@@ -48,7 +47,6 @@ const DUE_DOMAINS_SQL = SQL_TAGS.DUE_DOMAINS;
 const UPDATE_FINGERPRINT_SQL = SQL_TAGS.UPDATE_FINGERPRINT;
 const INSERT_CYCLE_SQL = SQL_TAGS.INSERT_CYCLE;
 const INCREMENT_ERRORED_SQL = SQL_TAGS.INCREMENT_ERRORED;
-const FIND_BASELINE_CYCLE_SQL = SQL_TAGS.FIND_BASELINE;
 const PENDING_CYCLES_SQL = SQL_TAGS.PENDING_CYCLES;
 const STAMP_ALERT_SQL = SQL_TAGS.STAMP_ALERT;
 const RECORD_OUTCOME_SQL = SQL_TAGS.RECORD_OUTCOME;
@@ -616,12 +614,11 @@ describe('handleTenantWeeklyRescan', () => {
 		expect(queue.sends).toHaveLength(0);
 	});
 
-	it('passes baseline_cycle_id from registry to the cycle insert when one exists', async () => {
+	it('scopes the atomic baseline lookup to the tenant being dispatched', async () => {
 		const { handleTenantWeeklyRescan } = await import('../../src/tenants/scheduled-handlers');
 		const registry = makeMockD1({
 			rowsBySql: {
 				[ACTIVE_TENANTS_SQL]: [{ id: TENANT_A, super_tenant_id: SUPER }],
-				[FIND_BASELINE_CYCLE_SQL]: [{ id: 'baseline-cycle-7' }],
 			},
 		});
 		const tenant = makeMockD1({
@@ -647,8 +644,8 @@ describe('handleTenantWeeklyRescan', () => {
 
 		const inserts = registry.calls.filter((c) => callMatches(c.sql, INSERT_CYCLE_SQL));
 		expect(inserts).toHaveLength(1);
-		// baseline_cycle_id follows the initial errored count.
-		expect(inserts[0].binds[6]).toBe('baseline-cycle-7');
+		expect(inserts[0].sql).toContain('sub_tenant_id = ? AND alert_sent_at IS NOT NULL');
+		expect(inserts[0].binds[6]).toBe(TENANT_A);
 	});
 
 	it('bounds active-tenant and due-domain enumeration per weekly tick', async () => {

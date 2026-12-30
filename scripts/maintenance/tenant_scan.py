@@ -6,8 +6,18 @@ import subprocess
 
 def require_env(name: str) -> str:
     value = os.getenv(name)
-    if not value:
+    if not value or not value.strip():
         raise SystemExit(f"Missing required environment variable: {name}")
+    return value
+
+
+def positive_limit(name: str, default: int) -> int:
+    try:
+        value = int(os.getenv(name, str(default)))
+    except ValueError:
+        raise SystemExit(f"{name} must be a positive integer") from None
+    if value < 1:
+        raise SystemExit(f"{name} must be a positive integer")
     return value
 
 

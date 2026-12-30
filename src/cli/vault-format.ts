@@ -157,6 +157,7 @@ export function correctiveActions(records: VaultRecord[], included: Set<string>,
 export function statusOf(record: VaultRecord, now: number) {
 	if (record.scan?.result !== 'clean') return record.scan?.result ?? 'quarantined';
 	if (record.decision?.result === 'rejected') return 'rejected';
+	if (record.scan.at > now || (record.decision && record.decision.at > now)) return 'pending';
 	if (record.expires < new Date(now).toISOString().slice(0, 10)) return 'expired';
 	return record.decision ? 'verified' : 'pending';
 }

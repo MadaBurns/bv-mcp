@@ -44,11 +44,12 @@ PROBES=3
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--before-publish) BEFORE_PUBLISH=1 ;;
-	--probes) shift; PROBES="${1:-3}" ;;
+	--probes) shift; PROBES="${1:-}" ;;
 	*) echo "unknown option: $1" >&2; exit 2 ;;
 	esac
 	shift
 done
+[[ "$PROBES" =~ ^[1-9][0-9]*$ ]] || { echo "--probes requires a positive integer" >&2; exit 2; }
 for bin in curl node; do command -v "$bin" >/dev/null 2>&1 || { echo "missing prerequisite: $bin" >&2; exit 2; }; done
 
 HOSTS="https://dns-mcp.blackveilsecurity.com https://bv-dns-security-mcp.bv-edge.workers.dev"
@@ -93,15 +94,16 @@ INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":
 for H in $HOSTS; do
 	# 1. version, N probes
 	seen=""
+	matched=0
 	i=0
 	while [ "$i" -lt "$PROBES" ]; do
 		i=$((i + 1))
 		v=$(curl -sS --max-time 30 -X POST "$H/mcp?cb=$(date +%s)$i" -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' -d "$INIT" | rpc_json |
 			node -e 'try{const j=JSON.parse(require("fs").readFileSync(0,"utf8"));process.stdout.write(j.result.serverInfo.version)}catch(e){process.stdout.write("unreadable")}')
-		seen="$seen $v"
+		if [ "$v" = "$VERSION" ]; then matched=$((matched + 1)); fi
+		seen="$seen ${v:-empty}"
 	done
-	bad=$(printf '%s\n' $seen | grep -vxF "$VERSION" | sort -u | tr '\n' ' ')
-	if [ -z "$bad" ]; then pass "$H serverInfo.version $VERSION ($PROBES/$PROBES probes)"; else fail "$H serverInfo.version: saw [$seen ] want $VERSION"; fi
+	if [ "$matched" -eq "$PROBES" ]; then pass "$H serverInfo.version $VERSION ($PROBES/$PROBES probes)"; else fail "$H serverInfo.version: saw [$seen ] want $VERSION"; fi
 
 	# session for the tool probes
 	open_session "$H"

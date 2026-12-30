@@ -31,8 +31,8 @@ import { buildAlertPayload, sendAlert } from '../lib/alerting';
 import { createAnalyticsClient } from '../lib/analytics';
 import { logEvent, logError } from '../lib/log';
 import { resolveAlertWebhookUrl } from '../lib/operator-webhook-binding';
-import { resolveTenantUncached, type TenantDbHandle } from './tenant-resolver';
-import type { ScanQueueMessage } from '../schemas/tenant-internal';
+import { resolveTenantUncached, TenantInactiveOrMissingError, type TenantDbHandle } from './tenant-resolver';
+import { TENANT_ID_REGEX, type ScanQueueMessage } from '../schemas/tenant-internal';
 
 /** Cloudflare Queue producer shape — same minimal type used by routes.ts. */
 type ScanQueueProducer = {
@@ -127,11 +127,14 @@ const WEEKLY_DISPATCH_DEDUP_WINDOW_MS = 6 * 3600 * 1000;
 // One guarded statement rather than a read-then-write: D1 runs each statement
 // atomically against a single SQLite primary, so two overlapping invocations
 // cannot both pass the NOT EXISTS probe. The loser sees `meta.changes === 0` and
-// publishes nothing. The probe is served by idx_cycles_sub_tenant_ts. The first
-// seven binds keep the column order; the last two feed the guard.
+// publishes nothing. Resolve the baseline atomically here so a registry read
+// failure aborts the insert instead of recording a first-ever cycle.
 const INSERT_CYCLE_SQL = `
 	INSERT INTO tenant_cycles (id, super_tenant_id, sub_tenant_id, started_at, expected_total, completed_total, errored_total, baseline_cycle_id)
-	SELECT ?, ?, ?, ?, ?, 0, ?, ?
+	SELECT ?, ?, ?, ?, ?, 0, ?, (
+		SELECT id FROM tenant_cycles WHERE sub_tenant_id = ? AND alert_sent_at IS NOT NULL
+		ORDER BY started_at DESC, id DESC LIMIT 1
+	)
 	WHERE NOT EXISTS (SELECT 1 FROM tenant_cycles WHERE sub_tenant_id = ? AND started_at > ?)
 `;
 const RECENT_CYCLE_SQL = 'SELECT id FROM tenant_cycles WHERE sub_tenant_id = ? AND started_at > ? ORDER BY started_at DESC LIMIT 1';
@@ -180,8 +183,6 @@ const ALERT_OUTCOME_UNRECONCILABLE = 'unreconcilable';
 // the cycle stays in the reconcile loop while its operator alert fires only once.
 const MARK_UNRECONCILABLE_SQL =
 	'UPDATE tenant_cycles SET alert_outcome = ? WHERE id = ? AND alert_sent_at IS NULL AND alert_outcome IS NULL';
-const FIND_BASELINE_CYCLE_SQL =
-	'SELECT id FROM tenant_cycles WHERE sub_tenant_id = ? AND alert_sent_at IS NOT NULL ORDER BY started_at DESC LIMIT 1';
 const PENDING_CYCLES_SQL = `
 	SELECT id, super_tenant_id, sub_tenant_id, started_at, expected_total, completed_total, errored_total, baseline_cycle_id
 	${cyclePage('>=', 'ASC')}
@@ -626,20 +627,11 @@ async function rescanTenant(
 	const expectedTotal = selectedDomains.length + erroredCount;
 	if (expectedTotal === 0) return;
 
-	let baselineCycleId: string | null = null;
-	try {
-		const baselineRow = await env.TENANT_REGISTRY_DB!.prepare(FIND_BASELINE_CYCLE_SQL).bind(tenant.id).first<{ id: string }>();
-		baselineCycleId = baselineRow?.id ?? null;
-	} catch {
-		// Baseline lookup is best-effort — alert sweep falls back to
-		// `skipped_no_baseline` if there's no baseline anyway.
-	}
-
 	const dedupAfter = tNow - WEEKLY_DISPATCH_DEDUP_WINDOW_MS;
 	try {
 		const inserted = await env
 			.TENANT_REGISTRY_DB!.prepare(INSERT_CYCLE_SQL)
-			.bind(cycleId, tenant.super_tenant_id, tenant.id, tNow, expectedTotal, erroredCount, baselineCycleId, tenant.id, dedupAfter)
+			.bind(cycleId, tenant.super_tenant_id, tenant.id, tNow, expectedTotal, erroredCount, tenant.id, tenant.id, dedupAfter)
 			.run();
 		if (inserted.meta.changes === 0) {
 			// The other delivery of this tick owns the tenant's cycle and its sends.
@@ -1019,23 +1011,12 @@ async function processCycleAlert(
 	};
 
 	// Phase 4: cache-bypassing resolve (cron context).
-	//
-	// T2: distinguish a GENUINELY-missing/invalid tenant from a TRANSIENT
-	// registry/D1 error. A definitive `Tenant not found` / `Invalid tenant
-	// identifier` (missing row, deactivated, or absent convention binding) is
-	// stamped `skipped_no_tenant_binding` — irreversible, so it must only fire for
-	// a real terminal condition. Any OTHER error is transient: re-throw so the
-	// outer sweep loop logs it and the cycle stays retryable (`alert_sent_at`
-	// stays NULL) for the next cron tick, instead of permanently losing the alert.
 	let tenantDb: TenantDbHandle;
 	try {
 		tenantDb = (await resolveTenantUncached(env, cycle.sub_tenant_id)).db;
 	} catch (err) {
-		if (
-			err instanceof Error &&
-			(err.message.startsWith('Tenant not found') || err.message.startsWith('Invalid tenant identifier'))
-		) {
-			// Tenant binding not available — mark and move on rather than loop forever.
+		// A missing backend for an active tenant can recover on a later tick.
+		if (err instanceof TenantInactiveOrMissingError || !TENANT_ID_REGEX.test(cycle.sub_tenant_id)) {
 			await stamp('skipped_no_tenant_binding');
 			return;
 		}

@@ -204,10 +204,18 @@ function packSection({ manifest, digest, files }: EvidencePack, now: number) {
 				`<li>${c.source} · ${c.failed} failed · ${c.unknown} unknown of ${c.checked} checked · ${c.ready && files.some((f) => f.id === c.id) ? 'Current' : 'Needs attention'} · ${c.id}</li>`,
 		)
 		.join('');
-	return `<section><h2>Evidence vault</h2><p>Ed25519 signature verified · Volume ${manifest.volume} of ${manifest.volumes} · ${files.length} attachment checks passed. Files remain in the private pack.</p>
+	const html = `<section><h2>Evidence vault</h2><p>Ed25519 signature verified · Volume ${manifest.volume} of ${manifest.volumes} · ${files.length} attachment checks passed. Files remain in the private pack.</p>
  ${signals ? '<h3>Latest control observations</h3><ul>' + signals + '</ul>' : ''}
  ${corrections ? '<h3>Corrective actions</h3><table><thead><tr><th>Control and task</th><th>Owner and due date</th><th>Latest observation</th><th>Next step</th></tr></thead><tbody>' + corrections + '</tbody></table>' : ''}
  <p>Manifest SHA-256 · <code>${digest}</code></p><table><thead><tr><th>Record</th><th>Current status</th><th>Submission and review</th><th>Attachment</th></tr></thead><tbody>${rows.join('')}</tbody></table></section>`;
+	return {
+		html,
+		incomplete:
+			manifest.volumes > 1 ||
+			controls.some((control) => !control.ready) ||
+			actions.some((action) => !action.verified) ||
+			manifest.records.some((record) => statusOf(record, now) !== 'verified'),
+	};
 }
 export async function renderMonthlyReview(
 	month: string,
@@ -231,6 +239,7 @@ export async function renderMonthlyReview(
 		const ordered = groups.get(domain)!.sort((a, b) => Date.parse(a.scan.timestamp) - Date.parse(b.scan.timestamp));
 		return domainReview(domain, ordered, month, index, roster.get(domain));
 	});
+	const evidence = pack ? packSection(pack, now) : undefined;
 	const pending = domains.filter((domain) => domain.pending).length;
 	const receipts = calendar?.accountability ? taskSection(calendar.accountability, month, pack, now) : null;
 	const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(saveCopy));
@@ -254,7 +263,7 @@ export async function renderMonthlyReview(
 		A sample describes the time of observation. It cannot establish continuous coverage or insurance eligibility.
 		Keep the original files with the review. Digests identify snapshots but cannot prove who created them.</footer>
 		${calendar ? renewalSection(calendar) : ''}
-		${pack ? packSection(pack, now) : ''}
+		${evidence?.html ?? ''}
 		${receipts?.html ?? ''}
 		${insurer ? questionnaire(insurer) : ''}
 		${domains.map((domain) => domain.page).join('')}
@@ -263,12 +272,6 @@ export async function renderMonthlyReview(
 	);
 	return {
 		html,
-		incomplete:
-			pending > 0 ||
-			!!receipts?.unmatched ||
-			(!!pack &&
-				(pack.manifest.volumes > 1 ||
-					controlReadiness(pack.manifest.records, now).some((c) => !c.ready) ||
-					pack.manifest.records.some((r) => statusOf(r, now) !== 'verified'))),
+		incomplete: pending > 0 || !!receipts?.unmatched || !!evidence?.incomplete,
 	};
 }

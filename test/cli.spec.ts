@@ -235,6 +235,38 @@ describe('monthly business security review', () => {
 		}
 	});
 
+	it('keeps monthly reviews incomplete until a later observation resolves the overdue action', async () => {
+		const { renderMonthlyReview } = await import('../src/cli/monthly-review');
+		const at = now().getTime();
+		for (const resolved of [true, false]) {
+			const failed = capture(-2, 'failed');
+			const latest = capture(-1, 'clear');
+			if (!resolved) delete latest.control!.actions;
+			const records = [failed, latest];
+			const pack: EvidencePack = {
+				manifest: {
+					version: 'blackveil-vault/v2', tenantId: 'demo', month: '2026-09', subjectId: null, generatedAt: at,
+					generatedBy: 'manager', volume: 1, volumes: 1, review: null, records,
+				},
+				digest: '0'.repeat(64),
+				files: records.map(({ id }) => ({ id, base64: 'YQ==' })),
+			};
+			const review = await renderMonthlyReview('2026-09', [], [], undefined, undefined, pack, at);
+			expect(review.html).toContain(resolved ? 'Proof verified' : 'Correct the source record');
+			expect(review.incomplete).toBe(!resolved);
+		}
+	});
+
+	it.each(['scan', 'decision'] as const)('waits for the %s timestamp before accepting proof', (field) => {
+		const at = now().getTime();
+		const record = capture(0, 'clear');
+		record[field]!.at = at + 3600000;
+		for (const time of [at, at + 3600000]) {
+			expect(controlReadiness([record], time)[0]?.ready).toBe(time > at);
+			expect(correctiveActions([record], new Set([record.id]), time, '2026-10-01')[0]?.verified).toBe(time > at);
+		}
+	});
+
 	function capture(delta: number, result: 'clear' | 'failed'): VaultRecord {
 		const submittedAt = now().getTime();
 		const observedAt = submittedAt + delta;
@@ -460,6 +492,16 @@ describe('monthly business security review', () => {
 		expect(JSON.parse(h.stdout.join('')).managementEscalations).toEqual(['0']);
 		expect(await runCli([...args, 'current', '--live'], deps)).toBe(0);
 		expect(h.writes.get('review.html')).toContain('management review · 1');
+		for (const [type, expected] of [
+			['application/vnd.blackveil.renewals+json', 0],
+			['Application/Vnd.Blackveil.Renewals+Json; charset=UTF-8', 0],
+			['application/json; charset=utf-8', 0],
+			['application/jsonx', 3],
+			['text/calendar', 3],
+		] as const) {
+			const reply = () => Response.json({ version: 'blackveil-renewals/v1', events }, { headers: { 'content-type': type } });
+			expect(await runCli(command, { ...deps, fetchFn: async () => reply() }), type).toBe(expected);
+		}
 		expect(await runCli(command, { ...deps, fetchFn: async () => { throw new Error(url); } })).toBe(3);
 		expect([...h.stdout, ...h.stderr, ...h.writes.values()].join('')).not.toContain(url);
 	});

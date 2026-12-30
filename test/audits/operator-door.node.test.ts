@@ -221,6 +221,41 @@ describe('operator scripts', () => {
 		expect(run.stdout).toMatch(expected);
 	});
 
+	it.each(['0', '-1', 'bad', ''])('rejects an invalid release probe count "%s" before polling', (count) => {
+		const path = '.claude/skills/bv-mcp-release/scripts/verify-release.sh';
+		const run = spawnSync(bash, ['-c', 'curl() { exit 1; }; source "$1" 1.2.3 --before-publish --probes "$2"', 'check', path, count], {
+			encoding: 'utf8',
+		});
+		expect(run.status).toBe(2);
+		expect(run.stderr).toContain('positive integer');
+	});
+
+	it.each([['1.2.3', 0], ['', 1], ['1.2.2', 1]] as const)('checks every release probe including a first result of "%s"', (first, code) => {
+		// Stub every external command. The second probe always returns the requested version.
+		const script = `
+			curl() {
+				case "$*" in
+					*'?cb='*)
+						version=1.2.3
+						if [ ! -e "$TMP/seen" ]; then touch "$TMP/seen"; version="$FIRST"; fi
+						printf '{"result":{"serverInfo":{"version":"%s"}}}' "$version" ;;
+					*init.out*)
+						echo "mcp-session-id: synthetic" > "$TMP/hdr"
+						echo '{"result":{"serverInfo":{"description":"1 MCP tools"}}}' > "$TMP/init.out" ;;
+					*tools/list*) echo '{"result":{"tools":[{"name":"demo","inputSchema":{"additionalProperties":false}}]}}' ;;
+					*tools/call*) echo '{"error":{"message":"unknown argument(s): verify_release_bogus"}}' ;;
+					*) echo '{}' ;;
+				esac
+			}
+			npm() { echo 1.2.3; }
+			gh() { return 1; }
+			source .claude/skills/bv-mcp-release/scripts/verify-release.sh 1.2.3 --before-publish --probes 2
+		`;
+		const run = spawnSync(bash, ['-c', script], { encoding: 'utf8', env: { ...process.env, FIRST: first, BV_VERIFY_KEY: '' } });
+		expect(run.status, run.stdout + run.stderr).toBe(code);
+		expect(run.stdout).toContain(code ? 'FAIL  ' : 'ALL PASS');
+	}, 30000);
+
 	it.each(['scripts/chaos-100-domains.mjs', 'scripts/tenants/calibrate.mjs'])('%s opens no key file', (path) => {
 		expect(readFileSync(path, 'utf8')).not.toContain('.dev.vars');
 	});
