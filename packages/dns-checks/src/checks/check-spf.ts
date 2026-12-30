@@ -22,13 +22,16 @@ import {
 	countRecursiveLookups,
 	estimateTxtRrsetBytes,
 	extractSpfSignalDomains,
-	findOpenSpfPath,
+	findOpenSpf,
 	findSpfDefects,
 	isNoSendPolicy,
 	observeSpfRecord,
+	openHostTerms,
+	type OpenSpf,
 	type RecursiveState,
 	unreadableSpfTargets,
 } from './spf-analysis';
+import { type AddressFamily, addressRange, hostTermKey, readHostTerms } from './spf-address-coverage';
 import { analyzeTrustSurface } from './spf-trust-surface';
 
 /**
@@ -141,6 +144,49 @@ async function getTrustSurfaceDmarcContext(domain: string, queryDNS: DNSQueryFun
 	if (records.length === 0) return MISSING_DMARC_CONTEXT;
 	if (records.length > 1) return { corroboratedByWeakDmarc: true, dmarcPolicy: 'multiple', dmarcAlignmentMode: 'unknown' };
 	return contextFromDmarcRecord(records[0], walk.foundAt !== domain.toLowerCase());
+}
+
+const FAMILY_NAMES: Record<AddressFamily, string> = { '4': 'IPv4', '6': 'IPv6' };
+
+/** The finding for a domain that every server can send as, when its own record does not end in `+all`. */
+function openSpfFinding(domain: string, { path, by }: OpenSpf, metadata: Record<string, unknown>): Finding {
+	const via = path.slice(1);
+	const last = via[via.length - 1];
+	if (by === 'all') {
+		return createFinding(
+			'spf',
+			'Permissive SPF: +all',
+			'critical',
+			`The SPF record of ${domain} leads to ${via.join(', then ')}, whose record uses "+all". That allows any server to send email as ${domain}. Remove the include or redirect, or have the owner of ${last} end that record with "-all" or "~all".`,
+			metadata,
+		);
+	}
+	const family = FAMILY_NAMES[by];
+	if (last === undefined) {
+		return createFinding(
+			'spf',
+			`Permissive SPF: every ${family} address`,
+			'critical',
+			`The SPF record of ${domain}, with any record it includes or redirects to, allows every ${family} address. That allows any server to send email as ${domain}, whatever "all" term ends the record. Replace the address range with the addresses of your own mail servers.`,
+			metadata,
+		);
+	}
+	return createFinding(
+		'spf',
+		`Permissive SPF: every ${family} address`,
+		'critical',
+		`The SPF record of ${domain} leads to ${via.join(', then ')}, whose record allows every ${family} address. That allows any server to send email as ${domain}. Remove the include or redirect, or have the owner of ${last} replace the address range with the addresses of their mail servers.`,
+		metadata,
+	);
+}
+
+/** The record without the ranges that the open finding already reports, so that one fault costs marks once. */
+function withoutOpenRanges(spf: string, { path, by }: OpenSpf): string {
+	if (path.length > 1) return spf;
+	return spf
+		.split(/\s+/)
+		.filter((term) => /^[?~-]/.test(term) || addressRange(term)?.family !== by)
+		.join(' ');
 }
 
 /**
@@ -269,29 +315,23 @@ export async function checkSPF(domain: string, queryDNS: DNSQueryFunction, optio
 	const recursiveLookupCount = await countRecursiveLookups(spf, 0, state, queryDNS, timeout);
 
 	// An include or redirect that lets every server send leaves the domain as open as its own
-	// `+all`, which is reported below.
-	const openPath = findOpenSpfPath(domain, state.targets!);
-	const openVia = allQualifier === '+all' ? [] : (openPath ?? []).slice(1);
+	// `+all`, which is reported below. So do addresses that cover every server.
+	const openTerms = openHostTerms(state.targets!);
+	const hosts = await readHostTerms(openTerms, queryDNS, timeout);
+	const open = findOpenSpf(domain, state.targets!, hosts);
 
 	// Read through `spfAllowsAnySender()`. Only a record that passes everyone carries it: never `?all`,
 	// nor a `+all` that receivers do not reach, such as one beside a second SPF record.
-	const openMetadata = openPath ? { ...spfMetadata, allowsAnySender: true } : spfMetadata;
+	const openMetadata = open ? { ...spfMetadata, allowsAnySender: true } : spfMetadata;
+	const openFinding = open && allQualifier !== '+all' ? openSpfFinding(domain, open, openMetadata) : undefined;
 
-	if (openVia.length > 0) {
-		findings.push(
-			createFinding(
-				'spf',
-				'Permissive SPF: +all',
-				'critical',
-				`The SPF record of ${domain} leads to ${openVia.join(', then ')}, whose record uses "+all". That allows any server to send email as ${domain}. Remove the include or redirect, or have the owner of ${openVia[openVia.length - 1]} end that record with "-all" or "~all".`,
-				openMetadata,
-			),
-		);
+	if (openFinding) {
+		findings.push(openFinding);
 	}
 
 	if (allQualifier !== undefined) {
 		const qualifier = allQualifier;
-		if (RISKY_MECHANISMS.includes(qualifier.toLowerCase()) && openVia.length === 0) {
+		if (RISKY_MECHANISMS.includes(qualifier.toLowerCase()) && !openFinding) {
 			findings.push(
 				createFinding(
 					'spf',
@@ -349,7 +389,7 @@ export async function checkSPF(domain: string, queryDNS: DNSQueryFunction, optio
 	}
 
 	// Check for overly broad IP ranges
-	findings.push(...checkBroadIpRanges(spf, spfMetadata));
+	findings.push(...checkBroadIpRanges(openFinding ? withoutOpenRanges(spf, open!) : spf, spfMetadata));
 
 	// Add any circular-include findings from recursive expansion
 	findings.push(...state.findings);
@@ -395,7 +435,7 @@ export async function checkSPF(domain: string, queryDNS: DNSQueryFunction, optio
 
 	// Informational trust-surface findings should not suppress the clean SPF status.
 	const issueFindings = findings.filter((f) => !(f.metadata?.trustSurface && f.severity === 'info'));
-	const defects = findSpfDefects(spf, state.targets!, spfMetadata, openVia.length > 0);
+	const defects = findSpfDefects(spf, state.targets!, spfMetadata, openFinding !== undefined);
 	if (issueFindings.length === 0 && defects.length > 0) {
 		// These take the place of the clean status; applicability reads that from the marker.
 		findings.push(...defects.map((f) => ({ ...f, metadata: { ...f.metadata, spfRecordOtherwiseClean: true } })));
@@ -403,7 +443,8 @@ export async function checkSPF(domain: string, queryDNS: DNSQueryFunction, optio
 		findings.push(...defects);
 	} else if (issueFindings.length === 0) {
 		const shown = `${spf.substring(0, 100)}${spf.length > 100 ? '...' : ''}`;
-		const unread = unreadableSpfTargets(state.targets!);
+		const unreadHosts = openTerms.filter((term) => hosts.get(hostTermKey(term)) === 'unread').map(({ host }) => host);
+		const unread = [...new Set([...unreadableSpfTargets(state.targets!), ...unreadHosts])];
 		findings.push(
 			unread.length === 0
 				? createFinding('spf', 'SPF record configured', 'info', `SPF record found and properly configured: ${shown}`, spfMetadata)

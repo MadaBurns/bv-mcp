@@ -4,6 +4,23 @@ All notable changes to `@blackveil/dns-checks` are documented here. The format i
 
 ## [Unreleased]
 
+Scores move, so the release that carries this needs a new scoring model version.
+
+### Fixed
+
+- `checkSPF` reports a `critical` finding, "Permissive SPF: every IPv4 address" or "Permissive SPF: every IPv6 address", when the address terms of the record cover every address of a family. It carries `metadata.allowsAnySender: true`, as "Permissive SPF: +all" does. The terms are `ip4:` and `ip6:` ranges, alone or together (two `/1` halves, for example), and `a` and `mx` with a prefix length of zero, in the domain's own record or in one it includes or redirects to, at any depth it reads. One family is enough, because a sender picks which to connect over.
+- Without other findings, such a record scores 60, as a direct `+all` does. One that is open over both IPv4 and IPv6 scores 35, because the IPv6 range keeps its own finding. Before, `ip4:0.0.0.0/0` and `ip6:::/0` in the domain's own record scored 75, and two halves scored 50, each with "Overly broad IP range" findings. Those findings are no longer added for the ranges the new finding reports. Some records score higher than before, because one critical finding replaces several: two halves (50 to 60), four quarters (0 to 60), and a full range before `?all` (35 to 60). `a/0`, `mx/0` and any of these behind an include or redirect scored 100 with no finding.
+
+### Added
+
+- `findOpenSpf` returns the names that lead to the open record and what in it is open. `findOpenSpfPath` keeps returning the names, now also for address ranges.
+
+An `a` or `mx` term counts only when its name, or for `mx` one of its mail hosts, was seen to have an address of that family. That costs address lookups, at most ten for a record, and none for a record without such a term. A term whose lookup was not answered is not counted, and a record that is otherwise clean says that it was only partly checked.
+
+Limits: a range after a term with `-`, `~` or `?` in front is not counted, because that term can refuse some servers first. Ranges that leave out any address, a reserved one included, are not reported as covering every address. An `a` or `mx` term with a prefix length of 1 or more is not added to other ranges, and one whose name holds a macro is stepped over.
+
+The affected population has not been measured.
+
 ## [2.21.2]
 
 ### Fixed

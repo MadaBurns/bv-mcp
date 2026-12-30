@@ -237,7 +237,7 @@ export function capMaturityStage(maturity: MaturityStage, score: number, profile
 
 /**
  * How the measured SPF record treats an unlisted sender when it refuses none, directly or through
- * an include or `redirect=`. `pass` (`+all`) lets anyone send, and so satisfies an aligned DMARC check. `neutral`
+ * an include or `redirect=`. `pass` (`+all`, or addresses that cover every server) lets anyone send, and so satisfies an aligned DMARC check. `neutral`
  * (`?all`) states no opinion: it refuses nobody, but DMARC still fails the message.
  */
 function spfOpenness(check: CheckResult | undefined): 'pass' | 'neutral' | null {
@@ -247,10 +247,10 @@ function spfOpenness(check: CheckResult | undefined): 'pass' | 'neutral' | null 
 	return check!.findings.some((f: Finding) => /^(Permissive SPF|SPF redirect target allows any sender)/i.test(f.title)) ? 'neutral' : null;
 }
 
-/** The step that closes an open SPF record. Its own `all` is not the fault when an include or redirect is what passes everyone. */
+/** The step that closes an open SPF record. Its own `all` is not the fault when an include, a redirect or an address range is what passes everyone. */
 function closeSpfStep(check: CheckResult | undefined): string {
 	return spfOpenness(check) === 'pass' && spfAllQualifier(check!) !== '+all'
-		? 'remove the SPF include or redirect that lets any server send, and end the record with -all'
+		? 'remove the SPF include or redirect, or the address range, that lets any server send, and end the record with -all'
 		: 'replace the permissive SPF "all" term with -all';
 }
 

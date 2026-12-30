@@ -256,12 +256,13 @@ describe('checkSpf', () => {
 		expect(noAllFinding).toBeUndefined();
 	});
 
-	it('detects overly broad IPv4 range (ip4:0.0.0.0/0)', async () => {
+	it('reports ip4:0.0.0.0/0 as open to every sender, once', async () => {
 		mockTxtRecords(['v=spf1 ip4:0.0.0.0/0 -all']);
 		const r = await run();
-		const f = r.findings.find((f) => /Overly broad IP range/i.test(f.title));
-		expect(f).toBeDefined();
-		expect(f!.severity).toBe('high');
+		const f = r.findings.find((f) => f.title === 'Permissive SPF: every IPv4 address');
+		expect(f?.severity).toBe('critical');
+		expect(f?.metadata?.allowsAnySender).toBe(true);
+		expect(r.findings.some((f) => /Overly broad IP range/i.test(f.title))).toBe(false);
 	});
 
 	it('detects overly broad IPv4 range with small prefix', async () => {
@@ -279,12 +280,12 @@ describe('checkSpf', () => {
 		expect(f).toBeUndefined();
 	});
 
-	it('detects overly broad IPv6 range (ip6:::/0)', async () => {
+	it('reports ip6:::/0 as open to every sender, once', async () => {
 		mockTxtRecords(['v=spf1 ip6:::/0 -all']);
 		const r = await run();
-		const f = r.findings.find((f) => /Overly broad IPv6 range/i.test(f.title));
-		expect(f).toBeDefined();
-		expect(f!.severity).toBe('high');
+		const f = r.findings.find((f) => f.title === 'Permissive SPF: every IPv6 address');
+		expect(f?.severity).toBe('critical');
+		expect(r.findings.some((f) => /Overly broad IPv6 range/i.test(f.title))).toBe(false);
 	});
 
 	it('detects overly broad IPv6 range with small prefix', async () => {

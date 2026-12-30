@@ -8,7 +8,7 @@
 
 import type { OutputFormat } from '../handlers/tool-args';
 import type { QueryDnsOptions } from '../lib/dns-types';
-import { describeRcode, findOpenSpfPath, observeSpfRecord, type SpfTargetObservation } from '@blackveil/dns-checks';
+import { describeRcode, findOpenSpf, observeSpfRecord, type SpfTargetObservation } from '@blackveil/dns-checks';
 import { queryTxtRecordsWithRcode } from '../lib/dns';
 import { sanitizeDnsData, sanitizeOutputText } from '../lib/output-sanitize';
 
@@ -92,7 +92,7 @@ interface ChainState {
 	truncated: boolean;
 	/** At least one TXT lookup never concluded. */
 	inconclusive: boolean;
-	/** What each queried name answered, for `findOpenSpfPath`. A name not queried is absent. */
+	/** What each queried name answered, for `findOpenSpf`. A name not queried is absent. */
 	observed: Map<string, SpfTargetObservation>;
 	/** The low issue raised for each redirect to a permissive record. */
 	redirectIssues: { target: string; issue: SpfIssue }[];
@@ -272,10 +272,12 @@ function sanitizeNode(node: SpfNode): SpfNode {
 /**
  * The critical issue for a domain whose include or redirect lets every server pass SPF, by the
  * rule `check_spf` uses. It replaces the low issue for the redirect that reaches the same record.
+ * This tool looks up no addresses, so an `a` or `mx` term with a prefix length of zero is not judged.
  */
 function reportOpenPath(domain: string, tree: SpfNode, issues: SpfIssue[], state: ChainState): void {
-	const via = findOpenSpfPath(domain, state.observed)?.slice(1) ?? [];
-	if (via.length === 0) return;
+	const open = findOpenSpf(domain, state.observed);
+	const via = open?.path.slice(1) ?? [];
+	if (!open || via.length === 0) return;
 	const openName = via[via.length - 1];
 	for (const { target, issue } of state.redirectIssues) {
 		if (target === openName) issues.splice(issues.indexOf(issue), 1);
@@ -284,7 +286,7 @@ function reportOpenPath(domain: string, tree: SpfNode, issues: SpfIssue[], state
 	issues.unshift({
 		type: throughInclude ? 'open_include' : 'open_redirect',
 		severity: 'critical',
-		detail: `Any server is allowed to send as ${domain}: its record leads to ${via.join(', then ')}, whose record uses "+all".`,
+		detail: `Any server is allowed to send as ${domain}: its record leads to ${via.join(', then ')}, whose record ${open.by === 'all' ? 'uses "+all"' : `allows every IPv${open.by} address`}.`,
 	});
 }
 
