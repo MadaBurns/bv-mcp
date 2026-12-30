@@ -165,26 +165,21 @@ export function getRobotsDisallowedFinding(domain: string, scope: RobotsDisallow
 }
 
 export function getHttpRedirectFindings(domain: string, status: number, location: string | null): Finding[] {
-	// Issue #806: a no-content 2xx (204/205) on the plain-HTTP probe delivered no page
-	// and measured nothing about redirect posture (observed live: google.com's real
-	// http:// answer is a 301, yet an egress anomaly produced "No HTTP to HTTPS
-	// redirect (status 204)"). Skip the sub-probe as unmeasured — matching
-	// checkHttpRedirect's silent-skip posture for a failed HTTP probe — instead of
-	// letting the catch-all below emit a scored claim. Real statuses (200, 4xx,
-	// 3xx→http) keep their behavior.
-	if (status === 204 || status === 205) {
-		return [];
-	}
-
-	// Issue #972: a block/challenge/rate-limit response on the plain-HTTP probe (401/403/429/5xx/202)
-	// measured an edge decision, not the origin's redirect posture — the catch-all below would
-	// otherwise read it as "not redirected" and publish a confident deficiency for a probe that
-	// never reached the real vhost (observed live: a 202 interstitial reported as "No HTTP to
-	// HTTPS redirect (status 202)" on an origin that does 301 for every honest client). Same
-	// unmeasured-not-absent posture as the 204/205 guard above; skip silently exactly like a
-	// failed fetch already does in `checkHttpRedirect`'s catch block.
-	if (isBlockedProbeStatus(status)) {
-		return [];
+	// A no-content 2xx (204/205, issue #806) or a block/challenge/rate-limit answer
+	// (202/401/403/429/5xx, issue #972) shows neither a page nor a redirect: it measured an edge
+	// decision, not the origin's redirect posture. So it is never read as a missing redirect, and it
+	// is never left out either, because silence reads as a redirect that was checked and found good.
+	const noContent = status === 204 || status === 205;
+	if (noContent || isBlockedProbeStatus(status)) {
+		return [
+			createFinding(
+				'ssl',
+				'HTTP to HTTPS redirect not assessed',
+				'info',
+				`http://${domain} answered with status ${status}, which shows neither a page nor a redirect, so the redirect to HTTPS was not checked.`,
+				{ inconclusive: true, confidence: 'heuristic', errorKind: noContent ? 'no_content' : 'blocked_probe', status },
+			),
+		];
 	}
 
 	if (status >= 300 && status < 400 && location?.startsWith('https://')) {

@@ -8,6 +8,13 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+Some website (`ssl`) scores go down. A site that sends HTTPS visitors back to plain HTTP at a later step scored 100 when its first answer carried HSTS. It now scores 60 in that check. No score goes up.
+
+### Fixed
+
+- `check_ssl` and `scan_domain` follow a redirect from one HTTPS address to another to its end, also when the first answer carries HSTS. A later step to plain HTTP is reported as "HTTPS redirects to HTTP". When the end could not be seen, the result says so and no longer says "HTTPS and HSTS properly configured".
+- `check_ssl` says "HTTP to HTTPS redirect not assessed" when the plain HTTP address answers 202, 204, 205, 401, 403, 429 or 5xx. Before, the result said nothing about the redirect. The score does not change.
+
 ## [3.142.1] - 2026-12-30
 
 Some SPF and subdomain takeover scores change, in both directions (scoring model 2.17.0, dns-checks 2.22.0). On made-up domains, one cause moved the overall score by at most 6 points down or 8 points up. The dns-checks changelog lists each case.

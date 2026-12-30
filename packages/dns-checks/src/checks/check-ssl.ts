@@ -160,7 +160,8 @@ export async function checkSSL(domain: string, fetchFn: FetchFunction, options?:
 
 	// controlPresent: HTTPS was reachable (the TLS handshake completed). A connection failure/timeout
 	// means no working web TLS endpoint → web control absent for profile detection.
-	return stamp(buildCheckResult('ssl', findings, reachable));
+	// `partial` keeps a redirect chain cut by a transient failure out of the per-check cache.
+	return stamp({ ...buildCheckResult('ssl', findings, reachable), ...(transient ? { partial: true } : {}) });
 }
 
 /**
@@ -178,7 +179,7 @@ async function checkHttps(
 	reachable: boolean | undefined;
 	robotsDisallowed: boolean;
 	inconclusive?: 'timeout' | 'error';
-	/** Set with `inconclusive` when the cause is transient (see checkSSL's `partial` note). */
+	/** Set when a probe was cut by a transient cause (see checkSSL's `partial` note). */
 	transient?: boolean;
 }> {
 	const findings: Finding[] = [];
@@ -274,16 +275,18 @@ async function checkHttps(
 			const redirectTarget = isDowngrade ? (location ?? undefined) : undefined;
 			const hstsHeader = response.headers.get('strict-transport-security');
 
-			// HTTPS→HTTPS redirects: HSTS on the redirect hop itself is complete evidence (it is
-			// where hstspreload.org requires the header), so analyze it directly. When the hop
-			// lacks HSTS, the header may still live on the terminal response only — a common CDN /
-			// bare-domain→www layout — so follow the chain and score the final page instead of the
-			// hop. History: an unconditional read here was reverted once already (642cbb3c,
-			// 2026-03) because the hop-only read penalized correctly-configured sites, and the
-			// replacement guard silently skipped measurement, which #839 showed reads as a false
-			// "properly configured" pass. Follow-or-abstain is the resolution of that pair: an
-			// unresolvable chain routes to the inconclusive lane below, never to a scored absence.
-			if (!isHttpsRedirect || hstsHeader !== null) {
+			// HTTPS→HTTPS redirects are always followed, because a later hop can drop to http://.
+			// HSTS on the redirect hop itself is complete evidence (it is where hstspreload.org
+			// requires the header), so it is analyzed directly and the end of the chain does not
+			// change it. When the hop lacks HSTS, the header may still live on the terminal response
+			// only — a common CDN / bare-domain→www layout — so the final page is scored instead.
+			// History: an unconditional read here was reverted once already (642cbb3c, 2026-03)
+			// because the hop-only read penalized correctly-configured sites, and the replacement
+			// guard silently skipped measurement, which #839 showed reads as a false "properly
+			// configured" pass. So an unresolvable chain never scores an absence: without HSTS on
+			// the hop it routes to the inconclusive lane below, and with it the measured header
+			// keeps its score beside a finding that says the end was not seen.
+			if (!isHttpsRedirect) {
 				findings.push(...getHttpsFindings(domain, redirectTarget, hstsHeader));
 			} else {
 				// Bounded by what's LEFT of timeoutMs after the HEAD probe (and any GET fallback)
@@ -301,15 +304,20 @@ async function checkHttps(
 				if (followed.kind === 'downgrade') {
 					// The chain left HTTPS mid-flight — same critical downgrade the first-hop
 					// `isDowngrade` branch scores, just discovered a hop later.
-					findings.push(...getHttpsFindings(domain, followed.target, null));
+					findings.push(...getHttpsFindings(domain, followed.target, hstsHeader));
 				} else if (followed.kind === 'final' && !terminalUnassessable) {
-					findings.push(...getHttpsFindings(domain, undefined, followed.response.headers.get('strict-transport-security')));
+					findings.push(...getHttpsFindings(domain, undefined, hstsHeader ?? followed.response.headers.get('strict-transport-security')));
 				} else {
-					// Chain cut (fetch failure / hop cap / unassessable terminal status): HSTS was
-					// never measured, so exclude the category (#638 law — a cut probe must not be
-					// recorded as absence) instead of scoring "No HSTS header" from a hop nobody
-					// would ever land on, or letting the empty finding set read as a clean pass.
-					inconclusive = followed.kind === 'unresolved' && followed.reason === 'timeout' ? 'timeout' : 'error';
+					// Chain cut (fetch failure / hop cap / unassessable terminal status). Without HSTS
+					// on the first hop it was never measured, so exclude the category (#638 law — a cut
+					// probe must not be recorded as absence) instead of scoring "No HSTS header" from a
+					// hop nobody would ever land on. With it, the header was measured and stays scored;
+					// the finding below keeps the unseen end from reading as a clean pass.
+					if (hstsHeader === null) {
+						inconclusive = followed.kind === 'unresolved' && followed.reason === 'timeout' ? 'timeout' : 'error';
+					} else {
+						findings.push(...getHttpsFindings(domain, undefined, hstsHeader));
+					}
 					// A cut chain or a no-content terminal is transient; a terminal 0/5xx is the
 					// origin-persistent class (same split as the first-hop branches above).
 					transient = followed.kind !== 'final' || followed.response.status === 204 || followed.response.status === 205;
@@ -318,7 +326,9 @@ async function checkHttps(
 							'ssl',
 							'HTTPS redirect chain not assessable',
 							'info',
-							`https://${domain} redirects to another HTTPS URL, and the redirect chain could not be followed to a final response, so HSTS posture could not be verified.`,
+							hstsHeader === null
+								? `https://${domain} redirects to another HTTPS URL, and the redirect chain could not be followed to a final response, so HSTS posture could not be verified.`
+								: `https://${domain} redirects to another HTTPS URL, and the redirect chain could not be followed to a final response, so a later step down to HTTP could not be ruled out.`,
 							{
 								inconclusive: true,
 								confidence: 'heuristic',
@@ -362,9 +372,9 @@ type RedirectChainResult =
 	  };
 
 /**
- * Follow an HTTPS→HTTPS redirect chain to its terminal response so HSTS can be read from the
- * page users actually land on. Mirrors `followRedirects` in check-http-security, with one
- * deliberate divergence: where that check analyzes whatever headers it holds when a chain
+ * Follow an HTTPS→HTTPS redirect chain to its terminal response, to see a later drop to http://
+ * and to read HSTS from the page users actually land on. Mirrors `followRedirects` in
+ * check-http-security, with one deliberate divergence: where that check analyzes whatever headers it holds when a chain
  * breaks, this one reports `unresolved` so the caller can route to the inconclusive lane —
  * check-ssl's HSTS verdict is scored, and a broken chain measured nothing.
  *

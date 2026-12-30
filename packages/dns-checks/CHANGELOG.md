@@ -4,6 +4,16 @@ All notable changes to `@blackveil/dns-checks` are documented here. The format i
 
 ## [Unreleased]
 
+Scores move downward only, and only for sites that match the first entry.
+
+### Fixed
+
+- `checkSSL` follows a redirect to another HTTPS address also when the first answer carries HSTS. A later step to `http://` raises the critical "HTTPS redirects to HTTP" finding. Such a site scored 100 and now scores 60 when it has no other finding. The HSTS header of the first answer is still the one that is graded.
+- When that redirect cannot be followed to its end, `checkSSL` adds the `info` finding "HTTPS redirect chain not assessable" with `metadata.inconclusive: true`. The score stands, because HSTS was read, but `verdict` is `not_assessed` when nothing else was found. The result is `partial` when the cause may pass, such as a failed request. Without HSTS on the first answer the category is still excluded, as before.
+- `checkSSL` and `getHttpRedirectFindings` return the `info` finding "HTTP to HTTPS redirect not assessed" when the plain address answers 202, 204, 205, 401, 403, 429 or 5xx. It carries `metadata.inconclusive: true`, `metadata.status`, and `errorKind` `no_content` (204, 205) or `blocked_probe`. Before, there was no finding. The score does not change, but `verdict` is `not_assessed` instead of `clean` when nothing else was found.
+
+Following the redirect costs up to three more requests for a site whose first answer carries HSTS, within the same time limit. The affected population has not been measured.
+
 ## [2.22.0]
 
 This is scoring model 2.17.0. Scores move in both directions.

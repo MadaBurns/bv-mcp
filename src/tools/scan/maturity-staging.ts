@@ -376,9 +376,11 @@ function computeWebOnlyLadder(byCategory: Map<string, CheckResult>): MaturitySta
 	const dnssecControl = { name: 'DNSSEC', check: dnssecCheck, inEffect: hasDnssec };
 	// A header the browser ignores or that switches HSTS off is published: fix it, do not "add" it.
 	const hstsBroken = sslCheck?.findings.some((f: Finding) => /^Invalid HSTS header/i.test(f.title) || /max-age=0\b/i.test(f.detail));
+	// A redirect the HTTPS probe could not see says nothing about HSTS, which a completed check did read.
+	const hstsCheck = sslCheck && { ...sslCheck, findings: sslCheck.findings.filter((f: Finding) => f.metadata?.inconclusive !== true) };
 	const hstsControl = httpsDowngrades(sslCheck)
 		? { name: 'HTTPS-to-HTTP redirect', check: { ...sslCheck!, recordPresent: true }, inEffect: false }
-		: { name: 'HSTS', check: hstsBroken ? { ...sslCheck!, recordPresent: true } : sslCheck, inEffect: hasHsts };
+		: { name: 'HSTS', check: hstsBroken ? { ...hstsCheck!, recordPresent: true } : hstsCheck, inEffect: hasHsts };
 	const caaCheck = byCategory.get('caa');
 	const caaControl = { name: 'CAA records', check: caaCheck, inEffect: measured(caaCheck) && isSatisfiedControl(caaCheck!) };
 

@@ -201,7 +201,7 @@ describe('checkSsl', () => {
 	it('should NOT emit a redirect finding when the plain-HTTP probe returns a no-content 204 (issue #806)', async () => {
 		// A 204 carried no page and measured nothing about redirect posture (observed live:
 		// google.com's real http:// answer is a 301, yet a scan emitted "status 204").
-		// The sub-probe is skipped, matching the silent-skip posture for a failed HTTP probe.
+		// It is reported as not assessed instead.
 		globalThis.fetch = vi.fn().mockImplementation((input: string | URL | Request) => {
 			const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
 			if (url.startsWith('https://')) {
@@ -222,6 +222,7 @@ describe('checkSsl', () => {
 		const result = await run();
 		const finding = result.findings.find((f) => f.title === 'No HTTP to HTTPS redirect');
 		expect(finding).toBeUndefined();
+		expect(result.findings.map((f) => f.title)).toEqual(['HTTP to HTTPS redirect not assessed']);
 	});
 
 	describe('issue #972 — an unfingerprinted UA/TLS-based block completes the check with false findings', () => {
