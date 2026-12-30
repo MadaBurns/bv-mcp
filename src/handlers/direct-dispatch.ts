@@ -28,6 +28,7 @@ import { validateFix, formatValidateFix } from '../tools/validate-fix';
 import { mapSupplyChain, formatSupplyChain } from '../tools/map-supply-chain';
 import { generateRolloutPlan, formatRolloutPlan } from '../tools/generate-rollout-plan';
 import { isGraded } from '../lib/scoring';
+import { unreadSpfTargets } from '../lib/partly-measured';
 import { normalizeDriftBaselineInput, savedScanDomain } from '../lib/drift-baseline';
 import { computeDrift, formatDriftReport, isUsableDriftBaseline } from '../tools/analyze-drift';
 import { resolveSpfChain, formatSpfChain } from '../tools/resolve-spf-chain';
@@ -525,7 +526,7 @@ const DIRECT_HANDLERS = Object.freeze(
 		async analyze_drift({ validatedArgs, validDomain, effectiveFormat, scanCacheKV, runtimeOptions, ctx }) {
 			const baselineStr = typeof validatedArgs.baseline === 'string' ? validatedArgs.baseline : '';
 
-			let baselineScore: import('@blackveil/dns-checks/scoring').ScanScore;
+			let baselineScore: import('@blackveil/dns-checks/scoring').ScanScore & { unreadSpfTargets?: unknown };
 			let baselineTakenAt: unknown;
 			if (baselineStr === 'cached') {
 				// MUST match scanDomain's default-profile top-level key (resolveScanCacheKey, which
@@ -539,7 +540,7 @@ const DIRECT_HANDLERS = Object.freeze(
 						`Invalid baseline: no cached scan found for ${validDomain}. Cached scans are kept for 5 minutes: to compare over a longer period, pass the JSON of an earlier scan_domain result as the baseline.`,
 					);
 				}
-				baselineScore = cached.score;
+				baselineScore = { ...cached.score, unreadSpfTargets: unreadSpfTargets(cached.checks ?? []) };
 				baselineTakenAt = cached.timestamp;
 				// A CACHED scan can legitimately be ungraded (NXDOMAIN, unresolvable zone).
 				// There is nothing to measure drift against, so abstain rather than diff
@@ -602,7 +603,8 @@ const DIRECT_HANDLERS = Object.freeze(
 					`Domain ${validDomain} could not be scored on this run (it does not resolve, or its zone is unresolvable), so there is nothing to compare against the baseline. Drift cannot be measured.`,
 				);
 			}
-			const drift = computeDrift(validDomain, baselineScore, scanResult.score, baselineTakenAt);
+			const current = { ...scanResult.score, unreadSpfTargets: unreadSpfTargets(scanResult.checks ?? []) };
+			const drift = computeDrift(validDomain, baselineScore, current, baselineTakenAt);
 			const logResult = drift.classification;
 			const logDetails = drift;
 			logToolSuccess({ ...ctx(), status: 'pass', logResult, logDetails, severity: 'info' });

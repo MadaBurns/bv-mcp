@@ -4,6 +4,7 @@ import type { ScanDomainResult } from '../src/tools/scan-domain';
 import { IN_MEMORY_CACHE, buildScanCacheKey } from '../src/lib/cache';
 import { setupFetchMock, createDohResponse } from './helpers/dns-mock';
 import { nistScoreToGrade, scoreToGrade } from '@blackveil/dns-checks/scoring';
+import { normalizeDriftBaselineInput } from '../src/lib/drift-baseline';
 import { computeDrift, classifyDrift } from '../src/tools/analyze-drift';
 import { displayGradeFor } from '../src/lib/ungraded-display';
 
@@ -28,6 +29,22 @@ function makeScanScore(overall: number, grade: string, categories: Record<string
 
 describe('analyzeDrift', () => {
 	describe('computeDrift', () => {
+		it('withholds SPF resolutions and points while retaining directly observed problems', () => {
+			const baseline = makeScanScore(60, 'D+', { spf: 0 }, [makeFinding('spf', 'Permissive SPF', 'critical')]);
+			const partial = { ...makeScanScore(80, 'B', { spf: 100 }, []), unreadSpfTargets: ['include.example.com'] };
+			const report = computeDrift('example.com', baseline, partial);
+			expect(report).toMatchObject({ scoreDelta: null, improvements: [], classification: 'inconclusive' });
+			expect(report.categoryDeltas).not.toHaveProperty('spf');
+			const saved = normalizeDriftBaselineInput({
+				score: 80, grade: 'B', findings: [], categoryScores: { spf: 100 }, unreadSpfTargets: partial.unreadSpfTargets,
+			}) as ScanScore;
+			const observed = computeDrift('example.com', saved, baseline);
+			expect(observed.regressions).toHaveLength(1);
+			expect(observed.scoreDelta).toBeNull();
+			expect(observed.classification).toBe('regressing');
+			expect(computeDrift('example.com', baseline, { ...partial, unreadSpfTargets: [] }).scoreDelta).toBe(20);
+		});
+
 		it('detects improving drift when score increases', () => {
 			const baseline = makeScanScore(60, 'D+', { spf: 100, dmarc: 0 }, [
 				makeFinding('dmarc', 'No DMARC record found', 'high'),

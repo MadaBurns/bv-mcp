@@ -13,6 +13,8 @@ import { constants, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { doorEnvironment, runThroughDoor, startDoorServer } from '../../scripts/operator-door.mjs';
+import { isInternalOnlyTool } from '../../src/lib/config';
+import { TOOLS } from '../../src/schemas/tool-definitions';
 import { bash } from '../helpers/bash';
 
 const echo = vi.fn(
@@ -201,6 +203,7 @@ describe('operator scripts', () => {
 	it('keeps signing credentials and registry publication out of deployment', () => {
 		const ship = readFileSync('.claude/skills/bv-mcp-release/scripts/ship.sh', 'utf8');
 		expect(ship).not.toMatch(/mcp-publisher|MCP_PUBLISHER_KEY|\.dev\.vars|--private-key/);
+		expect(ship).toContain('VERIFY="$WT/.claude/skills/bv-mcp-release/scripts/verify-release.sh"');
 		expect(ship).toContain('verify "$VERSION" --before-publish');
 		const { scripts } = JSON.parse(readFileSync('package.json', 'utf8'));
 		expect(scripts['publish:registry']).toBe('npm run check:release-integrity:publish && bash scripts/dispatch-registry.sh');
@@ -257,8 +260,22 @@ describe('operator scripts', () => {
 		expect(run.stderr).toContain('positive integer');
 	});
 
-	it.each([['1.2.3', 0], ['', 1], ['1.2.2', 1]] as const)('checks every release probe including a first result of "%s"', (first, code) => {
-		// Stub every external command. The second probe always returns the requested version.
+	it.each([
+		['complete', '1.2.3', 0],
+		['empty probe', '', 1],
+		['stale probe', '1.2.2', 1],
+		['empty catalog', '1.2.3', 1],
+		['duplicate name', '1.2.3', 1],
+		['substituted name', '1.2.3', 1],
+		['stale session', '1.2.3', 1],
+		['stale retry', '1.2.3', 1],
+	] as const)('checks every release probe and tool session: %s', (scenario, first, code) => {
+		const names = TOOLS.filter((tool) => !isInternalOnlyTool(tool.name)).map((tool) => tool.name);
+		if (scenario === 'empty catalog') names.length = 0;
+		if (scenario === 'duplicate name') names[0] = names[1];
+		if (scenario === 'substituted name') names[0] = 'unexpected_tool';
+		const catalog = JSON.stringify({ result: { tools: names.map((name) => ({ name, inputSchema: { additionalProperties: false } })) } });
+		// The advertised count agrees even for a malformed catalog.
 		const script = `
 			curl() {
 				case "$*" in
@@ -268,9 +285,18 @@ describe('operator scripts', () => {
 						printf '{"result":{"serverInfo":{"version":"%s"}}}' "$version" ;;
 					*init.out*)
 						echo "mcp-session-id: synthetic" > "$TMP/hdr"
-						echo '{"result":{"serverInfo":{"description":"1 MCP tools"}}}' > "$TMP/init.out" ;;
-					*tools/list*) echo '{"result":{"tools":[{"name":"demo","inputSchema":{"additionalProperties":false}}]}}' ;;
-					*tools/call*) echo '{"error":{"message":"unknown argument(s): verify_release_bogus"}}' ;;
+						version=1.2.3
+						if [ "$SCENARIO" = "stale session" ] || [ -e "$TMP/retry" ]; then version=1.2.2; fi
+						if [ -e "$TMP/retry" ]; then mv "$TMP/retry" "$TMP/retried"; fi
+						printf '{"result":{"serverInfo":{"version":"%s","description":"%s MCP tools"}}}' "$version" "$COUNT" > "$TMP/init.out" ;;
+					*tools/list*) echo "$CATALOG" ;;
+					*tools/call*)
+						if [ "$SCENARIO" = "stale retry" ] && [ ! -e "$TMP/retried" ]; then
+							touch "$TMP/retry"
+							echo '{"error":{"message":"session expired or terminated"}}'
+						else
+							echo '{"error":{"message":"unknown argument(s): verify_release_bogus"}}'
+						fi ;;
 					*) echo '{}' ;;
 				esac
 			}
@@ -278,7 +304,10 @@ describe('operator scripts', () => {
 			gh() { return 1; }
 			source .claude/skills/bv-mcp-release/scripts/verify-release.sh 1.2.3 --before-publish --probes 2
 		`;
-		const run = spawnSync(bash, ['-c', script], { encoding: 'utf8', env: { ...process.env, FIRST: first, BV_VERIFY_KEY: '' } });
+		const run = spawnSync(bash, ['-c', script], {
+			encoding: 'utf8',
+			env: { ...process.env, FIRST: first, SCENARIO: scenario, COUNT: String(names.length), CATALOG: catalog, BV_VERIFY_KEY: '' },
+		});
 		expect(run.status, run.stdout + run.stderr).toBe(code);
 		expect(run.stdout).toContain(code ? 'FAIL  ' : 'ALL PASS');
 	}, 30000);

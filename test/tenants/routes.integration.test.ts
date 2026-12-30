@@ -41,7 +41,7 @@ type TestEnv = typeof env & {
 
 type RecordedCall = { sql: string; binds: unknown[] };
 
-function makeMockD1(rowsBySql: Record<string, unknown[]> = {}) {
+function makeMockD1(rowsBySql: Record<string, unknown[]> = {}, failWrites = 0) {
 	const calls: RecordedCall[] = [];
 	const db: D1Database = {
 		prepare(sql: string) {
@@ -62,6 +62,7 @@ function makeMockD1(rowsBySql: Record<string, unknown[]> = {}) {
 					return { results: rows as T[], success: true, meta: {} } as unknown as D1Result<T>;
 				},
 				async run() {
+					if (sql.includes('INSERT INTO domains') && failWrites-- > 0) throw new Error('D1 unavailable');
 					calls.push({ sql, binds });
 					return {
 						success: true,
@@ -98,11 +99,11 @@ function makeMockD1(rowsBySql: Record<string, unknown[]> = {}) {
 
 const REGISTRY_LOOKUP_SQL = 'SELECT id, super_tenant_id, d1_db_id, routing_mode, active FROM sub_tenants WHERE id = ? LIMIT 1';
 
-function buildEnvWithTenant() {
+function buildEnvWithTenant(failWrites = 0) {
 	const registry = makeMockD1({
 		[REGISTRY_LOOKUP_SQL]: [{ id: TEST_TENANT_ID, super_tenant_id: 'super-tenant-1', d1_db_id: 'fake-d1-uuid', active: 1 }],
 	});
-	const tenant = makeMockD1();
+	const tenant = makeMockD1({}, failWrites);
 	const customEnv = {
 		...env,
 		BV_MCP_TENANT_KEY: TEST_INTERNAL_KEY,
@@ -146,6 +147,14 @@ describe('POST /internal/tenants/portfolio', () => {
 			body: JSON.stringify(body),
 		});
 	}
+
+	it.each([1, 2])('reports and audits %i failed portfolio writes', async (failures) => {
+		const { customEnv, registryCalls } = buildEnvWithTenant(failures);
+		const res = await sendRequest(makeReq({ domains: ['example.com', 'other.example.com'] }), customEnv);
+		expect(res.status).toBe(failures === 2 ? 503 : 200);
+		expect(await res.json()).toMatchObject({ inserted: 2 - failures, skipped: failures, total: 2 });
+		expect(registryCalls.find((c) => c.sql.includes('audit_events'))?.binds).toContain('error');
+	});
 
 	it('returns 200 with insertion summary on the happy path', async () => {
 		const { customEnv } = buildEnvWithTenant();

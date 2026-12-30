@@ -23,7 +23,7 @@
 
 import type { Finding } from '@blackveil/dns-checks/scoring';
 import { SCORING_MODEL_VERSION } from '../lib/scoring-version';
-import { unreadParts } from '../lib/partly-measured';
+import { unreadParts, unreadSpfTargets } from '../lib/partly-measured';
 import { isCompletedCheck } from '../lib/ungraded-display';
 import type { ScanDomainResult } from '../tools/scan-domain';
 
@@ -78,7 +78,7 @@ function isPartialTakeoverSweep(check: ScanDomainResult['checks'][number]): bool
 
 /** What `unmeasured` says about one check: nothing, the check, or the parts of it that were not read. */
 function unmeasuredEntries(check: ScanDomainResult['checks'][number]): string[] {
-	if (!isCompletedCheck(check) || isPartialTakeoverSweep(check)) return [check.category];
+	if (!isCompletedCheck(check) || isPartialTakeoverSweep(check) || unreadSpfTargets([check]).length > 0) return [check.category];
 	return (unreadParts(check.findings).get(check.category) ?? []).map((part) => `${check.category}:${part}`);
 }
 

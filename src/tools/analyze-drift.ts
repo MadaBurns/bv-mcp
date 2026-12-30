@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 
+import { hasUnreadSpfTargets } from '../lib/scan-coverage';
+
 /**
  * Drift analysis tool (drift-over-time).
  *
@@ -40,12 +42,12 @@ export interface DriftFinding {
 export interface DriftReport {
 	domain: string;
 	/**
-	 * `'inconclusive'` = at least one side of the comparison carries no grade,
+	 * `'inconclusive'` = a grade is missing or partial SPF prevents a verdict,
 	 * so no drift statement can be made. Distinct from `'stable'`, which asserts
 	 * that a real measurement did not move.
 	 */
 	classification: DriftClassification;
-	/** Current score minus baseline score, or `null` when either side was never graded. */
+	/** Current score minus baseline score, or `null` if ungraded or SPF coverage is incomplete. */
 	scoreDelta: number | null;
 	/**
 	 * The CUSTOMER-FACING NIST 6-band letters, from `displayGradeFor` — the same
@@ -62,13 +64,13 @@ export interface DriftReport {
 	 * Either side is `null` when that scan carried no grade. Never a fabricated letter.
 	 */
 	gradeChange: { from: string | null; to: string | null };
-	/** Empty when `classification` is `'inconclusive'` — nothing real to diff. */
+	/** Empty if either scan is ungraded. */
 	categoryDeltas: Record<string, { from: number; to: number; delta: number }>;
-	/** Empty when `classification` is `'inconclusive'` — nothing real to diff. */
+	/** Empty if either scan is ungraded. */
 	improvements: DriftFinding[];
-	/** Empty when `classification` is `'inconclusive'` — nothing real to diff. */
+	/** Empty if either scan is ungraded. */
 	regressions: DriftFinding[];
-	/** Empty when `classification` is `'inconclusive'` — nothing real to diff. */
+	/** Empty if either scan is ungraded. */
 	changed: Array<DriftFinding & { previousSeverity: string }>;
 	/** When the baseline was scanned, or `null` when the baseline carries no usable timestamp. */
 	baselineTimestamp: string | null;
@@ -179,7 +181,14 @@ export function classifyDrift(scoreDelta: number | null, newCriticalHighCount: n
  *
  * @param baselineTakenAt - When the baseline was scanned; untrusted, may be anything.
  */
-export function computeDrift(domain: string, baseline: ScanScore, current: ScanScore, baselineTakenAt?: unknown): DriftReport {
+export function computeDrift(
+	domain: string,
+	baseline: ScanScore & { unreadSpfTargets?: unknown },
+	current: ScanScore & { unreadSpfTargets?: unknown },
+	baselineTakenAt?: unknown,
+): DriftReport {
+	const unreadCurrentSpf = hasUnreadSpfTargets(current);
+	const partialSpf = unreadCurrentSpf || hasUnreadSpfTargets(baseline);
 	const now = Date.now();
 	const takenAt = typeof baselineTakenAt === 'string' ? Date.parse(baselineTakenAt) : Number.NaN;
 	const hasTakenAt = Number.isFinite(takenAt) && takenAt <= now;
@@ -189,7 +198,7 @@ export function computeDrift(domain: string, baseline: ScanScore, current: ScanS
 	const baselineGraded = isGraded(baseline);
 	const currentGraded = isGraded(current);
 	const bothGraded = baselineGraded && currentGraded;
-	const scoreDelta = baselineGraded && currentGraded ? current.overall - baseline.overall : null;
+	const scoreDelta = baselineGraded && currentGraded && !partialSpf ? current.overall - baseline.overall : null;
 	// The engine's `.grade` is the INTERNAL 9-band letter; every customer-visible
 	// letter routes through `displayGradeFor` (see `DriftReport.gradeChange`). It
 	// returns `null` for an ungraded scan, which `driftGradeText` renders as
@@ -228,6 +237,7 @@ export function computeDrift(domain: string, baseline: ScanScore, current: ScanS
 			}
 			const baseVal = baseScores[cat];
 			const curVal = curScores[cat];
+			if (cat === 'spf' && partialSpf) continue;
 			if (baseVal !== curVal) {
 				categoryDeltas[cat] = { from: baseVal, to: curVal, delta: curVal - baseVal };
 			}
@@ -265,7 +275,7 @@ export function computeDrift(domain: string, baseline: ScanScore, current: ScanS
 			const cur = currentMap.get(key);
 			if (!cur) {
 				if (f.severity === 'info' || controlAbsent.has(f.category)) continue;
-				if (isUnread(f, unreadNow, domain)) {
+				if ((unreadCurrentSpf && f.category === 'spf') || isUnread(f, unreadNow, domain)) {
 					heldBack.add(f.category);
 					continue;
 				}
@@ -310,7 +320,8 @@ export function computeDrift(domain: string, baseline: ScanScore, current: ScanS
 	const points = scoreDelta ?? 0;
 	const measuredMove = Object.values(categoryDeltas).some(({ delta }) => delta * points > 0);
 	const comparableDelta = pointsUncertain && !measuredMove ? 0 : points;
-	const classification = bothGraded ? classifyDrift(comparableDelta, newCriticalHighCount, improvements.length) : 'inconclusive';
+	const verdict = classifyDrift(comparableDelta, newCriticalHighCount, improvements.length);
+	const classification = !bothGraded || (partialSpf && verdict === 'stable') ? 'inconclusive' : verdict;
 
 	return {
 		domain,
