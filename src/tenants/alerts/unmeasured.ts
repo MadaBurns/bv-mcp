@@ -104,6 +104,9 @@ const severityNeeds = (category: string, title = ''): string[] => [
 
 const completed = (needs: readonly string[], scan: StoredScan): boolean => !needs.some((category) => scan.unmeasured.has(category));
 
+/** Severe enough to tell a customer about although no earlier scan could have shown it. */
+const isSerious = ({ severity }: FindingRow): boolean => severity === 'critical' || severity === 'high';
+
 const sameFinding = (a: FindingRow, b: FindingRow): boolean => a.category === b.category && a.title === b.title;
 
 /**
@@ -164,7 +167,8 @@ export function needsOlderScan(current: StoredScan, earlier: readonly StoredScan
  * The findings of one domain to compare: what was known before the current scan, and what is
  * known with it. `earlier` holds the domain's earlier scans, newest first, back to where
  * {@link needsOlderScan} is satisfied. Without any earlier scan every finding is new; a check
- * that no earlier scan measured has nothing to compare with and adds nothing.
+ * that no earlier scan measured has nothing to compare with and adds nothing, except a serious
+ * SPF problem. One entry for each such problem is new, in the first scan that shows it.
  */
 export function comparableFindings(current: StoredScan, earlier: readonly StoredScan[]): { current: FindingRow[]; baseline: FindingRow[] } {
 	const out = { current: [] as FindingRow[], baseline: [] as FindingRow[] };
@@ -187,6 +191,11 @@ export function comparableFindings(current: StoredScan, earlier: readonly Stored
 			earlier.some((scan) => !completed(selector, scan) && completed([finding.category], scan))
 		) {
 			before = { rows: [], graded: true };
+		}
+		// One unread include leaves all of SPF unmeasured, for as long as it fails.
+		const seenNow = current.findings.filter((row) => sameFinding(row, finding));
+		if (!before && finding.category === 'spf' && seenNow.some(isSerious)) {
+			before = { rows: seenNow.slice(1), graded: true };
 		}
 		const after = learn(before, current, finding);
 		if (!after || (!before && !sightings(current).some((row) => sameFinding(row, finding)))) continue;

@@ -15,6 +15,7 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ### Fixed
 
+- The weekly tenant alert reports a serious SPF problem, such as a record that lets any server send, also when no earlier scan of the domain could read all of SPF. It dropped the problem before and then treated it as unchanged. Each high or critical SPF problem is sent once, as `gained`. That means found now: it can be older than this week.
 - `analyze_drift` no longer calls an SPF problem new when it rests on an include, redirect or host that the earlier scan could not read. It lists the problem in the new field `newlyMeasured` instead of `regressions`, and answers `inconclusive` unless something else got worse. A change in the domain's own SPF record, such as a removed or a second record, stays in `regressions`.
 - When SPF was read only in part, a new problem of medium severity or higher now gives `regressing`, or `mixed` beside a fix. Medium problems gave `inconclusive` before.
 
