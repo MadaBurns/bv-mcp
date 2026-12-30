@@ -29,8 +29,13 @@ function makeScanScore(overall: number, grade: string, categories: Record<string
 
 describe('analyzeDrift', () => {
 	describe('computeDrift', () => {
+		const throughInclude: Finding = {
+			...makeFinding('spf', 'Permissive SPF: +all', 'critical'),
+			detail: 'The SPF record of example.com leads to include.example.com, whose record uses "+all".',
+		};
+
 		it('withholds SPF resolutions and points while retaining directly observed problems', () => {
-			const baseline = makeScanScore(60, 'D+', { spf: 0 }, [makeFinding('spf', 'Permissive SPF', 'critical')]);
+			const baseline = makeScanScore(60, 'D+', { spf: 0 }, [throughInclude]);
 			const partial = { ...makeScanScore(80, 'B', { spf: 100 }, []), unreadSpfTargets: ['include.example.com'] };
 			const report = computeDrift('example.com', baseline, partial);
 			expect(report).toMatchObject({ scoreDelta: null, improvements: [], classification: 'inconclusive' });
@@ -39,7 +44,7 @@ describe('analyzeDrift', () => {
 				score: 80, grade: 'B', findings: [], categoryScores: { spf: 100 }, unreadSpfTargets: partial.unreadSpfTargets,
 			}) as ScanScore;
 			const observed = computeDrift('example.com', saved, baseline);
-			expect(observed.newlyMeasured?.map((f) => f.title)).toEqual(['Permissive SPF']);
+			expect(observed.newlyMeasured?.map((f) => f.title)).toEqual([throughInclude.title]);
 			expect(observed.regressions).toEqual([]);
 			expect(observed.scoreDelta).toBeNull();
 			expect(observed.classification).toBe('inconclusive');
@@ -47,7 +52,7 @@ describe('analyzeDrift', () => {
 		});
 
 		describe('after an earlier scan that read SPF only in part', () => {
-			const open = makeFinding('spf', 'Permissive SPF: +all', 'critical');
+			const open = throughInclude;
 			const noDmarc = makeFinding('dmarc', 'No DMARC record found', 'high');
 			const before = (findings: Finding[] = [], unreadSpfTargets = ['include.example.com']) => ({
 				...makeScanScore(80, 'B', { spf: 100, dmarc: 100 }, findings), unreadSpfTargets,
@@ -76,6 +81,24 @@ describe('analyzeDrift', () => {
 				expect(report.regressions.map((f) => f.title)).toEqual([noDmarc.title]);
 				expect(report.newlyMeasured?.map((f) => f.title)).toEqual([open.title]);
 				expect(report.classification).toBe('regressing');
+			});
+
+			it('is regressing when a medium problem outside SPF is new', () => {
+				const report = computeDrift('example.com', before(), now([open, makeFinding('dmarc', 'Weak DMARC', 'medium')]));
+				expect(report.classification).toBe('regressing');
+			});
+
+			it('goes by the name that an include finding is about', () => {
+				const target = (name: string): Finding => ({
+					...makeFinding('spf', 'SPF include points to a name without SPF', 'low'),
+					detail: `The SPF include target ${name} publishes no SPF policy.`,
+					metadata: { includeDomains: ['include.example.com', 'read.example.com'] },
+				});
+				const measured = (name: string) => computeDrift('example.com', before(), now([target(name)])).newlyMeasured?.length ?? 0;
+				expect(measured('include.example.com')).toBe(1);
+				expect(measured('read.example.com')).toBe(0);
+				// Named by neither record we know: it may stand behind the unread include.
+				expect(measured('deeper.example.com')).toBe(1);
 			});
 
 			it('is regressing when the earlier scan read all of SPF', () => {

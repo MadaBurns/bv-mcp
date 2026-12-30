@@ -15,7 +15,10 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ### Fixed
 
-- `analyze_drift` no longer calls an SPF problem new when the earlier scan read SPF only in part. It lists the problem as newly measured, in the new field `newlyMeasured` instead of `regressions`, and answers `inconclusive` unless something else got worse.
+- `analyze_drift` no longer calls an SPF problem new when it rests on an include, redirect or host that the earlier scan could not read. It lists the problem in the new field `newlyMeasured` instead of `regressions`, and answers `inconclusive` unless something else got worse. A change in the domain's own SPF record, such as a removed or a second record, stays in `regressions`.
+- When SPF was read only in part, a new problem of medium severity or higher now gives `regressing`, or `mixed` beside a fix. Medium problems gave `inconclusive` before.
+
+Programs that read only `regressions` from `analyze_drift` must also read `newlyMeasured`, which is present only when it has entries. Handle those entries as open problems of unknown age. A problem is listed there once: the next comparison of two complete scans does not repeat it.
 
 ## [3.142.1] - 2026-12-30
 

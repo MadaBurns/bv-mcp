@@ -69,6 +69,32 @@ export function unreadSpfNoteFor(names: readonly string[]): string | null {
 	return `SPF was only partly checked: the DNS lookup did not complete for ${listed}${more}. Which servers that allows is unknown.`;
 }
 
+/** The SPF faults that a record behind an include or redirect can cause. The check reads every other one from the domain's own record. */
+const SPF_FAULTS_BEHIND_NAMES =
+	/^(Permissive SPF: (\+all|every IPv[46] address)$|Circular SPF include|Too many DNS lookups|SPF lookup budget|SPF (include|redirect) (points to|target allows))/;
+
+/**
+ * True when a scan of `domain` that could not look up the `unread` names may have missed this SPF
+ * finding of a later scan. False when that scan had read what the finding is about, so that the
+ * finding is a change of the domain.
+ */
+export function restsOnUnreadSpf({ title, detail, metadata }: Finding, unread: unknown, domain: string): boolean {
+	const names = namesIn(unread).map((name) => name.toLowerCase());
+	if (names.length === 0 || !SPF_FAULTS_BEHIND_NAMES.test(title)) return false;
+	// `includeDomains` and `redirectDomain` are what the domain's own record names.
+	const own = [...namesIn(metadata?.includeDomains), ...namesIn([metadata?.redirectDomain])];
+	// Without any, only an address of the domain itself (`a/0`) can have been unread.
+	if (Array.isArray(metadata?.includeDomains) && own.length === 0) return names.includes(domain.toLowerCase());
+	if (title === 'Permissive SPF: +all') {
+		const path = / leads to (.+), whose record /.exec(detail)?.[1].toLowerCase().split(', then ');
+		return path !== undefined && path.some((name) => names.includes(name));
+	}
+	const target = / (?:target|redirects to) ([^\s,]+)/.exec(detail)?.[1].toLowerCase();
+	if (/^SPF (include|redirect) /.test(title) && target !== undefined && own.includes(target)) return names.includes(target);
+	// A lookup count, a loop, a range or a name further down does not say which record it rests on.
+	return true;
+}
+
 /** `Weak RSA key: selector1` is the issue `Weak RSA key` at the subject `selector1`. */
 export function splitTitle(title: string): { issue: string; subject: string | null } {
 	const at = typeof title === 'string' ? title.lastIndexOf(': ') : -1;

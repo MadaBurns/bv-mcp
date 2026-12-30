@@ -18,7 +18,7 @@ import { hasUnreadSpfTargets } from '../lib/scan-coverage';
 import type { OutputFormat } from '../handlers/tool-args';
 import { declaredMissingControl, type Finding, type ScanScore } from '@blackveil/dns-checks/scoring';
 import { sanitizeOutputText } from '../lib/output-sanitize';
-import { isUnread, unreadParts, unreadSpfNoteFor } from '../lib/partly-measured';
+import { isUnread, restsOnUnreadSpf, unreadParts, unreadSpfNoteFor } from '../lib/partly-measured';
 import { isGraded } from '../lib/scoring';
 // The leaf module, not the `scan/format-report` re-export: that re-export drags the
 // scan orchestrator's import graph in for one string constant.
@@ -72,7 +72,7 @@ export interface DriftReport {
 	regressions: DriftFinding[];
 	/** Empty if either scan is ungraded. */
 	changed: Array<DriftFinding & { previousSeverity: string }>;
-	/** SPF issues in the current scan only, when the baseline scan could not read all of SPF. They may be older. Absent when there are none. */
+	/** SPF issues in the current scan only that rest on a name the baseline scan could not look up. They may be older. Absent when there are none. */
 	newlyMeasured?: DriftFinding[];
 	/** Names the current SPF check could not look up. Absent when it read everything. */
 	unreadSpfTargets?: string[];
@@ -176,7 +176,7 @@ export function classifyDrift(scoreDelta: number | null, newCriticalHighCount: n
  * Compute drift between a baseline and current ScanScore.
  *
  * Matches findings by `category + title`. New issues (in current but not baseline)
- * are regressions, except SPF issues after a baseline that read SPF only in part;
+ * are regressions, except SPF issues that rest on a name the baseline could not look up;
  * vanished issues (in baseline but not current) are improvements.
  * `info` findings are observations ("SPF record configured"), not issues, so neither
  * list carries them. A category whose control the current scan measured as absent
@@ -193,8 +193,8 @@ export function computeDrift(
 	baselineTakenAt?: unknown,
 ): DriftReport {
 	const unreadCurrentSpf = hasUnreadSpfTargets(current);
-	const unreadBaselineSpf = hasUnreadSpfTargets(baseline);
-	const partialSpf = unreadCurrentSpf || unreadBaselineSpf;
+	const partialSpf = unreadCurrentSpf || hasUnreadSpfTargets(baseline);
+	const unreadBySpfBefore = baseline.unreadSpfTargets;
 	const now = Date.now();
 	const takenAt = typeof baselineTakenAt === 'string' ? Date.parse(baselineTakenAt) : Number.NaN;
 	const hasTakenAt = Number.isFinite(takenAt) && takenAt <= now;
@@ -306,7 +306,8 @@ export function computeDrift(
 		// Issues in current but not in baseline → regressions (new issues), unless the baseline could not have shown them
 		for (const [key, f] of currentMap) {
 			if (!baselineMap.has(key) && f.severity !== 'info') {
-				const list = unreadBaselineSpf && f.category === 'spf' ? newlyMeasured : regressions;
+				const mayBeOlder = f.category === 'spf' && restsOnUnreadSpf(f, unreadBySpfBefore, domain);
+				const list = mayBeOlder ? newlyMeasured : regressions;
 				list.push({ category: f.category, title: f.title, severity: f.severity, detail: f.detail });
 			}
 		}
@@ -329,7 +330,12 @@ export function computeDrift(
 	const measuredMove = Object.values(categoryDeltas).some(({ delta }) => delta * points > 0);
 	const comparableDelta = pointsUncertain && !measuredMove ? 0 : points;
 	const verdict = classifyDrift(comparableDelta, newCriticalHighCount, improvements.length);
-	const classification = !bothGraded || (partialSpf && verdict === 'stable') ? 'inconclusive' : verdict;
+	// With SPF read only in part there is no score change to go by, so a new problem of medium severity
+	// or more decides by itself. The scans after this one no longer show it as a change.
+	const provenWorse = regressions.some((f) => (SEVERITY_RANK[f.severity] ?? 0) >= SEVERITY_RANK.medium);
+	const partialVerdict = !provenWorse ? 'inconclusive' : improvements.length > 0 ? 'mixed' : 'regressing';
+	const measuredVerdict = partialSpf && verdict === 'stable' ? partialVerdict : verdict;
+	const classification = bothGraded ? measuredVerdict : 'inconclusive';
 
 	return {
 		domain,
