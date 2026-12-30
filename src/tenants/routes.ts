@@ -128,7 +128,7 @@ const KNOWN_CYCLE_WINDOW_MS = 7 * 24 * 3600 * 1000;
 const KNOWN_CYCLE_SQL =
 	'SELECT 1 AS known WHERE EXISTS (SELECT 1 FROM tenant_cycles WHERE id = ? AND sub_tenant_id = ?) ' +
 	"OR EXISTS (SELECT 1 FROM audit_events WHERE sub_tenant_id = ? AND timestamp > ? AND action = 'scan.start' " +
-	"AND outcome = 'success' AND resource_id = ?)";
+	"AND outcome IN ('success', 'error') AND resource_id <> '<unknown>' AND resource_id = ?)";
 
 /** Translate Zod errors to "Invalid <field>: <msg>" — matches SAFE_ERROR_PREFIXES. */
 function zodToError(err: ZodError): string {
@@ -662,28 +662,29 @@ tenantRoutes.post('/scan', async (c) => {
 			targets = (rows.results ?? []).map((r) => r.domain);
 		}
 
-		// Validate / sanitize.
-		const validated: string[] = [];
+		// Use the same first-seen canonical targets for mode, quota, dispatch and reporting.
+		const uniqueDomains = new Set<string>();
 		for (const d of targets) {
 			const v = validateDomain(d);
 			if (!v.valid) continue;
 			const s = sanitizeDomain(d);
-			if (s) validated.push(s);
+			if (s) uniqueDomains.add(s);
 		}
+		const scanTargets = [...uniqueDomains];
 
-		if (body.mode === 'sync' && validated.length > MAX_DEFAULT_SYNC_SCAN_DOMAINS) {
+		if (body.mode === 'sync' && scanTargets.length > MAX_DEFAULT_SYNC_SCAN_DOMAINS) {
 			dispatchAudit(c, {
 				action: 'scan.start',
 				resourceType: 'cycle',
 				resourceId: safeResourceId(body.cycle_id),
 				subTenantId: safeResourceId(tenantOrErr),
 				outcome: 'denied',
-				blob: { reason: 'sync_scan_too_large', validatedDomains: validated.length },
+				blob: { reason: 'sync_scan_too_large', validatedDomains: scanTargets.length },
 			});
 			return c.json({ error: `Invalid mode: sync scans are limited to ${MAX_DEFAULT_SYNC_SCAN_DOMAINS} domains; use queue mode` }, 400);
 		}
 
-		const shouldQueue = body.mode === 'queue' || validated.length > MAX_DEFAULT_SYNC_SCAN_DOMAINS;
+		const shouldQueue = body.mode === 'queue' || scanTargets.length > MAX_DEFAULT_SYNC_SCAN_DOMAINS;
 		const scannerQueue = c.env.BV_SCANNER_QUEUE;
 		if (shouldQueue && !scannerQueue) {
 			dispatchAudit(c, {
@@ -699,13 +700,13 @@ tenantRoutes.post('/scan', async (c) => {
 
 		// Stored scans belong to portfolio domains, so an ad-hoc domain is scanned but
 		// cannot be saved. The queue answers before anything runs, so look it up here.
-		const enrolledForQueue = shouldQueue && body.domains?.length ? await enrolledDomains(tenantDb, validated) : null;
+		const enrolledForQueue = shouldQueue && body.domains?.length ? await enrolledDomains(tenantDb, scanTargets) : null;
 
 		// Charge one unit per validated domain, not one unit per HTTP request. With
 		// QUOTA_COORDINATOR this is an atomic all-or-nothing reservation committed
 		// before the first queue message or inline scan can start.
-		if (validated.length > 0) {
-			const rl = await maybeRateLimit(c, tenant.subTenantId, 'scans:day', tenant.tier, validated.length);
+		if (scanTargets.length > 0) {
+			const rl = await maybeRateLimit(c, tenant.subTenantId, 'scans:day', tenant.tier, scanTargets.length);
 			if (rl.unavailable) {
 				dispatchAudit(c, {
 					action: 'scan.start',
@@ -713,7 +714,7 @@ tenantRoutes.post('/scan', async (c) => {
 					resourceId: safeResourceId(body.cycle_id),
 					subTenantId: safeResourceId(tenantOrErr),
 					outcome: 'denied',
-					blob: { reason: 'rate_limit_state_unavailable', bucket: 'scans:day', requested: validated.length },
+					blob: { reason: 'rate_limit_state_unavailable', bucket: 'scans:day', requested: scanTargets.length },
 				});
 				return c.json({ error: 'Scan quota state is unavailable; no scans were dispatched' }, 503, { 'Retry-After': '30' });
 			}
@@ -724,7 +725,7 @@ tenantRoutes.post('/scan', async (c) => {
 					resourceId: safeResourceId(body.cycle_id),
 					subTenantId: safeResourceId(tenantOrErr),
 					outcome: 'denied',
-					blob: { reason: 'rate_limit_exceeded', bucket: 'scans:day', tier: tenant.tier, requested: validated.length },
+					blob: { reason: 'rate_limit_exceeded', bucket: 'scans:day', tier: tenant.tier, requested: scanTargets.length },
 				});
 				return rateLimited(c, rl.resetAt);
 			}
@@ -739,12 +740,9 @@ tenantRoutes.post('/scan', async (c) => {
 		// space on bad input. The consumer (handleScanQueue) is responsible for
 		// running the actual scan + persisting rows.
 		if (shouldQueue) {
-			// A domain named twice is sent once, as the immediate path scans it once: two runs
-			// of one domain at once collide, and the loser's failure marker can beat a good scan.
-			const queueTargets = [...new Set(validated)];
 			let queued = 0;
-			for (let i = 0; i < queueTargets.length; i += SCAN_QUEUE_SEND_BATCH_SIZE) {
-				const group = queueTargets.slice(i, i + SCAN_QUEUE_SEND_BATCH_SIZE).map((domain) => ({
+			for (let i = 0; i < scanTargets.length; i += SCAN_QUEUE_SEND_BATCH_SIZE) {
+				const group = scanTargets.slice(i, i + SCAN_QUEUE_SEND_BATCH_SIZE).map((domain) => ({
 					body: { cycle_id: cycleId, sub_tenant_id: tenant.subTenantId, domain, force_refresh: body.force_refresh },
 					contentType: 'json' as const,
 				}));
@@ -756,25 +754,25 @@ tenantRoutes.post('/scan', async (c) => {
 					// the response so the caller can decide to retry.
 				}
 			}
-			const notInPortfolio = enrolledForQueue ? queueTargets.filter((d) => !enrolledForQueue.has(d)) : [];
+			const notInPortfolio = enrolledForQueue ? scanTargets.filter((d) => !enrolledForQueue.has(d)) : [];
 			dispatchAudit(c, {
 				action: 'scan.start',
 				resourceType: 'cycle',
 				resourceId: cycleId,
 				subTenantId: tenantOrErr,
-				outcome: 'success',
-				blob: { total: queueTargets.length, queued, not_in_portfolio: notInPortfolio.length },
+				outcome: queued === scanTargets.length ? 'success' : 'error',
+				blob: { total: scanTargets.length, queued, not_in_portfolio: notInPortfolio.length },
 			});
 			return c.json(
 				{
 					cycle_id: cycleId,
-					total: queueTargets.length,
+					total: scanTargets.length,
 					queued,
 					/** Queued and scanned, but never saved, so they will not be in the cycle report. */
 					not_in_portfolio: notInPortfolio,
 					started_at: startedAt,
 				},
-				202,
+				scanTargets.length > 0 && queued === 0 ? 503 : 202,
 			);
 		}
 
@@ -803,7 +801,6 @@ tenantRoutes.post('/scan', async (c) => {
 		// `completed` means "in this cycle's report": it is counted from the saved scan,
 		// never from the scan alone. The report holds one scan per domain and cycle, so a
 		// domain named twice is scanned once.
-		const scanTargets = [...new Set(validated)];
 		let completed = 0;
 		let errored = 0;
 		const notInPortfolio: string[] = [];
@@ -910,7 +907,7 @@ tenantRoutes.post('/scan', async (c) => {
 			resourceType: 'cycle',
 			resourceId: cycleId,
 			subTenantId: tenantOrErr,
-			outcome: 'success',
+			outcome: errored === 0 ? 'success' : 'error',
 			blob: { total: scanTargets.length, completed, errored, not_in_portfolio: notInPortfolio.length },
 		});
 

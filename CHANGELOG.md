@@ -16,6 +16,22 @@ The scoring model moves to 2.17.0 and the bundled package to dns-checks 2.22.0. 
 - `check_spf` marks its result `partial` when an include or redirect could not be read, so a passing lookup fault is not cached.
 - `check_spf`, `assess_spoofability`, `simulate_attack_paths`, the maturity stage and `explain_finding` treat an SPF record whose addresses cover every server, such as `ip4:0.0.0.0/0`, `ip6:::/0` or `a/0`, like one that ends in `+all`. Scores move; see the dns-checks changelog. `resolve_spf_chain` does so for a range that an include or redirect leads to. It looks up no addresses, so it does not judge `a/0` or `mx/0`.
 
+## [3.141.4] - 2026-12-30
+
+The scoring model stays at 2.16.0. The bundled package is dns-checks 2.21.2.
+
+### Fixed
+
+- Tenant scans reject explicit empty selectors. Omit both selectors to scan watched domains. Duplicate domains count once for quota and scan mode selection.
+- Scan audits record dispatch and scan failures. If the queue accepts no targets from a nonempty batch, the API returns HTTP 503. Reports remain available for cycles with no saved results.
+- Maintenance scripts deduplicate domain variants before batching and reject oversized rescan requests before dispatch.
+- Monthly reviews require corrective tasks to match the subject and cleared state of their evidence. Supplier and insurance controls with the same identifier stay separate.
+
+### Changed
+
+- Deployment and Registry publication are separate steps. The protected Registry workflow checks the GitHub release, npm package and production version before publication.
+- The WASM helper uses one permission policy. CI runs its Rust tests before building the module.
+
 ## [3.141.3] - 2026-12-30
 
 The scoring model stays at 2.16.0. The bundled package is dns-checks 2.21.2.

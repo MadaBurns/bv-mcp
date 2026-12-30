@@ -95,7 +95,7 @@ export function controlReadiness(records: VaultRecord[], now: number, through = 
 	for (const record of records) {
 		const c = record.control;
 		if (!c) continue;
-		const key = JSON.stringify([c.source, record.subject?.id ?? null]);
+		const key = JSON.stringify([c.source, record.subject?.kind ?? null, record.subject?.id ?? null]);
 		const accepted =
 			statusOf(record, now) === 'verified' &&
 			!c.failed &&
@@ -109,7 +109,7 @@ export function controlReadiness(records: VaultRecord[], now: number, through = 
 		if (supersedes(capture, latest.get(key))) latest.set(key, capture);
 	}
 	return [...latest.values()].map(({ record: r, accepted: ready }) => ({
-		...r.control!, id: r.id, subjectId: r.subject?.id ?? null, expires: r.expires, status: statusOf(r, now), ready,
+		...r.control!, id: r.id, subjectKind: r.subject?.kind ?? null, subjectId: r.subject?.id ?? null, expires: r.expires, status: statusOf(r, now), ready,
 	}));
 }
 /** A reviewed observation proves a source result. The live ledger separately requires acknowledgement. */

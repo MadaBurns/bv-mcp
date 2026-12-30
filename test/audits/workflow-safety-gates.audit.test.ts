@@ -106,6 +106,7 @@ describe('workflow safety gates', () => {
 	it('registry drift issues direct operators to the current manual publish path', () => {
 		expect(registryDriftWorkflow).toContain('Publishing is operator-run.');
 		expect(registryDriftWorkflow).toContain('npm run publish:registry');
+		expect(registryDriftWorkflow).toContain('Wait for mcp-registry-publish.yml to succeed');
 		expect(registryDriftWorkflow).toContain('worktree pinned to that exact tag');
 		expect(registryDriftWorkflow).not.toContain('Publish to MCP Registry');
 		expect(registryDriftWorkflow).not.toContain('approve it');

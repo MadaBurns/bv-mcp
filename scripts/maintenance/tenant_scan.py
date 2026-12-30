@@ -2,6 +2,27 @@
 import json
 import os
 import subprocess
+import unicodedata
+
+# ScanRequestSchema and MAX_INTERNAL_BATCH_BODY_BYTES in the Worker.
+MAX_PORTFOLIO_DOMAINS = 10_000
+MAX_SCAN_BYTES = 256 * 1024
+
+
+def unique_domains(domains):
+    """Match sanitizeDomain for valid labels without hiding Unicode from server validation."""
+    targets = {}
+    for raw in domains:
+        if not isinstance(raw, str) or not raw.strip():
+            raise ScanFailure("Invalid domain")
+        domain = unicodedata.normalize("NFC", raw.strip()).lower()
+        if domain.endswith("."):
+            domain = domain[:-1]
+        # Python's IDNA codec additionally maps characters such as sharp s to ss.
+        key = ".".join(label if label.isascii() else "xn--" + label.encode("punycode").decode("ascii")
+                       for label in domain.split("."))
+        targets.setdefault(key, domain)
+    return list(targets.values())
 
 
 def require_env(name: str) -> str:
@@ -28,10 +49,15 @@ class ScanFailure(SystemExit):
 
 
 def post_scan(base_url: str, tenant_id: str, key: str, payload: dict) -> str:
-    expected = len(set(payload["domains"]))
+    payload = {**payload, "domains": unique_domains(payload["domains"])}
+    expected = len(payload["domains"])
     if not expected:
-        # An empty domain list would trigger a scan of the entire watched portfolio.
         raise ScanFailure("No domains to scan")
+    if expected > MAX_PORTFOLIO_DOMAINS:
+        raise ScanFailure(f"Scan exceeds {MAX_PORTFOLIO_DOMAINS} domains; reduce the scan limit")
+    body = json.dumps(payload, separators=(",", ":"))
+    if len(body.encode("utf-8")) > MAX_SCAN_BYTES:
+        raise ScanFailure(f"Scan exceeds {MAX_SCAN_BYTES} bytes; reduce the scan limit")
     cmd = [
         "curl", "--silent", "--show-error", "--fail-with-body",
         f"{base_url}/internal/tenants/scan",
@@ -41,7 +67,7 @@ def post_scan(base_url: str, tenant_id: str, key: str, payload: dict) -> str:
         "--data-binary", "@-",
     ]
     try:
-        response = subprocess.check_output(cmd, input=json.dumps(payload), text=True)
+        response = subprocess.check_output(cmd, input=body, text=True)
     except subprocess.CalledProcessError as error:
         # The command contains the bearer token. Never print its traceback.
         raise ScanFailure(f"Tenant scan failed (curl exit {error.returncode})") from None

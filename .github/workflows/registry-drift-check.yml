@@ -151,10 +151,10 @@ jobs:
             "the GitHub Release only; it does not publish to the MCP Registry." \
             "" \
             "1. Confirm the \`v${LIVE_VERSION}\` tag identifies the deployed release." \
-            "2. From a fresh worktree pinned to that exact tag, follow CLAUDE.md" \
-            "   (\"Release\") and run \`npm run publish:registry\`. The integrity gate" \
+            "2. Confirm the immutable GitHub Release and npm version. From a worktree pinned to that exact tag," \
+            "   build the package and run \`npm run publish:registry\`. The integrity gate" \
             "   deliberately refuses a dirty or untagged checkout." \
-            "3. Query the Registry with a cache-buster and verify it reports" \
+            "3. Wait for mcp-registry-publish.yml to succeed, then verify the Registry reports" \
             "   \`${LIVE_VERSION}\` before closing this issue." \
             "" \
             "This workflow never publishes anything itself - detection only." \

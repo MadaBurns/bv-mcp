@@ -3,13 +3,15 @@ import json
 import subprocess
 from pathlib import Path
 
-from tenant_scan import positive_limit, post_scan, require_env
+from tenant_scan import MAX_PORTFOLIO_DOMAINS, positive_limit, post_scan, require_env
 
 BASE_URL = require_env("BV_TENANT_SCAN_BASE_URL").rstrip("/")
 TENANT_ID = require_env("BV_TENANT_ID")
 INTERNAL_KEY = require_env("BV_WEB_INTERNAL_KEY")
 TENANT_DB_NAME = require_env("BV_TENANT_DB_NAME")
 LIMIT = positive_limit("BV_RESCAN_LIMIT", 500)
+if LIMIT > MAX_PORTFOLIO_DOMAINS:
+    raise SystemExit(f"BV_RESCAN_LIMIT must not exceed {MAX_PORTFOLIO_DOMAINS}")
 
 # Resolve from this checkout even when launched outside it. No shell or npx.cmd.
 ROOT = Path(__file__).resolve().parents[2]

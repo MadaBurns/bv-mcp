@@ -222,6 +222,16 @@ describe('monthly business security review', () => {
 		}
 	});
 
+	it('keeps supplier and insurance observations separate when their IDs coincide', () => {
+		const supplier = capture(-3, 'failed');
+		const insurance = capture(-1, 'clear');
+		const older = capture(-4, 'clear');
+		supplier.subject = older.subject = { kind: 'supplier', id: 'shared', title: 'Supplier', assignedTo: null };
+		insurance.subject = { ...supplier.subject, kind: 'insurance' };
+		const controls = controlReadiness([older, insurance, supplier], now().getTime());
+		expect(controls.map((c) => [c.subjectKind, c.ready])).toEqual([['supplier', false], ['insurance', true]]);
+	});
+
 	it('requires embedded corrections to remain current through the review date', () => {
 		for (const days of [30, 42]) {
 			const record = capture(-days * 86400000, 'clear');
@@ -401,14 +411,20 @@ describe('monthly business security review', () => {
 		expect(await runCli([...args,'current','--pack','observed'],proof)).toBe(0);
 		expect(proof.writes.get('review.html')).toContain('&lt;operator&gt;');
 		expect(proof.writes.get('review.html')).toContain('Proof verified');
-		for(const evidence of [id,'EV-incorrect']){
+		for (const [evidence, state, subject, matched] of [
+			[id, 'clear', '', true],
+			['EV-incorrect', 'clear', '', false],
+			[id, 'failed', '', false],
+			[id, 'unknown', '', false],
+			[id, 'clear', 'different', false],
+		] as const) {
 			const calendar=JSON.stringify({version:'blackveil-renewals/v1',events:[],accountability:{
 				policy:{leadDays:7,overdueDays:1,ackDays:1},tasks:[{id:'fix/'+id.slice(3),kind:'remediation',title:'Resolve check',due:'2026-09-29',
 					assignee:'<operator>',assignedBy:'owner',assignedAt:at-100,ackAt:at,completedAt:at+100,endedAt:at+100,evidence,
-					corrective:{source:'m365',subject:'',key:'0'.repeat(64),code:'test',failedAt:at-86400000,state:'clear'}}]}});
+					corrective:{source:'m365',subject,key:'0'.repeat(64),code:'test',failedAt:at-86400000,state}}]}});
 			const report=harness({calendar,current:await baselineEvidence(),observed:await proof.io.readTextFile('observed')});
-			expect(await runCli([...args,'current','--pack','observed','--calendar','calendar'],{...report,now,env})).toBe(evidence===id?0:4);
-			expect(report.writes.get('review.html')).toContain(evidence===id?'Signed proof matched':'Proof missing or inconsistent');
+			expect(await runCli([...args,'current','--pack','observed','--calendar','calendar'],{...report,now,env})).toBe(matched ? 0:4);
+			expect(report.writes.get('review.html')).toContain(matched ? 'Signed proof matched':'Proof missing or inconsistent');
 		}
 		const controls=['vault','controls','observed','--require','m365'];
 		expect(await runCli([...controls,'--through','2026-10-30'],clean)).toBe(0);

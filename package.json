@@ -1,6 +1,6 @@
 {
 	"name": "blackveil-dns",
-	"version": "3.141.3",
+	"version": "3.141.4",
 	"description": "BlackVeil Security MCP server and CLI for DNS and email security checks in Claude, Cursor, VS Code and other MCP clients. Source-available (BUSL-1.1).",
 	"keywords": [
 		"blackveil",
@@ -68,7 +68,7 @@
 		"check:scoring-contract-change": "tsx scripts/ci/scoring-contract-change-check.ts",
 		"check:dns-checks-version-bump": "tsx scripts/ci/dns-checks-version-bump-check.ts",
 		"prepack": "npm run check:release-integrity:publish",
-		"publish:registry": "npm run check:release-integrity:publish && mcp-publisher publish",
+		"publish:registry": "npm run check:release-integrity:publish && bash scripts/dispatch-registry.sh",
 		"precheck:bindings": "npm -w packages/dns-checks run build",
 		"check:bindings": "node scripts/check-bindings.mjs",
 		"ci:local": "bash scripts/ci/local-preflight.sh",

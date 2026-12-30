@@ -4,7 +4,7 @@ import os
 import sys
 import time
 
-from tenant_scan import ScanFailure, positive_limit, post_scan, require_env
+from tenant_scan import ScanFailure, positive_limit, post_scan, require_env, unique_domains
 
 BASE_URL = require_env("BV_TENANT_SCAN_BASE_URL").rstrip("/")
 TENANT_ID = require_env("BV_TENANT_ID")
@@ -12,7 +12,7 @@ INTERNAL_KEY = require_env("BV_WEB_INTERNAL_KEY")
 DOMAINS_JSON = os.getenv("BV_DOMAINS_JSON", "test/data/domains.json")
 
 limit = positive_limit("BV_SYNC_LIMIT", 10000)
-with open(DOMAINS_JSON, "r") as f:
+with open(DOMAINS_JSON, "r", encoding="utf-8") as f:
     content = json.load(f)
 
 domains: list[str] = []
@@ -21,7 +21,7 @@ for entry in content:
         if "domain" in row:
             domains.append(row["domain"])
 
-domains = list(dict.fromkeys(domains))[:limit]
+domains = unique_domains(domains)[:limit]
 
 if not domains:
     raise SystemExit("No domains to scan")
