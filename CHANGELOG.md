@@ -8,6 +8,10 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+### Fixed
+
+- The weekly tenant alert reports a serious SPF problem, such as a record that lets any server send, also when no earlier scan of the domain could read all of SPF. It dropped the problem before and then treated it as unchanged. Each high or critical SPF problem is sent once, as `gained`. That means found now: it can be older than this week.
+
 ## [3.142.1] - 2026-12-30
 
 Some SPF and subdomain takeover scores change, in both directions (scoring model 2.17.0, dns-checks 2.22.0). On made-up domains, one cause moved the overall score by at most 6 points down or 8 points up. The dns-checks changelog lists each case.
