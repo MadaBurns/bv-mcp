@@ -8,7 +8,7 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
-## [3.142.0] - 2026-12-31
+## [3.142.1] - 2026-12-30
 
 Some SPF and subdomain takeover scores change, in both directions (scoring model 2.17.0, dns-checks 2.22.0). On made-up domains, one cause moved the overall score by at most 6 points down or 8 points up. The dns-checks changelog lists each case.
 
@@ -19,10 +19,15 @@ Some SPF and subdomain takeover scores change, in both directions (scoring model
 
 ### Changed
 
+- Maintenance scan scripts now use the dedicated tenant credential and send the selected tenant scope. Batch dispatch requires explicit targets. Unknown scan options and conflicting selectors return HTTP 400. Omit both selectors to request the watched portfolio through the API.
+- Release verification checks the exact public tool inventory from the release checkout and validates every session version, including retries.
 - A scan is no longer cached while its SPF check could not read an include, a redirect or a host. A domain whose include never answers is scanned afresh each time.
 
 ### Fixed
 
+- Partial SPF results no longer imply a resolved finding or a comparable score change. Tenant scans retain the missing measurement, and the CLI returns exit code 4 for incomplete scans and batches.
+- Vault readiness follows observation time. Change verification checks the order of the original failure, request and verified readback. Shared evidence must remain available through the requested date.
+- Portfolio and discovery imports report database failures. A portfolio request returns HTTP 503 if every write fails. Maintenance batches reject incomplete responses and handle alternate DNS separators consistently.
 - An SPF record whose addresses cover every server, such as `ip4:0.0.0.0/0`, `ip6:::/0` or `a/0`, is now reported as open to any sender, like one that ends in `+all`. This applies to `check_spf`, `assess_spoofability`, `simulate_attack_paths` and the maturity stage. A record that was open in several pieces scores higher than before, because one critical finding replaces several high ones. `resolve_spf_chain` reports such a range behind an include or redirect. It looks up no addresses, so it does not judge `a/0` or `mx/0`.
 - An SPF include or redirect that could not be read no longer looks like a clean pass. `check_spf` says "Not assessed" and names what was not read, also beside other findings. `scan_domain` keeps the SPF score, names what was not read, and does not say "No security issues found".
 - A stopped Azure site is reported as stopped, not as a possible takeover.
