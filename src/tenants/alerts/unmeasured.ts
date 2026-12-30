@@ -69,7 +69,7 @@ const PROBE_NOTES: ReadonlySet<string> = new Set([
 
 /**
  * One stored scan of a domain: its findings, and what it did not measure. An entry is a category,
- * or `<category>:<part>` for one part of a check that read the others: a DKIM selector or a DANE finding.
+ * or `<category>:<part>` for one part of a check that read the others: a DKIM selector, or a DANE or SPF finding.
  */
 export interface StoredScan {
 	findings: readonly FindingRow[];

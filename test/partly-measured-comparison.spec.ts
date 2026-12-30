@@ -3,10 +3,10 @@
 /** A finding that the current scan could not read is not resolved: not in drift, not in the weekly alert. */
 
 import { describe, expect, it } from 'vitest';
-import { createFinding, type CheckCategory, type Finding, type ScanScore } from '@blackveil/dns-checks/scoring';
+import { createFinding, type CheckCategory, type CheckResult, type Finding, type ScanScore } from '@blackveil/dns-checks/scoring';
 import { comparableFindings, needsOlderScan } from '../src/tenants/alerts/unmeasured';
 import { toTenantScanSnapshot } from '../src/tenants/scan-snapshot';
-import { computeDrift } from '../src/tools/analyze-drift';
+import { computeDrift, formatDriftReport } from '../src/tools/analyze-drift';
 import type { ScanDomainResult } from '../src/tools/scan-domain';
 
 const unread = { inconclusive: true, errorKind: 'dns_error' };
@@ -32,10 +32,10 @@ const CASES: [CheckCategory, Finding, Finding][] = [
 const score = (category: CheckCategory, overall: number, categoryScore: number, findings: Finding[]) =>
 	({ overall, grade: 'B', categoryScores: { [category]: categoryScore }, findings, summary: '' }) as unknown as ScanScore;
 
-const stored = (category: CheckCategory, findings: Finding[]) => {
+const stored = (category: CheckCategory, findings: Finding[], metadata?: CheckResult['metadata']) => {
 	const snapshot = toTenantScanSnapshot({
 		score: score(category, 80, 80, findings),
-		checks: [{ category, passed: true, score: 80, findings }],
+		checks: [{ category, passed: true, score: 80, findings, metadata }],
 	} as unknown as ScanDomainResult);
 	return {
 		unmeasured: new Set(snapshot.unmeasured),
@@ -301,5 +301,56 @@ describe('drift when part of the score change was not measured', () => {
 		);
 		expect(report.improvements.map((f) => f.title)).toEqual([dangling('old').title]);
 		expect(report.classification).toBe('improving');
+	});
+});
+
+describe('SPF with an unread include', () => {
+	const open = createFinding('spf', 'Permissive SPF: every IPv4 address', 'critical', 'x');
+	const softFail = createFinding('spf', 'SPF soft fail (~all)', 'low', 'x');
+	const configured = createFinding('spf', 'SPF record configured', 'info', 'x');
+	const spfCheck = (findings: Finding[], unreadableTargets?: string[]) =>
+		({ category: 'spf', passed: true, score: 95, findings, metadata: { spfAll: '~all', unreadableTargets } }) as CheckResult;
+	const storedSpf = (findings: Finding[], unreadableTargets?: string[]) =>
+		stored('spf', findings, spfCheck(findings, unreadableTargets).metadata);
+	const compare = (before: Finding[], after: Finding[], unreadableTargets?: string[]) =>
+		computeDrift('example.com', score('spf', 70, 0, before), score('spf', 85, 95, after), undefined, [spfCheck(after, unreadableTargets)]);
+
+	it('does not call the fault behind it resolved in drift, and says what was not read', () => {
+		const report = compare([open, softFail], [softFail], ['b.example']);
+		expect(report.improvements).toEqual([]);
+		expect(report.categoryDeltas).toEqual({});
+		expect(report.classification).toBe('stable');
+		expect(report.unreadSpfTargets).toEqual(['b.example']);
+		for (const format of ['full', 'compact'] as const) {
+			expect(formatDriftReport(report, format)).toMatch(/SPF was only partly checked.*b\.example/);
+		}
+	});
+
+	it('still calls the fault resolved once every include was read', () => {
+		const report = compare([open, softFail], [softFail]);
+		expect(report.improvements.map((f) => f.title)).toEqual([open.title]);
+		expect(report.classification).toBe('improving');
+		expect(report).not.toHaveProperty('unreadSpfTargets');
+		expect(formatDriftReport(report)).not.toContain('partly checked');
+	});
+
+	it('still reports a fix in the domain\'s own record', () => {
+		const report = compare([createFinding('spf', "No 'all' mechanism", 'medium', 'x'), open], [softFail], ['b.example']);
+		expect(report.improvements.map((f) => f.title)).toEqual(["No 'all' mechanism"]);
+	});
+
+	it('changes nothing in the weekly comparison until the include is read again', () => {
+		const rows = (now: Parameters<typeof comparableFindings>[0], ...before: Parameters<typeof comparableFindings>[0][]) => {
+			const { current, baseline } = comparableFindings(now, before);
+			return { now: rowsOf(current), before: rowsOf(baseline) };
+		};
+		const partial = storedSpf([configured], ['b.example']);
+		expect([...partial.unmeasured]).toContain(`spf:${open.title}`);
+		const held = rows(partial, storedSpf([open]));
+		expect(held.now).toEqual(held.before);
+		expect(rows(storedSpf([configured]), partial, storedSpf([open]))).toEqual({
+			now: ['info SPF record configured'],
+			before: [`critical ${open.title}`],
+		});
 	});
 });

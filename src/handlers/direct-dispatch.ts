@@ -602,7 +602,7 @@ const DIRECT_HANDLERS = Object.freeze(
 					`Domain ${validDomain} could not be scored on this run (it does not resolve, or its zone is unresolvable), so there is nothing to compare against the baseline. Drift cannot be measured.`,
 				);
 			}
-			const drift = computeDrift(validDomain, baselineScore, scanResult.score, baselineTakenAt);
+			const drift = computeDrift(validDomain, baselineScore, scanResult.score, baselineTakenAt, scanResult.checks);
 			const logResult = drift.classification;
 			const logDetails = drift;
 			logToolSuccess({ ...ctx(), status: 'pass', logResult, logDetails, severity: 'info' });

@@ -8,6 +8,10 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+### Fixed
+
+- `analyze_drift` no longer calls an SPF fault resolved while the include or redirect behind it could not be read. It names what was not read, also in the new field `unreadSpfTargets`. Tenant scans list those SPF faults in `unmeasured`, so the weekly alert does not report them as gone.
+
 ## [3.142.0] - 2026-12-31
 
 Some SPF and subdomain takeover scores change, in both directions (scoring model 2.17.0, dns-checks 2.22.0). On made-up domains, one cause moved the overall score by at most 6 points down or 8 points up. The dns-checks changelog lists each case.

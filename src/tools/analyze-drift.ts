@@ -14,9 +14,9 @@
  */
 
 import type { OutputFormat } from '../handlers/tool-args';
-import { declaredMissingControl, type Finding, type ScanScore } from '@blackveil/dns-checks/scoring';
+import { declaredMissingControl, type CheckResult, type Finding, type ScanScore } from '@blackveil/dns-checks/scoring';
 import { sanitizeOutputText } from '../lib/output-sanitize';
-import { isUnread, unreadParts } from '../lib/partly-measured';
+import { isUnread, unreadParts, unreadSpfNoteFor, unreadSpfTargets } from '../lib/partly-measured';
 import { isGraded } from '../lib/scoring';
 // The leaf module, not the `scan/format-report` re-export: that re-export drags the
 // scan orchestrator's import graph in for one string constant.
@@ -70,6 +70,8 @@ export interface DriftReport {
 	regressions: DriftFinding[];
 	/** Empty when `classification` is `'inconclusive'` — nothing real to diff. */
 	changed: Array<DriftFinding & { previousSeverity: string }>;
+	/** Names the current SPF check could not look up. A fault behind them is not called resolved. Absent when it read everything. */
+	unreadSpfTargets?: string[];
 	/** When the baseline was scanned, or `null` when the baseline carries no usable timestamp. */
 	baselineTimestamp: string | null;
 	/** Age of the baseline at report time, or `null` when `baselineTimestamp` is. */
@@ -178,8 +180,15 @@ export function classifyDrift(scoreDelta: number | null, newCriticalHighCount: n
  * Same finding with different severity is reported as changed.
  *
  * @param baselineTakenAt - When the baseline was scanned; untrusted, may be anything.
+ * @param currentChecks - The checks behind `current`, which name what SPF could not read.
  */
-export function computeDrift(domain: string, baseline: ScanScore, current: ScanScore, baselineTakenAt?: unknown): DriftReport {
+export function computeDrift(
+	domain: string,
+	baseline: ScanScore,
+	current: ScanScore,
+	baselineTakenAt?: unknown,
+	currentChecks: readonly Pick<CheckResult, 'category' | 'metadata'>[] = [],
+): DriftReport {
 	const now = Date.now();
 	const takenAt = typeof baselineTakenAt === 'string' ? Date.parse(baselineTakenAt) : Number.NaN;
 	const hasTakenAt = Number.isFinite(takenAt) && takenAt <= now;
@@ -252,7 +261,7 @@ export function computeDrift(domain: string, baseline: ScanScore, current: ScanS
 		);
 
 		// An issue that the current scan could not look up is not resolved.
-		const unreadNow = unreadParts(current.findings ?? []);
+		const unreadNow = unreadParts(current.findings ?? [], currentChecks);
 		const unreadBefore = unreadParts(baseline.findings ?? []);
 		// Without category scores on both sides the total is all there is to go by.
 		const hasCategories = Object.keys(baseScores).length > 0 && Object.keys(curScores).length > 0;
@@ -312,6 +321,8 @@ export function computeDrift(domain: string, baseline: ScanScore, current: ScanS
 	const comparableDelta = pointsUncertain && !measuredMove ? 0 : points;
 	const classification = bothGraded ? classifyDrift(comparableDelta, newCriticalHighCount, improvements.length) : 'inconclusive';
 
+	const unreadSpf = unreadSpfTargets(currentChecks);
+
 	return {
 		domain,
 		classification,
@@ -321,6 +332,7 @@ export function computeDrift(domain: string, baseline: ScanScore, current: ScanS
 		improvements,
 		regressions,
 		changed,
+		...(unreadSpf.length > 0 ? { unreadSpfTargets: unreadSpf } : {}),
 		baselineTimestamp: hasTakenAt ? new Date(takenAt).toISOString() : null,
 		baselineAgeSeconds: hasTakenAt ? Math.floor((now - takenAt) / 1000) : null,
 		timestamp: new Date(now).toISOString(),
@@ -370,6 +382,8 @@ function formatDriftCompact(report: DriftReport): string {
 		`Drift: ${report.domain} — ${report.classification.toUpperCase()} (${driftDeltaText(report.scoreDelta)}, ${driftGradeText(report.gradeChange.from)} -> ${driftGradeText(report.gradeChange.to)})`,
 	);
 	lines.push(`Baseline: ${driftBaselineText(report)}`);
+	const unreadSpf = unreadSpfNoteFor(report.unreadSpfTargets ?? []);
+	if (unreadSpf) lines.push(unreadSpf);
 
 	if (Object.keys(report.categoryDeltas).length > 0) {
 		const deltas = Object.entries(report.categoryDeltas)
@@ -406,6 +420,8 @@ function formatDriftFull(report: DriftReport): string {
 	);
 	lines.push(`**Baseline:** ${driftBaselineText(report)}`);
 	lines.push('');
+	const unreadSpf = unreadSpfNoteFor(report.unreadSpfTargets ?? []);
+	if (unreadSpf) lines.push(unreadSpf, '');
 
 	// Category deltas
 	const deltaEntries = Object.entries(report.categoryDeltas);
