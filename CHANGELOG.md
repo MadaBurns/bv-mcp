@@ -8,9 +8,11 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.142.2] - 2026-12-31
+
 ### Fixed
 
-- The weekly tenant alert reports a serious SPF problem, such as a record that lets any server send, also when no earlier scan of the domain could read all of SPF. It dropped the problem before and then treated it as unchanged. Each high or critical SPF problem is sent once, as `gained`. That means found now: it can be older than this week.
+- The weekly tenant alert can now report a high or critical SPF problem, such as a record that lets any server send, when no earlier scan of the domain could read all of SPF. Before, it left the problem out and then treated it as unchanged. The problem is sent as `gained`, which here means found now: it can be older than this week. The change does not go back to weeks already passed.
 
 ## [3.142.1] - 2026-12-30
 
