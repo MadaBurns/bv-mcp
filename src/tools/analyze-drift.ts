@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 
+import { hasUnreadSpfTargets } from '../lib/scan-coverage';
+
 /**
  * Drift analysis tool (drift-over-time).
  *
@@ -14,9 +16,9 @@
  */
 
 import type { OutputFormat } from '../handlers/tool-args';
-import { declaredMissingControl, type CheckResult, type Finding, type ScanScore } from '@blackveil/dns-checks/scoring';
+import { declaredMissingControl, type Finding, type ScanScore } from '@blackveil/dns-checks/scoring';
 import { sanitizeOutputText } from '../lib/output-sanitize';
-import { isUnread, unreadParts, unreadSpfNoteFor, unreadSpfTargets } from '../lib/partly-measured';
+import { isUnread, unreadParts, unreadSpfNoteFor } from '../lib/partly-measured';
 import { isGraded } from '../lib/scoring';
 // The leaf module, not the `scan/format-report` re-export: that re-export drags the
 // scan orchestrator's import graph in for one string constant.
@@ -40,12 +42,12 @@ export interface DriftFinding {
 export interface DriftReport {
 	domain: string;
 	/**
-	 * `'inconclusive'` = at least one side of the comparison carries no grade,
+	 * `'inconclusive'` = a grade is missing or partial SPF prevents a verdict,
 	 * so no drift statement can be made. Distinct from `'stable'`, which asserts
 	 * that a real measurement did not move.
 	 */
 	classification: DriftClassification;
-	/** Current score minus baseline score, or `null` when either side was never graded. */
+	/** Current score minus baseline score, or `null` if ungraded or SPF coverage is incomplete. */
 	scoreDelta: number | null;
 	/**
 	 * The CUSTOMER-FACING NIST 6-band letters, from `displayGradeFor` — the same
@@ -62,15 +64,15 @@ export interface DriftReport {
 	 * Either side is `null` when that scan carried no grade. Never a fabricated letter.
 	 */
 	gradeChange: { from: string | null; to: string | null };
-	/** Empty when `classification` is `'inconclusive'` — nothing real to diff. */
+	/** Empty if either scan is ungraded. */
 	categoryDeltas: Record<string, { from: number; to: number; delta: number }>;
-	/** Empty when `classification` is `'inconclusive'` — nothing real to diff. */
+	/** Empty if either scan is ungraded. */
 	improvements: DriftFinding[];
-	/** Empty when `classification` is `'inconclusive'` — nothing real to diff. */
+	/** Empty if either scan is ungraded. */
 	regressions: DriftFinding[];
-	/** Empty when `classification` is `'inconclusive'` — nothing real to diff. */
+	/** Empty if either scan is ungraded. */
 	changed: Array<DriftFinding & { previousSeverity: string }>;
-	/** Names the current SPF check could not look up. A fault behind them is not called resolved. Absent when it read everything. */
+	/** Names the current SPF check could not look up. Absent when it read everything. */
 	unreadSpfTargets?: string[];
 	/** When the baseline was scanned, or `null` when the baseline carries no usable timestamp. */
 	baselineTimestamp: string | null;
@@ -180,15 +182,15 @@ export function classifyDrift(scoreDelta: number | null, newCriticalHighCount: n
  * Same finding with different severity is reported as changed.
  *
  * @param baselineTakenAt - When the baseline was scanned; untrusted, may be anything.
- * @param currentChecks - The checks behind `current`, which name what SPF could not read.
  */
 export function computeDrift(
 	domain: string,
-	baseline: ScanScore,
-	current: ScanScore,
+	baseline: ScanScore & { unreadSpfTargets?: unknown },
+	current: ScanScore & { unreadSpfTargets?: string[] },
 	baselineTakenAt?: unknown,
-	currentChecks: readonly Pick<CheckResult, 'category' | 'metadata'>[] = [],
 ): DriftReport {
+	const unreadCurrentSpf = hasUnreadSpfTargets(current);
+	const partialSpf = unreadCurrentSpf || hasUnreadSpfTargets(baseline);
 	const now = Date.now();
 	const takenAt = typeof baselineTakenAt === 'string' ? Date.parse(baselineTakenAt) : Number.NaN;
 	const hasTakenAt = Number.isFinite(takenAt) && takenAt <= now;
@@ -198,7 +200,7 @@ export function computeDrift(
 	const baselineGraded = isGraded(baseline);
 	const currentGraded = isGraded(current);
 	const bothGraded = baselineGraded && currentGraded;
-	const scoreDelta = baselineGraded && currentGraded ? current.overall - baseline.overall : null;
+	const scoreDelta = baselineGraded && currentGraded && !partialSpf ? current.overall - baseline.overall : null;
 	// The engine's `.grade` is the INTERNAL 9-band letter; every customer-visible
 	// letter routes through `displayGradeFor` (see `DriftReport.gradeChange`). It
 	// returns `null` for an ungraded scan, which `driftGradeText` renders as
@@ -237,6 +239,7 @@ export function computeDrift(
 			}
 			const baseVal = baseScores[cat];
 			const curVal = curScores[cat];
+			if (cat === 'spf' && partialSpf) continue;
 			if (baseVal !== curVal) {
 				categoryDeltas[cat] = { from: baseVal, to: curVal, delta: curVal - baseVal };
 			}
@@ -261,7 +264,7 @@ export function computeDrift(
 		);
 
 		// An issue that the current scan could not look up is not resolved.
-		const unreadNow = unreadParts(current.findings ?? [], currentChecks);
+		const unreadNow = unreadParts(current.findings ?? []);
 		const unreadBefore = unreadParts(baseline.findings ?? []);
 		// Without category scores on both sides the total is all there is to go by.
 		const hasCategories = Object.keys(baseScores).length > 0 && Object.keys(curScores).length > 0;
@@ -274,7 +277,7 @@ export function computeDrift(
 			const cur = currentMap.get(key);
 			if (!cur) {
 				if (f.severity === 'info' || controlAbsent.has(f.category)) continue;
-				if (isUnread(f, unreadNow, domain)) {
+				if ((unreadCurrentSpf && f.category === 'spf') || isUnread(f, unreadNow, domain)) {
 					heldBack.add(f.category);
 					continue;
 				}
@@ -319,9 +322,8 @@ export function computeDrift(
 	const points = scoreDelta ?? 0;
 	const measuredMove = Object.values(categoryDeltas).some(({ delta }) => delta * points > 0);
 	const comparableDelta = pointsUncertain && !measuredMove ? 0 : points;
-	const classification = bothGraded ? classifyDrift(comparableDelta, newCriticalHighCount, improvements.length) : 'inconclusive';
-
-	const unreadSpf = unreadSpfTargets(currentChecks);
+	const verdict = classifyDrift(comparableDelta, newCriticalHighCount, improvements.length);
+	const classification = !bothGraded || (partialSpf && verdict === 'stable') ? 'inconclusive' : verdict;
 
 	return {
 		domain,
@@ -332,7 +334,7 @@ export function computeDrift(
 		improvements,
 		regressions,
 		changed,
-		...(unreadSpf.length > 0 ? { unreadSpfTargets: unreadSpf } : {}),
+		...(current.unreadSpfTargets?.length ? { unreadSpfTargets: current.unreadSpfTargets } : {}),
 		baselineTimestamp: hasTakenAt ? new Date(takenAt).toISOString() : null,
 		baselineAgeSeconds: hasTakenAt ? Math.floor((now - takenAt) / 1000) : null,
 		timestamp: new Date(now).toISOString(),

@@ -137,6 +137,26 @@ describe('tenant scan reuse', () => {
 		...toTenantScanSnapshot({ ...makeScanDomainResult('example.com'), scoringConfigHash: 'abc' }),
 		observedFingerprint: 'a'.repeat(32),
 	};
+	it('stores unread SPF as unmeasured and never replays it on a matching fingerprint', async () => {
+		const result = makeScanDomainResult('example.com');
+		result.checks = [{ ...result.checks[0], category: 'spf', metadata: { unreadableTargets: ['include.example.com'] } }];
+		const { unmeasured } = toTenantScanSnapshot(result);
+		expect(unmeasured).toEqual(['spf']);
+		const row = { result_json: JSON.stringify({ ...snapshot, unmeasured }), scan_at: 7 };
+		expect(reusableScan(row, 3600007, 'abc')).toBeNull();
+
+		const { comparableFindings } = await import('../../src/tenants/alerts');
+		const issue = { domain: 'example.com', category: 'spf', title: 'Permissive SPF', severity: 'critical' as const };
+		const previous = { findings: [issue], unmeasured: new Set<string>() };
+		const partial = { findings: [], unmeasured: new Set(unmeasured) };
+		const carried = comparableFindings(partial, [previous]);
+		expect(carried.current).toEqual(carried.baseline);
+		expect(carried.current).toHaveLength(1);
+		const clear = comparableFindings({ ...partial, unmeasured: new Set() }, [partial, previous]);
+		expect(clear.current).toEqual([]);
+		expect(clear.baseline).toHaveLength(1);
+	});
+
 	it('round-trips provenance and permits a measurement made just now', () => {
 		expect(snapshot).toMatchObject({ scoringModelVersion: SCORING_MODEL_VERSION, scoringConfigHash: 'abc', refusedLookups: 0 });
 		expect(reusableScan({ result_json: JSON.stringify(snapshot), scan_at: 7 }, 7, 'abc')).toEqual({ snapshot, measuredAt: 7 });

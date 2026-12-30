@@ -23,6 +23,7 @@ export function reusableScan(row: ScanRow, now: number, configHash: string): Mea
 		snapshot.score === null ||
 		!snapshot.grade ||
 		snapshot.refusedLookups !== 0 ||
+		snapshot.unmeasured?.includes('spf') ||
 		!/^[a-f0-9]{32}$/.test(snapshot.observedFingerprint ?? '') ||
 		snapshot.scoringModelVersion !== SCORING_MODEL_VERSION ||
 		snapshot.scoringConfigHash !== configHash

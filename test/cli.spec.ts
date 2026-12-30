@@ -213,6 +213,8 @@ describe('monthly business security review', () => {
 		for (const delta of [-1, 0, 1]) {
 			const clear = capture(-2, 'clear');
 			const failed = capture(delta - 2, 'failed');
+			// The failure was uploaded first, even when observed last.
+			failed.submittedAt -= 1;
 			for (const records of [[clear, failed], [failed, clear]]) {
 				const ids = new Set(records.map((r) => r.id));
 				const at = now().getTime();
@@ -359,7 +361,7 @@ describe('monthly business security review', () => {
 			value: btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.sign('Ed25519', pair.privateKey, signingBytes(value))))),
 		});
 		const pack = { manifest, digest, signature: await sign(digest), files: [{ id, base64: btoa('proof') }] };
-		const changeProof = async (owner: string) => {
+		const changeProof = async (owner: string, failedAt = at - 120, observedAt = at) => {
 			const m: EvidencePack['manifest'] = {
 				...manifest,
 				records: [
@@ -373,7 +375,7 @@ describe('monthly business security review', () => {
 							issues: [],
 							observedAt: at,
 							actions: [
-								{ id: id.slice(3), owner, code: change.policy, failedAt: at - 50, observedAt: at, due: '2026-10-01', result: 'clear' },
+								{ id: id.slice(3), owner, code: change.policy, failedAt, observedAt, due: '2026-10-01', result: 'clear' },
 							],
 						},
 					},
@@ -382,10 +384,17 @@ describe('monthly business security review', () => {
 			const hash = await manifestDigest(m);
 			return JSON.stringify({ ...pack, manifest: m, digest: hash, signature: await sign(hash) });
 		};
-		const linked = harness({ receipt: JSON.stringify(good), match: await changeProof('owner'), other: await changeProof('different') });
+		const linked = harness({ receipt: JSON.stringify(good), match: await changeProof('owner'), other: await changeProof('different'),
+			early: await changeProof('owner', at - 120, at - 10),
+			lateFailure: await changeProof('owner', at - 40),
+			bothAfterApproval: await changeProof('owner', at - 40, at - 10),
+		});
 		for (const [name, code] of [
 			['match', 0],
 			['other', 4],
+			['early', 4],
+			['lateFailure', 4],
+			['bothAfterApproval', 4],
 		] as const)
 			expect(await runCli(['vault', 'change', 'receipt', '--pack', name], { ...linked, now, env })).toBe(code);
 		const h = harness({ pack: JSON.stringify(pack), bad: JSON.stringify({ ...pack, files: [{ id, base64: btoa('other') }] }),
@@ -406,6 +415,17 @@ describe('monthly business security review', () => {
 		expect(await runCli(remediation,await collected(0,0,'unknown'))).toBe(4);
 		expect(await runCli(remediation,await collected(0,0,'clear','manager'))).toBe(4);
 		const proof=await collected(0,0,'clear');
+		const shared = JSON.parse(await proof.io.readTextFile('observed'));
+		shared.manifest.disclosure = { audience: 'auditor', expiresAt: Date.UTC(2026, 9, 11), shareId: crypto.randomUUID() };
+		shared.digest = await manifestDigest(shared.manifest);
+		shared.signature = await sign(shared.digest);
+		const external = { ...harness({ observed: JSON.stringify(shared) }), now, env };
+		for (const mode of ['controls', 'remediation']) {
+			const command = ['vault', mode, 'observed', '--through'];
+			expect(await runCli([...command, '2026-10-10'], external)).toBe(0);
+			expect(await runCli([...command, '2026-10-11'], external)).toBe(4);
+			expect(await runCli([...command, '2026-10-22'], external)).toBe(4);
+		}
 		expect(await runCli(remediation,proof)).toBe(0);
 		expect(await runCli([...remediation,'--through','2026-11-01'],proof)).toBe(4);
 		expect(await runCli([...args,'current','--pack','observed'],proof)).toBe(0);
@@ -706,21 +726,12 @@ describe('blackveil CLI', () => {
 	});
 
 	it.each([
+		{ unreadSpfTargets: ['include.example.com'] },
 		{ checkStatuses: { dnssec: 'timeout' }, inconclusiveCategories: [] },
 		{ checkStatuses: { dnssec: 'completed' }, inconclusiveCategories: ['dnssec'] },
-		{ checkStatuses: { spf: 'completed' }, unreadSpfTargets: ['b.example'] },
 	])('returns incomplete for non-completed scan evidence', async (overrides) => {
 		const h = harness({}, [toolResult(scan('example.com', overrides))]);
 		expect(await runCli(['scan', 'example.com'], h)).toBe(4);
-	});
-
-	it('returns incomplete for a batch when one scan could not read an SPF include', async () => {
-		const run = (overrides: Record<string, unknown>) => {
-			const batch = { results: [scan('one.example'), scan('two.example', overrides)] };
-			return runCli(['batch', '--file', 'domains'], harness({ domains: 'one.example\ntwo.example\n' }, [toolResult(batch)]));
-		};
-		expect(await run({ unreadSpfTargets: ['b.example'] })).toBe(4);
-		expect(await run({})).toBe(0);
 	});
 
 	it('still exits 0 for a scan that read everything', async () => {
@@ -749,6 +760,12 @@ describe('blackveil CLI', () => {
 		}) as typeof fetch;
 		expect(await runCli(['batch', '--file', 'domains'], h)).toBe(3);
 		expect(h.calls.filter((call) => JSON.stringify(call).includes('scan_domain'))).toHaveLength(0);
+	});
+
+	it('returns incomplete when a graded batch contains an unread SPF include', async () => {
+		const batch = { results: [scan('one.example', { unreadSpfTargets: ['include.example.com'] }), scan('two.example')] };
+		const h = harness({ domains: 'one.example\ntwo.example\n' }, [toolResult(batch)]);
+		expect(await runCli(['batch', '--file', 'domains'], h)).toBe(4);
 	});
 
 	it('returns incomplete ahead of a measured batch policy failure', async () => {

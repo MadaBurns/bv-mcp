@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 
+import { hasUnreadSpfTargets } from './scan-coverage';
+
 // Keep this projection independent of the Worker and scoring engine. Saved
 // evidence and live scans must produce the same shortlist without rescoring.
 interface BriefInput {
@@ -96,7 +98,7 @@ export function businessBrief(scan: BriefInput) {
 		scan.score === null ||
 		completed !== attempted ||
 		gaps.size > 0 ||
-		(scan.unreadSpfTargets?.length ?? 0) > 0;
+		hasUnreadSpfTargets(scan);
 	const excluded = new Set(scan.notApplicableCategories);
 	const ranked = scan.findings
 		.filter(

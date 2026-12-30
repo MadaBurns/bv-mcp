@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 
+import { hasUnreadSpfTargets } from '../lib/scan-coverage';
+
 import { z } from 'zod';
 
 export const FindingSchema = z
@@ -60,13 +62,9 @@ export function hasIncompleteCheckEvidence(result: { partial?: boolean; checkSta
 	return result.partial === true || NonCompletedCheckStatusSchema.safeParse(result.checkStatus).success;
 }
 
-export function hasIncompleteScanEvidence(result: {
-	checkStatuses: Record<string, string>;
-	inconclusiveCategories: string[];
-	unreadSpfTargets?: string[];
-}): boolean {
+export function hasIncompleteScanEvidence(result: { checkStatuses: Record<string, string>; inconclusiveCategories: string[]; unreadSpfTargets?: string[] }): boolean {
 	return (
-		(result.unreadSpfTargets?.length ?? 0) > 0 ||
+		hasUnreadSpfTargets(result) ||
 		result.inconclusiveCategories.length > 0 ||
 		Object.values(result.checkStatuses).some((status) => NonCompletedCheckStatusSchema.safeParse(status).success)
 	);

@@ -23,7 +23,7 @@
 
 import type { Finding } from '@blackveil/dns-checks/scoring';
 import { SCORING_MODEL_VERSION } from '../lib/scoring-version';
-import { unreadParts } from '../lib/partly-measured';
+import { unreadParts, unreadSpfTargets } from '../lib/partly-measured';
 import { isCompletedCheck } from '../lib/ungraded-display';
 import type { ScanDomainResult } from '../tools/scan-domain';
 
@@ -55,9 +55,8 @@ export interface TenantScanSnapshot {
 	 * out of `findings`, so without this list "could not look" reads as "problem gone" in the
 	 * cycle comparison. A takeover sweep that completed only in part is also listed; what it did
 	 * find stays in `findings`. DKIM and DANE list the part not read: a selector (`dkim:selector1`)
-	 * or a finding that could not be judged (`dane:DANE without DNSSEC`). SPF lists the findings that
-	 * rest on an unread include or redirect (`spf:Permissive SPF: +all`). Absent on rows written before
-	 * the field existed: such a scan is compared as if every check had completed.
+	 * or a finding that could not be judged (`dane:DANE without DNSSEC`). Absent on rows written
+	 * before the field existed: such a scan is compared as if every check had completed.
 	 */
 	unmeasured?: string[];
 }
@@ -79,8 +78,8 @@ function isPartialTakeoverSweep(check: ScanDomainResult['checks'][number]): bool
 
 /** What `unmeasured` says about one check: nothing, the check, or the parts of it that were not read. */
 function unmeasuredEntries(check: ScanDomainResult['checks'][number]): string[] {
-	if (!isCompletedCheck(check) || isPartialTakeoverSweep(check)) return [check.category];
-	return (unreadParts(check.findings, [check]).get(check.category) ?? []).map((part) => `${check.category}:${part}`);
+	if (!isCompletedCheck(check) || isPartialTakeoverSweep(check) || unreadSpfTargets([check]).length > 0) return [check.category];
+	return (unreadParts(check.findings).get(check.category) ?? []).map((part) => `${check.category}:${part}`);
 }
 
 /**

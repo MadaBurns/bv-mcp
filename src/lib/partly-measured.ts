@@ -16,23 +16,7 @@ const INDEX_NAMES = '*';
 const MAX_LISTED_NAMES = 5;
 const MAX_NAME_CHARS = 253;
 
-/** What an SPF check cannot judge while the record behind an include or redirect is unread. The rest it reads from the domain's own record. */
-const SPF_BEHIND_INCLUDES: readonly string[] = [
-	'Permissive SPF: +all',
-	'Permissive SPF: every IPv4 address',
-	'Permissive SPF: every IPv6 address',
-	'Circular SPF include detected',
-	'Too many DNS lookups',
-	'SPF lookup budget near limit',
-	'SPF include points to a name without SPF',
-	'SPF redirect points to a name without SPF',
-	'SPF redirect target allows any sender: +all',
-	'SPF redirect target allows any sender: ?all',
-	'SPF record configured',
-];
-
 type Observation = Pick<Finding, 'category' | 'title' | 'metadata'>;
-type CheckNotes = Pick<CheckResult, 'category' | 'metadata'>;
 
 const namesIn = (value: unknown): string[] => (Array.isArray(value) ? value.filter((name) => typeof name === 'string') : []);
 
@@ -53,17 +37,13 @@ function unreadBy({ category, title, metadata }: Observation): string[] {
 	}
 }
 
-/**
- * What each check of a scan could not read, by category. A check that read everything has no entry.
- * SPF names what it could not read on the check, not in a finding, so `checks` is needed for it.
- */
-export function unreadParts(findings: readonly Observation[], checks: readonly CheckNotes[] = []): Map<string, string[]> {
+/** What each check of a scan could not read, by category. A check that read everything has no entry. */
+export function unreadParts(findings: readonly Observation[]): Map<string, string[]> {
 	const parts = new Map<string, string[]>();
 	for (const finding of findings) {
 		const found = unreadBy(finding);
 		if (found.length > 0) parts.set(finding.category, [...new Set([...(parts.get(finding.category) ?? []), ...found])]);
 	}
-	if (unreadSpfTargets(checks).length > 0) parts.set('spf', [...SPF_BEHIND_INCLUDES]);
 	return parts;
 }
 
@@ -71,13 +51,13 @@ export function unreadParts(findings: readonly Observation[], checks: readonly C
  * The names an SPF check could not look up. Read from the check's metadata, not from `partial`: a
  * scan's post-processing rebuilds a check without that flag and keeps the metadata.
  */
-export function unreadSpfTargets(checks: readonly CheckNotes[]): string[] {
+export function unreadSpfTargets(checks: readonly Pick<CheckResult, 'category' | 'metadata'>[]): string[] {
 	const spf = checks.find((check) => check.category === 'spf');
 	return namesIn(spf?.metadata?.unreadableTargets).map((name) => sanitizeOutputText(name, MAX_NAME_CHARS));
 }
 
 /** One sentence that says what an SPF check could not read, or null when it read everything. */
-export function unreadSpfNote(checks: readonly CheckNotes[]): string | null {
+export function unreadSpfNote(checks: readonly Pick<CheckResult, 'category' | 'metadata'>[]): string | null {
 	return unreadSpfNoteFor(unreadSpfTargets(checks));
 }
 
