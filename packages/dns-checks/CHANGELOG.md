@@ -4,15 +4,20 @@ All notable changes to `@blackveil/dns-checks` are documented here. The format i
 
 ## [Unreleased]
 
-Scores move downward only, and only for sites that match the first entry.
+Scores move downward for sites that match the first entry. A few rare answers, listed below, no longer cost points.
 
 ### Fixed
 
 - `checkSSL` follows a redirect to another HTTPS address also when the first answer carries HSTS. A later step to `http://` raises the critical "HTTPS redirects to HTTP" finding. Such a site scored 100 and now scores 60 when it has no other finding. The HSTS header of the first answer is still the one that is graded.
+- The redirect is followed only on 301, 302, 303, 307 and 308, and only to the standard ports. A target on another port is not contacted and counts as an end that was not seen (`redirectOutcome: 'nonstandard_port'`), also when its scheme is `http:`. When the third fetched answer points to `http://`, that is reported without another request.
 - When that redirect cannot be followed to its end, `checkSSL` adds the `info` finding "HTTPS redirect chain not assessable" with `metadata.inconclusive: true`. The score stands, because HSTS was read, but `verdict` is `not_assessed` when nothing else was found. The result is `partial` when the cause may pass, such as a failed request. Without HSTS on the first answer the category is still excluded, as before.
-- `checkSSL` and `getHttpRedirectFindings` return the `info` finding "HTTP to HTTPS redirect not assessed" when the plain address answers 202, 204, 205, 401, 403, 429 or 5xx. It carries `metadata.inconclusive: true`, `metadata.status`, and `errorKind` `no_content` (204, 205) or `blocked_probe`. Before, there was no finding. The score does not change, but `verdict` is `not_assessed` instead of `clean` when nothing else was found.
+- `checkSSL` and `getHttpRedirectFindings` return the `info` finding "HTTP to HTTPS redirect not assessed" when the plain address answers 202, 204, 205, 401, 403, 429 or 5xx. It carries `metadata.inconclusive: true`, `metadata.status`, and `errorKind` `no_content` or `blocked_probe`. `checkSSL` returns it too when the request fails, with `errorKind` `timeout`, `transport_error` or `robots_disallowed`. Before, there was no finding. The score does not change, but `verdict` is `not_assessed` instead of `clean` when nothing else was found.
 
-Following the redirect costs up to three more requests for a site whose first answer carries HSTS, within the same time limit. The affected population has not been measured.
+- A 304 is no longer read as a page or a redirect, and a 405 to the HEAD request no longer as a page. On the plain address they cost 15 points as a missing redirect and now get the finding above. On the HTTPS address, or at the end of its redirect, they are not graded: the category is excluded unless the first answer carried HSTS.
+- On the plain address, a 300, 305 or 306 with an `https://` target is now a missing redirect (85 instead of 100), because browsers do not follow it.
+- The detail of "HTTPS redirects to HTTP" says that the traffic could be intercepted.
+
+Following the redirect costs up to three more HEAD requests, plus up to three `robots.txt` lookups when the caller uses `withRobotsGate`, for a site whose first answer carries HSTS. The time limit is unchanged. The affected population has not been measured.
 
 ## [2.22.0]
 

@@ -225,6 +225,26 @@ describe('checkSsl', () => {
 		expect(result.findings.map((f) => f.title)).toEqual(['HTTP to HTTPS redirect not assessed']);
 	});
 
+	it.each([['https://example.com:8443/'], ['https://www.example.com:8443/']])(
+		'does not contact a redirect target on another port (%s)',
+		async (target) => {
+			const asked: string[] = [];
+			globalThis.fetch = vi.fn().mockImplementation(async (input: string | URL | Request) => {
+				const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+				asked.push(url);
+				if (url.endsWith('/robots.txt')) return new Response(null, { status: 404 });
+				if (url.startsWith('http://')) return new Response(null, { status: 301, headers: { location: 'https://example.com/' } });
+				return new Response(null, {
+					status: 301,
+					headers: { location: target, 'strict-transport-security': 'max-age=31536000; includeSubDomains' },
+				});
+			});
+			const result = await run();
+			expect(asked.filter((url) => url.includes(':8443'))).toEqual([]);
+			expect(result.findings.map((f) => f.title)).toEqual(['HTTPS redirect chain not assessable']);
+		},
+	);
+
 	describe('issue #972 — an unfingerprinted UA/TLS-based block completes the check with false findings', () => {
 		it.each([[401], [403], [429], [202]])(
 			'should NOT emit "No HSTS header" when the https:// probe returns a blocked %d with no headers',

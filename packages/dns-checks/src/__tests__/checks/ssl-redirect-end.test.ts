@@ -14,6 +14,7 @@
 import { describe, expect, it } from 'vitest';
 import { checkSSL } from '../../checks/check-ssl';
 import { getHttpRedirectFindings } from '../../checks/ssl-analysis';
+import { RobotsDisallowedError } from '../../robots-gate';
 import { buildCheckResult, computeScanScore, createFinding } from '../../scoring';
 import type { CheckResult, FetchFunction } from '../../types';
 
@@ -22,7 +23,8 @@ const ALL_CLEAR = 'HTTPS and HSTS properly configured';
 const CHAIN_UNSEEN = 'HTTPS redirect chain not assessable';
 const PLAIN_UNSEEN = 'HTTP to HTTPS redirect not assessed';
 
-const to = (location: string, headers: Record<string, string> = {}) => new Response(null, { status: 301, headers: { location, ...headers } });
+const to = (location: string, headers: Record<string, string> = {}) =>
+	new Response(null, { status: 301, headers: { location, ...headers } });
 const page = (headers: Record<string, string> = {}) => new Response(null, { status: 200, headers });
 const titles = (result: CheckResult) => result.findings.map((finding) => finding.title);
 
@@ -113,7 +115,7 @@ describe('checkSSL follows an encrypted redirect whose first answer carries HSTS
 	});
 });
 
-const UNREAD_STATUSES = [[202], [204], [205], [401], [403], [429], [500], [503]];
+const UNREAD_STATUSES = [[202], [204], [205], [304], [401], [403], [405], [429], [500], [503]];
 
 describe('a plain address that shows no page and no redirect', () => {
 	it.each(UNREAD_STATUSES)('status %d is reported as not checked', async (status) => {
@@ -135,6 +137,152 @@ describe('a plain address that shows no page and no redirect', () => {
 		expect(titles(result)).toEqual(['No HTTP to HTTPS redirect']);
 		expect(result.score).toBe(85);
 	});
+});
+
+describe('only 301, 302, 303, 307 and 308 are redirects', () => {
+	const answer = (status: number, location: string, headers: Record<string, string> = {}) =>
+		new Response(null, { status, headers: { location, ...headers } });
+
+	it.each([[301], [302], [303], [307], [308]])('a later %d to http:// is a drop', async (status) => {
+		const { fetchFn } = site({
+			'https://sample.net': () => to('https://www.sample.net/', HSTS),
+			'https://www.sample.net/': () => answer(status, 'http://www.sample.net/'),
+		});
+		expect(titles(await checkSSL('sample.net', fetchFn))).toEqual(['HTTPS redirects to HTTP']);
+	});
+
+	it('a later 304 with an http:// Location is an end that was not seen', async () => {
+		const { fetchFn } = site({
+			'https://sample.net': () => to('https://www.sample.net/', HSTS),
+			'https://www.sample.net/': () => answer(304, 'http://www.sample.net/'),
+		});
+		const result = await checkSSL('sample.net', fetchFn);
+		expect(titles(result)).toEqual([CHAIN_UNSEEN]);
+		expect(result.score).toBe(100);
+	});
+
+	it('a first 304 with an http:// Location is not scored', async () => {
+		const { fetchFn } = site({ 'https://sample.net': () => answer(304, 'http://sample.net/') });
+		const result = await checkSSL('sample.net', fetchFn);
+		expect(titles(result)).toEqual(['HTTPS response carried no content']);
+		expect(result.checkStatus).toBe('error');
+	});
+
+	it.each([[300], [305]])('a %d is a page, so its Location is neither followed nor a drop', async (status) => {
+		const { asked, fetchFn } = site({ 'https://sample.net': () => answer(status, 'http://sample.net/', HSTS) });
+		expect(titles(await checkSSL('sample.net', fetchFn))).toEqual([ALL_CLEAR]);
+		expect(asked).toEqual(['https://sample.net', 'http://sample.net']);
+	});
+
+	it.each([['http://sample.net/a'], ['https://sample.net/']])('a plain 304 with Location %s is not checked', (location) => {
+		expect(getHttpRedirectFindings('sample.net', 304, location).map((finding) => finding.title)).toEqual([PLAIN_UNSEEN]);
+	});
+
+	it('a plain 300 with an https:// Location does not redirect', () => {
+		expect(getHttpRedirectFindings('sample.net', 300, 'https://sample.net/').map((finding) => finding.title)).toEqual([
+			'No HTTP to HTTPS redirect',
+		]);
+	});
+});
+
+describe('the third fetched answer', () => {
+	const chain = (last: () => Response) =>
+		site({
+			'https://sample.net': () => to('https://a.sample.net/', HSTS),
+			'https://a.sample.net/': () => to('https://b.sample.net/'),
+			'https://b.sample.net/': () => to('https://c.sample.net/'),
+			'https://c.sample.net/': last,
+		});
+
+	it('counts when it points to http://, without another request', async () => {
+		const { asked, fetchFn } = chain(() => to('http://c.sample.net/'));
+		const result = await checkSSL('sample.net', fetchFn);
+		expect(titles(result)).toEqual(['HTTPS redirects to HTTP']);
+		expect(result.score).toBe(60);
+		expect(asked).toEqual(['https://sample.net', 'https://a.sample.net/', 'https://b.sample.net/', 'https://c.sample.net/']);
+	});
+
+	it('is an end that was not seen when it points to a fourth encrypted address', async () => {
+		const { asked, fetchFn } = chain(() => to('https://d.sample.net/'));
+		const result = await checkSSL('sample.net', fetchFn);
+		expect(titles(result)).toEqual([CHAIN_UNSEEN]);
+		expect(result.findings[0].metadata?.redirectOutcome).toBe('hop_cap');
+		expect(asked).not.toContain('https://d.sample.net/');
+	});
+});
+
+describe('a plain address whose request fails', () => {
+	const failing = (error: Error) =>
+		site({
+			'https://sample.net': () => page(HSTS),
+			'http://sample.net': () => {
+				throw error;
+			},
+		}).fetchFn;
+
+	it.each<[string, Error, string]>([
+		['is refused', new TypeError('connection refused'), 'transport_error'],
+		['times out', new DOMException('too slow', 'TimeoutError'), 'timeout'],
+		['is forbidden by robots.txt', new RobotsDisallowedError('http://sample.net'), 'robots_disallowed'],
+	])('is reported as not checked when it %s, without a score change', async (_case, error, errorKind) => {
+		const result = await checkSSL('sample.net', failing(error));
+		expect(titles(result)).toEqual([PLAIN_UNSEEN]);
+		expect(result.findings[0]).toMatchObject({ severity: 'info', metadata: { inconclusive: true, errorKind } });
+		expect(result).toMatchObject({ score: 100, verdict: 'not_assessed' });
+		expect(result.checkStatus).toBeUndefined();
+		// The raw error text comes from outside and is not repeated.
+		expect(result.findings[0].detail).not.toContain(error.message);
+	});
+});
+
+describe('only the standard ports are followed', () => {
+	it.each([['https://sample.net:8443/'], ['https://www.sample.net:8443/'], ['http://www.sample.net:8080/']])(
+		'a later step to %s is an end that was not seen',
+		async (target) => {
+			const { asked, fetchFn } = site({
+				'https://sample.net': () => to('https://www.sample.net/', HSTS),
+				'https://www.sample.net/': () => to(target),
+			});
+			const result = await checkSSL('sample.net', fetchFn);
+			expect(titles(result)).toEqual([CHAIN_UNSEEN]);
+			expect(result.findings[0].metadata?.redirectOutcome).toBe('nonstandard_port');
+			expect(result.score).toBe(100);
+			expect(asked).not.toContain(target);
+		},
+	);
+
+	it.each([
+		['https://www.sample.net:443/', ALL_CLEAR],
+		['http://www.sample.net:80/', 'HTTPS redirects to HTTP'],
+	])('a later step to %s is read as the standard port', async (target, title) => {
+		const { fetchFn } = site({
+			'https://sample.net': () => to('https://shop.sample.net/', HSTS),
+			'https://shop.sample.net/': () => to(target),
+			'https://www.sample.net/': () => page(),
+		});
+		expect(titles(await checkSSL('sample.net', fetchFn))).toEqual([title]);
+	});
+});
+
+describe('a 405 to HEAD at the end of an encrypted redirect', () => {
+	it.each<[string, Record<string, string>, object]>([
+		['keeps the score when HSTS was read', HSTS, { score: 100, verdict: 'not_assessed' }],
+		['excludes the category when it was not', {}, { score: 0, checkStatus: 'error' }],
+	])('%s', async (_case, headers, expected) => {
+		const { fetchFn } = site({
+			'https://sample.net': () => to('https://www.sample.net/', headers),
+			'https://www.sample.net/': () => new Response(null, { status: 405 }),
+		});
+		const result = await checkSSL('sample.net', fetchFn);
+		expect(titles(result)).toEqual([CHAIN_UNSEEN]);
+		expect(result).toMatchObject(expected);
+	});
+});
+
+it('the drop finding says traffic could be intercepted, not that it is', async () => {
+	const { fetchFn } = site({ 'https://sample.net': () => to('http://sample.net/', HSTS) });
+	const [finding] = (await checkSSL('sample.net', fetchFn)).findings;
+	expect(finding.detail).toBe('sample.net redirects HTTPS requests to HTTP. That traffic is not encrypted, so it could be intercepted.');
 });
 
 describe('the effect on the overall score', () => {
