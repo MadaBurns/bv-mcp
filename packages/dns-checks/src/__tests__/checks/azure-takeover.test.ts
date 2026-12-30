@@ -95,6 +95,12 @@ describe('a stopped Azure site', () => {
 		expect(result.score).toBe(75);
 	});
 
+	it('a live page that quotes the sentence is not called stopped', async () => {
+		const result = await run(APP, RESOLVES, page('<p>Seeing "This web app is stopped"? Read our guide.</p>', 200));
+		expect(result.findings.some((f) => f.title.startsWith('Stopped Azure site'))).toBe(false);
+		expect(result.score).toBe(100);
+	});
+
 	it('the bare "Unavailable" title says nothing about deletion', async () => {
 		const result = await run(APP, RESOLVES, page('<title>Web App - Unavailable</title>', 403));
 		expect(result.findings.every((f) => f.severity === 'info')).toBe(true);
@@ -115,6 +121,7 @@ describe('a host name that contains "altname"', () => {
 		'Blocked non-public scan target: altname.example',
 		'getaddrinfo ENOTFOUND shop-altname.example',
 		'connect ECONNREFUSED my_altnames.example:443',
+		'getaddrinfo ENOTFOUND subjectaltname.example',
 	])('is not a certificate fault: %s', async (message) => {
 		const result = await run(APP, RESOLVES, refuse(message));
 		expect(result.findings.every((f) => f.severity === 'info')).toBe(true);
@@ -124,6 +131,7 @@ describe('a host name that contains "altname"', () => {
 	it.each([
 		"Hostname/IP does not match certificate's altnames: Host: www.altname-shop.example. is not in the cert's altnames: DNS:*.azurewebsites.net",
 		'write EPROTO [ERR_TLS_CERT_ALTNAME_INVALID]',
+		'subjectAltName does not match www.altname-shop.example',
 	])('a real certificate mismatch stays high: %s', async (message) => {
 		const result = await run(APP, RESOLVES, refuse(message));
 		expect(result.findings.map((f) => f.severity)).toEqual(['high']);

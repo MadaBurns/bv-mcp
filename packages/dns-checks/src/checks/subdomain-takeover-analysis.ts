@@ -252,7 +252,7 @@ const TAKEOVER_FINGERPRINTS: FingerprintEntry[] = [
 	},
 	// Azure serves this 403 page for an app that still exists. The page title, "Web App -
 	// Unavailable", is left out: it is not a sign of a deleted app, whose name does not resolve.
-	{ service: 'azurewebsites.net', patterns: ['This web app is stopped'], display: STOPPED_AZURE_SITE_DISPLAY },
+	{ service: 'azurewebsites.net', patterns: ['This web app is stopped'], statuses: [403], display: STOPPED_AZURE_SITE_DISPLAY },
 	{
 		service: 'blob.core.windows.net',
 		patterns: [
@@ -626,7 +626,7 @@ async function fetchAndMatchFingerprint(
 export const TLS_SNI_MISMATCH_DISPLAY = 'TLS-SNI mismatch (deprovision signal)';
 
 /** Error text can hold the host name, so "altname" counts only as a word of its own, never as part of `www.altname-shop.example`. */
-const ALTNAME_WORD = /(?<![\w.-])(?:altnames?|err_tls_cert_altname_invalid)(?![\w-]|\.\w)/;
+const ALTNAME_WORD = /(?<![\w.-])(?:(?:subject)?altnames?|err_tls_cert_altname_invalid)(?![\w-]|\.\w)/;
 
 /**
  * Detect TLS cert SAN/altname mismatch error strings across runtimes:

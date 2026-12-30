@@ -11,7 +11,7 @@ This is scoring model 2.17.0. Scores move in both directions.
 ### Fixed
 
 - The takeover check credits an Azure ownership record only for App Service, and only when `asuid.<name>` holds a verification ID of 64 hexadecimal digits. Microsoft documents that protection for App Service alone; `apimuid` belongs to API Management's managed certificate. A dead API Management name goes from 95 to 75, as does an App Service name with other text there, such as a wildcard's SPF record. A dead Container Apps name goes from 95 to 75, or to 85 when its environment ID is assigned by Azure.
-- An App Service site that resolves and answers "This web app is stopped" is reported as an `info` finding, "Stopped Azure site", and no longer as a high takeover signal. One such name goes from 75 to 100. The page title "Web App - Unavailable" is no longer a sign of a deleted site. A deleted site whose name does not resolve stays high, and so does "404 Web Site not found".
+- An App Service site that resolves and answers 403 with "This web app is stopped" is reported as an `info` finding, "Stopped Azure site", and no longer as a high takeover signal. One such name goes from 75 to 100. The page title "Web App - Unavailable" is no longer a sign of a deleted site. A deleted site whose name does not resolve stays high, and so does "404 Web Site not found".
 - An error text whose host name contains "altname", such as a blocked private address of `www.altname-shop.example`, is no longer read as a certificate mismatch (75 to 100). Real mismatches stay high.
 - `checkSPF` marks its result `partial` when the lookup of an include or redirect did not complete, and lists the names in `metadata.unreadableTargets`, also beside other findings. The score does not change, because the domain's own record was read. A consumer that caches only complete results no longer keeps such an answer.
 - `checkSPF` reports a `critical` finding, "Permissive SPF: every IPv4 address" or "Permissive SPF: every IPv6 address", when the address terms of the record cover every address of a family. It carries `metadata.allowsAnySender: true`, as "Permissive SPF: +all" does. The terms are `ip4:` and `ip6:` ranges, alone or together (two `/1` halves, for example), and `a` and `mx` with a prefix length of zero, in the domain's own record or in one it includes or redirects to, at any depth it reads. One family is enough, because a sender picks which to connect over.
@@ -23,7 +23,9 @@ This is scoring model 2.17.0. Scores move in both directions.
 
 An `a` or `mx` term counts only when its name, or for `mx` one of its mail hosts, was seen to have an address of that family. That costs address lookups, at most ten for a record, and none for a record without such a term. A term whose lookup was not answered is not counted, and the result is `partial`.
 
-Limits: a range after a term with `-`, `~` or `?` in front is not counted, because that term can refuse some servers first. Ranges that leave out any address, a reserved one included, are not reported as covering every address. An `a` or `mx` term with a prefix length of 1 or more is not added to other ranges, and one whose name holds a macro is stepped over.
+Limits: some records that are open, or nearly so, still score 100. They are an include that covers all public IPv4 space but leaves out the multicast and reserved block (first number 224 and up), a `?ip4:` range in front of an include that is open, `a:%{d}/0`, and two `a:` terms with `/1` that together cover everything.
+
+A range after a term with `-`, `~` or `?` in front is not counted, because that term can refuse some servers first. Ranges that leave out any address, a reserved one included, are not reported as covering every address. An `a` or `mx` term with a prefix length of 1 or more is not added to other ranges, and one whose name holds a macro is stepped over.
 
 The affected population has not been measured.
 
