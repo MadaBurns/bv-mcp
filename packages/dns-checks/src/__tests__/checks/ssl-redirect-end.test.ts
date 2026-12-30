@@ -319,10 +319,12 @@ describe('a 405 to HEAD at the end of an encrypted redirect', () => {
 	});
 });
 
-it('the drop finding says traffic could be intercepted, not that it is', async () => {
+it('the drop finding names the risk only for software that follows the address as written', async () => {
 	const { fetchFn } = site({ 'https://sample.net': () => to('http://sample.net/', HSTS) });
 	const [finding] = (await checkSSL('sample.net', fetchFn)).findings;
-	expect(finding.detail).toBe('sample.net redirects HTTPS requests to HTTP. That traffic is not encrypted, so it could be intercepted.');
+	expect(finding.detail).toBe(
+		'sample.net redirects HTTPS requests to HTTP. A visitor whose software follows that address as written is not protected by encryption.',
+	);
 });
 
 describe('the effect on the overall score', () => {

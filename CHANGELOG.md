@@ -12,12 +12,12 @@ Some website (`ssl`) scores change, in both directions. The main change is downw
 
 ### Fixed
 
-- `check_ssl` and `scan_domain` follow a redirect from one HTTPS address to another to its end, also when the first answer carries HSTS. A step to plain HTTP is reported as "HTTPS redirects to HTTP" at any step, on any port and in any spelling. Ports other than 443 are never contacted. When the end could not be seen, the result says so and no longer says "HTTPS and HSTS properly configured".
+- `check_ssl` and `scan_domain` follow a redirect from one HTTPS address to another to its end, also when the first answer carries HSTS. A step to plain HTTP is reported as "HTTPS redirects to HTTP" at any step, on any port and in any spelling. The plain HTTP target of such a step is never contacted, and neither is an HTTPS target on a port other than 443. When the end could not be seen, the result says so and no longer says "HTTPS and HSTS properly configured".
 - `check_ssl` says "HTTP to HTTPS redirect not assessed" when the plain HTTP address does not answer, or answers 202, 204, 205, 401, 403, 429 or 5xx. Before, the result said nothing about the redirect. The score does not change. The verdict line says that HTTPS was measured.
 - A 304 or a 405 is not read as a page. On the plain address it no longer costs points. On the HTTPS address, a 304 leaves the check out of the score, and so does a redirect that ends in 304 or 405 when the first answer carried no HSTS.
 - A 300, 305 or 306 is not read as a redirect, because browsers do not follow it. On the plain address with an HTTPS target it now counts as a missing redirect (85 instead of 100). On the HTTPS address the score can go up or down.
 - A plain address that redirects to `HTTPS://` in capitals no longer counts as a missing redirect.
-- The text of "HTTPS redirects to HTTP" says that the traffic could be intercepted, not that it is exposed to interception.
+- The text of "HTTPS redirects to HTTP" no longer says that traffic is exposed to interception. It names the risk for software that follows the address as written.
 
 ## [3.142.1] - 2026-12-30
 

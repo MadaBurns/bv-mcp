@@ -73,7 +73,7 @@ export function getHttpsFindings(domain: string, responseUrl: string | undefined
 				'ssl',
 				'HTTPS redirects to HTTP',
 				'critical',
-				`${domain} redirects HTTPS requests to HTTP. That traffic is not encrypted, so it could be intercepted.`,
+				`${domain} redirects HTTPS requests to HTTP. A visitor whose software follows that address as written is not protected by encryption.`,
 			),
 		);
 	}
