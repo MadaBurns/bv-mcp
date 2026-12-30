@@ -726,6 +726,7 @@ describe('blackveil CLI', () => {
 	});
 
 	it.each([
+		{ unreadSpfTargets: ['include.example.com'] },
 		{ checkStatuses: { dnssec: 'timeout' }, inconclusiveCategories: [] },
 		{ checkStatuses: { dnssec: 'completed' }, inconclusiveCategories: ['dnssec'] },
 	])('returns incomplete for non-completed scan evidence', async (overrides) => {
@@ -753,6 +754,12 @@ describe('blackveil CLI', () => {
 		}) as typeof fetch;
 		expect(await runCli(['batch', '--file', 'domains'], h)).toBe(3);
 		expect(h.calls.filter((call) => JSON.stringify(call).includes('scan_domain'))).toHaveLength(0);
+	});
+
+	it('returns incomplete when a graded batch contains an unread SPF include', async () => {
+		const batch = { results: [scan('one.example', { unreadSpfTargets: ['include.example.com'] }), scan('two.example')] };
+		const h = harness({ domains: 'one.example\ntwo.example\n' }, [toolResult(batch)]);
+		expect(await runCli(['batch', '--file', 'domains'], h)).toBe(4);
 	});
 
 	it('returns incomplete ahead of a measured batch policy failure', async () => {

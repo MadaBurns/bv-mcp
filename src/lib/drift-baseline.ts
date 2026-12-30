@@ -16,6 +16,7 @@ export interface SavedScanLike {
 	grade: string | null;
 	categoryScores: Record<string, number | null>;
 	findings: unknown[];
+	unreadSpfTargets?: unknown;
 	/** Carried through so the drift report can state the baseline's age. */
 	timestamp?: unknown;
 }
@@ -27,6 +28,7 @@ export function driftBaselineFromScan(scan: SavedScanLike): Record<string, unkno
 		grade: scan.grade,
 		categoryScores: Object.fromEntries(Object.entries(scan.categoryScores).filter((entry): entry is [string, number] => entry[1] !== null)),
 		findings: scan.findings,
+		...(Array.isArray(scan.unreadSpfTargets) ? { unreadSpfTargets: scan.unreadSpfTargets } : {}),
 		...(typeof scan.timestamp === 'string' ? { timestamp: scan.timestamp } : {}),
 	};
 }
@@ -50,6 +52,7 @@ export function normalizeDriftBaselineInput(parsed: unknown): unknown {
 			grade: typeof obj.grade === 'string' ? obj.grade : null,
 			categoryScores,
 			findings: obj.findings,
+			unreadSpfTargets: obj.unreadSpfTargets,
 			timestamp: obj.timestamp,
 		}) ?? parsed
 	);
