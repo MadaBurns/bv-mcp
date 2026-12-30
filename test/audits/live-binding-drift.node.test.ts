@@ -44,7 +44,7 @@ function liveFor(config: Json, id = 'v-1'): Json {
 	for (const e of config.d1_databases ?? []) b.push({ name: e.binding, type: 'd1', id: e.database_id, database_id: e.database_id });
 	for (const e of config.r2_buckets ?? []) b.push({ name: e.binding, type: 'r2_bucket', bucket_name: e.bucket_name });
 	for (const e of config.analytics_engine_datasets ?? []) b.push({ name: e.binding, type: 'analytics_engine', dataset: e.dataset });
-	for (const e of config.services ?? []) b.push({ name: e.binding, type: 'service', service: e.service, environment: 'production' });
+	for (const e of config.services ?? []) b.push({ name: e.binding, type: 'service', service: e.service, entrypoint: e.entrypoint, environment: 'production' });
 	for (const e of config.durable_objects?.bindings ?? [])
 		b.push({ name: e.name, type: 'durable_object_namespace', class_name: e.class_name });
 	for (const e of config.queues?.producers ?? []) b.push({ name: e.binding, type: 'queue', queue_name: e.queue });
@@ -67,6 +67,16 @@ describe('compareLiveBindings', () => {
 		const result = compare(config, liveFor(config));
 		expect(result.errors).toEqual([]);
 		expect(expectedBindings(config).size).toBeGreaterThan(20);
+	});
+
+	it('checks named and default service entrypoints independently of the Worker name', () => {
+		for (const entrypoint of ['Primary', undefined]) {
+			const config = { services: [{ binding: 'DEMO', service: 'demo', entrypoint }] };
+			const live = liveFor(config);
+			expect(compare(config, live).errors).toEqual([]);
+			live.resources.bindings[0].entrypoint = entrypoint ? undefined : 'Other';
+			expect(compare(config, live).errors).toEqual(['DEMO (service): target differs']);
+		}
 	});
 
 	it('reports a binding missing live', () => {

@@ -15,7 +15,9 @@ class TenantScanTest(unittest.TestCase):
             "BV_TENANT_ID": "synthetic",
             "BV_WEB_INTERNAL_KEY": "synthetic",
             "BV_TENANT_DB_NAME": "synthetic",
-            "BV_TEST_DOMAIN": "example.test",
+            "BV_TEST_DOMAIN": "example.com",
+            "BV_RESCAN_LIMIT": "1",
+            "BV_SYNC_LIMIT": "1",
         }
         for script, mode, concurrency in [
             ("run_rescan_prod", "queue", 25),
@@ -26,13 +28,19 @@ class TenantScanTest(unittest.TestCase):
             for status in (200, 500):
                 with self.subTest(script=script, status=status):
                     def execute(cmd, **kwargs):
-                        if cmd[0] == "npx":
-                            return '[{"results":[{"domain":"example.test"}]}]'
+                        if cmd[:2] == ["node", "-p"]:
+                            self.assertEqual(cmd[2], "require.resolve('wrangler')")
+                            self.assertEqual(kwargs["cwd"], Path(__file__).resolve().parents[2])
+                            return "local wrangler/cli.js\n"
+                        if cmd[0] == "node":
+                            self.assertEqual(cmd[:4], ["node", "local wrangler/cli.js", "d1", "execute"])
+                            self.assertIn("SELECT domain FROM domains LIMIT 1;", cmd)
+                            return '[{"results":[{"domain":"example.com"}]}]'
                         self.assertEqual(cmd[0], "curl")
                         self.assertIn("--fail-with-body", cmd)
                         self.assertEqual(cmd[cmd.index("--data-binary") + 1], "@-")
                         self.assertEqual(json.loads(kwargs["input"]), {
-                            "mode": mode, "concurrency": concurrency, "domains": ["example.test"],
+                            "mode": mode, "concurrency": concurrency, "domains": ["example.com"],
                         })
                         if status == 500:
                             raise subprocess.CalledProcessError(22, cmd)
@@ -43,7 +51,7 @@ class TenantScanTest(unittest.TestCase):
                     path = Path(__file__).with_name(script + ".py")
                     with patch.dict(os.environ, env), patch("subprocess.check_output", execute), \
                             patch("tempfile.NamedTemporaryFile", side_effect=AssertionError("disk payload")), \
-                            patch("builtins.open", mock_open(read_data='[{"results":[{"domain":"example.test"}]}]')), \
+                            patch("builtins.open", mock_open(read_data='[{"results":[{"domain":"example.com"},{"domain":"other.example.com"}]}]')), \
                             patch("builtins.print") as printed:
                         if status == 500:
                             with self.assertRaises(SystemExit) as failure:
@@ -53,6 +61,33 @@ class TenantScanTest(unittest.TestCase):
                         else:
                             runpy.run_path(str(path))
                             printed.assert_called()
+
+    def test_invalid_limits_and_missing_smoke_domains_stop_before_io(self):
+        env = {"BV_TENANT_SCAN_BASE_URL": "https://example.test", "BV_TENANT_ID": "synthetic",
+               "BV_WEB_INTERNAL_KEY": "synthetic", "BV_TENANT_DB_NAME": "synthetic"}
+        for script, key, values in [
+            ("run_rescan_prod", "BV_RESCAN_LIMIT", ["0", "-1", "abc"]),
+            ("run_sync_batches", "BV_SYNC_LIMIT", ["0", "-1", "abc"]),
+            ("run_sync_test", "BV_TEST_DOMAIN", [None, "  "]),
+            ("run_test_msg", "BV_TEST_DOMAIN", [None, "  "]),
+        ]:
+            for value in values:
+                config = env if value is None else {**env, key: value}
+                with self.subTest(script=script, value=value), patch.dict(os.environ, config, clear=True), \
+                        patch("subprocess.check_output") as call, patch("builtins.open") as opened:
+                    with self.assertRaisesRegex(SystemExit, key):
+                        runpy.run_path(str(Path(__file__).with_name(script + ".py")))
+                    call.assert_not_called()
+                    opened.assert_not_called()
+
+    def test_empty_sync_batch_fails_without_dispatch(self):
+        env = {"BV_TENANT_SCAN_BASE_URL": "https://example.test", "BV_TENANT_ID": "synthetic",
+               "BV_WEB_INTERNAL_KEY": "synthetic"}
+        with patch.dict(os.environ, env), patch("builtins.open", mock_open(read_data="[]")), \
+                patch("subprocess.check_output") as call:
+            with self.assertRaisesRegex(SystemExit, "No domains"):
+                runpy.run_path(str(Path(__file__).with_name("run_sync_batches.py")))
+            call.assert_not_called()
 
     def test_rejects_partial_or_invalid_success_responses(self):
         from tenant_scan import post_scan

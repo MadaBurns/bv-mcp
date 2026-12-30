@@ -1,19 +1,25 @@
 # SPDX-License-Identifier: BUSL-1.1
 import json
-import os
 import subprocess
+from pathlib import Path
 
-from tenant_scan import post_scan, require_env
+from tenant_scan import positive_limit, post_scan, require_env
 
 BASE_URL = require_env("BV_TENANT_SCAN_BASE_URL").rstrip("/")
 TENANT_ID = require_env("BV_TENANT_ID")
 INTERNAL_KEY = require_env("BV_WEB_INTERNAL_KEY")
 TENANT_DB_NAME = require_env("BV_TENANT_DB_NAME")
-LIMIT = int(os.getenv("BV_RESCAN_LIMIT", "500"))
+LIMIT = positive_limit("BV_RESCAN_LIMIT", 500)
+
+# Resolve from this checkout even when launched outside it. No shell or npx.cmd.
+ROOT = Path(__file__).resolve().parents[2]
+wrangler = subprocess.check_output(
+    ["node", "-p", "require.resolve('wrangler')"], cwd=ROOT, text=True
+).strip()
 
 cmd = [
-    "npx",
-    "wrangler",
+    "node",
+    wrangler,
     "d1",
     "execute",
     TENANT_DB_NAME,
@@ -22,7 +28,7 @@ cmd = [
     f"SELECT domain FROM domains LIMIT {LIMIT};",
     "--json",
 ]
-result = subprocess.check_output(cmd, text=True)
+result = subprocess.check_output(cmd, cwd=ROOT, text=True)
 data = json.loads(result)
 
 domains: list[str] = []

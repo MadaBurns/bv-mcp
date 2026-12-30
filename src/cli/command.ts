@@ -641,17 +641,20 @@ async function readCalendar(io: CliIo, path: string) {
 	return result.data;
 }
 
+const renewalMediaType = 'application/vnd.blackveil.renewals+json';
+
 async function liveCalendar(deps: CliDependencies) {
 	const url = deps.env?.BLACKVEIL_RENEWALS_URL ?? '';
 	if (!/^https:\/\/www\.blackveilsecurity\.com\/renewals\/[-\w]{1,128}\/[a-f0-9]{48}\/calendar\.ics$/.test(url))
 		throw new CliUsageError('Set BLACKVEIL_RENEWALS_URL to the private subscription from Security trends.');
 	try {
 		const response = await (deps.fetchFn ?? fetch)(url, {
-			headers: { Accept: 'application/vnd.blackveil.renewals+json' },
+			headers: { Accept: renewalMediaType },
 			redirect: 'error',
 			signal: AbortSignal.timeout(15000),
 		});
-		if (!response.ok || !response.headers.get('content-type')?.startsWith('application/json')) throw new Error();
+		const type = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
+		if (!response.ok || (type !== renewalMediaType && type !== 'application/json')) throw new Error();
 		return { events: calendarSchema.parse(await response.json()).events, accountability: undefined };
 	} catch {
 		// Fetch diagnostics may include the URL, which is itself a credential.

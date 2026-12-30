@@ -103,6 +103,21 @@ afterEach(async () => {
 	await runtime?.dispose();
 });
 
+it('retries an active tenant after its binding returns but retires disabled tenants', async () => {
+	await cycle('unbound', 1, 0, null);
+	const outcome = () => registry.prepare("SELECT alert_outcome FROM tenant_cycles WHERE id = 'unbound'").first('alert_outcome');
+	const sweep = (bound: boolean) => handleTenantCycleAlerts(bound ? environment() : { TENANT_REGISTRY_DB: registry }, ctx, { now: () => 1000 });
+	await sweep(false);
+	expect(await outcome()).toBeNull();
+	await sweep(true);
+	expect(await outcome()).toBe('skipped_no_baseline');
+	await cycle('disabled', 2, 0, null);
+	await registry.prepare("UPDATE sub_tenants SET active = 0 WHERE id = 'tenant-1'").run();
+	await sweep(true);
+	expect(await registry.prepare("SELECT alert_outcome FROM tenant_cycles WHERE id = 'disabled'").first('alert_outcome'))
+		.toBe('skipped_no_tenant_binding');
+});
+
 it('rotates past a full page of pending alerts even when the first page stays retryable', async () => {
 	for (let i = 0; i < 101; i++) await cycle('pending-' + String(i).padStart(3, '0'), 1, 0, null);
 	const tick = 15 * 60 * 1000;
@@ -748,6 +763,28 @@ describe('Tenant weekly rescan coverage against real D1 (SQ-496)', () => {
 			domains.map((domain) => tenant.prepare('INSERT INTO domains (domain, source, added_at) VALUES (?, ?, ?)').bind(domain, 'seed', 1)),
 		);
 	}
+
+	it('keeps the prior baseline when a standalone lookup would fail', async () => {
+		await seedDomains(['scan.example.com']);
+		await cycle('prior', 1, 0, null);
+		await registry.prepare("UPDATE tenant_cycles SET alert_sent_at = 2 WHERE id = 'prior'").run();
+		const db = {
+			prepare(sql: string) {
+				if (sql.trimStart().startsWith('SELECT id FROM tenant_cycles') && sql.includes('alert_sent_at IS NOT NULL')) {
+					throw new Error('transient read failure');
+				}
+				return registry.prepare(sql);
+			},
+		} as D1Database;
+		const send = vi.fn().mockResolvedValue(undefined);
+		await handleTenantWeeklyRescan(
+			{ ...environment(), TENANT_REGISTRY_DB: db, BV_SCANNER_QUEUE: { send } },
+			ctx,
+			{ now: () => 86400000, newCycleId: () => 'next', dnsQuery: dns('v=spf1 -all') },
+		);
+		expect(send).toHaveBeenCalledOnce();
+		expect(await registry.prepare("SELECT baseline_cycle_id FROM tenant_cycles WHERE id = 'next'").first('baseline_cycle_id')).toBe('prior');
+	});
 
 	/**
 	 * One cron tick at `now`. Every enqueued message is consumed immediately by the

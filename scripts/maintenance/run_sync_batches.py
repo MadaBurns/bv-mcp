@@ -4,13 +4,14 @@ import os
 import sys
 import time
 
-from tenant_scan import ScanFailure, post_scan, require_env
+from tenant_scan import ScanFailure, positive_limit, post_scan, require_env
 
 BASE_URL = require_env("BV_TENANT_SCAN_BASE_URL").rstrip("/")
 TENANT_ID = require_env("BV_TENANT_ID")
 INTERNAL_KEY = require_env("BV_WEB_INTERNAL_KEY")
 DOMAINS_JSON = os.getenv("BV_DOMAINS_JSON", "test/data/domains.json")
 
+limit = positive_limit("BV_SYNC_LIMIT", 10000)
 with open(DOMAINS_JSON, "r") as f:
     content = json.load(f)
 
@@ -20,11 +21,13 @@ for entry in content:
         if "domain" in row:
             domains.append(row["domain"])
 
-limit = int(os.getenv("BV_SYNC_LIMIT", "10000"))
 domains = list(dict.fromkeys(domains))[:limit]
 
-CHUNK_SIZE = int(os.getenv("BV_SYNC_CHUNK_SIZE", "50"))
-if not 1 <= CHUNK_SIZE <= 50:
+if not domains:
+    raise SystemExit("No domains to scan")
+
+CHUNK_SIZE = positive_limit("BV_SYNC_CHUNK_SIZE", 50)
+if CHUNK_SIZE > 50:
     raise SystemExit("BV_SYNC_CHUNK_SIZE must be between 1 and 50")
 total_chunks = (len(domains) + CHUNK_SIZE - 1) // CHUNK_SIZE
 

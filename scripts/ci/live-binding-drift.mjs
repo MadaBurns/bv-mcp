@@ -61,9 +61,18 @@ const LIVE_TARGET_FIELD = {
 
 const digest = (value) => (value === undefined || value === null ? null : createHash('sha256').update(String(value)).digest('hex'));
 
+function resourceTarget(binding, type, field) {
+	if (!field) return null;
+	const value = binding[field] ?? null;
+	if (type === 'plain_text') return digest(value);
+	// A named export and the default entrypoint on the same Worker can serve different APIs.
+	if (type === 'service') return JSON.stringify([value, binding.entrypoint ?? null]);
+	return value;
+}
+
 function* resourceEntries(merged) {
 	for (const [list, type, nameField, targetField] of CONFIG_KINDS) {
-		for (const entry of list(merged) ?? []) yield [entry[nameField], { type, target: entry[targetField] ?? null }];
+		for (const entry of list(merged) ?? []) yield [entry[nameField], { type, target: resourceTarget(entry, type, targetField) }];
 	}
 }
 
@@ -82,8 +91,7 @@ export function liveBindings(version) {
 	const out = new Map();
 	for (const binding of version?.resources?.bindings ?? []) {
 		const field = LIVE_TARGET_FIELD[binding.type];
-		const raw = field ? binding[field] : null;
-		out.set(binding.name, { type: binding.type, target: binding.type === 'plain_text' ? digest(raw) : (raw ?? null) });
+		out.set(binding.name, { type: binding.type, target: resourceTarget(binding, binding.type, field) });
 	}
 	return out;
 }
