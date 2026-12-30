@@ -92,7 +92,8 @@ automated clients generally is not observable from outside, and is left stated a
 
 Coverage is surfaced wherever a grade is: `scan_domain` prints a `Checks completed: N/M`
 line, and the `/badge` SVG appends `partial` to the letter — with the exact ratio in its
-hover/aria title — when a graded scan did not complete every check. A badge embedded in a
+hover/aria title — when a graded scan did not complete every check. It does the same when
+the SPF check could not read an include or redirect, and the title says so. A badge embedded in a
 README carries no surrounding prose to qualify it, so a bare letter there would invite a
 partial measurement to be read as a complete one. The grade and its colour are unchanged by
 partial coverage: coverage and posture are different axes, and dimming the badge would

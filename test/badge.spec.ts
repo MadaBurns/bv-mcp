@@ -65,6 +65,23 @@ describe('badge', () => {
 				expect(gradeBadge('D', { attempted: 19, completed: 11 })).toContain('#fe7d37');
 			});
 
+			it('annotates a scan that read SPF only in part, and says so in its title', () => {
+				const full = { attempted: 19, completed: 19 };
+				const svg = gradeBadge('A', full, true);
+				expect(svg).toContain('>A partial<');
+				expect(svg).toContain('<title>DNS Security: A — SPF was only partly read</title>');
+				expect(svg).toContain('aria-label="DNS Security: A — SPF was only partly read"');
+				expect(svg).toContain('#4c1');
+				expect(gradeBadge('A', full, false)).toBe(gradeBadge('A'));
+				expect(gradeBadge(null, full, true)).toBe(gradeBadge(null));
+			});
+
+			it('gives both reasons when checks are missing and SPF was partly read', () => {
+				expect(gradeBadge('D', { attempted: 19, completed: 17 }, true)).toContain(
+					'<title>DNS Security: D — 17 of 19 checks measured, SPF was only partly read</title>',
+				);
+			});
+
 			it('does NOT annotate a fully measured scan', () => {
 				const svg = gradeBadge('A+', { attempted: 19, completed: 19 });
 

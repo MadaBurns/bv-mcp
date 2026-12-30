@@ -11,6 +11,7 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 ### Changed
 
 - The `scan` and `batch` commands exit with code 4, incomplete evidence, when SPF was only partly read. They exited 0 before, so a pipeline can start to fail on a domain whose include never answers. `drift save` does the same, and `drift compare` refuses such a scan as its baseline.
+- The grade badge shows `partial` when SPF was only partly read, and its title says so. The grade and colour stay the same.
 
 ### Fixed
 
