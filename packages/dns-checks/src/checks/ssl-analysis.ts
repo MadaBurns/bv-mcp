@@ -191,13 +191,19 @@ export function getRobotsDisallowedFinding(domain: string, scope: RobotsDisallow
 	);
 }
 
-/** The plain address was asked, but its answer, or the lack of one, says nothing about a redirect. Never a penalty. */
-export function getHttpRedirectNotAssessedFinding(reason: string, metadata: Record<string, unknown>): Finding {
-	return createFinding('ssl', 'HTTP to HTTPS redirect not assessed', 'info', `${reason}, so the redirect to HTTPS was not checked.`, {
-		inconclusive: true,
-		confidence: 'heuristic',
-		...metadata,
-	});
+/**
+ * The plain address was asked, but its answer, or the lack of one, says nothing about a redirect.
+ * Never a penalty. `checkSSL` asks it only after HTTPS was measured, and the text says so, because
+ * the check's verdict is `not_assessed` when this is its only finding.
+ */
+export function getHttpRedirectNotAssessedFinding(domain: string, reason: string, metadata: Record<string, unknown>): Finding {
+	return createFinding(
+		'ssl',
+		'HTTP to HTTPS redirect not assessed',
+		'info',
+		`HTTPS was measured. Whether http://${domain} redirects to HTTPS is unknown, because ${reason}.`,
+		{ inconclusive: true, confidence: 'heuristic', ...metadata },
+	);
 }
 
 export function getHttpRedirectFindings(domain: string, status: number, location: string | null): Finding[] {
@@ -208,7 +214,7 @@ export function getHttpRedirectFindings(domain: string, status: number, location
 	const noContent = isNoContentStatus(status);
 	if (noContent || isRefusedHeadStatus(status)) {
 		return [
-			getHttpRedirectNotAssessedFinding(`http://${domain} answered with status ${status}, which shows neither a page nor a redirect`, {
+			getHttpRedirectNotAssessedFinding(domain, `it answered with status ${status}, which shows neither a page nor a redirect`, {
 				errorKind: noContent ? 'no_content' : 'blocked_probe',
 				status,
 			}),
@@ -216,7 +222,7 @@ export function getHttpRedirectFindings(domain: string, status: number, location
 	}
 
 	const target = redirectLocation(status, location);
-	if (target?.startsWith('https://')) {
+	if (target && URL.parse(target, `http://${domain}`)?.protocol === 'https:') {
 		return [];
 	}
 

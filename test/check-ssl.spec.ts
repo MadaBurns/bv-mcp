@@ -245,6 +245,28 @@ describe('checkSsl', () => {
 		},
 	);
 
+	it.each([['full'], ['compact']] as const)('says HTTPS was measured when only the plain address gave no answer (%s)', async (format) => {
+		const { formatCheckResult } = await import('../src/handlers/tool-formatters');
+		const verdictLine = (result: Awaited<ReturnType<typeof run>>) => formatCheckResult(result, format).split('\n')[1];
+		const answer = (https: () => Response) =>
+			vi.fn().mockImplementation(async (input: string | URL | Request) => {
+				const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+				if (url.endsWith('/robots.txt')) return new Response(null, { status: 404 });
+				if (url.startsWith('http://')) throw new TypeError('connection refused');
+				return https();
+			});
+
+		globalThis.fetch = answer(
+			() => new Response(null, { headers: { 'strict-transport-security': 'max-age=31536000; includeSubDomains' } }),
+		);
+		const measured = await run();
+		expect(measured).toMatchObject({ score: 100, passed: true, verdict: 'not_assessed' });
+		expect(verdictLine(measured)).toBe('**Verdict:** Partly assessed. HTTPS was measured, a redirect could not be checked');
+
+		globalThis.fetch = answer(() => new Response(null, { status: 503 }));
+		expect(verdictLine(await run())).toBe('**Verdict:** Not assessed');
+	});
+
 	describe('issue #972 — an unfingerprinted UA/TLS-based block completes the check with false findings', () => {
 		it.each([[401], [403], [429], [202]])(
 			'should NOT emit "No HSTS header" when the https:// probe returns a blocked %d with no headers',

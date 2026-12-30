@@ -228,6 +228,7 @@ describe('a plain address whose request fails', () => {
 		const result = await checkSSL('sample.net', failing(error));
 		expect(titles(result)).toEqual([PLAIN_UNSEEN]);
 		expect(result.findings[0]).toMatchObject({ severity: 'info', metadata: { inconclusive: true, errorKind } });
+		expect(result.findings[0].detail).toMatch(/^HTTPS was measured\. /);
 		expect(result).toMatchObject({ score: 100, verdict: 'not_assessed' });
 		expect(result.checkStatus).toBeUndefined();
 		// The raw error text comes from outside and is not repeated.
@@ -235,21 +236,45 @@ describe('a plain address whose request fails', () => {
 	});
 });
 
-describe('only the standard ports are followed', () => {
-	it.each([['https://sample.net:8443/'], ['https://www.sample.net:8443/'], ['http://www.sample.net:8080/']])(
-		'a later step to %s is an end that was not seen',
-		async (target) => {
-			const { asked, fetchFn } = site({
+describe('every redirect target is read the same way', () => {
+	const DROPS = ['http://sample.net/', 'http://host.sample.net:8080/', 'HTTP://host.sample.net/', 'HTTP://HOST.sample.net:8080/'];
+
+	it.each(DROPS)('a first step to %s is a drop, and it is not contacted', async (target) => {
+		const { asked, fetchFn } = site({ 'https://sample.net': () => to(target, HSTS) });
+		const result = await checkSSL('sample.net', fetchFn);
+		expect(titles(result)).toEqual(['HTTPS redirects to HTTP']);
+		expect(result.score).toBe(60);
+		expect(asked).toEqual(['https://sample.net']);
+	});
+
+	it.each(DROPS)('a later step to %s is the same drop with the same score', async (target) => {
+		const { asked, fetchFn } = site({
+			'https://sample.net': () => to('https://www.sample.net/', HSTS),
+			'https://www.sample.net/': () => to(target),
+		});
+		const result = await checkSSL('sample.net', fetchFn);
+		expect(titles(result)).toEqual(['HTTPS redirects to HTTP']);
+		expect(result.score).toBe(60);
+		expect(asked).toEqual(['https://sample.net', 'https://www.sample.net/']);
+	});
+
+	it.each<[string, Record<string, () => Response>]>([
+		['first', { 'https://sample.net': () => to('https://sample.net:8443/', HSTS) }],
+		[
+			'later',
+			{
 				'https://sample.net': () => to('https://www.sample.net/', HSTS),
-				'https://www.sample.net/': () => to(target),
-			});
-			const result = await checkSSL('sample.net', fetchFn);
-			expect(titles(result)).toEqual([CHAIN_UNSEEN]);
-			expect(result.findings[0].metadata?.redirectOutcome).toBe('nonstandard_port');
-			expect(result.score).toBe(100);
-			expect(asked).not.toContain(target);
-		},
-	);
+				'https://www.sample.net/': () => to('HTTPS://www.sample.net:8443/'),
+			},
+		],
+	])('a %s step to an encrypted address on another port is an end that was not seen', async (_step, answers) => {
+		const { asked, fetchFn } = site(answers);
+		const result = await checkSSL('sample.net', fetchFn);
+		expect(titles(result)).toEqual([CHAIN_UNSEEN]);
+		expect(result.findings[0].metadata?.redirectOutcome).toBe('nonstandard_port');
+		expect(result.score).toBe(100);
+		expect(asked.filter((url) => url.includes('8443'))).toEqual([]);
+	});
 
 	it.each([
 		['https://www.sample.net:443/', ALL_CLEAR],
@@ -261,6 +286,21 @@ describe('only the standard ports are followed', () => {
 			'https://www.sample.net/': () => page(),
 		});
 		expect(titles(await checkSSL('sample.net', fetchFn))).toEqual([title]);
+	});
+
+	it('a relative target stays on the address that gave it', async () => {
+		const { asked, fetchFn } = site({
+			'https://sample.net': () => to('https://www.sample.net/', HSTS),
+			'https://www.sample.net/': () => to('/en'),
+			'https://www.sample.net/en': () => page(),
+		});
+		expect(titles(await checkSSL('sample.net', fetchFn))).toEqual([ALL_CLEAR]);
+		expect(asked).toContain('https://www.sample.net/en');
+	});
+
+	it('a plain address that redirects to HTTPS in capitals is a good redirect', async () => {
+		const { fetchFn } = site({ 'https://sample.net': () => page(HSTS), 'http://sample.net': () => to('HTTPS://sample.net/') });
+		expect(titles(await checkSSL('sample.net', fetchFn))).toEqual([ALL_CLEAR]);
 	});
 });
 

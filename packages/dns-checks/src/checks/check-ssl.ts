@@ -254,14 +254,11 @@ async function checkHttps(
 				),
 			);
 		} else {
-			const location = redirectLocation(response.status, response.headers.get('location'));
-			const isDowngrade = location?.startsWith('http://') ?? false;
-			const isHttpsRedirect = !isDowngrade && location !== null;
-
-			const redirectTarget = isDowngrade ? (location ?? undefined) : undefined;
 			const hstsHeader = response.headers.get('strict-transport-security');
 
-			// HTTPS→HTTPS redirects are always followed, because a later hop can drop to http://.
+			// Every redirect target, first or later, is read by followHttpsRedirectChain, so the same
+			// address gives the same result at any step. HTTPS targets are always followed, because a
+			// later hop can drop to http://.
 			// HSTS on the redirect hop itself is complete evidence (it is where hstspreload.org
 			// requires the header), so it is analyzed directly and the end of the chain does not
 			// change it. When the hop lacks HSTS, the header may still live on the terminal response
@@ -272,57 +269,53 @@ async function checkHttps(
 			// configured" pass. So an unresolvable chain never scores an absence: without HSTS on
 			// the hop it routes to the inconclusive lane below, and with it the measured header
 			// keeps its score beside a finding that says the end was not seen.
-			if (!isHttpsRedirect) {
-				findings.push(...getHttpsFindings(domain, redirectTarget, hstsHeader));
+			//
+			// Bounded by what's LEFT of timeoutMs after the HEAD probe (and any GET fallback)
+			// already spent part of it (#1093) — HEAD + GET fallback + this chain share ONE
+			// total budget, the same contract #1088 established for HEAD+GET alone.
+			const remainingMs = Math.max(0, timeoutMs - (Date.now() - headStartedAt));
+			const followed = await followHttpsRedirectChain(response, `https://${domain}`, fetchFn, remainingMs);
+			// Terminal statuses that measure nothing: origin-unreachable / server error, an
+			// edge/WAF/rate-limit block (401/403/429/202 — issue #972), a refused HEAD (405), and
+			// the #806/#819 no-content statuses — the same classes the initial-response branches
+			// above route to the inconclusive lane, reached via a redirect instead of directly.
+			const terminalUnassessable =
+				followed.kind === 'final' && (isRefusedHeadStatus(followed.response.status) || isNoContentStatus(followed.response.status));
+			if (followed.kind === 'downgrade') {
+				// A step left HTTPS, the first one or a later one: the same critical finding.
+				findings.push(...getHttpsFindings(domain, followed.target, hstsHeader));
+			} else if (followed.kind === 'final' && !terminalUnassessable) {
+				findings.push(...getHttpsFindings(domain, undefined, hstsHeader ?? followed.response.headers.get('strict-transport-security')));
 			} else {
-				// Bounded by what's LEFT of timeoutMs after the HEAD probe (and any GET fallback)
-				// already spent part of it (#1093) — HEAD + GET fallback + this chain share ONE
-				// total budget, the same contract #1088 established for HEAD+GET alone.
-				const remainingMs = Math.max(0, timeoutMs - (Date.now() - headStartedAt));
-				const followed = await followHttpsRedirectChain(response, fetchFn, remainingMs);
-				// Terminal statuses that measure nothing: origin-unreachable / server error, an
-				// edge/WAF/rate-limit block (401/403/429/202 — issue #972), a refused HEAD (405), and
-				// the #806/#819 no-content statuses — the same classes the initial-response branches above route to
-				// the inconclusive lane, reached via a redirect instead of directly.
-				const terminalUnassessable =
-					followed.kind === 'final' && (isRefusedHeadStatus(followed.response.status) || isNoContentStatus(followed.response.status));
-				if (followed.kind === 'downgrade') {
-					// The chain left HTTPS mid-flight — same critical downgrade the first-hop
-					// `isDowngrade` branch scores, just discovered a hop later.
-					findings.push(...getHttpsFindings(domain, followed.target, hstsHeader));
-				} else if (followed.kind === 'final' && !terminalUnassessable) {
-					findings.push(...getHttpsFindings(domain, undefined, hstsHeader ?? followed.response.headers.get('strict-transport-security')));
+				// Chain cut (fetch failure / hop cap / unassessable terminal status). Without HSTS
+				// on the first hop it was never measured, so exclude the category (#638 law — a cut
+				// probe must not be recorded as absence) instead of scoring "No HSTS header" from a
+				// hop nobody would ever land on. With it, the header was measured and stays scored;
+				// the finding below keeps the unseen end from reading as a clean pass.
+				if (hstsHeader === null) {
+					inconclusive = followed.kind === 'unresolved' && followed.reason === 'timeout' ? 'timeout' : 'error';
 				} else {
-					// Chain cut (fetch failure / hop cap / unassessable terminal status). Without HSTS
-					// on the first hop it was never measured, so exclude the category (#638 law — a cut
-					// probe must not be recorded as absence) instead of scoring "No HSTS header" from a
-					// hop nobody would ever land on. With it, the header was measured and stays scored;
-					// the finding below keeps the unseen end from reading as a clean pass.
-					if (hstsHeader === null) {
-						inconclusive = followed.kind === 'unresolved' && followed.reason === 'timeout' ? 'timeout' : 'error';
-					} else {
-						findings.push(...getHttpsFindings(domain, undefined, hstsHeader));
-					}
-					// A cut chain or a no-content terminal is transient; a terminal 0/5xx is the
-					// origin-persistent class (same split as the first-hop branches above).
-					transient = followed.kind !== 'final' || isNoContentStatus(followed.response.status);
-					findings.push(
-						createFinding(
-							'ssl',
-							'HTTPS redirect chain not assessable',
-							'info',
-							hstsHeader === null
-								? `https://${domain} redirects to another HTTPS URL, and the redirect chain could not be followed to a final response, so HSTS posture could not be verified.`
-								: `https://${domain} redirects to another HTTPS URL, and the redirect chain could not be followed to a final response, so a later step down to HTTP could not be ruled out.`,
-							{
-								inconclusive: true,
-								confidence: 'heuristic',
-								errorKind: 'redirect_chain_unresolved',
-								redirectOutcome: followed.kind === 'unresolved' ? followed.cause : 'terminal_unassessable',
-							},
-						),
-					);
+					findings.push(...getHttpsFindings(domain, undefined, hstsHeader));
 				}
+				// A cut chain or a no-content terminal is transient; a terminal 0/5xx is the
+				// origin-persistent class (same split as the first-hop branches above).
+				transient = followed.kind !== 'final' || isNoContentStatus(followed.response.status);
+				findings.push(
+					createFinding(
+						'ssl',
+						'HTTPS redirect chain not assessable',
+						'info',
+						hstsHeader === null
+							? `https://${domain} redirects to another HTTPS URL, and the redirect chain could not be followed to a final response, so HSTS posture could not be verified.`
+							: `https://${domain} redirects to another HTTPS URL, and the redirect chain could not be followed to a final response, so a later step down to HTTP could not be ruled out.`,
+						{
+							inconclusive: true,
+							confidence: 'heuristic',
+							errorKind: 'redirect_chain_unresolved',
+							redirectOutcome: followed.kind === 'unresolved' ? followed.cause : 'terminal_unassessable',
+						},
+					),
+				);
 			}
 		}
 	} catch (err) {
@@ -360,8 +353,8 @@ type RedirectChainResult =
  * Follow an HTTPS→HTTPS redirect chain to its terminal response, to see a later drop to http://
  * and to read HSTS from the page users actually land on. Mirrors `followRedirects` in
  * check-http-security, with one deliberate divergence: where that check analyzes whatever
- * headers it holds when a chain breaks, this one reports `unresolved` so the caller can route to the inconclusive lane —
- * check-ssl's HSTS verdict is scored, and a broken chain measured nothing.
+ * headers it holds when a chain breaks, this one reports `unresolved` so the caller can route to
+ * the inconclusive lane — check-ssl's HSTS verdict is scored, and a broken chain measured nothing.
  *
  * SSRF note (same contract as check-http-security's follower): each hop's target hostname is
  * attacker-controlled (`Location:` header). Callers must pass a `fetchFn` that validates the
@@ -369,7 +362,12 @@ type RedirectChainResult =
  * Embedders that pass raw `fetch` are responsible for their own SSRF protection. The port is
  * limited here, for every caller: a `Location:` may not steer the scanner to other services.
  */
-async function followHttpsRedirectChain(response: Response, fetchFn: FetchFunction, budgetMs: number): Promise<RedirectChainResult> {
+async function followHttpsRedirectChain(
+	response: Response,
+	startUrl: string,
+	fetchFn: FetchFunction,
+	budgetMs: number,
+): Promise<RedirectChainResult> {
 	// ONE deadline for the whole chain, not a fresh timeout per hop — and, since #1093, that
 	// budget is what's LEFT of the check's total timeoutMs after the HEAD probe (and any GET
 	// fallback) already spent part of it, not a fresh copy of it: HEAD + GET fallback + chain
@@ -379,6 +377,7 @@ async function followHttpsRedirectChain(response: Response, fetchFn: FetchFuncti
 	const deadlineAt = Date.now() + budgetMs;
 	const chainSignal = AbortSignal.timeout(budgetMs);
 	let current = response;
+	let currentUrl = startUrl;
 	for (let hop = 0; ; hop++) {
 		const location = redirectLocation(current.status, current.headers.get('location'));
 		// A non-redirect (or a redirect with no Location, which delivers its own headers)
@@ -387,14 +386,15 @@ async function followHttpsRedirectChain(response: Response, fetchFn: FetchFuncti
 
 		let next: URL;
 		try {
-			next = new URL(location, current.url || undefined);
+			next = new URL(location, currentUrl);
 		} catch {
 			return { kind: 'unresolved', reason: 'error', cause: 'invalid_redirect' };
 		}
-		if (next.protocol !== 'http:' && next.protocol !== 'https:') return { kind: 'unresolved', reason: 'error', cause: 'invalid_redirect' };
-		// `URL` drops the scheme's own port (80, 443), so any port left is a non-standard one.
-		if (next.port !== '') return { kind: 'unresolved', reason: 'error', cause: 'nonstandard_port' };
+		// Before the port limit: the Location alone proves the drop, on any port, without a request.
 		if (next.protocol === 'http:') return { kind: 'downgrade', target: next.href };
+		if (next.protocol !== 'https:') return { kind: 'unresolved', reason: 'error', cause: 'invalid_redirect' };
+		// `URL` drops the scheme's own port (443), so any port left is a non-standard one.
+		if (next.port !== '') return { kind: 'unresolved', reason: 'error', cause: 'nonstandard_port' };
 		// Checked after the drop above, which the last answer shows without another request.
 		if (hop === MAX_REDIRECT_HOPS) return { kind: 'unresolved', reason: 'error', cause: 'hop_cap' };
 
@@ -408,7 +408,8 @@ async function followHttpsRedirectChain(response: Response, fetchFn: FetchFuncti
 		try {
 			// Release the abandoned hop's body so workerd doesn't cancel a stalled stream.
 			void current.body?.cancel().catch(() => undefined);
-			current = await fetchFn(next.href, {
+			currentUrl = next.href;
+			current = await fetchFn(currentUrl, {
 				method: 'HEAD',
 				redirect: 'manual',
 				signal: chainSignal,
@@ -436,7 +437,7 @@ async function checkHttpRedirect(domain: string, fetchFn: FetchFunction, timeout
 		// is said, though: silence would read as a redirect that was checked and found good.
 		const failure = operationFailure(err);
 		return [
-			getHttpRedirectNotAssessedFinding(`The scanner got no answer from http://${domain}`, {
+			getHttpRedirectNotAssessedFinding(domain, 'the scanner got no answer there', {
 				errorKind: failure === 'timeout' || failure === 'robots_disallowed' ? failure : 'transport_error',
 			}),
 		];
