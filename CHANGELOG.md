@@ -8,18 +8,23 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
-Programs that read only `regressions` from `analyze_drift`: some entries moved from there to the new field `newlyMeasured`. They are SPF problems that the earlier scan could not have shown. Read that field too, and handle its entries as open problems of unknown age. It is present only when it has entries. A problem is listed there once: the next comparison of two complete scans does not repeat it.
+Programs that pass their own baseline to `analyze_drift`: some baselines that were accepted before are now refused. See the last two entries under Fixed.
+
+### Added
+
+- `analyze_drift` marks an SPF problem in `regressions` with `"evidence": "incomplete_before"` when the earlier scan could not read all of SPF and may have missed it. Both text formats add: "Part of SPF could not be read last time, so this may be older." The mark is a caution, not a finding about the cause: a problem that is new can carry it too. It does not change the verdict, and every new problem stays in `regressions`.
+- `analyze_drift` names what SPF could not read in the current scan, in its text and in the new field `unreadSpfTargets`.
 
 ### Changed
 
 - The grade badge shows `partial` when SPF was only partly read, and its title says so. The grade and colour stay the same.
-- `analyze_drift` names what SPF could not read in the current scan, in its text and in the new field `unreadSpfTargets`.
+- `unreadSpfTargets` in `scan_domain` gives each name once and without a dot at the end. A target that is not a DNS name is given as `unknown`.
 
 ### Fixed
 
-- `analyze_drift` no longer calls an SPF problem new when it rests on an include, redirect or host that the earlier scan could not read. It lists the problem in `newlyMeasured` and answers `inconclusive` unless something else got worse. A change in the domain's own SPF record, such as a removed record, a second record or its own `+all`, stays in `regressions`. So does a new problem beside a name that neither scan could read. When the cause cannot be told, the problem counts as newly measured. One case is still listed as new: a problem that an unread include with a qualifier, such as `?include:`, had hidden.
-- `analyze_drift` refuses a baseline whose `unreadSpfTargets` is not a list of names, and says so. It read such a baseline as a complete scan before.
 - When SPF was read only in part, a new problem of medium severity or higher now gives `regressing`, or `mixed` beside a fix. Medium problems gave `inconclusive` before.
+- `analyze_drift` refuses a baseline whose `unreadSpfTargets` is not a list of DNS names, and says so. Earlier versions accepted text that is not a name, and read a value that is not a list as a complete scan. A scan saved by 3.142.1 or 3.142.2 is refused too when it lists a name with a dot at the end or a target that is not a name. Take a new scan in that case.
+- `analyze_drift` refuses a baseline without usable `categoryScores`, and says so. Earlier versions accepted it and then left out every new problem, even an SPF record with its own `+all`.
 
 ## [3.142.2] - 2026-12-31
 

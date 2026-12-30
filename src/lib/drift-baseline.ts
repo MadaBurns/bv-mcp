@@ -21,12 +21,17 @@ export interface SavedScanLike {
 	timestamp?: unknown;
 }
 
+const isPlainObject = (value: unknown): value is object => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** A category without a score was not measured, which a baseline says by leaving it out. */
+const measuredScores = (scores: object) => Object.fromEntries(Object.entries(scores).filter(([, score]) => score !== null));
+
 export function driftBaselineFromScan(scan: SavedScanLike): Record<string, unknown> | null {
 	if (scan.score === null || scan.grade === null) return null;
 	return {
 		overall: scan.score,
 		grade: scan.grade,
-		categoryScores: Object.fromEntries(Object.entries(scan.categoryScores).filter((entry): entry is [string, number] => entry[1] !== null)),
+		categoryScores: measuredScores(scan.categoryScores),
 		findings: scan.findings,
 		// Kept when malformed too, so that the gate refuses it instead of reading it as a complete scan.
 		...(scan.unreadSpfTargets !== undefined ? { unreadSpfTargets: scan.unreadSpfTargets } : {}),
@@ -36,17 +41,18 @@ export function driftBaselineFromScan(scan: SavedScanLike): Record<string, unkno
 
 /**
  * Normalise caller-supplied baseline JSON: a parsed object with a numeric `score` and no
- * `overall` is treated as a saved scan result. Anything else is returned unchanged.
+ * `overall` is treated as a saved scan result. In any other object only the categories without
+ * a score are left out.
  */
 export function normalizeDriftBaselineInput(parsed: unknown): unknown {
 	if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return parsed;
 	const obj = parsed as Record<string, unknown>;
-	if (obj.overall !== undefined || typeof obj.score !== 'number') return parsed;
+	const categoryScores = isPlainObject(obj.categoryScores) ? measuredScores(obj.categoryScores) : {};
+	if (obj.overall !== undefined || typeof obj.score !== 'number')
+		return isPlainObject(obj.categoryScores) ? { ...obj, categoryScores } : parsed;
 	// Never invent an empty findings list: without the saved findings every current finding would
 	// read as new. Leave the input as it is so the gate refuses it.
 	if (!Array.isArray(obj.findings)) return parsed;
-	const categoryScores =
-		typeof obj.categoryScores === 'object' && obj.categoryScores !== null ? (obj.categoryScores as Record<string, number | null>) : {};
 	return (
 		driftBaselineFromScan({
 			score: obj.score,

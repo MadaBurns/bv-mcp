@@ -44,10 +44,9 @@ describe('analyzeDrift', () => {
 				score: 80, grade: 'B', findings: [], categoryScores: { spf: 100 }, unreadSpfTargets: partial.unreadSpfTargets,
 			}) as ScanScore;
 			const observed = computeDrift('example.com', saved, baseline);
-			expect(observed.newlyMeasured?.map((f) => f.title)).toEqual([throughInclude.title]);
-			expect(observed.regressions).toEqual([]);
+			expect(observed.regressions).toMatchObject([{ title: throughInclude.title, evidence: 'incomplete_before' }]);
 			expect(observed.scoreDelta).toBeNull();
-			expect(observed.classification).toBe('inconclusive');
+			expect(observed.classification).toBe('regressing');
 			expect(computeDrift('example.com', baseline, { ...partial, unreadSpfTargets: [] }).scoreDelta).toBe(20);
 		});
 
@@ -59,28 +58,29 @@ describe('analyzeDrift', () => {
 			});
 			const now = (findings: Finding[]) => makeScanScore(60, 'D+', { spf: 0, dmarc: 100 }, findings);
 
-			it('shows an SPF problem as newly measured, not as new', () => {
-				const report = computeDrift('example.com', before(), now([open]));
-				expect(report.classification).toBe('inconclusive');
-				expect(report.regressions).toEqual([]);
+			it('keeps an SPF problem in the regressions and says that it may be older', () => {
+				const report = computeDrift('example.com', before(), now([open, noDmarc]));
+				expect(report.classification).toBe('regressing');
+				expect(report.regressions.map((f) => [f.title, f.evidence])).toEqual([
+					[open.title, 'incomplete_before'],
+					[noDmarc.title, undefined],
+				]);
+				expect(report.regressions[1]).not.toHaveProperty('evidence');
 				for (const format of ['full', 'compact'] as const) {
 					const text = formatDriftReport(report, format);
-					expect(text).toMatch(/Newly measured, not proven new[^]*\[CRITICAL\][^]*Permissive SPF: \+all/);
-					expect(text).not.toMatch(/New Findings|New issues|No individual finding changes/);
+					const [marked, unmarked] = [text.indexOf('Permissive SPF: +all'), text.indexOf(noDmarc.title)];
+					const note = text.indexOf('Part of SPF could not be read last time, so this may be older.');
+					expect(marked).toBeGreaterThan(-1);
+					expect(note).toBeGreaterThan(marked);
+					expect(unmarked).toBeGreaterThan(note);
+					expect(text.split('may be older')).toHaveLength(2);
 				}
 			});
 
-			it('stays inconclusive when something else was fixed', () => {
+			it('is mixed when something else was fixed', () => {
 				const report = computeDrift('example.com', before([noDmarc]), now([open]));
 				expect(report.improvements.map((f) => f.title)).toEqual([noDmarc.title]);
-				expect(report.classification).toBe('inconclusive');
-			});
-
-			it('is regressing when a problem outside SPF is new', () => {
-				const report = computeDrift('example.com', before(), now([open, noDmarc]));
-				expect(report.regressions.map((f) => f.title)).toEqual([noDmarc.title]);
-				expect(report.newlyMeasured?.map((f) => f.title)).toEqual([open.title]);
-				expect(report.classification).toBe('regressing');
+				expect(report.classification).toBe('mixed');
 			});
 
 			it('is regressing when a medium problem outside SPF is new', () => {
@@ -88,23 +88,10 @@ describe('analyzeDrift', () => {
 				expect(report.classification).toBe('regressing');
 			});
 
-			it('goes by the name that an include finding is about', () => {
-				const target = (name: string): Finding => ({
-					...makeFinding('spf', 'SPF include points to a name without SPF', 'low'),
-					detail: `The SPF include target ${name} publishes no SPF policy.`,
-					metadata: { includeDomains: ['include.example.com', 'read.example.com'] },
-				});
-				const measured = (name: string) => computeDrift('example.com', before(), now([target(name)])).newlyMeasured?.length ?? 0;
-				expect(measured('include.example.com')).toBe(1);
-				expect(measured('read.example.com')).toBe(0);
-				// Named by neither record we know: it may stand behind the unread include.
-				expect(measured('deeper.example.com')).toBe(1);
-			});
-
 			it('is regressing when the earlier scan read all of SPF', () => {
 				const report = computeDrift('example.com', before([], []), now([open]));
 				expect(report.regressions.map((f) => f.title)).toEqual([open.title]);
-				expect(report).not.toHaveProperty('newlyMeasured');
+				expect(report.regressions[0]).not.toHaveProperty('evidence');
 				expect(report.classification).toBe('regressing');
 			});
 		});

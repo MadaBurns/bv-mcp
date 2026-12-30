@@ -16,9 +16,9 @@ import { hasUnreadSpfTargets, isUnreadSpfMarker } from '../lib/scan-coverage';
  */
 
 import type { OutputFormat } from '../handlers/tool-args';
-import { declaredMissingControl, type Finding, type ScanScore } from '@blackveil/dns-checks/scoring';
+import { CATEGORY_DISPLAY_WEIGHTS, declaredMissingControl, type Finding, type ScanScore } from '@blackveil/dns-checks/scoring';
 import { sanitizeOutputText } from '../lib/output-sanitize';
-import { isUnread, restsOnUnreadSpf, unreadParts, unreadSpfNoteFor } from '../lib/partly-measured';
+import { isUnread, mayHaveBeenUnread, unreadParts, unreadSpfNoteFor } from '../lib/partly-measured';
 import { isGraded } from '../lib/scoring';
 // The leaf module, not the `scan/format-report` re-export: that re-export drags the
 // scan orchestrator's import graph in for one string constant.
@@ -36,6 +36,8 @@ export interface DriftFinding {
 	title: string;
 	severity: string;
 	detail: string;
+	/** On a regression that the baseline scan may have missed because it could not read all of SPF, so that it may be older. */
+	evidence?: 'incomplete_before';
 }
 
 /** Full drift analysis report. */
@@ -72,8 +74,6 @@ export interface DriftReport {
 	regressions: DriftFinding[];
 	/** Empty if either scan is ungraded. */
 	changed: Array<DriftFinding & { previousSeverity: string }>;
-	/** SPF issues in the current scan only that rest on a name the baseline scan could not look up. They may be older. Absent when there are none. */
-	newlyMeasured?: DriftFinding[];
 	/** Names the current SPF check could not look up. Absent when it read everything. */
 	unreadSpfTargets?: string[];
 	/** When the baseline was scanned, or `null` when the baseline carries no usable timestamp. */
@@ -128,6 +128,17 @@ export function isUsableDriftBaseline(value: unknown): value is ScanScore & { ov
 	return Array.isArray(candidate.findings);
 }
 
+/**
+ * True when the baseline has a score for at least one category that scans measure, and no score that
+ * is not a number. A comparison leaves out every category that one side did not measure, so without
+ * these scores it would find nothing, whatever the domain shows now.
+ */
+export function hasCategoryScores({ categoryScores }: { categoryScores?: unknown }): boolean {
+	if (typeof categoryScores !== 'object' || categoryScores === null) return false;
+	const known = Object.keys(categoryScores).some((category) => Object.hasOwn(CATEGORY_DISPLAY_WEIGHTS, category));
+	return known && Object.values(categoryScores).every(Number.isFinite);
+}
+
 /** Severity rank for comparing two severities (higher = worse). Unknown severities rank 0. */
 const SEVERITY_RANK: Record<string, number> = { info: 0, low: 1, medium: 2, high: 3, critical: 4 };
 
@@ -177,26 +188,25 @@ export function classifyDrift(scoreDelta: number | null, newCriticalHighCount: n
  * Compute drift between a baseline and current ScanScore.
  *
  * Matches findings by `category + title`. New issues (in current but not baseline)
- * are regressions, except SPF issues that rest on a name the baseline could not look up;
- * vanished issues (in baseline but not current) are improvements.
+ * are regressions, always: one that the baseline may have missed carries a mark and counts the same.
+ * Vanished issues (in baseline but not current) are improvements.
  * `info` findings are observations ("SPF record configured"), not issues, so neither
  * list carries them. A category whose control the current scan measured as absent
  * resolves nothing: the old record's weaknesses vanished with the record. Neither does an
  * issue the current scan could not look up.
  * Same finding with different severity is reported as changed.
  *
- * @param current - The later scan. `spfRecord` is the domain's own record, when there is exactly one.
  * @param baselineTakenAt - When the baseline was scanned; untrusted, may be anything.
  */
 export function computeDrift(
 	domain: string,
 	baseline: ScanScore & { unreadSpfTargets?: unknown },
-	current: ScanScore & { unreadSpfTargets?: string[]; spfRecord?: string },
+	current: ScanScore & { unreadSpfTargets?: string[] },
 	baselineTakenAt?: unknown,
 ): DriftReport {
 	const unreadCurrentSpf = hasUnreadSpfTargets(current);
-	const partialSpf = unreadCurrentSpf || hasUnreadSpfTargets(baseline);
-	const spfReadings = { domain, before: baseline.unreadSpfTargets, now: current.unreadSpfTargets, ownRecord: current.spfRecord };
+	const unreadBaselineSpf = hasUnreadSpfTargets(baseline);
+	const partialSpf = unreadCurrentSpf || unreadBaselineSpf;
 	const now = Date.now();
 	const takenAt = typeof baselineTakenAt === 'string' ? Date.parse(baselineTakenAt) : Number.NaN;
 	const hasTakenAt = Number.isFinite(takenAt) && takenAt <= now;
@@ -225,7 +235,6 @@ export function computeDrift(
 	const categoryDeltas: DriftReport['categoryDeltas'] = {};
 	const improvements: DriftFinding[] = [];
 	const regressions: DriftFinding[] = [];
-	const newlyMeasured: DriftFinding[] = [];
 	const changed: DriftReport['changed'] = [];
 	/** Some of the score change comes from a check that one of the scans could not read in full. */
 	let pointsUncertain = false;
@@ -305,12 +314,17 @@ export function computeDrift(
 			if ((categoryDeltas[cat]?.delta ?? 0) > 0 && !improvements.some((f) => f.category === cat)) delete categoryDeltas[cat];
 		}
 
-		// Issues in current but not in baseline → regressions (new issues), unless the baseline could not have shown them
+		// Issues in current but not in baseline → regressions (new issues)
 		for (const [key, f] of currentMap) {
 			if (!baselineMap.has(key) && f.severity !== 'info') {
-				const mayBeOlder = f.category === 'spf' && restsOnUnreadSpf(f, spfReadings);
-				const list = mayBeOlder ? newlyMeasured : regressions;
-				list.push({ category: f.category, title: f.title, severity: f.severity, detail: f.detail });
+				const mayBeOlder = unreadBaselineSpf && mayHaveBeenUnread(f);
+				regressions.push({
+					category: f.category,
+					title: f.title,
+					severity: f.severity,
+					detail: f.detail,
+					...(mayBeOlder ? { evidence: 'incomplete_before' } : {}),
+				});
 			}
 		}
 	}
@@ -334,8 +348,8 @@ export function computeDrift(
 	const verdict = classifyDrift(comparableDelta, newCriticalHighCount, improvements.length);
 	// With SPF read only in part there is no score change to go by, so a new problem of medium severity
 	// or more decides by itself. The scans after this one no longer show it as a change.
-	const provenWorse = regressions.some((f) => (SEVERITY_RANK[f.severity] ?? 0) >= SEVERITY_RANK.medium);
-	const partialVerdict = !provenWorse ? 'inconclusive' : improvements.length > 0 ? 'mixed' : 'regressing';
+	const worse = regressions.some((f) => (SEVERITY_RANK[f.severity] ?? 0) >= SEVERITY_RANK.medium);
+	const partialVerdict = !worse ? 'inconclusive' : improvements.length > 0 ? 'mixed' : 'regressing';
 	const measuredVerdict = partialSpf && verdict === 'stable' ? partialVerdict : verdict;
 	const classification = bothGraded ? measuredVerdict : 'inconclusive';
 
@@ -348,7 +362,6 @@ export function computeDrift(
 		improvements,
 		regressions,
 		changed,
-		...(newlyMeasured.length > 0 ? { newlyMeasured } : {}),
 		...(current.unreadSpfTargets?.length ? { unreadSpfTargets: current.unreadSpfTargets } : {}),
 		baselineTimestamp: hasTakenAt ? new Date(takenAt).toISOString() : null,
 		baselineAgeSeconds: hasTakenAt ? Math.floor((now - takenAt) / 1000) : null,
@@ -356,7 +369,7 @@ export function computeDrift(
 	};
 }
 
-const NEWLY_MEASURED_NOTE = 'The earlier scan read SPF only in part, so it may have missed this.';
+const MAY_BE_OLDER_NOTE = 'Part of SPF could not be read last time, so this may be older.';
 
 /** Format a drift report as readable text for MCP clients. */
 export function formatDriftReport(report: DriftReport, format: OutputFormat = 'full'): string {
@@ -416,12 +429,8 @@ function formatDriftCompact(report: DriftReport): string {
 	}
 	if (report.regressions.length > 0) {
 		lines.push(
-			`New issues (${report.regressions.length}): ${report.regressions.map((f) => `[${f.severity.toUpperCase()}] ${sanitizeOutputText(f.title, 60)}`).join(', ')}`,
+			`New issues (${report.regressions.length}): ${report.regressions.map((f) => `[${f.severity.toUpperCase()}] ${sanitizeOutputText(f.title, 60)}${f.evidence ? ` (${MAY_BE_OLDER_NOTE})` : ''}`).join(', ')}`,
 		);
-	}
-	if (report.newlyMeasured?.length) {
-		const listed = report.newlyMeasured.map((f) => `[${f.severity.toUpperCase()}] ${sanitizeOutputText(f.title, 60)}`).join(', ');
-		lines.push(`Newly measured, not proven new (${report.newlyMeasured.length}): ${listed}. ${NEWLY_MEASURED_NOTE}`);
 	}
 	if (report.changed.length > 0) {
 		lines.push(
@@ -473,16 +482,7 @@ function formatDriftFull(report: DriftReport): string {
 		for (const f of report.regressions) {
 			lines.push(`- **[${f.severity.toUpperCase()}]** ${sanitizeOutputText(f.title, 120)}`);
 			if (f.detail) lines.push(`  ${sanitizeOutputText(f.detail, 200)}`);
-		}
-		lines.push('');
-	}
-
-	// Problems the earlier scan could not have shown
-	if (report.newlyMeasured?.length) {
-		lines.push('### 🔎 Newly measured, not proven new', NEWLY_MEASURED_NOTE);
-		for (const f of report.newlyMeasured) {
-			lines.push(`- **[${f.severity.toUpperCase()}]** ${sanitizeOutputText(f.title, 120)}`);
-			if (f.detail) lines.push(`  ${sanitizeOutputText(f.detail, 200)}`);
+			if (f.evidence) lines.push(`  ${MAY_BE_OLDER_NOTE}`);
 		}
 		lines.push('');
 	}
@@ -497,7 +497,7 @@ function formatDriftFull(report: DriftReport): string {
 	}
 
 	// Summary
-	if (report.improvements.length === 0 && report.regressions.length === 0 && report.changed.length === 0 && !report.newlyMeasured) {
+	if (report.improvements.length === 0 && report.regressions.length === 0 && report.changed.length === 0) {
 		lines.push('No individual finding changes detected.');
 	}
 

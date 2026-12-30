@@ -8,6 +8,8 @@ import { handleToolsCall } from '../src/handlers/tools';
 import { buildStructuredScanResult, scanDomain } from '../src/tools/scan-domain';
 import { toTenantScanSnapshot } from '../src/tenants/scan-snapshot';
 import type { DriftReport } from '../src/tools/analyze-drift';
+import { unreadSpfTargets } from '../src/lib/partly-measured';
+import { isUnreadSpfMarker } from '../src/lib/scan-coverage';
 import { createDohResponse, httpResponse, setupFetchMock } from './helpers/dns-mock';
 
 const { restore } = setupFetchMock();
@@ -23,7 +25,7 @@ afterEach(() => {
 	restore();
 });
 
-/** example.com publishes `record`; b.example answers its TXT lookup with `target`, and c.example with `other`. The address lookup of `down` fails. */
+/** example.com publishes `record`; b.example answers its TXT lookup with `target`, and c.example with `other`. The lookup `down`, such as `b.example A`, fails. */
 function mockDomain(record: string | string[], target: string | 'SERVFAIL', other = READ, down?: string) {
 	const zone: Record<string, string[]> = {
 		'example.com TXT': [record].flat().map((text) => `"${text}"`),
@@ -43,7 +45,7 @@ function mockDomain(record: string | string[], target: string | 'SERVFAIL', othe
 		const asked = url.searchParams.get('type') ?? 'A';
 		const label = Object.keys(TYPES).find((key) => key === asked || String(TYPES[key]) === asked) ?? asked;
 		const type = TYPES[label] ?? Number(asked);
-		if ((name === 'b.example' && target === 'SERVFAIL') || (name === down && label === 'A'))
+		if ((name === 'b.example' && target === 'SERVFAIL') || `${name} ${label}` === down)
 			return Promise.resolve(createDohResponse([{ name, type }], [], { status: 2 }));
 		const answers = (zone[`${name} ${label}`] ?? []).map((data) => ({ name, type, TTL: 300, data }));
 		return Promise.resolve(createDohResponse([{ name, type }], answers));
@@ -83,12 +85,13 @@ describe.each([
 		expect(unread).toBeUndefined();
 	});
 
-	it('is newly measured, not new, when the earlier scan could not read that name', async () => {
+	it('is a regression that may be older when the earlier scan could not read that name', async () => {
 		const baseline = JSON.stringify(buildStructuredScanResult(await scan(record, 'SERVFAIL')));
 		mockDomain(record, fault);
 		const args = { domain: 'example.com', baseline, force_refresh: true };
 		const report = (await handleToolsCall({ name: 'analyze_drift', arguments: args })).structuredContent;
-		expect(report).toMatchObject({ classification: 'inconclusive', regressions: [], newlyMeasured: [{ title }] });
+		expect(report?.regressions).toEqual([expect.objectContaining({ title, evidence: 'incomplete_before' })]);
+		expect(report).not.toHaveProperty('newlyMeasured');
 	});
 
 	it('is listed as not measured in the saved scan of a tenant', async () => {
@@ -98,185 +101,181 @@ describe.each([
 	});
 });
 
-/** Scan A cannot read b.example. B and C read everything and find the same DNS. */
-describe('three scans in a row, the first with an unread include', () => {
+/** The first scan cannot read all of SPF. The second one replaces it as the baseline of a third, which finds the same DNS. */
+describe('a new SPF problem after a scan that could not read all of SPF', () => {
 	type Zone = [record: string | string[], target: string, other?: string, down?: string];
 	const step = async (before: Zone, after: Zone) => {
 		const baseline = JSON.stringify(buildStructuredScanResult(await scan(...before)));
 		mockDomain(...after);
 		const args = { domain: 'example.com', baseline, force_refresh: true };
 		const report = (await handleToolsCall({ name: 'analyze_drift', arguments: args })).structuredContent as unknown as DriftReport;
-		const titles = (list: { title: string }[] = []) => list.map((f) => f.title);
-		return { verdict: report.classification, worse: titles(report.regressions), measured: titles(report.newlyMeasured) };
+		expect(report).not.toHaveProperty('newlyMeasured');
+		return {
+			verdict: report.classification,
+			worse: report.regressions.map((f) => f.title),
+			mayBeOlder: report.regressions.filter((f) => f.evidence === 'incomplete_before').map((f) => f.title),
+		};
 	};
-	const SAME = { verdict: 'stable', worse: [], measured: [] };
-	const BOTH = 'v=spf1 include:b.example include:c.example ~all';
 	const lookups = (count: number) => Array.from({ length: count }, (_, i) => `exists:n${i}.example`).join(' ');
+	/** The domain's record ends in `~all` after `terms`. */
+	const zone = (terms: string, target = READ, other = READ, down?: string): Zone => [`v=spf1 ${terms} ~all`, target, other, down];
+	const OPEN = 'v=spf1 ip4:0.0.0.0/0 -all';
+	const RANGE4 = 'Permissive SPF: every IPv4 address';
+	const RANGE6 = 'Permissive SPF: every IPv6 address';
+	const ALL = 'Permissive SPF: +all';
+	const MANY = 'Too many DNS lookups';
+	const LOOP = 'Circular SPF include detected';
+	const NO_SPF = 'SPF include points to a name without SPF';
+	const HOST_AND_INCLUDE = 'a:b.example/0 include:c.example';
+	const unreadHost = zone(HOST_AND_INCLUDE, READ, READ, 'b.example A');
+
+	it.each<[string, Zone, Zone, string[]]>([
+		// The names the first scan could not read hid nothing here, or not only this.
+		['an include opens IPv6 beside a host that was unread', unreadHost, zone(HOST_AND_INCLUDE, READ, 'v=spf1 ip6:::/0 -all'), [RANGE6]],
+		['an include needs too many lookups beside it', unreadHost, zone(HOST_AND_INCLUDE, READ, `v=spf1 ${lookups(11)} -all`), [RANGE4, MANY]],
+		['an include leads back beside it', unreadHost, zone(HOST_AND_INCLUDE, READ, 'v=spf1 include:example.com -all'), [RANGE4, LOOP]],
+		[
+			'the include changes to +all while the host of that name was unread',
+			zone('include:b.example a:b.example/0', READ, READ, 'b.example A'),
+			zone('include:b.example a:b.example/0', 'v=spf1 +all'),
+			[ALL],
+		],
+		[
+			'the unread mail host has no mail server, and another host is open',
+			zone('mx:b.example/0', READ, READ, 'b.example MX'),
+			zone('mx:b.example/0 a:c.example/0'),
+			[RANGE4],
+		],
+		[
+			'two unread hosts, one now without an address, and another host is open',
+			zone('a:b.example/0 a:d.example/0', 'SERVFAIL', READ, 'd.example A'),
+			zone('a:b.example/0 a:d.example/0 a:c.example/0', 'SERVFAIL'),
+			[RANGE4],
+		],
+		[
+			'two hosts that stay unread, and another host is open',
+			zone('a:b.example/0 a/0', 'SERVFAIL', READ, 'example.com A'),
+			zone('a:b.example/0 a/0 a:c.example/0', 'SERVFAIL', READ, 'example.com A'),
+			[RANGE4],
+		],
+		[
+			'a host that stays unread, and another is open',
+			zone('a:b.example/0', 'SERVFAIL'),
+			zone('a:b.example/0 a:c.example/0', 'SERVFAIL'),
+			[RANGE4],
+		],
+		[
+			'an include that was read each time',
+			zone('include:b.example include:c.example', 'SERVFAIL'),
+			zone('include:b.example include:c.example', READ, 'v=spf1 +all'),
+			[ALL],
+		],
+		['an own range beside the include', zone('include:b.example', 'SERVFAIL'), zone('include:b.example ip4:0.0.0.0/0'), [RANGE4]],
+		['another host than the unread one', zone('a:b.example/0', 'SERVFAIL'), zone('a:c.example/0'), [RANGE4]],
+		// The unread name hid these.
+		['+all behind the include', zone('include:b.example', 'SERVFAIL'), zone('include:b.example', 'v=spf1 +all'), [ALL]],
+		['an open range behind the include', zone('include:b.example', 'SERVFAIL'), zone('include:b.example', OPEN), [RANGE4]],
+		[
+			'a loop behind the include',
+			zone('include:b.example', 'SERVFAIL'),
+			zone('include:b.example', 'v=spf1 include:example.com -all'),
+			[LOOP],
+		],
+		[
+			'too many lookups behind the include',
+			zone('include:b.example', 'SERVFAIL'),
+			zone('include:b.example', `v=spf1 ${lookups(11)} -all`),
+			[MANY],
+		],
+		[
+			'nearly too many lookups behind the include',
+			zone('include:b.example', 'SERVFAIL'),
+			zone('include:b.example', `v=spf1 ${lookups(8)} -all`),
+			['SPF lookup budget near limit'],
+		],
+		['no SPF behind the include', zone('include:b.example', 'SERVFAIL'), zone('include:b.example', ''), [NO_SPF]],
+		['an open host', zone('a:b.example/0', 'SERVFAIL'), zone('a:b.example/0'), [RANGE4]],
+		['an open host written with capitals and a dot', zone('a:B.Example./0', 'SERVFAIL'), zone('a:B.Example./0'), [RANGE4]],
+		[
+			'+all behind an include after an unread one with a qualifier',
+			zone('?include:b.example include:c.example', 'SERVFAIL', 'v=spf1 +all'),
+			zone('?include:b.example include:c.example', READ, 'v=spf1 +all'),
+			[ALL],
+		],
+	])('is a regression that may be older: %s', async (_label, before, after, titles) => {
+		const first = await step(before, after);
+		expect(first.worse).toEqual(expect.arrayContaining(titles));
+		expect(first.mayBeOlder).toEqual(titles);
+		if (titles[0] !== NO_SPF) expect(['regressing', 'mixed']).toContain(first.verdict);
+		expect((await step(after, after)).worse).toEqual([]);
+	});
 
 	it.each<[string, Zone, string, string?]>([
 		['no record any more', [[], READ], 'No SPF record found'],
 		['a second record', [[INCLUDE, READ], READ], 'Multiple SPF records'],
-		['its own +all', ['v=spf1 include:b.example +all', READ], 'Permissive SPF: +all', 'mixed'],
+		['its own +all', ['v=spf1 include:b.example +all', READ], ALL, 'mixed'],
 		['no ending of its own', ['v=spf1 include:b.example', READ], "No 'all' mechanism", 'mixed'],
-		['an own range that is open, and no include', ['v=spf1 ip4:0.0.0.0/0 ~all', READ], 'Permissive SPF: every IPv4 address'],
-		['too many lookups of its own, and no include', [`v=spf1 ${lookups(11)} ~all`, READ], 'Too many DNS lookups'],
-	])('a change in the own record is a real change: %s', async (_label, changed, title, verdict = 'regressing') => {
-		expect(await step([INCLUDE, 'SERVFAIL'], changed)).toEqual({ verdict, worse: [title], measured: [] });
-		expect(await step(changed, changed)).toEqual(SAME);
+		['an own range that is too broad', zone('include:b.example ip4:192.0.0.0/8'), 'Overly broad IP range'],
+	])('carries no mark when only the own record can show it: %s', async (_label, changed, title, verdict = 'regressing') => {
+		expect(await step([INCLUDE, 'SERVFAIL'], changed)).toEqual({ verdict, worse: [title], mayBeOlder: [] });
+		expect(await step(changed, changed)).toEqual({ verdict: 'stable', worse: [], mayBeOlder: [] });
 	});
 
-	it.each<[string, Zone]>([
-		['Permissive SPF: +all', [INCLUDE, 'v=spf1 +all']],
-		['Permissive SPF: every IPv4 address', [INCLUDE, 'v=spf1 ip4:0.0.0.0/0 -all']],
-		['Circular SPF include detected', [INCLUDE, 'v=spf1 include:example.com -all']],
-		['Too many DNS lookups', [INCLUDE, `v=spf1 ${lookups(11)} -all`]],
-		['SPF lookup budget near limit', [INCLUDE, `v=spf1 ${lookups(8)} -all`]],
-		['SPF include points to a name without SPF', [INCLUDE, '']],
-	])('a problem inside the unread include is newly measured: %s', async (title, zone) => {
-		expect(await step([zone[0], 'SERVFAIL'], zone)).toEqual({ verdict: 'inconclusive', worse: [], measured: [title] });
-		expect(await step(zone, zone)).toEqual(SAME);
+	it('carries no mark when the earlier scan read all of SPF', async () => {
+		expect(await step([INCLUDE, READ], [INCLUDE, 'v=spf1 +all'])).toMatchObject({ worse: [ALL], mayBeOlder: [] });
 	});
 
-	/** `~all` with the terms given, while the address of `down` cannot be looked up. */
-	const failing = (terms: string, down: string): Zone => [`v=spf1 ${terms} ~all`, READ, READ, down];
+	it('shows a problem that another one had covered as soon as that one is fixed', async () => {
+		const both = zone(HOST_AND_INCLUDE, READ, 'v=spf1 ip6:::/0 -all');
+		expect((await step(unreadHost, both)).worse).toEqual([RANGE6]);
+		expect((await step(both, zone(HOST_AND_INCLUDE))).worse).toEqual([RANGE4]);
+	});
+});
 
-	it.each<[string, Zone, Zone, string, string?]>([
-		['+all after an unread a/0', failing('a/0', 'example.com'), ['v=spf1 +all', READ], 'Permissive SPF: +all', 'mixed'],
-		['+all beside the a/0 that was unread', failing('a/0', 'example.com'), ['v=spf1 a/0 +all', READ], 'Permissive SPF: +all', 'mixed'],
-		[
-			'an own range beside the include',
-			[INCLUDE, 'SERVFAIL'],
-			['v=spf1 include:b.example ip4:0.0.0.0/0 ~all', READ],
-			'Permissive SPF: every IPv4 address',
-		],
-		[
-			'an own a/0 beside the include',
-			[INCLUDE, 'SERVFAIL'],
-			['v=spf1 include:b.example a/0 ~all', READ],
-			'Permissive SPF: every IPv4 address',
-		],
-		[
-			'another host than the unread one',
-			failing('a:b.example/0', 'b.example'),
-			['v=spf1 a:c.example/0 ~all', READ],
-			'Permissive SPF: every IPv4 address',
-		],
-		[
-			'too many own lookups after an unread a/0',
-			failing('a/0', 'example.com'),
-			[`v=spf1 ${lookups(11)} ~all`, READ],
-			'Too many DNS lookups',
-		],
-		[
-			'too many own lookups beside the include',
-			[INCLUDE, 'SERVFAIL'],
-			[`v=spf1 include:b.example ${lookups(11)} ~all`, READ],
-			'Too many DNS lookups',
-		],
-		[
-			'an include of the domain itself',
-			[INCLUDE, 'SERVFAIL'],
-			['v=spf1 include:b.example include:example.com ~all', READ],
-			'Circular SPF include detected',
-		],
-	])(
-		'an own change that the unread name cannot have hidden is a real change: %s',
-		async (_label, before, changed, title, verdict = 'regressing') => {
-			expect(await step(before, changed)).toEqual({ verdict, worse: [title], measured: [] });
-			expect(await step(changed, changed)).toEqual(SAME);
-		},
-	);
-
+/** What a scan writes as unread is what the comparison accepts. */
+describe('the unread names that a scan writes', () => {
 	it.each([
-		['the domain itself', 'a/0', 'example.com'],
-		['another host', 'a:b.example/0', 'b.example'],
-		['another host, written with capitals and a dot', 'a:B.Example./0', 'b.example'],
-		['another host beside an include', 'a:b.example/0 include:c.example', 'b.example'],
-	])('an unchanged open range is newly measured when its host becomes readable: %s', async (_label, terms, down) => {
-		const same: Zone = [`v=spf1 ${terms} ~all`, READ];
-		const title = 'Permissive SPF: every IPv4 address';
-		expect(await step(failing(terms, down), same)).toEqual({ verdict: 'inconclusive', worse: [], measured: [title] });
-		expect(await step(same, same)).toEqual(SAME);
+		['b.example', 'b.example'],
+		['B.example.', 'b.example'],
+		['_spf.b-1.example', '_spf.b-1.example'],
+		['b.example/24', 'unknown'],
+		['b..example', 'unknown'],
+		['*.b.example', 'unknown'],
+		[`${'x'.repeat(64)}.example`, 'unknown'],
+	])('%s is written as %s', async (name, written) => {
+		expect(unreadSpfTargets([{ category: 'spf', metadata: { unreadableTargets: [name.toLowerCase()] } }])).toEqual([written]);
+		expect(isUnreadSpfMarker([written])).toBe(true);
 	});
 
-	const OPEN = 'v=spf1 ip4:0.0.0.0/0 -all';
-	const RANGE = 'Permissive SPF: every IPv4 address';
-	const own = (terms: string, other = READ, down?: string): Zone => [`v=spf1 ${terms}`, 'SERVFAIL', other, down];
-
-	it.each<[string, Zone, Zone, string, string?]>([
-		['a host', own('a:b.example/0 ~all'), own('a:b.example/0 a:c.example/0 ~all'), RANGE],
-		['a mail host', own('mx:b.example/0 ~all'), own('mx:b.example/0 mx:c.example/0 ~all'), RANGE],
-		['an include, and another opens a range', own('include:b.example ~all'), own('include:b.example include:c.example ~all', OPEN), RANGE],
-		['a redirect, and an include opens a range', own('redirect=b.example'), own('include:c.example redirect=b.example', OPEN), RANGE],
-		['a redirect, and a host opens a range', own('redirect=b.example'), own('a:c.example/0 redirect=b.example'), RANGE],
-		[
-			'an include, and another needs too many lookups',
-			own('include:b.example ~all'),
-			own('include:b.example include:c.example ~all', `v=spf1 ${lookups(11)} -all`),
-			'Too many DNS lookups',
-		],
-		[
-			'an include, and another leads back',
-			own('include:b.example ~all'),
-			own('include:b.example include:c.example ~all', 'v=spf1 include:example.com -all'),
-			'Circular SPF include detected',
-		],
-		[
-			'an include, and another names a domain without SPF',
-			own('include:b.example ~all'),
-			own('include:b.example include:c.example ~all', 'v=spf1 include:d.example -all'),
-			'SPF include points to a name without SPF',
-			'inconclusive',
-		],
-		[
-			'two hosts',
-			own('a:b.example/0 a/0 ~all', READ, 'example.com'),
-			own('a:b.example/0 a/0 a:c.example/0 ~all', READ, 'example.com'),
-			RANGE,
-		],
-		[
-			'one of two hosts, and the other is gone',
-			own('a:b.example/0 a/0 ~all', READ, 'example.com'),
-			own('a:b.example/0 a:c.example/0 ~all'),
-			RANGE,
-		],
-	])(
-		'a name that is still unread is not the cause of a new problem: %s',
-		async (_label, before, changed, title, verdict = 'regressing') => {
-			expect(await step(before, changed)).toEqual({ verdict, worse: [title], measured: [] });
-			expect(await step(changed, changed)).toMatchObject({ worse: [], measured: [] });
-		},
-	);
-
-	it.each<[string, Zone, Zone, string]>([
-		['the other of two hosts', own('a:b.example/0 a/0 ~all', READ, 'example.com'), own('a:b.example/0 a/0 ~all'), RANGE],
-		[
-			'the record of a name whose address stays unread',
-			own('include:b.example a:b.example/0 ~all'),
-			['v=spf1 include:b.example a:b.example/0 ~all', `v=spf1 ${lookups(11)} -all`, READ, 'b.example'],
-			'Too many DNS lookups',
-		],
-	])('a problem is newly measured when one name became readable and another did not: %s', async (_label, before, after, title) => {
-		expect(await step(before, after)).toEqual({ verdict: 'inconclusive', worse: [], measured: [title] });
-	});
-
-	it('an open range in a record too long to keep whole is newly measured, as its cause is not known', async () => {
-		const long = `v=spf1 ${Array.from({ length: 40 }, (_, i) => `ip4:192.0.2.${i}`).join(' ')} include:b.example ip4:0.0.0.0/0 ~all`;
-		expect(await step([INCLUDE, 'SERVFAIL'], [long, READ])).toMatchObject({
-			worse: ['TXT RRset exceeds UDP limit'],
-			measured: ['Permissive SPF: every IPv4 address'],
-		});
-	});
-
-	it('a problem inside an include that was read each time is a real change', async () => {
-		const opened: Zone = [BOTH, READ, 'v=spf1 +all'];
-		expect(await step([BOTH, 'SERVFAIL'], opened)).toEqual({ verdict: 'regressing', worse: ['Permissive SPF: +all'], measured: [] });
-		expect(await step(opened, opened)).toEqual(SAME);
+	it('names one name once', () => {
+		expect(unreadSpfTargets([{ category: 'spf', metadata: { unreadableTargets: ['b.example', 'b.example.'] } }])).toEqual(['b.example']);
 	});
 });
 
 describe('a baseline whose list of unread names is malformed', () => {
-	const MALFORMED = ['b.example', '', 7, true, null, {}, [7], [null], [''], ['  '], ['b.example', 7], [['b.example']]];
+	const MALFORMED = [
+		'b.example',
+		'',
+		7,
+		true,
+		null,
+		{},
+		[7],
+		[null],
+		[''],
+		['  '],
+		['b.example', 7],
+		[['b.example']],
+		['not a name'],
+		['b.example c.example'],
+		['b.example.'],
+		[' b.example'],
+		['b..example'],
+		['.b.example'],
+		['b.example/24'],
+		['b.example', 'c.example.'],
+		['x'.repeat(254)],
+	];
 	const compare = async (edit: (saved: Record<string, unknown>) => unknown) => {
 		const saved = JSON.parse(JSON.stringify(buildStructuredScanResult(await scan(INCLUDE, READ)))) as Record<string, unknown>;
 		const args = { domain: 'example.com', baseline: JSON.stringify(edit(saved)), force_refresh: true };
@@ -301,6 +300,57 @@ describe('a baseline whose list of unread names is malformed', () => {
 	it.each([[undefined], [[]], [['b.example']]])('is accepted when it is well formed: %j', async (marker) => {
 		for (const shape of [(saved: Record<string, unknown>) => saved, bare]) {
 			expect((await compare((saved) => ({ ...shape(saved), unreadSpfTargets: marker }))).refused).toBe(false);
+		}
+	});
+});
+
+describe('a baseline without usable category scores', () => {
+	const compare = async (saved: Record<string, unknown>) => {
+		const args = { domain: 'example.com', baseline: JSON.stringify(saved), force_refresh: true };
+		const result = await handleToolsCall({ name: 'analyze_drift', arguments: args });
+		return {
+			refused: result.isError === true,
+			text: JSON.stringify(result.content),
+			report: result.structuredContent as unknown as DriftReport,
+		};
+	};
+	const bare = ({ score, grade, categoryScores, findings }: Record<string, unknown>) => ({
+		overall: score,
+		grade,
+		categoryScores,
+		findings,
+	});
+	const saved = async () => JSON.parse(JSON.stringify(buildStructuredScanResult(await scan(INCLUDE, READ)))) as Record<string, unknown>;
+
+	it.each([
+		[undefined],
+		[null],
+		[{}],
+		[[]],
+		[[50]],
+		['spf'],
+		[{ spf: null }],
+		[{ spf: '100' }],
+		[{ spf: 100, dmarc: 'x' }],
+		[{ other: 100 }],
+	])('is refused with the reason: %j', async (categoryScores) => {
+		const complete = await saved();
+		mockDomain('v=spf1 +all', READ);
+		for (const shape of [(scanned: Record<string, unknown>) => scanned, bare]) {
+			const { refused, text } = await compare({ ...shape(complete), categoryScores });
+			expect(refused).toBe(true);
+			expect(text).toContain('Invalid baseline: categoryScores must give');
+		}
+	});
+
+	it('shows a direct +all when they are there, also beside a category that was not measured', async () => {
+		const complete = await saved();
+		mockDomain('v=spf1 +all', READ);
+		for (const shape of [(scanned: Record<string, unknown>) => scanned, bare]) {
+			const shaped = shape(complete);
+			const { report } = await compare({ ...shaped, categoryScores: { ...(shaped.categoryScores as object), ssl: null } });
+			expect(report.regressions.map((f) => f.title)).toContain('Permissive SPF: +all');
+			expect(report.categoryDeltas).not.toHaveProperty('ssl');
 		}
 	});
 });
