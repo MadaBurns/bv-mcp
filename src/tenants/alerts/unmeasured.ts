@@ -65,11 +65,13 @@ const PROBE_NOTES: ReadonlySet<string> = new Set([
 	'Similar DKIM key-strength findings consolidated',
 	'DNSSEC status not determined',
 	'Some mail servers could not be checked for DANE',
+	'HTTPS redirect chain not assessable',
+	'HTTP to HTTPS redirect not assessed',
 ]);
 
 /**
  * One stored scan of a domain: its findings, and what it did not measure. An entry is a category,
- * or `<category>:<part>` for one part of a check that read the others: a DKIM selector or a DANE finding.
+ * or `<category>:<part>` for one part of a check that read the others: a DKIM selector, or a DANE or website finding.
  */
 export interface StoredScan {
 	findings: readonly FindingRow[];
@@ -168,7 +170,7 @@ export function needsOlderScan(current: StoredScan, earlier: readonly StoredScan
  * known with it. `earlier` holds the domain's earlier scans, newest first, back to where
  * {@link needsOlderScan} is satisfied. Without any earlier scan every finding is new; a check
  * that no earlier scan measured has nothing to compare with and adds nothing, except a serious
- * SPF problem. One entry for each such problem is new, in the first scan that shows it.
+ * SPF or website problem. One entry for each such problem is new, in the first scan that shows it.
  */
 export function comparableFindings(current: StoredScan, earlier: readonly StoredScan[]): { current: FindingRow[]; baseline: FindingRow[] } {
 	const out = { current: [] as FindingRow[], baseline: [] as FindingRow[] };
@@ -182,19 +184,19 @@ export function comparableFindings(current: StoredScan, earlier: readonly Stored
 	for (const finding of findings.values()) {
 		let before: Known | undefined = earlier.length === 0 ? { rows: [], graded: true } : undefined;
 		for (const scan of [...earlier].reverse()) before = learn(before, scan, finding);
-		// A selector no earlier scan could read, beside others that were read: a fault first seen there is news.
-		const selector = partNeeds(finding.category, finding.title);
+		// A selector or plain address no earlier scan could read, beside others that were read: a fault first seen there is news.
+		const part = partNeeds(finding.category, finding.title);
 		if (
 			!before &&
-			finding.category === 'dkim' &&
+			(finding.category === 'dkim' || finding.category === 'ssl') &&
 			finding.severity !== 'info' &&
-			earlier.some((scan) => !completed(selector, scan) && completed([finding.category], scan))
+			earlier.some((scan) => !completed(part, scan) && completed([finding.category], scan))
 		) {
 			before = { rows: [], graded: true };
 		}
-		// One unread include leaves all of SPF unmeasured, for as long as it fails.
+		// One unread include leaves all of SPF unmeasured, for as long as it fails. So does a redirect whose end is hidden for the website.
 		const seenNow = current.findings.filter((row) => sameFinding(row, finding));
-		if (!before && finding.category === 'spf' && seenNow.some(isSerious)) {
+		if (!before && (finding.category === 'spf' || finding.category === 'ssl') && seenNow.some(isSerious)) {
 			before = { rows: seenNow.slice(1), graded: true };
 		}
 		const after = learn(before, current, finding);

@@ -7,6 +7,7 @@ import { IN_MEMORY_CACHE } from '../src/lib/cache';
 import { handleToolsCall } from '../src/handlers/tools';
 import { buildStructuredScanResult, scanDomain } from '../src/tools/scan-domain';
 import { toTenantScanSnapshot } from '../src/tenants/scan-snapshot';
+import { compareBaseline } from '../src/tools/compare-baseline';
 import type { DriftReport } from '../src/tools/analyze-drift';
 import { unreadSpfTargets } from '../src/lib/partly-measured';
 import { isUnreadSpfMarker } from '../src/lib/scan-coverage';
@@ -92,6 +93,20 @@ describe.each([
 		const report = (await handleToolsCall({ name: 'analyze_drift', arguments: args })).structuredContent;
 		expect(report?.regressions).toEqual([expect.objectContaining({ title, evidence: 'incomplete_before' })]);
 		expect(report).not.toHaveProperty('newlyMeasured');
+	});
+
+	it('does not meet a policy that needs SPF or limits critical findings while that name is unread', async () => {
+		const spfOnly = async (target: string) => {
+			const result = await scan(record, target);
+			const checks = result.checks.filter(({ category }) => category === 'spf');
+			return compareBaseline({ ...result, checks }, { require_spf: true, max_critical_findings: 0 });
+		};
+		expect(await spfOnly('SERVFAIL')).toMatchObject({
+			passed: null,
+			violations: [],
+			inconclusiveRules: ['require_spf', 'max_critical_findings'],
+		});
+		expect((await spfOnly(READ)).passed).toBe(true);
 	});
 
 	it('is listed as not measured in the saved scan of a tenant', async () => {

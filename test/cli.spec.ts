@@ -887,6 +887,19 @@ describe('blackveil CLI', () => {
 		expect(JSON.parse(h.stdout.join(''))).toMatchObject({ classification });
 	});
 
+	it('drift compare exits 4 when the end of an HTTPS redirect was not seen, whatever the verdict', async () => {
+		const drift = {
+			domain: 'example.com',
+			classification: 'regressing',
+			scoreDelta: null,
+			gradeChange: { from: 'A', to: 'B' },
+			timestamp,
+			redirectEndUnseen: true,
+		};
+		const h = harness({ baseline: await baselineEvidence({}) }, [toolResult(drift)]);
+		expect(await runCli(['drift', 'compare', 'example.com', '--baseline', 'baseline', '--format', 'json'], h)).toBe(4);
+	});
+
 	it('returns integrity failure before drift makes a remote request', async () => {
 		const h = harness({
 			baseline: JSON.stringify({

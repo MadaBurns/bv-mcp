@@ -18,7 +18,7 @@ import { hasUnreadSpfTargets, isUnreadSpfMarker } from '../lib/scan-coverage';
 import type { OutputFormat } from '../handlers/tool-args';
 import { CATEGORY_DISPLAY_WEIGHTS, declaredMissingControl, type Finding, type ScanScore } from '@blackveil/dns-checks/scoring';
 import { sanitizeOutputText } from '../lib/output-sanitize';
-import { isUnread, mayHaveBeenUnread, unreadParts, unreadSpfNoteFor } from '../lib/partly-measured';
+import { isRedirectEndUnseen, isUnread, mayHaveBeenUnread, unreadParts, unreadSpfNoteFor } from '../lib/partly-measured';
 import { isGraded } from '../lib/scoring';
 // The leaf module, not the `scan/format-report` re-export: that re-export drags the
 // scan orchestrator's import graph in for one string constant.
@@ -44,12 +44,12 @@ export interface DriftFinding {
 export interface DriftReport {
 	domain: string;
 	/**
-	 * `'inconclusive'` = a grade is missing or partial SPF prevents a verdict,
+	 * `'inconclusive'` = a grade is missing, or a partly read SPF or website check prevents a verdict,
 	 * so no drift statement can be made. Distinct from `'stable'`, which asserts
 	 * that a real measurement did not move.
 	 */
 	classification: DriftClassification;
-	/** Current score minus baseline score, or `null` if ungraded or SPF coverage is incomplete. */
+	/** Current score minus baseline score, or `null` if ungraded, if SPF coverage is incomplete, or if points came back only because a check was not read in full. */
 	scoreDelta: number | null;
 	/**
 	 * The CUSTOMER-FACING NIST 6-band letters, from `displayGradeFor` — the same
@@ -76,6 +76,8 @@ export interface DriftReport {
 	changed: Array<DriftFinding & { previousSeverity: string }>;
 	/** Names the current SPF check could not look up. Absent when it read everything. */
 	unreadSpfTargets?: string[];
+	/** True when a website change was left out because the current scan did not see where the HTTPS redirect ends. */
+	redirectEndUnseen?: true;
 	/** When the baseline was scanned, or `null` when the baseline carries no usable timestamp. */
 	baselineTimestamp: string | null;
 	/** Age of the baseline at report time, or `null` when `baselineTimestamp` is. */
@@ -201,11 +203,13 @@ export function classifyDrift(scoreDelta: number | null, newCriticalHighCount: n
 export function computeDrift(
 	domain: string,
 	baseline: ScanScore & { unreadSpfTargets?: unknown },
-	current: ScanScore & { unreadSpfTargets?: string[] },
+	current: ScanScore & { unreadSpfTargets?: string[]; redirectEndUnseen?: boolean },
 	baselineTakenAt?: unknown,
 ): DriftReport {
 	const unreadCurrentSpf = hasUnreadSpfTargets(current);
 	const unreadBaselineSpf = hasUnreadSpfTargets(baseline);
+	// A website check without a score has no findings here, so its scan says it on its own.
+	const endUnseenNow = current.redirectEndUnseen === true || isRedirectEndUnseen(unreadParts(current.findings ?? []));
 	const partialSpf = unreadCurrentSpf || unreadBaselineSpf;
 	const now = Date.now();
 	const takenAt = typeof baselineTakenAt === 'string' ? Date.parse(baselineTakenAt) : Number.NaN;
@@ -216,7 +220,7 @@ export function computeDrift(
 	const baselineGraded = isGraded(baseline);
 	const currentGraded = isGraded(current);
 	const bothGraded = baselineGraded && currentGraded;
-	const scoreDelta = baselineGraded && currentGraded && !partialSpf ? current.overall - baseline.overall : null;
+	const totalDelta = baselineGraded && currentGraded && !partialSpf ? current.overall - baseline.overall : null;
 	// The engine's `.grade` is the INTERNAL 9-band letter; every customer-visible
 	// letter routes through `displayGradeFor` (see `DriftReport.gradeChange`). It
 	// returns `null` for an ungraded scan, which `driftGradeText` renders as
@@ -238,6 +242,9 @@ export function computeDrift(
 	const changed: DriftReport['changed'] = [];
 	/** Some of the score change comes from a check that one of the scans could not read in full. */
 	let pointsUncertain = false;
+	/** Points came back only because a check was not read in full. */
+	let pointsWithheld = false;
+	let redirectEndUnseen = false;
 
 	if (bothGraded) {
 		// --- Category deltas (only changed categories) ---
@@ -312,9 +319,17 @@ export function computeDrift(
 		}
 
 		// The points an unread issue cost came back only because it was not read.
-		for (const cat of heldBack) {
-			if ((categoryDeltas[cat]?.delta ?? 0) > 0 && !improvements.some((f) => f.category === cat)) delete categoryDeltas[cat];
+		for (const cat of endUnseenNow ? [...heldBack, 'ssl'] : heldBack) {
+			if ((categoryDeltas[cat]?.delta ?? 0) > 0 && !improvements.some((f) => f.category === cat)) {
+				delete categoryDeltas[cat];
+				pointsWithheld = true;
+				if (cat === 'ssl') redirectEndUnseen ||= endUnseenNow;
+			}
 		}
+		// A website check that has a score in only one of the scans moves the total as well.
+		if (endUnseenNow && (heldBack.has('ssl') || notComparable.has('ssl'))) redirectEndUnseen = true;
+		if (redirectEndUnseen) pointsUncertain = pointsWithheld = true;
+		if (hasCategories && notComparable.has('ssl') && (totalDelta ?? 0) > 0) pointsWithheld = true;
 
 		// Issues in current but not in baseline → regressions (new issues)
 		for (const [key, f] of currentMap) {
@@ -344,7 +359,7 @@ export function computeDrift(
 
 	// Points that moved because a check was not read say nothing about the domain. When there may be
 	// such points, the score counts only in a direction that a category measured both times moved in.
-	const points = scoreDelta ?? 0;
+	const points = totalDelta ?? 0;
 	const measuredMove = Object.values(categoryDeltas).some(({ delta }) => delta * points > 0);
 	const comparableDelta = pointsUncertain && !measuredMove ? 0 : points;
 	const verdict = classifyDrift(comparableDelta, newCriticalHighCount, improvements.length);
@@ -352,25 +367,28 @@ export function computeDrift(
 	// or more decides by itself. The scans after this one no longer show it as a change.
 	const worse = regressions.some((f) => (SEVERITY_RANK[f.severity] ?? 0) >= SEVERITY_RANK.medium);
 	const partialVerdict = !worse ? 'inconclusive' : improvements.length > 0 ? 'mixed' : 'regressing';
-	const measuredVerdict = partialSpf && verdict === 'stable' ? partialVerdict : verdict;
+	const measuredVerdict = (partialSpf || redirectEndUnseen) && verdict === 'stable' ? partialVerdict : verdict;
 	const classification = bothGraded ? measuredVerdict : 'inconclusive';
 
 	return {
 		domain,
 		classification,
-		scoreDelta,
+		scoreDelta: pointsWithheld ? null : totalDelta,
 		gradeChange,
 		categoryDeltas,
 		improvements,
 		regressions,
 		changed,
 		...(current.unreadSpfTargets?.length ? { unreadSpfTargets: current.unreadSpfTargets } : {}),
+		...(redirectEndUnseen ? { redirectEndUnseen } : {}),
 		baselineTimestamp: hasTakenAt ? new Date(takenAt).toISOString() : null,
 		baselineAgeSeconds: hasTakenAt ? Math.floor((now - takenAt) / 1000) : null,
 		timestamp: new Date(now).toISOString(),
 	};
 }
 
+const REDIRECT_END_NOTE =
+	'This scan could not see where the HTTPS redirect ends, so no website problem is counted as fixed and no change of the total score is given.';
 const MAY_BE_OLDER_NOTE = 'Part of SPF could not be read last time, so this may be older.';
 
 /** Format a drift report as readable text for MCP clients. */
@@ -418,6 +436,7 @@ function formatDriftCompact(report: DriftReport): string {
 	lines.push(`Baseline: ${driftBaselineText(report)}`);
 	const unreadSpf = unreadSpfNoteFor(report.unreadSpfTargets ?? []);
 	if (unreadSpf) lines.push(unreadSpf);
+	if (report.redirectEndUnseen) lines.push(REDIRECT_END_NOTE);
 
 	if (Object.keys(report.categoryDeltas).length > 0) {
 		const deltas = Object.entries(report.categoryDeltas)
@@ -456,6 +475,7 @@ function formatDriftFull(report: DriftReport): string {
 	lines.push('');
 	const unreadSpf = unreadSpfNoteFor(report.unreadSpfTargets ?? []);
 	if (unreadSpf) lines.push(unreadSpf, '');
+	if (report.redirectEndUnseen) lines.push(REDIRECT_END_NOTE, '');
 
 	// Category deltas
 	const deltaEntries = Object.entries(report.categoryDeltas);

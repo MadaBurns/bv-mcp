@@ -7,6 +7,7 @@ import { createFinding, type CheckCategory, type Finding, type ScanScore } from 
 import { comparableFindings, needsOlderScan } from '../src/tenants/alerts/unmeasured';
 import { toTenantScanSnapshot } from '../src/tenants/scan-snapshot';
 import { computeDrift } from '../src/tools/analyze-drift';
+import { compareBaseline } from '../src/tools/compare-baseline';
 import type { ScanDomainResult } from '../src/tools/scan-domain';
 
 const unread = { inconclusive: true, errorKind: 'dns_error' };
@@ -48,7 +49,22 @@ describe.each(CASES)('%s with an unread lookup', (category, issue, note) => {
 		const report = computeDrift('example.com', score(category, 80, 75, [issue]), score(category, 85, 100, [note]));
 		expect(report.improvements).toEqual([]);
 		expect(report.categoryDeltas).toEqual({});
+		expect(report.scoreDelta).toBeNull();
 		expect(report.classification).toBe('stable');
+	});
+
+	it('does not meet a limit on high findings, because the unread part may hold one', () => {
+		const passed = (findings: Finding[]) =>
+			compareBaseline(
+				{
+					domain: 'example.com',
+					score: score(category, 85, 100, findings),
+					checks: [{ category, passed: true, score: 100, findings }],
+				} as unknown as ScanDomainResult,
+				{ max_high_findings: 0 },
+			).passed;
+		expect(passed([note])).toBeNull();
+		expect(passed([])).toBe(true);
 	});
 
 	it('is an improvement once the lookup answers and the issue is gone', () => {

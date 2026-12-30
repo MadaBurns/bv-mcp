@@ -542,7 +542,8 @@ async function runDriftCompare(parsed: ParsedArgs, deps: CliDependencies): Promi
 	if (!structured.success) throw new McpClientError('analyze_drift returned malformed structuredContent', 'protocol');
 	await emit(deps.io, parsed, await renderedOutput({ result, format, tool: 'analyze_drift', client, now: deps.now ?? (() => new Date()) }));
 	// As for `scan`: a verdict can stand while the evidence of the new scan is incomplete.
-	return structured.data.classification === 'inconclusive' || hasUnreadSpfTargets(structured.data) ? 4 : 0;
+	const { classification, redirectEndUnseen } = structured.data;
+	return classification === 'inconclusive' || redirectEndUnseen === true || hasUnreadSpfTargets(structured.data) ? 4 : 0;
 }
 
 async function runEvidenceVerify(parsed: ParsedArgs, deps: CliDependencies): Promise<CliExitCode> {

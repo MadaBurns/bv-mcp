@@ -28,6 +28,7 @@ import { checkBimi } from './check-bimi';
 import { checkTlsrpt } from './check-tlsrpt';
 import { checkHttpSecurity } from './check-http-security';
 import { checkDane } from './check-dane';
+import { isPartlyRead } from '../lib/partly-measured';
 import { isCompletedCheck } from '../lib/ungraded-display';
 
 /** Map of check names to their check functions. */
@@ -235,10 +236,13 @@ export async function validateFix(
 	const partialFindings = result.findings.filter((f: Finding) => PARTIAL_SEVERITIES.has(f.severity));
 	const remainingTitles = [...blockingFindings, ...partialFindings].map((f) => f.title);
 
+	// A problem that the check could not look up this time is not fixed.
+	const partlyRead = (txtCheck && result.partial === true) || isPartlyRead([result], check);
+
 	// Determine verdict
 	let verdict: ValidateFixVerdict;
 	if (blockingFindings.length === 0 && result.passed) {
-		verdict = partialFindings.length > 0 || (txtCheck && result.partial) ? 'partial' : 'fixed';
+		verdict = partialFindings.length > 0 || partlyRead ? 'partial' : 'fixed';
 	} else {
 		verdict = 'not_fixed';
 	}
@@ -259,10 +263,11 @@ export async function validateFix(
 		} else if (expected?.trim() && expectedMatch === null && verdict === 'fixed') {
 			verdict = 'not_assessed';
 		}
-		if (txtCheck && result.partial) observation += ' Some checks could not complete. Retry to verify them.';
 	} else if (expected?.trim()) {
 		observation = `The expected value was not compared: ${check} has no single record to match. The verdict covers the control only.`;
 	}
+
+	if (partlyRead) observation += ' Some checks could not complete. Retry to verify them.';
 
 	// Generate a hint for not_fixed results
 	let hint: string | null = null;

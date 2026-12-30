@@ -28,7 +28,7 @@ import { validateFix, formatValidateFix } from '../tools/validate-fix';
 import { mapSupplyChain, formatSupplyChain } from '../tools/map-supply-chain';
 import { generateRolloutPlan, formatRolloutPlan } from '../tools/generate-rollout-plan';
 import { isGraded } from '../lib/scoring';
-import { unreadSpfTargets } from '../lib/partly-measured';
+import { isRedirectEndUnseen, unreadParts, unreadSpfTargets } from '../lib/partly-measured';
 import { isUnreadSpfMarker } from '../lib/scan-coverage';
 import { normalizeDriftBaselineInput, savedScanDomain } from '../lib/drift-baseline';
 import { computeDrift, formatDriftReport, hasCategoryScores, isUsableDriftBaseline } from '../tools/analyze-drift';
@@ -614,7 +614,12 @@ const DIRECT_HANDLERS = Object.freeze(
 					`Domain ${validDomain} could not be scored on this run (it does not resolve, or its zone is unresolvable), so there is nothing to compare against the baseline. Drift cannot be measured.`,
 				);
 			}
-			const current = { ...scanResult.score, unreadSpfTargets: unreadSpfTargets(scanResult.checks ?? []) };
+			const checks = scanResult.checks ?? [];
+			const current = {
+				...scanResult.score,
+				unreadSpfTargets: unreadSpfTargets(checks),
+				redirectEndUnseen: isRedirectEndUnseen(unreadParts(checks.flatMap(({ findings }) => findings))),
+			};
 			const drift = computeDrift(validDomain, baselineScore, current, baselineTakenAt);
 			const logResult = drift.classification;
 			const logDetails = drift;

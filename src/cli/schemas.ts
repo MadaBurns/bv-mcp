@@ -94,6 +94,7 @@ export const DriftResultSchema = z
 		scoreDelta: z.number().nullable(),
 		gradeChange: z.object({ from: z.string().nullable(), to: z.string().nullable() }).passthrough(),
 		unreadSpfTargets: z.array(z.string()).optional(),
+		redirectEndUnseen: z.boolean().optional(),
 		timestamp: z.string().datetime(),
 	})
 	.passthrough();
