@@ -708,9 +708,25 @@ describe('blackveil CLI', () => {
 	it.each([
 		{ checkStatuses: { dnssec: 'timeout' }, inconclusiveCategories: [] },
 		{ checkStatuses: { dnssec: 'completed' }, inconclusiveCategories: ['dnssec'] },
+		{ checkStatuses: { spf: 'completed' }, unreadSpfTargets: ['b.example'] },
 	])('returns incomplete for non-completed scan evidence', async (overrides) => {
 		const h = harness({}, [toolResult(scan('example.com', overrides))]);
 		expect(await runCli(['scan', 'example.com'], h)).toBe(4);
+	});
+
+	it('returns incomplete for a batch when one scan could not read an SPF include', async () => {
+		const run = (overrides: Record<string, unknown>) => {
+			const batch = { results: [scan('one.example'), scan('two.example', overrides)] };
+			return runCli(['batch', '--file', 'domains'], harness({ domains: 'one.example\ntwo.example\n' }, [toolResult(batch)]));
+		};
+		expect(await run({ unreadSpfTargets: ['b.example'] })).toBe(4);
+		expect(await run({})).toBe(0);
+	});
+
+	it('still exits 0 for a scan that read everything', async () => {
+		for (const overrides of [{}, { unreadSpfTargets: [] }]) {
+			expect(await runCli(['scan', 'example.com'], harness({}, [toolResult(scan('example.com', overrides))]))).toBe(0);
+		}
 	});
 
 	it('returns policy failure only from the remote policy tool', async () => {
@@ -786,6 +802,7 @@ describe('blackveil CLI', () => {
 		{ checkStatuses: { dnssec: 'timeout' }, categoryScores: { dnssec: null } },
 		{ checkStatuses: { dnssec: 'error' }, categoryScores: { dnssec: null } },
 		{ inconclusiveCategories: ['dnssec'] },
+		{ unreadSpfTargets: ['b.example'] },
 		{ evidenceInsufficient: true },
 		{ measured: false },
 		{ error: 'batch_budget_exceeded' },

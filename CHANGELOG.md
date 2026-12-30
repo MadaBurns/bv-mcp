@@ -8,6 +8,10 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+### Changed
+
+- The `scan` and `batch` commands exit with code 4, incomplete evidence, when SPF was only partly read. They exited 0 before, so a pipeline can start to fail on a domain whose include never answers. `drift save` does the same, and `drift compare` refuses such a scan as its baseline.
+
 ### Fixed
 
 - `analyze_drift` no longer calls an SPF fault resolved while the include or redirect behind it could not be read. It names what was not read, also in the new field `unreadSpfTargets`. Tenant scans list those SPF faults in `unmeasured`, so the weekly alert does not report them as gone.
