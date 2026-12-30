@@ -1,35 +1,8 @@
 #!/usr/bin/env bash
 # ship.sh <X.Y.Z> [--skip-deploy] [--dry-run]
-#
-# Operator-run release shipping for bv-mcp: deploy the MCP Worker, verify it, THEN publish the
-# MCP Registry, then verify again. One command replaces the multi-line block that used to be
-# hand-typed after every release. Run it yourself (`! .claude/skills/bv-mcp-release/scripts/ship.sh
-# 3.108.2`) — deploy and publish stay operator actions; this only fixes their order.
-#
-# Steps, stopping at the FIRST failure (so the registry can never get ahead of prod):
-#   1. Refuse unless tag vX.Y.Z exists on origin.
-#   2. Use (or create) a DETACHED worktree pinned to that tag at .worktrees/ship-vX.Y.Z. Refuse if an
-#      existing one is dirty or not at the tag. Copy in the gitignored .dev/wrangler.deploy.jsonc.
-#   3. Node from the tagged worktree’s .nvmrc (via nvm when available); scripts/worktree-setup.sh if node_modules is absent.
-#   4. Refuse unless the tree's package.json version == X.Y.Z.
-#   5. npm run deploy:prod                       (skipped with --skip-deploy, e.g. a re-run after a
-#                                                 publish failure; the step-6 verify still runs)
-#   6. verify-release.sh X.Y.Z --before-publish  (live prod must serve X.Y.Z)
-#   7. Skip if the registry already has X.Y.Z (a re-run). Else npm run build, then mcp-publisher login with the key from the MAIN checkout's .dev.vars
-#      (written to a mode-600 temp file, never printed), npm run publish:registry, logout.
-#   8. verify-release.sh X.Y.Z                   (adds registry + GitHub Release)
-#
-# --dry-run runs steps 1-4 (tag, pinned worktree, Node, version) and stops before anything outward.
-#
-# Limits:
-#   - Sidecars (deploy:whois / deploy:infra-probe / deploy:ct-index) are NOT deployed; deploy:prod's
-#     check:sidecar-freshness gate blocks if one is stale and names the command to run.
-#   - Step 8's GitHub Release check FAILs inside the ~15 min publish.yml window after the tag push;
-#     re-run verify-release.sh alone later. Registry reads are CDN-cached; re-run before acting.
-#   - verify-release.sh proves the anonymous surface only; a behaviour probe for the release's own
-#     change is still yours.
-#
-# Exit: 0 shipped and verified, 1 a step failed, 2 usage or missing prerequisite. bash 3.2 safe.
+# Deploy the tagged Worker and verify live production. Sidecars are separate.
+# --dry-run stops after the local version check. --skip-deploy repeats live verification.
+# Publication requires a separate operator action after GitHub and npm are ready.
 
 set -u
 VERSION="${1:-}"
@@ -72,9 +45,8 @@ verify() {
 		bash "$VERIFY" "$@"
 	fi
 }
-for bin in git npm node curl mcp-publisher; do command -v "$bin" >/dev/null 2>&1 || die "missing prerequisite: $bin" 2; done
+for bin in git npm node curl; do command -v "$bin" >/dev/null 2>&1 || die "missing prerequisite: $bin" 2; done
 [ -f "$MAIN/.dev/wrangler.deploy.jsonc" ] || die "missing $MAIN/.dev/wrangler.deploy.jsonc (the private-config injector fails closed without it)" 2
-[ -f "$MAIN/.dev.vars" ] || die "missing $MAIN/.dev.vars (holds MCP_PUBLISHER_KEY)" 2
 
 step "1. tag $TAG on origin"
 git -C "$MAIN" fetch -q origin "refs/tags/$TAG:refs/tags/$TAG" 2>/dev/null || die "tag $TAG not found on origin — merge the bump PR and push the tag first"
@@ -126,28 +98,7 @@ fi
 step "6. verify live prod before publishing"
 verify "$VERSION" --before-publish || die "verify-release --before-publish (registry NOT published; prod may still be propagating — re-run with --skip-deploy)"
 
-step "7. MCP Registry publish"
-REG_URL="https://registry.modelcontextprotocol.io/v0/servers/com.blackveilsecurity%2Fdns/versions/$VERSION?cb=$(date +%s)"
-REG_CODE="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "$REG_URL")"
-if [ "$REG_CODE" = "200" ]; then
-	echo "registry already has $VERSION (re-run) - skipping publish"
-else
-	npm run build >/dev/null || die "npm run build (publish:registry's integrity gate needs a current dist)"
-	KEYDIR="$(mktemp -d)"
-	trap 'rm -rf "$KEYDIR"; mcp-publisher logout >/dev/null 2>&1 || true' EXIT
-	umask 077
-	awk -F= '$1=="MCP_PUBLISHER_KEY"{v=$0; sub(/^[^=]*=/,"",v); gsub(/^"|"$/,"",v); printf "%s", v}' "$MAIN/.dev.vars" > "$KEYDIR/k"
-	case "$(cat "$KEYDIR/k")" in
-		*[!0-9a-fA-F]* | "") die "MCP_PUBLISHER_KEY in .dev.vars is absent or not hex" 2 ;;
-	esac
-	mcp-publisher validate || die "mcp-publisher validate"
-	mcp-publisher login dns --domain blackveilsecurity.com --private-key "$(cat "$KEYDIR/k")" >/dev/null || die "mcp-publisher login dns"
-	rm -f "$KEYDIR/k"
-	npm run publish:registry || die "publish:registry (prod IS on $VERSION; registry may be behind — benign, re-run with --skip-deploy)"
-fi
-
-step "8. full verification"
-sleep 20
-verify "$VERSION" || die "verify-release (if only the GitHub Release or a cached registry read failed, re-run verify-release.sh $VERSION in a few minutes)"
-
-printf '\nSHIPPED %s: prod and registry verified. Worktree: %s (remove with: git worktree remove "%s")\n' "$VERSION" "$WT" "$WT"
+printf '\nProduction verified for %s. No packages or Registry entries were published.\n' "$VERSION"
+printf 'After the immutable GitHub release and approved npm publication, run in %s:\n' "$WT"
+printf '  npm run build && npm run publish:registry\n'
+printf 'Once the protected workflow succeeds, run bash "%s" %s\n' "$VERIFY" "$VERSION"

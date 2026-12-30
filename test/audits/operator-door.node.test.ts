@@ -198,6 +198,33 @@ describe('running a command through the door', () => {
 });
 
 describe('operator scripts', () => {
+	it('keeps signing credentials and registry publication out of deployment', () => {
+		const ship = readFileSync('.claude/skills/bv-mcp-release/scripts/ship.sh', 'utf8');
+		expect(ship).not.toMatch(/mcp-publisher|MCP_PUBLISHER_KEY|\.dev\.vars|--private-key/);
+		expect(ship).toContain('verify "$VERSION" --before-publish');
+		const { scripts } = JSON.parse(readFileSync('package.json', 'utf8'));
+		expect(scripts['publish:registry']).toBe('npm run check:release-integrity:publish && bash scripts/dispatch-registry.sh');
+	});
+
+	it.each([
+		['false', '1.2.3', 1],
+		['true', '1.2.2', 1],
+		['true', '1.2.3', 0],
+	] as const)('gates dispatch on immutable=%s and npm=%s', (immutable, published, status) => {
+		const stub = [
+			'gh() { if [ "$1" = api ]; then echo "$IMMUTABLE"; else echo "$*"; fi; }',
+			'npm() { echo "$PUBLISHED"; }',
+			'source scripts/dispatch-registry.sh',
+		].join('\n');
+		const run = spawnSync(bash, ['-c', stub], {
+			env: { ...process.env, npm_package_version: '1.2.3', IMMUTABLE: immutable, PUBLISHED: published },
+			encoding: 'utf8',
+		});
+		expect(run.status).toBe(status);
+		if (status) expect(run.stdout).not.toContain('workflow run');
+		else expect(run.stdout).toContain('workflow run mcp-registry-publish.yml --ref main -f version=1.2.3');
+	});
+
 	it.each([
 		[
 			'opens',
