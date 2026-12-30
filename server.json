@@ -8,12 +8,12 @@
 		"url": "https://github.com/MadaBurns/bv-mcp",
 		"source": "github"
 	},
-	"version": "3.141.4",
+	"version": "3.142.0",
 	"packages": [
 		{
 			"registryType": "npm",
 			"identifier": "blackveil-dns",
-			"version": "3.141.4",
+			"version": "3.142.0",
 			"transport": {
 				"type": "stdio"
 			}
