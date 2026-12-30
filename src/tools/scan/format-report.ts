@@ -5,6 +5,7 @@ import type { CheckResult, Finding } from '../../lib/scoring';
 import { isGraded, computeScanEvidence } from '../../lib/scoring';
 import type { OutputFormat } from '../../handlers/tool-args';
 import { sanitizeOutputText } from '../../lib/output-sanitize';
+import { unreadSpfNote, unreadSpfTargets } from '../../lib/partly-measured';
 import { businessBrief } from '../../lib/business-brief';
 import { resolveImpactNarrative } from '../explain-finding';
 import { SCORING_MODEL_VERSION, computeScoringConfigHash } from '../../lib/scoring-version';
@@ -128,6 +129,11 @@ export interface StructuredScanResult {
 	 * `categoryScores`. Empty when every check ran.
 	 */
 	inconclusiveCategories: string[];
+	/**
+	 * SPF includes, redirects or hosts whose lookup did not complete. SPF keeps its score, but which
+	 * servers these names allow is unknown. Present only when there are any.
+	 */
+	unreadSpfTargets?: string[];
 	/**
 	 * How much of this scan actually ran: `attempted` checks submitted, `completed`
 	 * that finished, and their `ratio`. Present on every result so a report reader can
@@ -374,6 +380,7 @@ export function buildStructuredScanResult(result: ScanDomainResult, enrichment?:
 	// Union of categories present in either the score map or the checks array.
 	const allCategoryKeys = new Set<string>([...Object.keys(sourceCategoryScores), ...result.checks.map((c) => c.category)]);
 
+	const unreadSpf = unreadSpfTargets(result.checks);
 	const notApplicableCategories: string[] = [];
 	const inconclusiveCategories: string[] = [];
 	const categoryScores: Record<string, number | null> = {};
@@ -500,6 +507,7 @@ export function buildStructuredScanResult(result: ScanDomainResult, enrichment?:
 		// Additive-optional: only emit `resolves` when known (omit otherwise so
 		// tolerant downstream parsers see the same shape they always have).
 		...(result.resolves !== undefined ? { resolves: result.resolves } : {}),
+		...(unreadSpf.length > 0 ? { unreadSpfTargets: unreadSpf } : {}),
 		...structuredWebPosture(result.webPosture, enrichment),
 	};
 }
@@ -515,9 +523,11 @@ export function formatScanReport(result: ScanDomainResult, format: OutputFormat 
 	// that one token to the display (NIST) grade so the text never disagrees with the
 	// score line above. No-op when the scan was never graded at all — the summary of a
 	// degraded scan is a prose reason, not a graded verdict, and must survive verbatim.
-	lines.push(
-		displayGrade === null ? `${result.score.summary}` : result.score.summary.replace(/Grade: [A-F][+-]?/g, `Grade: ${displayGrade}`),
-	);
+	const unreadSpf = unreadSpfNote(result.checks);
+	const summary =
+		displayGrade === null ? result.score.summary : result.score.summary.replace(/Grade: [A-F][+-]?/g, `Grade: ${displayGrade}`);
+	// The engine scores what was read, so its all-clear does not know that part of SPF was not.
+	lines.push(unreadSpf ? summary.replace('Excellent! No security issues found.', 'No issues in what could be read.') : summary);
 	// Name the coverage gap explicitly. A reader must be able to see that a scan was
 	// partial without reverse-engineering it from the category table.
 	const reportEvidence = computeScanEvidence(result.checks);
@@ -642,6 +652,8 @@ export function formatScanReport(result: ScanDomainResult, format: OutputFormat 
 	}
 	lines.push('');
 
+	if (unreadSpf) lines.push(unreadSpf, '');
+
 	const nonInfoFindings = result.score.findings.filter((finding: Finding) => finding.severity !== 'info');
 	if (nonInfoFindings.length > 0) {
 		lines.push('Findings:');
@@ -689,7 +701,10 @@ export function formatScanReport(result: ScanDomainResult, format: OutputFormat 
 		}
 	} else {
 		lines.push(
-			displayGrade === null || reportEvidence.completed < reportEvidence.attempted || reportEvidence.completed === 0
+			unreadSpf !== null ||
+				displayGrade === null ||
+				reportEvidence.completed < reportEvidence.attempted ||
+				reportEvidence.completed === 0
 				? 'No findings to list. Coverage is incomplete.'
 				: 'No security issues found.',
 		);

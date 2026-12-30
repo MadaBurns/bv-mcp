@@ -221,6 +221,15 @@ describe('resolve_spf_chain record problems', () => {
 		expect(await checkSpfSaysOpen(zone)).toBe(true);
 	});
 
+	it('names the address range, not +all, when an included range lets anyone send', async () => {
+		const zone = { 'example.com': ['v=spf1 include:a.t.com -all'], 'a.t.com': ['v=spf1 ip4:0.0.0.0/0 -all'] };
+		const open = (await issues(zone)).filter((i) => i.type.startsWith('open_'));
+		expect(open.map((i) => [i.type, i.severity])).toEqual([['open_include', 'critical']]);
+		expect(open[0].detail).toContain('every IPv4 address');
+		expect(open[0].detail).not.toContain('+all');
+		expect(await checkSpfSaysOpen(zone)).toBe(true);
+	});
+
 	it.each(CLOSED)('reports no open record for %s, as check_spf does', async (_label, zone) => {
 		expect((await issues(zone)).filter((i) => i.type.startsWith('open_') && i.severity === 'critical')).toEqual([]);
 		expect(await checkSpfSaysOpen(zone)).toBe(false);

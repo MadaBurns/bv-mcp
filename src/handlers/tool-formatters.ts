@@ -8,6 +8,7 @@ import { sanitizeOutputText } from '../lib/output-sanitize';
 import { brandAuditDetailLines, isBrandWatchList } from '../lib/brand-audit-text';
 import { isCompletedCheck, UNGRADED_DISPLAY } from '../lib/ungraded-display';
 import { isSatisfiedControl } from '../lib/control-presence';
+import { unreadSpfNote } from '../lib/partly-measured';
 import { resolveImpactNarrative } from '../tools/explain-finding';
 
 export interface McpContent {
@@ -211,6 +212,8 @@ export function formatCheckResult(result: CheckResult, format: OutputFormat = 'f
 	const listedFindings = options.findings ?? result.findings;
 	lines.push(`## ${result.category.toUpperCase()} Check`);
 	if (!isBrandWatchList(result)) appendVerdict(lines, result);
+	const unread = unreadSpfNote([result]);
+	if (unread) lines.push(unread);
 	lines.push('');
 
 	if (listedFindings.length > 0) {

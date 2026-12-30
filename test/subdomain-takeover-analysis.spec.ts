@@ -497,16 +497,16 @@ describe('subdomain-takeover-analysis', () => {
 			expect(findings[0].severity).toBe('high');
 		});
 
-		it('downgrades an API Management alias with an apimuid record to a low stale record', async () => {
+		it('keeps high for an API Management alias with an apimuid record, which proves only a managed certificate', async () => {
 			const dns = makeDNS({
 				'api.example.com|CNAME': ['demo-api.azure-api.net.'],
 				'demo-api.azure-api.net|A': [],
-				'apimuid.api.example.com|TXT': ['"0123456789ABCDEF"'],
+				'apimuid.api.example.com|TXT': [`"${'0123456789ABCDEF'.repeat(4)}"`],
 			});
 			const findings = await scanSubdomainForTakeover('example.com', 'api.example.com', dns, vi.fn());
 			expect(findings).toHaveLength(1);
-			expect(findings[0].severity).toBe('low');
-			expect(findings[0].metadata?.severityRationale).toBe('ownership_record_present');
+			expect(findings[0].severity).toBe('high');
+			expect(findings[0].metadata?.severityRationale).toBe('claimable_target_name');
 		});
 
 		it('downgrades an Azure alias with an asuid record to a low stale record', async () => {
@@ -515,7 +515,7 @@ describe('subdomain-takeover-analysis', () => {
 			const dns = makeDNS({
 				[`${fqdn}|CNAME`]: [`${target}.`],
 				[`${target}|A`]: [],
-				[`asuid.${fqdn}|TXT`]: ['"0123456789ABCDEF"'],
+				[`asuid.${fqdn}|TXT`]: [`"${'0123456789ABCDEF'.repeat(4)}"`],
 			});
 			const findings = await scanSubdomainForTakeover('example.test', fqdn, dns, vi.fn());
 			expect(findings).toHaveLength(1);

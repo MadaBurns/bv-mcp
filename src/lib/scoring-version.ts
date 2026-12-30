@@ -1004,8 +1004,23 @@
  *   scored 100; each now scores 60 when there is no other finding. A failed lookup raises no such
  *   finding by itself, and no lookup was added. Population impact is UNMEASURED. No scoring weights,
  *   severity penalties, thresholds or profile rules changed.
+ * - 2.17.0 — Four wrong scores in the SPF and takeover checks (dns-checks 2.22.0). SCORE-BEARING for
+ *   affected domains, BOTH directions. The scores are for a domain with no other finding in that check.
+ *   (1) `spf`: address ranges that cover every address of a family are as open as `+all` and score 60.
+ *   DOWN: `ip4:0.0.0.0/0` or `ip6:::/0` from 75; `a/0`, `mx/0` or any of them behind an include or
+ *   redirect from 100. UP: two halves from 50, four quarters from 0, a full range before `?all` from 35,
+ *   because one critical finding replaces several. A record open over both families falls from 50 to 35.
+ *   (2) `subdomain_takeover`, DOWN: a dead Azure name counts as owned only on App Service and only with
+ *   a 64-digit verification ID. API Management, any other text, and most Container Apps names go from 95
+ *   to 75; Container Apps names with a provider-assigned environment ID go from 95 to 85.
+ *   (3) `subdomain_takeover`, UP: a host name that contains "altname" is no longer read as a certificate
+ *   mismatch, 75 to 100. (4) `subdomain_takeover`, UP: an Azure site that resolves and says it is stopped
+ *   is info, not a high takeover signal; one such name goes from 75 to 100. An SPF include or redirect
+ *   that could not be read now makes the result `partial`; its score does not move. Population impact is
+ *   UNMEASURED against the corpus. No scoring weights, severity penalties, thresholds or profile rules
+ *   changed.
  */
-export const SCORING_MODEL_VERSION = '2.16.0';
+export const SCORING_MODEL_VERSION = '2.17.0';
 
 /** Marker returned for an unset / default (un-overridden) scoring config. */
 const DEFAULT_CONFIG_MARKER = 'default';

@@ -160,6 +160,23 @@ Category score formula starts at `100` and deducts per finding:
 
 **SPF `~all` Severity Rule** (scoring model 1.24.0, #927): the severity of an SPF soft-fail (`~all`) finding is set by the domain's DMARC policy. With an explicit `p=none` (or a DMARC record that omits the `p=` tag, which `check_spf` reads as `none`), `~all` is `info` (0 penalty) — soft fail is the expected interim posture while legitimate senders are inventoried from aggregate reports. With an enforcing policy (`p=quarantine` or `p=reject`, any `pct`), `~all` is `low` (−5) with a recommendation to move to `-all` once senders and forwarding paths are validated: DMARC enforcement guides receiver handling but does not guarantee rejection, so `-all` remains the recommended terminator. With no DMARC record (or an unreadable one), `~all` is `low` (−5). The earlier rule that lowered `~all` to `info` _under_ DMARC enforcement was inverted and has been removed (#909).
 
+**SPF Full-Coverage Rule** (scoring model 2.17.0): address terms that together cover every address of a family are as open as `+all`. They get one `critical` finding, "Permissive SPF: every IPv4 address" or "Permissive SPF: every IPv6 address" (−40), with `metadata.allowsAnySender: true`. It counts `ip4:` and `ip6:` ranges, alone or together, and `a` and `mx` with a prefix length of zero, in the domain's own record or in one it includes or redirects to. It replaces the "Overly broad IP range" findings (−25 each) for the ranges it reports. So a record open in several pieces scores higher than before: four quarters go from 0 to 60, the score of a plain `+all`.
+
+Known limits. These records are open, or nearly so, and still score 100:
+
+- An include that covers all public IPv4 space but leaves out the multicast and reserved block (first number 224 and up).
+- A `?ip4:` range in front of an include that is open.
+- `a:%{d}/0`: a term whose name holds a macro is stepped over.
+- Two `a:` terms with `/1` that together cover everything.
+
+**SPF Partial Rule** (scoring model 2.17.0): when the lookup of an include, a redirect or an `a`/`mx` host did not complete, the check is `partial` and `metadata.unreadableTargets` names it. The score stands, because the domain's own record was read. A direct `check_spf` call withholds a clean verdict. `scan_domain` keeps SPF in the score, names what was not read (`unreadSpfTargets` in the structured result) and does not cache the scan.
+
+**Azure Takeover Rules** (scoring model 2.17.0):
+
+- **Ownership record.** A dead alias to App Service is `low` when `asuid.<name>` holds a 64-digit hexadecimal verification ID. Nothing else counts as ownership: not other text, and not a record beside an API Management or Container Apps name. Those are `high`, or `medium` for a Container Apps environment ID that Azure assigned.
+- **Stopped site.** An App Service site that answers 403 with "This web app is stopped" is `info`, "Stopped Azure site". It still exists, so nobody else can claim its name. A name that does not resolve, and "404 Web Site not found", stay `high`.
+- **Certificate mismatch.** "altname" in an error text counts only as a word of its own, not as part of a host name. A stopped site whose certificate does not match its name stays `high`, because its page is never read.
+
 **DMARC `pct` Parsing**: The `pct` (percentage) parameter is parsed from DMARC records to determine the true enforcement context. If `pct < 100`, the enforcement is considered partial, which may affect how related findings (like SPF trust surface) are weighed.
 
 **SPF Trust-Surface Corroboration Rule**: an SPF `include:`/`redirect=` naming a multi-tenant sending platform is reported at `info` severity (0 penalty) — shared sending infrastructure is common and not a misconfiguration in itself. The **per-platform findings are always informational**; the scored signal for the whole trust surface is the single "N shared platforms" summary finding (emitted only when more than one shared sender matches), which is raised to `high` when the domain's DMARC corroborates the exposure: enforcement short of `p=reject` at `pct=100` **and** relaxed alignment (`aspf`/`adkim` not both `s`). A missing DMARC record counts as corroborating; a failed DMARC lookup does not.
