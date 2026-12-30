@@ -8,6 +8,22 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.141.4] - 2026-12-30
+
+The scoring model stays at 2.16.0. The bundled package is dns-checks 2.21.2.
+
+### Fixed
+
+- Tenant scans reject explicit empty selectors. Omit both selectors to scan watched domains. Duplicate domains count once for quota and scan mode selection.
+- Scan audits record dispatch and scan failures. If the queue accepts no targets from a nonempty batch, the API returns HTTP 503. Reports remain available for cycles with no saved results.
+- Maintenance scripts deduplicate domain variants before batching and reject oversized rescan requests before dispatch.
+- Monthly reviews require corrective tasks to match the subject and cleared state of their evidence. Supplier and insurance controls with the same identifier stay separate.
+
+### Changed
+
+- Deployment and Registry publication are separate steps. The protected Registry workflow checks the GitHub release, npm package and production version before publication.
+- The WASM helper uses one permission policy. CI runs its Rust tests before building the module.
+
 ## [3.141.3] - 2026-12-30
 
 The scoring model stays at 2.16.0. The bundled package is dns-checks 2.21.2.
