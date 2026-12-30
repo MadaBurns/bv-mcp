@@ -19,6 +19,12 @@ Some website (`ssl`) scores change, in both directions. The main change is downw
 - A plain address that redirects to `HTTPS://` in capitals no longer counts as a missing redirect.
 - The text of "HTTPS redirects to HTTP" no longer says that traffic is exposed to interception. It names the risk for software that follows the address as written.
 
+## [3.142.2] - 2026-12-31
+
+### Fixed
+
+- The weekly tenant alert can now report a high or critical SPF problem, such as a record that lets any server send, when no earlier scan of the domain could read all of SPF. Before, it left the problem out and then treated it as unchanged. The problem is sent as `gained`, which here means found now: it can be older than this week. The change does not go back to weeks already passed.
+
 ## [3.142.1] - 2026-12-30
 
 Some SPF and subdomain takeover scores change, in both directions (scoring model 2.17.0, dns-checks 2.22.0). On made-up domains, one cause moved the overall score by at most 6 points down or 8 points up. The dns-checks changelog lists each case.
