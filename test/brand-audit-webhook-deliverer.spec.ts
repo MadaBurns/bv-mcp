@@ -245,7 +245,7 @@ describe('defaultDeliverWebhook', () => {
 			['a redirect', customerUrl, answering(302), { reason: 'http_status', statusClass: '3xx' }],
 			['a timeout', customerUrl, stalled(), { reason: 'timeout' }],
 			['a refused connection', customerUrl, refusing(), { reason: 'request_failed' }],
-			['a missing key', receiverUrl, answering(200), { reason: 'receiver_not_configured' }],
+			['a missing key', receiverUrl, answering(200), { reason: 'receiver_not_configured', ourFault: true }],
 		])('%s writes one log line with its reason', async (_name, url, fetchMock, expected) => {
 			globalThis.fetch = fetchMock as unknown as typeof fetch;
 			const log = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -254,7 +254,7 @@ describe('defaultDeliverWebhook', () => {
 
 			const lines = failures(log);
 			expect(lines).toHaveLength(1);
-			expect(JSON.parse(lines[0]!).details).toEqual({ watchId: 'watch-1', ...expected });
+			expect(JSON.parse(lines[0]!).details).toEqual({ watchId: 'watch-1', ourFault: false, ...expected });
 			expect(lines[0]).not.toMatch(/https?:|hooks\.example|receiver-secret|watch-token|payload-marker/);
 		});
 
@@ -263,7 +263,7 @@ describe('defaultDeliverWebhook', () => {
 			await defaultDeliverWebhook(customerUrl, { padding: 'x'.repeat(BRAND_AUDIT_WATCH_WEBHOOK_MAX_BODY_BYTES) }, 20, { watchId: 'watch-1' });
 			const lines = failures(log);
 			expect(lines).toHaveLength(1);
-			expect(JSON.parse(lines[0]!).details).toEqual({ watchId: 'watch-1', reason: 'payload_too_large' });
+			expect(JSON.parse(lines[0]!).details).toEqual({ watchId: 'watch-1', ourFault: false, reason: 'payload_too_large' });
 		});
 
 		it('a delivery that arrives writes no failure line', async () => {
@@ -271,6 +271,35 @@ describe('defaultDeliverWebhook', () => {
 			const log = vi.spyOn(console, 'log').mockImplementation(() => {});
 			expect(await defaultDeliverWebhook(customerUrl, {}, 5_000, { watchId: 'watch-1' })).toBe(true);
 			expect(failures(log)).toHaveLength(0);
+		});
+
+		// Only a fault on our side reaches the operator alert.
+		const ownService = (fetchMock: unknown) => ({
+			blackVeilBinding: { fetch: fetchMock as typeof fetch },
+			authToken: 'w'.repeat(32),
+			peerAuthTokens: [],
+		});
+		it.each([
+			['ours: a missing key', receiverUrl, {}, answering(200), 1],
+			['ours: our service answers 503', receiverUrl, ownService(answering(503)), null, 1],
+			['ours: our service does not answer', receiverUrl, ownService(stalled()), null, 1],
+			['ours: our service cannot be reached', receiverUrl, ownService(refusing()), null, 1],
+			['the customer: the address answers 404', customerUrl, {}, answering(404), 0],
+			['the customer: the address answers 500', customerUrl, {}, answering(500), 0],
+			['cannot be told: a customer address times out', customerUrl, {}, stalled(), 0],
+			['cannot be told: a customer address cannot be reached', customerUrl, {}, refusing(), 0],
+			['cannot be told: our service refuses the request with 401', receiverUrl, ownService(answering(401)), null, 0],
+		])('%s', async (_name, url, options, publicFetch, counted) => {
+			globalThis.fetch = (publicFetch ?? vi.fn()) as unknown as typeof fetch;
+			const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+			const onOurFault = vi.fn();
+
+			expect(await defaultDeliverWebhook(url, {}, 20, { watchId: 'watch-1', onOurFault, ...options })).toBe(false);
+
+			expect(onOurFault).toHaveBeenCalledTimes(counted);
+			const lines = failures(log);
+			expect(lines).toHaveLength(1);
+			expect(JSON.parse(lines[0]!).details.ourFault).toBe(counted === 1);
 		});
 	});
 });

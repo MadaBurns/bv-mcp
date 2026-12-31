@@ -240,6 +240,8 @@ export interface BrandAuditConsumerDeps {
 	 * Defaults to a `safeFetch`-wrapped POST in production.
 	 */
 	deliverWebhook?: (url: string, payload: unknown) => Promise<boolean>;
+	/** Called once for each watch notice that failed through a fault on our side; the queue row counts it for the operator alert. */
+	onWatchWebhookFault?: () => void;
 	/** Existing private bv-web service binding used only for the exact BlackVeil receiver URL. */
 	brandWebhookBinding?: { fetch: typeof fetch };
 	/** Dedicated bv-mcp -> bv-web webhook capability; never forwarded to customer URLs. */
@@ -698,6 +700,7 @@ export async function processBrandAuditMessage(rawBody: unknown, deps: BrandAudi
 						peerAuthTokens: deps.brandWebhookPeerAuthTokens,
 						signingSecret: deps.watchWebhookSigningSecret,
 						watchId: message.watchId,
+						onOurFault: deps.onWatchWebhookFault,
 					}));
 			await deliverWatchWebhookIfShifted({
 				db: deps.db,
@@ -716,6 +719,8 @@ export async function processBrandAuditMessage(rawBody: unknown, deps: BrandAudi
 				result: 'watch_webhook_step_failed',
 				details: { watchId: message.watchId, errorName: err instanceof Error ? err.name : typeof err },
 			});
+			// The delivery itself never throws, so what fails here is our own database or code.
+			deps.onWatchWebhookFault?.();
 		}
 	}
 
@@ -766,6 +771,8 @@ export interface DefaultWebhookDeliveryOptions {
 	signingSecret?: string;
 	/** Watch the delivery belongs to; selects the derived signing key. */
 	watchId?: string;
+	/** Called when the delivery failed through a missing key, our own setting or our own service, never for a customer's address. */
+	onOurFault?: () => void;
 }
 
 /** Headers for a caller-supplied URL: JSON plus, when signing is on, a signature over the exact body. */
@@ -1474,23 +1481,24 @@ export async function defaultDeliverWebhook(
 	timeoutMs = BRAND_AUDIT_WEBHOOK_TIMEOUT_MS,
 	options: DefaultWebhookDeliveryOptions = {},
 ): Promise<boolean> {
-	const failed = (reason: string, details: Record<string, string> = {}): false => {
+	const failed = (reason: string, ourFault: boolean, details: Record<string, string> = {}): false => {
 		logEvent({
 			timestamp: new Date().toISOString(),
 			category: 'brand_audit',
 			result: 'watch_webhook_delivery_failed',
 			severity: 'warn',
-			details: { watchId: options.watchId, reason, ...details },
+			details: { watchId: options.watchId, reason, ourFault, ...details },
 		});
+		if (ourFault) options.onOurFault?.();
 		return false;
 	};
 	const controller = new AbortController();
 	const timeoutId = setTimeout(() => controller.abort(new DOMException('Brand audit webhook timed out', 'TimeoutError')), timeoutMs);
 	let response: Response | undefined;
+	const trustedReceiver = isBlackVeilBrandDriftReceiver(url);
 	try {
-		const trustedReceiver = isBlackVeilBrandDriftReceiver(url);
 		const body = JSON.stringify(payload);
-		if (new TextEncoder().encode(body).byteLength > BRAND_AUDIT_WATCH_WEBHOOK_MAX_BODY_BYTES) return failed('payload_too_large');
+		if (new TextEncoder().encode(body).byteLength > BRAND_AUDIT_WATCH_WEBHOOK_MAX_BODY_BYTES) return failed('payload_too_large', false);
 		if (trustedReceiver) {
 			// Fail closed: never fall back to public HTTP for BlackVeil's receiver,
 			// because only the service-bound request may carry this capability.
@@ -1499,7 +1507,7 @@ export async function defaultDeliverWebhook(
 				!options.peerAuthTokens ||
 				!strongBrandWebhookCapability(options.authToken, options.peerAuthTokens)
 			) {
-				return failed('receiver_not_configured');
+				return failed('receiver_not_configured', true);
 			}
 			const serviceUrl = new URL(BLACKVEIL_BRAND_DRIFT_SERVICE_URL);
 			serviceUrl.search = trustedReceiver.search;
@@ -1516,9 +1524,10 @@ export async function defaultDeliverWebhook(
 		} else {
 			response = await postToCallerUrl(url, body, controller.signal, options);
 		}
-		return response.ok || failed('http_status', { statusClass: `${Math.floor(response.status / 100)}xx` });
+		// A 3xx or 4xx from our own service can also come from the token in the watch address, so its cause cannot be told.
+		return response.ok || failed('http_status', trustedReceiver !== null && response.status >= 500, { statusClass: `${Math.floor(response.status / 100)}xx` });
 	} catch {
-		return failed(controller.signal.aborted ? 'timeout' : 'request_failed');
+		return failed(controller.signal.aborted ? 'timeout' : 'request_failed', trustedReceiver !== null);
 	} finally {
 		clearTimeout(timeoutId);
 		if (response) await disposeUnreadResponseBody(response);

@@ -241,6 +241,63 @@ describe('chaos: brand-audit watch webhook delivery', () => {
 		expect(v1).toBe(Array.from(new Uint8Array(mac), (b) => b.toString(16).padStart(2, '0')).join(''));
 	});
 
+	// #1676: a whole message, through the real delivery function, up to the count that feeds the operator alert.
+	it.each([
+		['our key is missing', 'https://www.blackveilsecurity.com/api/webhooks/brand-drift?t=watch-token', 200, false, 1],
+		['the customer address answers 500', 'https://hooks.example.com/x', 500, false, 0],
+		['the customer address does not connect', 'https://hooks.example.com/x', null, false, 0],
+		['our database fails after the notice', 'https://hooks.example.com/x', 204, true, 1],
+	])('counts a failed notice only when the fault is ours: %s', async (_name, webhookUrl, status, databaseFails, counted) => {
+		const { processBrandAuditMessage } = await import('../../src/queue/brand-audit-consumer');
+		const priorResult = makeBrandAuditResult([]);
+		const { db } = makeMockD1({
+			target: { status: 'queued', completed_at: null },
+			auditAfter: { completed_targets: 1, total_targets: 1 },
+			watch: {
+				id: 'w-1',
+				owner_id: 'owner-1',
+				domain: 'example.com',
+				interval: 'weekly',
+				webhook_url: webhookUrl,
+				last_classification_hash: await computeClassificationHash(priorResult),
+			},
+			priorResult: { result_json: JSON.stringify(priorResult) },
+		});
+		const failingDb = {
+			prepare: (sql: string) => {
+				if (sql.includes('pending_webhook_json = NULL')) throw new Error('D1_ERROR');
+				return db.prepare(sql);
+			},
+		} as unknown as typeof db;
+		const onWatchWebhookFault = vi.fn();
+		const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+		const savedFetch = globalThis.fetch;
+		globalThis.fetch = vi.fn(async () => {
+			if (status === null) throw new TypeError('connect failed');
+			return new Response(null, { status });
+		}) as unknown as typeof fetch;
+		let lines: string[];
+		try {
+			const verdict = await processBrandAuditMessage(
+				{ auditId: 'aud-1', target: 'example.com', format: 'json', watchId: 'w-1', ownerId: 'owner-1' },
+				{
+					db: databaseFails ? failingDb : db,
+					brandAuditSingle: vi.fn().mockResolvedValue(makeBrandAuditResult([{ domain: 'a.com', bucket: 'consolidated' }])),
+					now: () => 1_750_000_000_000,
+					onWatchWebhookFault,
+				} as BrandAuditConsumerDeps,
+			);
+			expect(verdict).toBe('ack');
+			lines = log.mock.calls.map(([line]) => String(line)).filter((line) => line.includes('watch_webhook_'));
+		} finally {
+			globalThis.fetch = savedFetch;
+			log.mockRestore();
+		}
+
+		expect(onWatchWebhookFault).toHaveBeenCalledTimes(counted);
+		expect(lines).toHaveLength(1);
+	});
+
 	it('replays the exact non-empty H0→H1 payload after failure on an unchanged H1 tick', async () => {
 		const { processBrandAuditMessage } = await import('../../src/queue/brand-audit-consumer');
 		const h0Result = makeBrandAuditResult([]);

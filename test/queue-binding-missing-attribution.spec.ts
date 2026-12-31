@@ -138,6 +138,23 @@ describe('brand-audit-queue without BRAND_AUDIT_DB', () => {
 	});
 });
 
+describe('brand-audit-queue with a brand-watch notice that failed', () => {
+	it.each([
+		['counts the ones that failed on our side', 2],
+		['stays clean when none did', 0],
+	])('%s', async (_name, faults) => {
+		const { handleBrandAuditQueue } = await import('../src/queue/brand-audit-consumer');
+		vi.mocked(handleBrandAuditQueue).mockImplementationOnce(async (_batch, deps) => {
+			for (let i = 0; i < faults; i++) deps.onWatchWebhookFault?.();
+		});
+		const r = await dispatch('brand-audit-queue', 3, { BRAND_AUDIT_DB: {} });
+
+		expect(r.thrown).toBeUndefined();
+		expect(r.point!.blobs?.[1]).toBe('ok');
+		expect(r.point!.doubles?.[1]).toBe(faults);
+	});
+});
+
 describe('brand-audit-pdf-queue without BRAND_REPORTS', () => {
 	it('acks, reports the loss, and attributes it to the bucket binding', async () => {
 		const { handleBrandAuditPdfQueue } = await import('../src/queue/brand-audit-pdf-consumer');
