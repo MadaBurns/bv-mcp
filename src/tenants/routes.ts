@@ -41,7 +41,7 @@ import {
 } from '../schemas/tenant-internal';
 import { discoverBrandDomains, discoveryCompleteness } from '../tools/discover-brand-domains';
 import { brandPublishedEvidence, type BrandEvidenceObservation } from '../lib/brand-evidence';
-import { certificateIndexOptions, ctSourceOptions, type CtSourceEnv } from '../worker/runtime-config';
+import { certificateIndexOptions, ctSourceOptions, providerSignatureOptions, type CtSourceEnv } from '../worker/runtime-config';
 import { resolveTenant, type ResolverEnv, type TenantDbHandle } from './tenant-resolver';
 import { recordAuditEvent } from './audit';
 import { checkAndRecord, PER_TENANT_QUOTAS, type RateLimitBucket } from './per-tenant-rate-limit';
@@ -779,11 +779,7 @@ tenantRoutes.post('/scan', async (c) => {
 
 		const cacheTtlSeconds = parseCacheTtl(c.env.CACHE_TTL_SECONDS);
 		const runtimeBase = {
-			providerSignaturesUrl: c.env.PROVIDER_SIGNATURES_URL,
-			providerSignaturesAllowedHosts: c.env.PROVIDER_SIGNATURES_ALLOWED_HOSTS?.split(',')
-				.map((h) => h.trim())
-				.filter(Boolean),
-			providerSignaturesSha256: c.env.PROVIDER_SIGNATURES_SHA256,
+			...providerSignatureOptions(c.env),
 			analytics: createAnalyticsClient(c.env.MCP_ANALYTICS),
 			profileAccumulator: c.env.PROFILE_ACCUMULATOR,
 			profileAccumulatorShardMode: resolveAccumulatorShardModeFromEnv(c.env.PROFILE_ACCUMULATOR_SHARDING),

@@ -106,4 +106,33 @@ describe('provider-signatures', () => {
 		expect(result.source).toBe('built-in');
 		expect(result.degraded).toBe(true);
 	});
+
+	// #1674: a caller without the checksum got the built-in list, and that answer was kept for every caller of the address.
+	it.each([
+		['no checksum', {}],
+		['a host list that does not allow it', { allowedHosts: ['trusted.example'] }],
+	])('a caller with %s does not spoil the list for the next caller', async (_name, wrong) => {
+		const sourceUrl = 'https://example.com/signatures.json';
+		const rawPayload = JSON.stringify({ version: 'runtime-test-3', inbound: [{ name: 'Test Provider', domains: ['mail.test.example'] }], outbound: [] });
+		const expectedSha256 = await sha256Hex(rawPayload);
+		globalThis.fetch = vi.fn().mockImplementation(async () => new Response(rawPayload, { headers: { 'content-type': 'application/json' } }));
+
+		const first = await loadProviderSignatures({ sourceUrl, ...('allowedHosts' in wrong ? { expectedSha256 } : {}), ...wrong });
+		const second = await loadProviderSignatures({ sourceUrl, expectedSha256 });
+
+		expect(first).toMatchObject({ source: 'built-in', degraded: true });
+		expect(second).toMatchObject({ source: 'runtime', degraded: false, version: 'runtime-test-3' });
+	});
+
+	it('every entry point takes the address, the checksum and the allowed hosts together', () => {
+		const sources = import.meta.glob('/src/**/*.ts', { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
+		expect(Object.keys(sources).length).toBeGreaterThan(100);
+		const readers = Object.entries(sources)
+			.filter(([, source]) => /env\.PROVIDER_SIGNATURES_URL/i.test(source))
+			.map(([path]) => path)
+			.sort();
+		// http-request.ts passes the three raw values on together; mcp/dispatch.ts splits the host list.
+		expect(readers).toEqual(['/src/mcp/http-request.ts', '/src/worker/runtime-config.ts']);
+		expect(sources['/src/mcp/http-request.ts']).toMatch(/PROVIDER_SIGNATURES_ALLOWED_HOSTS[^]*PROVIDER_SIGNATURES_SHA256/);
+	});
 });

@@ -19,6 +19,12 @@ export type CtSourceEnv = CertificateIndexEnv & {
 	CERTSPOTTER_TOKEN?: string;
 };
 
+export type ProviderSignatureEnv = {
+	PROVIDER_SIGNATURES_URL?: string;
+	PROVIDER_SIGNATURES_ALLOWED_HOSTS?: string;
+	PROVIDER_SIGNATURES_SHA256?: string;
+};
+
 type RuntimeConfigEnv = OAuthEnv & CtSourceEnv & {
 	TYPESAFE_AI_API_KEY?: string;
 	QUOTA_SHARDING_ENABLED?: string;
@@ -62,6 +68,17 @@ export function resolveCertspotterToken(env: RuntimeConfigEnv): string | undefin
 export function certificateIndexOptions(env: CertificateIndexEnv) {
 	if (!env.BV_CERTSTREAM) return {};
 	return { certstream: env.BV_CERTSTREAM, certstreamAuthToken: resolveCertstreamAuthToken(env) };
+}
+
+/** The mail-provider list needs all three: without the checksum it is always rejected and the built-in list is used. */
+export function providerSignatureOptions(env: ProviderSignatureEnv) {
+	return {
+		providerSignaturesUrl: env.PROVIDER_SIGNATURES_URL,
+		providerSignaturesAllowedHosts: env.PROVIDER_SIGNATURES_ALLOWED_HOSTS?.split(',')
+			.map((h) => h.trim())
+			.filter(Boolean),
+		providerSignaturesSha256: env.PROVIDER_SIGNATURES_SHA256,
+	};
 }
 
 /** Only discovery paths also need the optional public-provider credential. */

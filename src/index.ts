@@ -439,6 +439,7 @@ import { buildBrandTierLookups } from './lib/brand-tier-lookups';
 import {
 	certificateIndexOptions,
 	ctSourceOptions,
+	providerSignatureOptions,
 	resolveOAuthAvailability as oauthAvailability,
 	resolveQuotaShardRouting,
 } from './worker/runtime-config';
@@ -1809,8 +1810,7 @@ export default {
 						kv: env.SCAN_CACHE,
 						runtimeOptions: {
 							...certificateIndexOptions(env),
-							providerSignaturesUrl: env.PROVIDER_SIGNATURES_URL,
-							providerSignaturesSha256: env.PROVIDER_SIGNATURES_SHA256,
+							...providerSignatureOptions(env),
 							scoringConfig: parseScoringConfigCached(env.SCORING_CONFIG),
 							scanTimeoutMs: parseScanTimeout(env.SCAN_TIMEOUT_MS),
 							perCheckTimeoutMs: parsePerCheckTimeout(env.PER_CHECK_TIMEOUT_MS),
@@ -1863,7 +1863,7 @@ export default {
 				const internalCall = async (tool: string, args: { domain: string }): Promise<unknown> => {
 					const { handleToolsCall } = await import('./handlers/tools');
 					return handleToolsCall({ name: tool, arguments: args as Record<string, unknown> }, queueEnv.SCAN_CACHE, {
-						providerSignaturesUrl: queueEnv.PROVIDER_SIGNATURES_URL,
+						...providerSignatureOptions(queueEnv),
 						scoringConfig: parseScoringConfigCached(queueEnv.SCORING_CONFIG),
 						scanTimeoutMs: parseScanTimeout(queueEnv.SCAN_TIMEOUT_MS),
 						perCheckTimeoutMs: parsePerCheckTimeout(queueEnv.PER_CHECK_TIMEOUT_MS),

@@ -21,7 +21,8 @@ interface ProviderMatchEvidence {
 
 let lastKnownGood: ProviderSourceResult | null = null;
 let runtimeSignatureCache: {
-	sourceUrl: string;
+	/** Address, allowed hosts and checksum: an answer is only good for callers with the same three settings. */
+	key: string;
 	result: ProviderSourceResult;
 	expiresAt: number;
 } | null = null;
@@ -50,7 +51,8 @@ export async function loadProviderSignatures(options?: LoadProviderSignaturesOpt
 	}
 
 	const now = Date.now();
-	if (runtimeSignatureCache && runtimeSignatureCache.sourceUrl === sourceUrl && runtimeSignatureCache.expiresAt > now) {
+	const key = JSON.stringify([sourceUrl, allowedHosts, expectedSha256]);
+	if (runtimeSignatureCache && runtimeSignatureCache.key === key && runtimeSignatureCache.expiresAt > now) {
 		return runtimeSignatureCache.result;
 	}
 
@@ -63,7 +65,7 @@ export async function loadProviderSignatures(options?: LoadProviderSignaturesOpt
 		const result = buildResult(payload, 'runtime', false);
 		lastKnownGood = result;
 		runtimeSignatureCache = {
-			sourceUrl,
+			key,
 			result,
 			expiresAt: now + RUNTIME_SIGNATURE_CACHE_TTL_MS,
 		};
@@ -72,7 +74,7 @@ export async function loadProviderSignatures(options?: LoadProviderSignaturesOpt
 		if (lastKnownGood) {
 			const staleResult = { ...lastKnownGood, source: 'stale' as const, degraded: true, fetchedAt: new Date().toISOString() };
 			runtimeSignatureCache = {
-				sourceUrl,
+				key,
 				result: staleResult,
 				expiresAt: now + RUNTIME_SIGNATURE_CACHE_TTL_MS,
 			};
@@ -80,7 +82,7 @@ export async function loadProviderSignatures(options?: LoadProviderSignaturesOpt
 		}
 		const fallbackResult = buildResult(BUILT_IN_SIGNATURES, 'built-in', true);
 		runtimeSignatureCache = {
-			sourceUrl,
+			key,
 			result: fallbackResult,
 			expiresAt: now + RUNTIME_SIGNATURE_CACHE_TTL_MS,
 		};
