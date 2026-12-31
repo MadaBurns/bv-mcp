@@ -23,6 +23,7 @@
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { Mock } from 'vitest';
+import { QUEUE_FAILURE_CAUSES } from '../src/lib/queue-failure-causes';
 
 // Static imports in src/index.ts — the mocks must be registered before the
 // dynamic `import('../src')` in each test.
@@ -138,20 +139,52 @@ describe('brand-audit-queue without BRAND_AUDIT_DB', () => {
 	});
 });
 
-describe('brand-audit-queue with a brand-watch notice that failed', () => {
-	it.each([
-		['counts the ones that failed on our side', 2],
-		['stays clean when none did', 0],
-	])('%s', async (_name, faults) => {
+/** The causes a `queue_batch` row carries, read back from their fixed positions. */
+function causesOf(point: CapturedPoint | undefined) {
+	return Object.fromEntries(QUEUE_FAILURE_CAUSES.map((cause, i) => [cause, point!.doubles![3 + i]] as const).filter(([, count]) => count !== 0));
+}
+
+describe('the queue row names the cause of its failures', () => {
+	it('counts each brand-watch notice that failed on our side under its own cause', async () => {
 		const { handleBrandAuditQueue } = await import('../src/queue/brand-audit-consumer');
 		vi.mocked(handleBrandAuditQueue).mockImplementationOnce(async (_batch, deps) => {
-			for (let i = 0; i < faults; i++) deps.onWatchWebhookFault?.();
+			deps.onWatchWebhookFault?.('signing_failed');
+			deps.onWatchWebhookFault?.('receiver_outage');
+			deps.onWatchWebhookFault?.('receiver_outage');
 		});
-		const r = await dispatch('brand-audit-queue', 3, { BRAND_AUDIT_DB: {} });
-
-		expect(r.thrown).toBeUndefined();
+		const r = await dispatch('brand-audit-queue', 4, { BRAND_AUDIT_DB: {} });
 		expect(r.point!.blobs?.[1]).toBe('ok');
-		expect(r.point!.doubles?.[1]).toBe(faults);
+		expect(r.point!.doubles?.[1]).toBe(3);
+		expect(causesOf(r.point)).toEqual({ signing_failed: 1, receiver_outage: 2 });
+	});
+
+	it('stays clean when no notice failed', async () => {
+		const r = await dispatch('brand-audit-queue', 3, { BRAND_AUDIT_DB: {} });
+		expect(r.point!.doubles?.[1]).toBe(0);
+		expect(causesOf(r.point)).toEqual({});
+	});
+
+	it('keeps the causes seen before the batch threw', async () => {
+		const { handleBrandAuditQueue } = await import('../src/queue/brand-audit-consumer');
+		vi.mocked(handleBrandAuditQueue).mockImplementationOnce(async (_batch, deps) => {
+			deps.onWatchWebhookFault?.('signing_failed');
+			throw new Error('boom');
+		});
+		const r = await dispatch('brand-audit-queue', 4, { BRAND_AUDIT_DB: {} });
+		expect(r.point!.blobs?.[1]).toBe('error');
+		expect(r.point!.doubles?.[1]).toBe(4);
+		expect(causesOf(r.point)).toEqual({ signing_failed: 1 });
+	});
+
+	it('names a missing binding', async () => {
+		const r = await dispatch('brand-audit-queue', 3, {});
+		expect(causesOf(r.point)).toEqual({ binding_missing: 3 });
+	});
+
+	it('names a message that cannot be read', async () => {
+		const r = await dispatch('bv-scanner-queue', 2, {});
+		expect(r.point!.doubles?.[1]).toBe(2);
+		expect(causesOf(r.point)).toEqual({ unreadable_message: 2 });
 	});
 });
 

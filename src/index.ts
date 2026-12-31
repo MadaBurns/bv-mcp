@@ -436,6 +436,7 @@ const mcpPaths = ['/mcp', '/mcp/messages', '/mcp/sse'] as const;
 const authedPaths = [...mcpPaths, '/reports/*'] as const;
 
 import { buildBrandTierLookups } from './lib/brand-tier-lookups';
+import type { QueueFailureCauseCounts, WatchNoticeFault } from './lib/queue-failure-causes';
 import {
 	certificateIndexOptions,
 	ctSourceOptions,
@@ -1766,8 +1767,8 @@ export default {
 		// will not redeliver. See `logBindingMissing` for why that field is the only
 		// channel an operator can alarm on.
 		let bindingDrops = 0;
-		// Brand-watch notices that failed through a fault on our side. A customer's broken address is only logged.
-		let watchWebhookFaults = 0;
+		// Brand-watch notices that failed through a fault on our side, by cause. A customer's broken address is only logged.
+		const watchWebhookFaults: Partial<Record<WatchNoticeFault, number>> = {};
 		// Queue jobs call the delegation probe too, so the alert's rate must see their calls and failures.
 		const infraProbe = withInfraProbeTelemetry(env.BV_INFRA_PROBE, undefined, createAnalyticsClient(env.MCP_ANALYTICS));
 		/**
@@ -1887,8 +1888,8 @@ export default {
 					brandWebhookAuthToken: env.BV_MCP_BRAND_WEBHOOK_KEY,
 					brandWebhookPeerAuthTokens: brandWebhookPeerSecretsFromEnv(env),
 					watchWebhookSigningSecret: resolveWatchWebhookSigningSecret(env),
-					onWatchWebhookFault: () => {
-						watchWebhookFaults++;
+					onWatchWebhookFault: (cause) => {
+						watchWebhookFaults[cause] = (watchWebhookFaults[cause] ?? 0) + 1;
 					},
 					discoveryModeDefault,
 					whoisBinding: env.BV_WHOIS,
@@ -1933,6 +1934,13 @@ export default {
 			throw err;
 		} finally {
 			const messageCount = batch.messages.length;
+			// The operator alert keeps one repeat cooldown per cause, so the row has to name them.
+			const failureCauses: QueueFailureCauseCounts = {
+				...watchWebhookFaults,
+				binding_missing: bindingDrops,
+				unreadable_message: scanQueueCounters.poison,
+				tenant_lookup_failed: scanQueueCounters.resolutionFailures,
+			};
 			createAnalyticsClient((env as BvMcpEnv).MCP_ANALYTICS).emitQueueBatchEvent({
 				handler: batch.queue,
 				outcome: queueOutcome,
@@ -1945,10 +1953,8 @@ export default {
 				// destroys without a throw, which is exactly the shape `queryQueueFailures`
 				// exists to catch, and `outcome` cannot represent it (nothing threw, so
 				// Cloudflare will not redeliver).
-				failureCount:
-					queueOutcome === 'error'
-						? messageCount
-						: scanQueueCounters.poison + scanQueueCounters.resolutionFailures + bindingDrops + watchWebhookFaults,
+				failureCount: queueOutcome === 'error' ? messageCount : Object.values(failureCauses).reduce((sum, count) => sum + count, 0),
+				failureCauses,
 			});
 		}
 	},

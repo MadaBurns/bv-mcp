@@ -37,6 +37,7 @@ import {
 	resolveAnalyticsDataset,
 } from './lib/analytics-queries';
 import { buildAlertPayload, buildDigestPayload, sendAlert, sendFuzzingAlert } from './lib/alerting';
+import { QUEUE_FAILURE_CAUSES, type QueueFailureCause } from './lib/queue-failure-causes';
 import { shouldSendRepeat, armRepeatCooldown, recoverRepeatAlert } from './lib/alert-repeat';
 import type { SendAlertOptions } from './lib/alerting';
 import { queryAnalyticsEngine, type AnalyticsRow } from './lib/analytics-engine';
@@ -130,11 +131,71 @@ interface BindingDegradationRow {
 	event_count?: number;
 }
 
-interface QueueFailureRow {
+type QueueFailureRow = {
 	handler?: string;
 	batch_count?: number;
 	error_batch_count?: number;
 	failure_count?: number;
+} & { [cause in `cause_${QueueFailureCause}`]?: number };
+
+/**
+ * What failed in a queue, from a fixed set of names. `unattributed` is only for rows written before the causes
+ * existed. A thrown batch counts all its messages as failed, so its failure count names no other cause.
+ */
+function queueFailureCauses(row: QueueFailureRow): string[] {
+	const causes: string[] = QUEUE_FAILURE_CAUSES.filter((cause) => Number(row[`cause_${cause}`]) > 0);
+	if (Number(row.error_batch_count) > 0) causes.push('batch_threw');
+	return causes.length > 0 ? causes : ['unattributed'];
+}
+
+// Only queue names from the dispatchers can be part of a repeat key.
+const QUEUE_HANDLERS = new Set([
+	'brand-audit-queue',
+	'brand-audit-pdf-queue',
+	'bv-scanner-queue',
+	'async-batch-scan-queue',
+	'mcp-analytics-queue',
+	'tenant_weekly_rescan_queue_send',
+]);
+
+/** A new failure must neither repeat another cause nor move its next reminder. */
+async function dueQueueFailures(env: ScheduledEnv, row: QueueFailureRow) {
+	const handler = row.handler && QUEUE_HANDLERS.has(row.handler) ? row.handler : 'unknown';
+	const faults = queueFailureCauses(row).map((cause) => ({ cause, key: `queue_failures:${handler}:${cause}` }));
+	const due = await Promise.all(faults.map(({ key }) => shouldSendRepeat(env, key, QUEUE_FAILURE_REPEAT_REASON)));
+	return { handler, faults: faults.filter((_, i) => due[i]), errors: row.error_batch_count ?? 0, failures: row.failure_count ?? 0 };
+}
+
+/** Combine newly due causes in one alert. Quiet windows cannot prove recovery for infrequent watches. */
+async function sendQueueFailureAlert(
+	env: ScheduledEnv,
+	webhookUrl: string,
+	rows: QueueFailureRow[],
+	window: { failures: number; errors: number; lookback: string },
+) {
+	// With cooldown storage the current producers can trigger at most 16 alerts in 24 hours:
+	// brand audit 8, scanner 3, brand PDF 2, and 1 each for batch scan, analytics and the weekly rescan.
+	const due = (await Promise.all(rows.map((row) => dueQueueFailures(env, row)))).filter((q) => q.faults.length > 0);
+	if (due.length === 0) return;
+
+	const handlers = [...new Set(due.map((q) => q.handler))].join(', ');
+	const breakdown = due
+		.map(({ handler, errors, failures, faults }) => `${handler}:errors=${errors}/failures=${failures} (${faults.map((f) => f.cause).join(', ')})`)
+		.join(' · ');
+	const { failures, errors, lookback } = window;
+	const delivered = await sendAlert(
+		webhookUrl,
+		buildAlertPayload({
+			title: `Async-path failures: ${failures} failed message(s), ${errors} errored batch(es) (${handlers}, last ${lookback}m)`,
+			severity: failures > DEFAULT_QUEUE_FAILURE_THRESHOLD * 5 || errors > 5 ? 'critical' : 'warning',
+			metrics: { queue_failures: failures, error_batches: errors, breakdown },
+			threshold: `queue_failures >= ${DEFAULT_QUEUE_FAILURE_THRESHOLD}`,
+		}),
+		alertOptions(env),
+	).catch(() => false);
+	if (!delivered) return;
+	const keys = new Set(due.flatMap((q) => q.faults.map((fault) => fault.key)));
+	await Promise.all([...keys].map((key) => armRepeatCooldown(env, key, QUEUE_FAILURE_REPEAT_REASON, Date.now())));
 }
 
 interface TailExceptionRow {
@@ -1030,36 +1091,8 @@ export async function handleScheduled(env: ScheduledEnv, scheduledTime = Date.no
 		const totalQueueFailures = queueFailureRows.reduce((sum, r) => sum + (Number(r.failure_count) || 0), 0);
 		const totalErrorBatches = queueFailureRows.reduce((sum, r) => sum + (Number(r.error_batch_count) || 0), 0);
 
-		// One lasting fault fails in every window. The shared cooldown sends it once and then at most once a day. Each
-		// queue has its own, and windows with a batch that throws are kept apart from windows with failed messages only.
-		// Quiet windows do not clear it: a watch runs once a day or less, so silence is no proof of recovery.
-		const queueFaults = queueFailureRows.map(
-			(r) => `queue_failures:${r.handler ?? 'unknown'}:${Number(r.error_batch_count) > 0 ? 'errored_batches' : 'failed_messages'}`,
-		);
-		const queueAlertDue =
-			(totalQueueFailures >= queueFailureThreshold || totalErrorBatches > 0) &&
-			(await Promise.all(queueFaults.map((fault) => shouldSendRepeat(env, fault, QUEUE_FAILURE_REPEAT_REASON)))).some(Boolean);
-
-		if (queueAlertDue) {
-			const handlers = [...new Set(queueFailureRows.map((r) => r.handler ?? 'unknown'))].join(', ');
-			const breakdown = queueFailureRows
-				.map((r) => `${r.handler ?? 'unknown'}:errors=${r.error_batch_count ?? 0}/failures=${r.failure_count ?? 0}`)
-				.join(' · ');
-			const delivered = await sendAlert(
-				webhookUrl,
-				buildAlertPayload({
-					title: `Async-path failures: ${totalQueueFailures} failed message(s), ${totalErrorBatches} errored batch(es) (${handlers}, last ${lookback}m)`,
-					severity: totalQueueFailures > queueFailureThreshold * 5 || totalErrorBatches > 5 ? 'critical' : 'warning',
-					metrics: {
-						queue_failures: totalQueueFailures,
-						error_batches: totalErrorBatches,
-						breakdown: breakdown || '(none)',
-					},
-					threshold: `queue_failures >= ${queueFailureThreshold}`,
-				}),
-				alertOptions(env),
-			).catch(() => false);
-			if (delivered) await Promise.all(queueFaults.map((fault) => armRepeatCooldown(env, fault, QUEUE_FAILURE_REPEAT_REASON, Date.now())));
+		if (totalQueueFailures >= queueFailureThreshold || totalErrorBatches > 0) {
+			await sendQueueFailureAlert(env, webhookUrl, queueFailureRows, { failures: totalQueueFailures, errors: totalErrorBatches, lookback });
 		}
 
 		const tailExceptionRows = await lane<TailExceptionRow[]>(

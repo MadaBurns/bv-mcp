@@ -34,6 +34,7 @@
  * HTTP failures (mcp_http_error): blob1=method category, blob2=clientType, blob3=reason, double1=HTTP status.
  */
 
+import { QUEUE_FAILURE_CAUSES } from './queue-failure-causes';
 import { DELEGATION_PROBE_COMPONENT } from './binding-degradation';
 import { LONG_RUNNING_TOOLS } from './config';
 
@@ -567,7 +568,8 @@ FROM (
  * total failed messages/sub-tasks per handler over the last N minutes.
  *
  * Blob positions (queue_batch): blob1=handler, blob2=outcome. Doubles:
- *   double1=durationMs, double2=failureCount, double3=messageCount.
+ *   double1=durationMs, double2=failureCount, double3=messageCount, then one
+ *   count per `QUEUE_FAILURE_CAUSES` entry, returned as `cause_<name>`.
  */
 export function queryQueueFailures(minutes: string, dataset?: string): string {
 	minutes = safeInterval(minutes);
@@ -575,7 +577,8 @@ export function queryQueueFailures(minutes: string, dataset?: string): string {
   blob1 AS handler,
   SUM(_sample_interval) AS batch_count,
   SUM(if(blob2 = 'error', _sample_interval, 0)) AS error_batch_count,
-  SUM(double2 * _sample_interval) AS failure_count
+  SUM(double2 * _sample_interval) AS failure_count,
+  ${QUEUE_FAILURE_CAUSES.map((cause, i) => `SUM(double${4 + i} * _sample_interval) AS cause_${cause}`).join(',\n  ')}
 FROM ${resolveAnalyticsDataset(dataset)}
 WHERE index1 = 'queue_batch'
   AND timestamp > NOW() - INTERVAL '${minutes}' MINUTE

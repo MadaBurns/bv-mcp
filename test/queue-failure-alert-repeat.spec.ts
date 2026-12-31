@@ -6,16 +6,34 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { QUEUE_FAILURE_CAUSES, type QueueFailureCause } from '../src/lib/queue-failure-causes';
 
-const WEBHOOK = 'https://hooks.slack.com/test-queue-repeat';
+const WEBHOOK = 'https://hooks.example.test/test-queue-repeat';
 const DAY_SECONDS = 24 * 60 * 60;
 
 interface Row {
 	handler: string;
 	error_batch_count: number;
 	failure_count: number;
+	[cause: `cause_${string}`]: number;
 }
-const failing = (handler: string, failures = 1, errors = 0): Row => ({ handler, error_batch_count: errors, failure_count: failures });
+type Cause = QueueFailureCause | 'batch_threw';
+/** One queue in one window, as the alert query answers it. A thrown batch counts its 4 messages as failed. */
+const failingFrom = (handler: string, ...causes: Cause[]): Row => {
+	const named = causes.filter((cause) => cause !== 'batch_threw');
+	const threw = causes.includes('batch_threw');
+	return {
+		handler,
+		error_batch_count: threw ? 1 : 0,
+		failure_count: named.length + (threw ? 4 : 0),
+		...Object.fromEntries(named.map((cause) => [`cause_${cause}`, 1])),
+	};
+};
+const failing = (handler: string, failures = 1): Row => ({
+	...failingFrom(handler, 'receiver_outage'),
+	failure_count: failures,
+	cause_receiver_outage: failures,
+});
 
 /** KV with a clock of its own, so that a day passes without waiting. */
 function clockedKv() {
@@ -33,7 +51,7 @@ function clockedKv() {
 		},
 		delete: async (key: string) => void entries.delete(key),
 	} as unknown as KVNamespace;
-	return { kv, state };
+	return { kv, state, keys: () => [...entries.keys()] };
 }
 
 describe('async-path failure alert repeats', () => {
@@ -44,15 +62,16 @@ describe('async-path failure alert repeats', () => {
 	});
 
 	function setup(withKv = true) {
-		const { kv, state } = clockedKv();
+		const { kv, state, keys } = clockedKv();
 		const web = { status: 200, rows: [] as Row[], sent: [] as string[] };
 		vi.spyOn(console, 'log').mockImplementation(() => {});
 		globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-			const url = input instanceof Request ? input.url : String(input);
-			const body = String(init?.body ?? '');
+			const url = String(input);
+			const body = String(init?.body);
 			if (url.includes('analytics_engine/sql')) return Response.json({ data: body.includes("index1 = 'queue_batch'") ? web.rows : [] });
-			if (url === WEBHOOK && body.includes('Async-path failures')) web.sent.push(body);
-			return new Response('ok', { status: url === WEBHOOK ? web.status : 200 });
+			if (url !== WEBHOOK) return new Response('ok');
+			if (body.includes('Async-path failures')) web.sent.push(body);
+			return new Response('ok', { status: web.status });
 		}) as typeof fetch;
 		const tick = async (...rows: Row[]) => {
 			web.rows = rows;
@@ -68,7 +87,7 @@ describe('async-path failure alert repeats', () => {
 			state.seconds += 15 * 60;
 			return web.sent.length;
 		};
-		return { tick, state, web };
+		return { tick, state, web, keys };
 	}
 
 	it('sends one alert at the start and then one a day while the fault lasts', async () => {
@@ -89,24 +108,97 @@ describe('async-path failure alert repeats', () => {
 
 	it('a fault in another queue still alerts at once, and does not start the first one again', async () => {
 		const { tick } = setup();
-		expect(await tick(failing('brand-audit-queue'))).toBe(1);
-		expect(await tick(failing('brand-audit-queue'), failing('scanner-queue'))).toBe(1);
-		expect(await tick(failing('brand-audit-queue'))).toBe(0);
-		expect(await tick(failing('scanner-queue'))).toBe(0);
+		const audit = failingFrom('brand-audit-queue', 'binding_missing');
+		const pdf = failingFrom('brand-audit-pdf-queue', 'binding_missing');
+		expect(await tick(audit)).toBe(1);
+		expect(await tick(audit, pdf)).toBe(1);
+		expect(await tick(audit)).toBe(0);
+		expect(await tick(pdf)).toBe(0);
 	});
 
-	it('failed notices do not hide a batch that throws in the same queue', async () => {
-		const { tick } = setup();
-		expect(await tick(failing('brand-audit-queue'))).toBe(1);
-		expect(await tick(failing('brand-audit-queue', 4, 1))).toBe(1);
-		expect(await tick(failing('brand-audit-queue', 4, 1))).toBe(0);
+	it('a signing failure does not hide a receiver outage that starts within 24 hours', async () => {
+		const { tick, web } = setup();
+		expect(await tick(failingFrom('brand-audit-queue', 'signing_failed'))).toBe(1);
+		expect(await tick(failingFrom('brand-audit-queue', 'signing_failed'))).toBe(0);
+		expect(await tick(failingFrom('brand-audit-queue', 'signing_failed', 'receiver_outage'))).toBe(1);
+		expect(web.sent[0]).toContain('receiver_outage');
+		expect(web.sent[0]).not.toContain('signing_failed');
+		expect(await tick(failingFrom('brand-audit-queue', 'receiver_outage'))).toBe(0);
+		expect(await tick(failingFrom('brand-audit-queue', 'signing_failed'))).toBe(0);
 	});
 
-	it('a batch that threw does not hide failed notices in the same queue', async () => {
+	it('a batch that throws and failed messages do not hide each other, also in one window', async () => {
 		const { tick } = setup();
-		expect(await tick(failing('brand-audit-queue', 4, 1))).toBe(1);
-		expect(await tick(failing('brand-audit-queue'))).toBe(1);
-		expect(await tick(failing('brand-audit-queue'))).toBe(0);
+		expect(await tick(failingFrom('bv-scanner-queue', 'batch_threw'))).toBe(1);
+		expect(await tick(failingFrom('bv-scanner-queue', 'batch_threw', 'unreadable_message'))).toBe(1);
+		expect(await tick(failingFrom('bv-scanner-queue', 'batch_threw', 'unreadable_message'))).toBe(0);
+		expect(await tick(failingFrom('bv-scanner-queue', 'batch_threw', 'tenant_lookup_failed'))).toBe(1);
+	});
+
+	it('a new cause does not postpone the daily reminder for the first cause', async () => {
+		const { tick, state } = setup();
+		const signing = failingFrom('brand-audit-queue', 'signing_failed');
+		const outage = failingFrom('brand-audit-queue', 'receiver_outage');
+		expect(await tick(signing)).toBe(1);
+		state.seconds = DAY_SECONDS / 2;
+		expect(await tick(failingFrom('brand-audit-queue', 'signing_failed', 'receiver_outage'))).toBe(1);
+		state.seconds = DAY_SECONDS;
+		expect(await tick(signing)).toBe(1);
+		expect(await tick(outage)).toBe(0);
+		state.seconds = DAY_SECONDS * 1.5;
+		expect(await tick(outage)).toBe(1);
+	});
+
+	it('never uses an address or arbitrary handler text as a cooldown key', async () => {
+		const { tick, keys } = setup();
+		expect(await tick(failingFrom('https://hooks.example.test/path', 'batch_threw'))).toBe(1);
+		expect(await tick(failingFrom('unexpected queue 123', 'batch_threw'))).toBe(0);
+		const active = keys().filter((key) => key.startsWith('alert-active:queue_failures:'));
+		expect(active).toEqual(['alert-active:queue_failures:unknown:batch_threw']);
+	});
+
+	it('a row from before the causes existed still alerts, once', async () => {
+		const { tick } = setup();
+		const old: Row = { handler: 'brand-audit-queue', error_batch_count: 0, failure_count: 2 };
+		expect(await tick(old)).toBe(1);
+		expect(await tick(old)).toBe(0);
+	});
+
+	it('sends at most 16 alerts in 24 hours when every queue fails in every way it can', async () => {
+		const every: Array<[string, Cause[]]> = [
+			[
+				'brand-audit-queue',
+				[
+					'batch_threw',
+					'binding_missing',
+					'receiver_not_configured',
+					'signing_failed',
+					'receiver_outage',
+					'receiver_refused',
+					'payload_rejected',
+					'notice_step_failed',
+				],
+			],
+			['brand-audit-pdf-queue', ['batch_threw', 'binding_missing']],
+			['bv-scanner-queue', ['batch_threw', 'unreadable_message', 'tenant_lookup_failed']],
+			['async-batch-scan-queue', ['batch_threw']],
+			['mcp-analytics-queue', ['batch_threw']],
+			['tenant_weekly_rescan_queue_send', ['batch_threw']],
+		];
+		expect(new Set(every.flatMap(([, causes]) => causes))).toEqual(new Set(['batch_threw', ...QUEUE_FAILURE_CAUSES]));
+		const pairs = every.flatMap(([handler, causes]) => causes.map((cause) => [handler, cause] as const));
+		const { tick, keys } = setup();
+		let sent = 0;
+		// The worst order: each window brings one cause that was not there before, and all come back all day.
+		for (let i = 0; i < 96; i++) sent += await tick(failingFrom(...pairs[i % pairs.length]!));
+		expect(pairs).toHaveLength(16);
+		expect(sent).toBe(16);
+		// Only names from the code reach the key, next to the hash of a fixed text.
+		const cooldownKeys = keys().filter((key) => key.includes('queue_failures'));
+		expect(cooldownKeys).toHaveLength(2 * pairs.length);
+		for (const key of cooldownKeys) {
+			expect(key).toMatch(/^alert-(active|repeat):queue_failures:[a-z_-]+:[a-z_]+(:[0-9a-f]{64})?$/);
+		}
 	});
 
 	it('an alert that was not accepted is tried again in the next window', async () => {
