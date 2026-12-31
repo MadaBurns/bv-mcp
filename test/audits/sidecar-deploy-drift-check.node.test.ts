@@ -27,6 +27,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
 import { describe, expect, it, vi } from 'vitest';
 
 import { parseJsonc } from '../../scripts/brand-audit-schema-preflight.mjs';
@@ -529,5 +530,71 @@ describe('SIDECAR_TARGETS is an SSOT against the filesystem', () => {
 		});
 
 		expect(unmanaged, `add these Workers to SIDECAR_TARGETS in scripts/sidecar-deploy-drift.ts: ${unmanaged.join(', ')}`).toEqual([]);
+	});
+});
+
+describe('watchPaths cover the code each sidecar runs (#1673)', () => {
+	/**
+	 * Bundled files that are deliberately not watched. Each one is a known blind spot, so it needs a reason:
+	 * a sidecar can run an old copy of this file and the gate stays green.
+	 */
+	const NOT_WATCHED: Readonly<Record<string, string>> = {
+		'src/lib/config.ts': 'the main Worker settings file: it changes almost weekly and the probe reads only its DNS time limits',
+	};
+	const isWatched = (target: SidecarTarget, path: string) => target.watchPaths.some((watched) => path === watched || path.startsWith(`${watched}/`));
+
+	/** Repo files that end up in the bundle with code of their own; packages stay outside it. */
+	async function bundledFiles(target: SidecarTarget): Promise<string[]> {
+		const entrypoint = /entrypoint:\s*'([^']+)'/.exec(readFileSync(join(REPO_ROOT, target.configPath), 'utf8'))?.[1];
+		expect(entrypoint, `${target.configPath} names no entrypoint`).toBeDefined();
+		const result = await build({
+			entryPoints: [join(REPO_ROOT, dirname(target.configPath), entrypoint!)],
+			absWorkingDir: REPO_ROOT,
+			bundle: true,
+			write: false,
+			outdir: 'unused',
+			metafile: true,
+			format: 'esm',
+			packages: 'external',
+			logLevel: 'silent',
+		});
+		const [output] = Object.values(result.metafile.outputs);
+		return Object.entries(output!.inputs)
+			.filter(([, input]) => input.bytesInOutput > 0)
+			.map(([path]) => path);
+	}
+
+	/** The dns-checks source files that define what `files` import from the package by name. */
+	function dnsChecksSources(files: string[]): string[] {
+		const sources = execFileSync('git', ['ls-files', 'packages/dns-checks/src'], { cwd: REPO_ROOT, encoding: 'utf8' })
+			.split('\n')
+			.filter((path) => path.endsWith('.ts') && !path.includes('__tests__'))
+			.map((path) => ({ path, text: readFileSync(join(REPO_ROOT, path), 'utf8') }));
+		const names = files.flatMap((file) =>
+			[...readFileSync(join(REPO_ROOT, file), 'utf8').matchAll(/import\s*\{([^}]*)\}\s*from\s*'@blackveil\/dns-checks[^']*'/g)].flatMap((match) =>
+				match[1]!
+					.split(',')
+					.map((name) => name.trim())
+					.filter((name) => name !== '' && !name.startsWith('type '))
+					.map((name) => name.split(/\s+as\s+/)[0]!),
+			),
+		);
+		return names.map((name) => {
+			const definition = sources.find(({ text }) => new RegExp(`export (async )?(function|const|class) ${name}\\b`).test(text));
+			expect(definition, `no dns-checks source defines ${name}`).toBeDefined();
+			return definition!.path;
+		});
+	}
+
+	it.each(SIDECAR_TARGETS.map((target) => [target.worker, target] as const))('%s', async (_worker, target) => {
+		const files = await bundledFiles(target);
+		expect(files.length, 'the bundle is empty, so the check measures nothing').toBeGreaterThan(3);
+		const unwatched = [...new Set([...files, ...dnsChecksSources(files)])].filter((path) => !isWatched(target, path) && !(path in NOT_WATCHED)).sort();
+		expect(unwatched, `add these to the watchPaths of ${target.worker} in scripts/sidecar-deploy-drift.ts`).toEqual([]);
+	});
+
+	it('every exemption is still needed', async () => {
+		const bundled = new Set((await Promise.all(SIDECAR_TARGETS.map(bundledFiles))).flat());
+		expect(Object.keys(NOT_WATCHED).filter((path) => !bundled.has(path))).toEqual([]);
 	});
 });
