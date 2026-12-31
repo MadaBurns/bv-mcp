@@ -248,9 +248,23 @@ jobs:
         id: npm
         run: |
           set -euo pipefail
-          lockfile=false; repo_safety=false; oss_safety=false
+          lockfile=false; repo_safety=false; oss_safety=false; dns_checks=false
           if [ -f package.json ]; then
-            if [ -f package-lock.json ] || [ -f npm-shrinkwrap.json ]; then lockfile=true; fi
+            # Same choice as npm: npm-shrinkwrap.json wins when both files exist.
+            lock=''
+            if [ -f npm-shrinkwrap.json ]; then lock=npm-shrinkwrap.json
+            elif [ -f package-lock.json ]; then lock=package-lock.json; fi
+            if [ -n "$lock" ]; then
+              lockfile=true
+              # Ask the lockfile, not the folder, whether this repo has the workspace:
+              # a folder lost by mistake must still fail the build step below. A
+              # lockfile that cannot answer fails here, or the build would be skipped.
+              if ! jq -e '.packages | type == "object"' "$lock" >/dev/null 2>&1; then
+                echo "::error file=$lock::$lock is not valid JSON or has no \"packages\" section (lockfileVersion 2 or later). Recreate it with a current npm."
+                exit 1
+              fi
+              if jq -e '.packages | has("packages/dns-checks")' "$lock" >/dev/null; then dns_checks=true; fi
+            fi
             if [ "$(jq -r '.scripts["audit:repo-safety"] // empty' package.json)" != "" ]; then repo_safety=true; fi
             if [ "$(jq -r '.scripts["audit:oss-safety"] // empty' package.json)" != "" ]; then oss_safety=true; fi
           fi
@@ -258,8 +272,10 @@ jobs:
             echo "lockfile=$lockfile"
             echo "repo_safety=$repo_safety"
             echo "oss_safety=$oss_safety"
+            echo "dns_checks=$dns_checks"
           } >> "$GITHUB_OUTPUT"
           [ "$lockfile" = true ] || echo "::notice::No package-lock.json — skipping npm install and npm-backed audits."
+          [ "$dns_checks" = true ] || echo "::notice::No packages/dns-checks workspace in the lockfile — skipping its build."
           [ "$repo_safety" = true ] || echo "::notice::No audit:repo-safety script in package.json — repo safety scanner skipped."
           [ "$oss_safety" = true ] || echo "::notice::No audit:oss-safety script in package.json — public source safety audits skipped."
 
@@ -281,7 +297,7 @@ jobs:
       # build workspace packages, so the build must be explicit here. ci.yml already
       # does this for its own jobs; this job was the gap.
       - run: npm run build --workspace=packages/dns-checks
-        if: steps.npm.outputs.lockfile == 'true'
+        if: steps.npm.outputs.dns_checks == 'true'
 
       - name: Run repo safety scanner
         if: steps.npm.outputs.lockfile == 'true' && steps.npm.outputs.repo_safety == 'true'
