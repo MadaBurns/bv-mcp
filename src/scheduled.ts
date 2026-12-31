@@ -1549,6 +1549,9 @@ export const CT_INDEX_R2_CLASS_A_DAILY_CEILING = 250_000;
  */
 export const CT_INDEX_D1_ROWS_DAILY_CEILING = 1_700_000;
 
+/** The digest and the abuse watch run after this check, so a call that never answers must not hold them up. */
+const CT_INDEX_LEDGER_TIMEOUT_MS = 8_000;
+
 interface CtIndexLedgerDay {
 	day: string;
 	r2ClassA: number;
@@ -1567,7 +1570,8 @@ export async function checkCtIndexCost(env: ScheduledEnv, now: Date = new Date()
 	const { resolveCertstreamAuthToken } = await import('./worker/runtime-config');
 	const token = resolveCertstreamAuthToken(env);
 	if (!token) return;
-	const response = await env.BV_CERTSTREAM.fetch('https://certstream/ops/ledger?days=2', { headers: certstreamHeaders(token) });
+	const signal = AbortSignal.timeout(CT_INDEX_LEDGER_TIMEOUT_MS);
+	const response = await env.BV_CERTSTREAM.fetch('https://certstream/ops/ledger?days=2', { headers: certstreamHeaders(token), signal });
 	if (response.status !== 200) {
 		logEvent({
 			timestamp: new Date().toISOString(),
@@ -1578,7 +1582,11 @@ export async function checkCtIndexCost(env: ScheduledEnv, now: Date = new Date()
 		});
 		return;
 	}
-	const body = (await response.json().catch(() => null)) as { days?: unknown } | null;
+	const body = (await response.json().catch(() => {
+		// A body cut off by the time limit is a failed check, not an unparseable answer.
+		signal.throwIfAborted();
+		return null;
+	})) as { days?: unknown } | null;
 	if (!body || !Array.isArray(body.days)) return;
 	const yesterday = new Date(now.getTime() - 86_400_000).toISOString().slice(0, 10);
 	const complete = (body.days as CtIndexLedgerDay[]).find(

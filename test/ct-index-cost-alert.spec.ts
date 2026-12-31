@@ -160,4 +160,40 @@ describe('daily CT index cost check', () => {
 		expect(calls[0]!.headers.get('x-bv-caller')).toBe('bv-mcp');
 		expect(calls[0]!.headers.get('authorization')).toBe('Bearer test-key');
 	});
+
+	// #1675: a call that never answers is not an error, so the catch around the check never saw it.
+	it.each([
+		['the call never answers', false],
+		['the body never ends', true],
+	])('still sends the digest and logs one error when %s', async (_name, answersHeaders) => {
+		vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => {
+			const controller = new AbortController();
+			setTimeout(() => controller.abort(new DOMException('timed out', 'TimeoutError')), 20);
+			return controller.signal;
+		});
+		const digests: string[] = [];
+		globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : (input as Request).url;
+			if (url === WEBHOOK) digests.push(String(init?.body ?? ''));
+			return url.includes('analytics_engine') ? Response.json({ data: [] }) : new Response('ok');
+		}) as typeof fetch;
+		const logged: string[] = [];
+		vi.spyOn(console, 'log').mockImplementation((line: unknown) => void logged.push(String(line)));
+		const hung = {
+			fetch: (_url: string, init?: RequestInit) => {
+				const untilAborted = new Promise<never>((_resolve, reject) => {
+					init?.signal?.addEventListener('abort', () => reject(init.signal!.reason), { once: true });
+				});
+				return answersHeaders ? Promise.resolve({ status: 200, json: () => untilAborted }) : untilAborted;
+			},
+		} as unknown as Fetcher;
+
+		const run = runDigest({ BV_CERTSTREAM: hung, CF_ACCOUNT_ID: 'test-account', CF_ANALYTICS_TOKEN: 'test-token' }).then(() => 'finished');
+		const outcome = await Promise.race([run, new Promise((resolve) => setTimeout(() => resolve('still waiting'), 3_000))]);
+
+		expect(outcome).toBe('finished');
+		expect(logged.filter((l) => l.includes('CT index cost check failed'))).toHaveLength(1);
+		expect(logged.some((l) => l.includes('Daily tier digest sent'))).toBe(true);
+		expect(digests.length).toBeGreaterThan(0);
+	});
 });
