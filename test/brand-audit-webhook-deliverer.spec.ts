@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { BRAND_WEBHOOK_PEER_SECRET_KEYS, defaultDeliverWebhook } from '../src/queue/brand-audit-consumer';
+import { BRAND_WEBHOOK_PEER_SECRET_KEYS, defaultDeliverWebhook, type DefaultWebhookDeliveryOptions } from '../src/queue/brand-audit-consumer';
 import { BRAND_AUDIT_WATCH_CHANGE_ROWS_MAX, BRAND_AUDIT_WATCH_WEBHOOK_MAX_BODY_BYTES } from '../src/schemas/brand-audit-watch-webhook';
 
 const savedFetch = globalThis.fetch;
@@ -258,6 +258,24 @@ describe('defaultDeliverWebhook', () => {
 			expect(lines[0]).not.toMatch(/https?:|hooks\.example|receiver-secret|watch-token|payload-marker/);
 		});
 
+		it('ours: signing fails before the notice is sent to a customer address', async () => {
+			const publicFetch = answering(204);
+			globalThis.fetch = publicFetch as unknown as typeof fetch;
+			const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+			vi.spyOn(crypto.subtle, 'importKey').mockRejectedValue(new Error('signing-secret-marker'));
+			const onOurFault = vi.fn();
+
+			const options = { watchId: 'watch-1', signingSecret: 's'.repeat(40), onOurFault };
+			expect(await defaultDeliverWebhook(customerUrl, {}, 5_000, options)).toBe(false);
+
+			expect(publicFetch).not.toHaveBeenCalled();
+			expect(onOurFault).toHaveBeenCalledOnce();
+			const lines = failures(log);
+			expect(lines).toHaveLength(1);
+			expect(JSON.parse(lines[0]!).details).toEqual({ watchId: 'watch-1', reason: 'signing_failed', ourFault: true });
+			expect(lines[0]).not.toContain('signing-secret-marker');
+		});
+
 		it('a payload above the limit has its own reason', async () => {
 			const log = vi.spyOn(console, 'log').mockImplementation(() => {});
 			await defaultDeliverWebhook(customerUrl, { padding: 'x'.repeat(BRAND_AUDIT_WATCH_WEBHOOK_MAX_BODY_BYTES) }, 20, { watchId: 'watch-1' });
@@ -279,7 +297,8 @@ describe('defaultDeliverWebhook', () => {
 			authToken: 'w'.repeat(32),
 			peerAuthTokens: [],
 		});
-		it.each([
+		type FaultCase = [name: string, url: string, options: DefaultWebhookDeliveryOptions, publicFetch: unknown, counted: number];
+		const faultCases: FaultCase[] = [
 			['ours: a missing key', receiverUrl, {}, answering(200), 1],
 			['ours: our service answers 503', receiverUrl, ownService(answering(503)), null, 1],
 			['ours: our service does not answer', receiverUrl, ownService(stalled()), null, 1],
@@ -288,8 +307,17 @@ describe('defaultDeliverWebhook', () => {
 			['the customer: the address answers 500', customerUrl, {}, answering(500), 0],
 			['cannot be told: a customer address times out', customerUrl, {}, stalled(), 0],
 			['cannot be told: a customer address cannot be reached', customerUrl, {}, refusing(), 0],
-			['cannot be told: our service refuses the request with 401', receiverUrl, ownService(answering(401)), null, 0],
-		])('%s', async (_name, url, options, publicFetch, counted) => {
+			...[302, 400, 404, 405, 413, 415, 422, 500].map(
+				(status): FaultCase => [`ours: our service answers ${status}`, receiverUrl, ownService(answering(status)), null, 1],
+			),
+			...[401, 403, 429].map(
+				(status): FaultCase => [`cannot be told: our service answers ${status}`, receiverUrl, ownService(answering(status)), null, 0],
+			),
+			...[302, 400, 401, 413, 422, 503].map(
+				(status): FaultCase => [`the customer: the address answers ${status}`, customerUrl, {}, answering(status), 0],
+			),
+		];
+		it.each(faultCases)('%s', async (_name, url, options, publicFetch, counted) => {
 			globalThis.fetch = (publicFetch ?? vi.fn()) as unknown as typeof fetch;
 			const log = vi.spyOn(console, 'log').mockImplementation(() => {});
 			const onOurFault = vi.fn();

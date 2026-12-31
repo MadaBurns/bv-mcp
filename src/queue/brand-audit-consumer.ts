@@ -771,8 +771,18 @@ export interface DefaultWebhookDeliveryOptions {
 	signingSecret?: string;
 	/** Watch the delivery belongs to; selects the derived signing key. */
 	watchId?: string;
-	/** Called when the delivery failed through a missing key, our own setting or our own service, never for a customer's address. */
+	/** Called when the delivery failed through a missing key, our own setting, our signing or our own service, never through a customer's address. */
 	onOurFault?: () => void;
+}
+
+/**
+ * Answers of our own receiver that name a fault of ours: a wrong route or method, or a payload it does not take.
+ * 401 and 403 are left out, because they can also come from the token in the watch address.
+ */
+const OWN_RECEIVER_FAULT_STATUSES: ReadonlySet<number> = new Set([400, 404, 405, 413, 415, 422]);
+
+function isOwnReceiverFault(status: number): boolean {
+	return (status >= 300 && status < 400) || status >= 500 || OWN_RECEIVER_FAULT_STATUSES.has(status);
 }
 
 /** Headers for a caller-supplied URL: JSON plus, when signing is on, a signature over the exact body. */
@@ -785,9 +795,9 @@ async function callerWebhookHeaders(body: string, options: DefaultWebhookDeliver
 }
 
 /** POST to a caller-supplied URL through the SSRF-validated fetch; redirects are never followed. */
-async function postToCallerUrl(url: string, body: string, signal: AbortSignal, options: DefaultWebhookDeliveryOptions): Promise<Response> {
+async function postToCallerUrl(url: string, body: string, signal: AbortSignal, headers: Record<string, string>): Promise<Response> {
 	const { safeFetch } = await import('../lib/safe-fetch');
-	return safeFetch(url, { method: 'POST', headers: await callerWebhookHeaders(body, options), body, redirect: 'manual', signal });
+	return safeFetch(url, { method: 'POST', headers, body, redirect: 'manual', signal });
 }
 
 function isBlackVeilBrandDriftReceiver(rawUrl: string): URL | null {
@@ -1522,10 +1532,17 @@ export async function defaultDeliverWebhook(
 				signal: controller.signal,
 			});
 		} else {
-			response = await postToCallerUrl(url, body, controller.signal, options);
+			// Signing happens on our side, before the customer's address is contacted.
+			const headers = await callerWebhookHeaders(body, options).catch(() => null);
+			if (!headers) return failed('signing_failed', true);
+			response = await postToCallerUrl(url, body, controller.signal, headers);
 		}
-		// A 3xx or 4xx from our own service can also come from the token in the watch address, so its cause cannot be told.
-		return response.ok || failed('http_status', trustedReceiver !== null && response.status >= 500, { statusClass: `${Math.floor(response.status / 100)}xx` });
+		return (
+			response.ok ||
+			failed('http_status', trustedReceiver !== null && isOwnReceiverFault(response.status), {
+				statusClass: `${Math.floor(response.status / 100)}xx`,
+			})
+		);
 	} catch {
 		return failed(controller.signal.aborted ? 'timeout' : 'request_failed', trustedReceiver !== null);
 	} finally {
