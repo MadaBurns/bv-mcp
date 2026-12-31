@@ -223,4 +223,54 @@ describe('defaultDeliverWebhook', () => {
 		expect(delivered).toBe(false);
 		expect(requestSignal?.aborted).toBe(true);
 	});
+
+	// #1676: every failure returned false and nothing said that it happened, or why.
+	describe('says why a delivery failed', () => {
+		const customerUrl = 'https://hooks.example.com/brand-audit?token=receiver-secret';
+		const receiverUrl = 'https://www.blackveilsecurity.com/api/webhooks/brand-drift?t=watch-token';
+		const answering = (status: number) => vi.fn().mockImplementation(async () => new Response(null, { status }));
+		const refusing = () => vi.fn().mockRejectedValue(new Error('connect failed: https://hooks.example.com/brand-audit?token=receiver-secret'));
+		const stalled = () =>
+			vi.fn().mockImplementation(
+				(_input: RequestInfo | URL, init?: RequestInit) =>
+					new Promise<Response>((_resolve, reject) => {
+						init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+					}),
+			);
+		const failures = (spy: { mock: { calls: unknown[][] } }) =>
+			spy.mock.calls.map(([line]) => String(line)).filter((line) => line.includes('watch_webhook_delivery_failed'));
+
+		it.each([
+			['a 500 answer', customerUrl, answering(500), { reason: 'http_status', statusClass: '5xx' }],
+			['a redirect', customerUrl, answering(302), { reason: 'http_status', statusClass: '3xx' }],
+			['a timeout', customerUrl, stalled(), { reason: 'timeout' }],
+			['a refused connection', customerUrl, refusing(), { reason: 'request_failed' }],
+			['a missing key', receiverUrl, answering(200), { reason: 'receiver_not_configured' }],
+		])('%s writes one log line with its reason', async (_name, url, fetchMock, expected) => {
+			globalThis.fetch = fetchMock as unknown as typeof fetch;
+			const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+			expect(await defaultDeliverWebhook(url, { target: 'payload-marker.example' }, 20, { watchId: 'watch-1' })).toBe(false);
+
+			const lines = failures(log);
+			expect(lines).toHaveLength(1);
+			expect(JSON.parse(lines[0]!).details).toEqual({ watchId: 'watch-1', ...expected });
+			expect(lines[0]).not.toMatch(/https?:|hooks\.example|receiver-secret|watch-token|payload-marker/);
+		});
+
+		it('a payload above the limit has its own reason', async () => {
+			const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+			await defaultDeliverWebhook(customerUrl, { padding: 'x'.repeat(BRAND_AUDIT_WATCH_WEBHOOK_MAX_BODY_BYTES) }, 20, { watchId: 'watch-1' });
+			const lines = failures(log);
+			expect(lines).toHaveLength(1);
+			expect(JSON.parse(lines[0]!).details).toEqual({ watchId: 'watch-1', reason: 'payload_too_large' });
+		});
+
+		it('a delivery that arrives writes no failure line', async () => {
+			globalThis.fetch = answering(204) as unknown as typeof fetch;
+			const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+			expect(await defaultDeliverWebhook(customerUrl, {}, 5_000, { watchId: 'watch-1' })).toBe(true);
+			expect(failures(log)).toHaveLength(0);
+		});
+	});
 });

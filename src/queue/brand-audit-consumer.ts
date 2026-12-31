@@ -709,8 +709,13 @@ export async function processBrandAuditMessage(rawBody: unknown, deps: BrandAudi
 				now: clock(),
 				deliverWebhook,
 			});
-		} catch {
-			// Same fail-soft posture as PDF fanout.
+		} catch (err) {
+			// Same fail-soft posture as PDF fanout, but never silent. Only the error's name: its text can hold the address.
+			logError('Brand Drift webhook step failed', {
+				category: 'brand_audit',
+				result: 'watch_webhook_step_failed',
+				details: { watchId: message.watchId, errorName: err instanceof Error ? err.name : typeof err },
+			});
 		}
 	}
 
@@ -1459,7 +1464,8 @@ async function persistClassificationBaselineCas(db: D1Database, watch: WatchSlim
 /**
  * Default webhook deliverer — uses safeFetch (SSRF-validated). Returns true
  * on 2xx, false on any non-2xx or thrown error. Never throws — caller relies
- * on the boolean.
+ * on the boolean. Every false writes one log line with the watch id and a reason,
+ * never the address, the payload or an error text (which can hold the address).
  */
 /** @internal The optional timeout override exists only for deterministic focused tests. */
 export async function defaultDeliverWebhook(
@@ -1468,13 +1474,23 @@ export async function defaultDeliverWebhook(
 	timeoutMs = BRAND_AUDIT_WEBHOOK_TIMEOUT_MS,
 	options: DefaultWebhookDeliveryOptions = {},
 ): Promise<boolean> {
+	const failed = (reason: string, details: Record<string, string> = {}): false => {
+		logEvent({
+			timestamp: new Date().toISOString(),
+			category: 'brand_audit',
+			result: 'watch_webhook_delivery_failed',
+			severity: 'warn',
+			details: { watchId: options.watchId, reason, ...details },
+		});
+		return false;
+	};
 	const controller = new AbortController();
 	const timeoutId = setTimeout(() => controller.abort(new DOMException('Brand audit webhook timed out', 'TimeoutError')), timeoutMs);
 	let response: Response | undefined;
 	try {
 		const trustedReceiver = isBlackVeilBrandDriftReceiver(url);
 		const body = JSON.stringify(payload);
-		if (new TextEncoder().encode(body).byteLength > BRAND_AUDIT_WATCH_WEBHOOK_MAX_BODY_BYTES) return false;
+		if (new TextEncoder().encode(body).byteLength > BRAND_AUDIT_WATCH_WEBHOOK_MAX_BODY_BYTES) return failed('payload_too_large');
 		if (trustedReceiver) {
 			// Fail closed: never fall back to public HTTP for BlackVeil's receiver,
 			// because only the service-bound request may carry this capability.
@@ -1483,7 +1499,7 @@ export async function defaultDeliverWebhook(
 				!options.peerAuthTokens ||
 				!strongBrandWebhookCapability(options.authToken, options.peerAuthTokens)
 			) {
-				return false;
+				return failed('receiver_not_configured');
 			}
 			const serviceUrl = new URL(BLACKVEIL_BRAND_DRIFT_SERVICE_URL);
 			serviceUrl.search = trustedReceiver.search;
@@ -1500,9 +1516,9 @@ export async function defaultDeliverWebhook(
 		} else {
 			response = await postToCallerUrl(url, body, controller.signal, options);
 		}
-		return response.ok;
+		return response.ok || failed('http_status', { statusClass: `${Math.floor(response.status / 100)}xx` });
 	} catch {
-		return false;
+		return failed(controller.signal.aborted ? 'timeout' : 'request_failed');
 	} finally {
 		clearTimeout(timeoutId);
 		if (response) await disposeUnreadResponseBody(response);
