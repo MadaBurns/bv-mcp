@@ -108,6 +108,16 @@ function matchLabelledValue(lines: readonly string[], labels: readonly string[],
 	return null;
 }
 
+function isUnregisteredResponse(response: string): boolean {
+	return (
+		/(^|\n)\s*(?:[%#]+\s*)?(no match for|no match found for|not found|nothing found|no entries found|no data found|domain not found|the domain has not been registered)/i.test(
+			response,
+		) ||
+		// Match the entire status line. A registered .be record says `Status: NOT AVAILABLE`.
+		/(^|\n)[ \t]*status:[ \t]*available[ \t]*(\r?\n|$)/i.test(response)
+	);
+}
+
 /**
  * Parse a WHOIS response into a structured result.
  *
@@ -124,12 +134,7 @@ function matchLabelledValue(lines: readonly string[], labels: readonly string[],
 export function parseWhoisResponse(input: string): WhoisParseResult {
 	const truncated = input.length > MAX_RESPONSE_BYTES ? input.slice(0, MAX_RESPONSE_BYTES) : input;
 
-	const notFound =
-		/(^|\n)\s*(?:[%#]+\s*)?(no match for|no match found for|not found|nothing found|no entries found|no data found|domain not found|the domain has not been registered)/i.test(
-			truncated,
-		) ||
-		// .it. The whole line, because a registered .be record says `Status: NOT AVAILABLE`.
-		/(^|\n)[ \t]*status:[ \t]*available[ \t]*(\r?\n|$)/i.test(truncated);
+	const notFound = isUnregisteredResponse(truncated);
 	const denicRedacted =
 		/denic whois service.*doesn't disclose|disclose any information concerning the domain holder/i.test(truncated) ||
 		/requests of this client are not permitted|ip address used to perform the query\s+is not authorised|exceeded the established limit for\s+queries/i.test(
