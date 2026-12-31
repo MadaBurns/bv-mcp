@@ -26,6 +26,12 @@ const dnssecUnread = (category: CheckCategory) => createFinding(category, 'DNSSE
 const CASES: [CheckCategory, Finding, Finding][] = [
 	['dane', createFinding('dane', 'DANE without DNSSEC', 'high', 'x'), dnssecUnread('dane')],
 	['dane_https', createFinding('dane_https', 'DANE without DNSSEC', 'high', 'x'), dnssecUnread('dane_https')],
+	[
+		'dane',
+		createFinding('dane', 'DANE without DNSSEC', 'high', 'x'),
+		createFinding('dane', 'Some mail servers could not be checked for DANE', 'info', 'x', unread),
+	],
+	['dane', createFinding('dane', 'DANE without DNSSEC', 'high', 'x'), createFinding('dane', 'Mail hosts only partly checked', 'info', 'x')],
 	['dkim', weak('selector2'), notRead('selector2')],
 	['subdomain_takeover', dangling('app'), namesNotChecked],
 ];
@@ -200,12 +206,15 @@ describe('a check that was read only in part, week after week', () => {
 		expect(run('shop').improvements).toEqual([]);
 	});
 
-	it('reports a DANE fix while another mail server cannot be read', () => {
+	it('holds a DANE fix back while a mail server cannot be read, because the note does not say which one', () => {
 		const fault = createFinding('dane', 'DANE without DNSSEC', 'high', 'x');
 		const [before, after] = [[fault, mailUnread], [mailUnread]];
 		const report = computeDrift('example.com', score('dane', 80, 70, before), score('dane', 85, 95, after));
-		expect(report.improvements.map((f) => f.title)).toEqual([fault.title]);
-		expect(weeklyDane(after, before)).toEqual({ now: [], before: ['high DANE without DNSSEC'] });
+		expect(report.improvements).toEqual([]);
+		expect(report.scoreDelta).toBeNull();
+		expect(weeklyDane(after, before)).toEqual({ now: ['high DANE without DNSSEC'], before: ['high DANE without DNSSEC'] });
+		// Once every server answers, the fix is reported.
+		expect(weeklyDane([], after, before)).toEqual({ now: [], before: ['high DANE without DNSSEC'] });
 	});
 
 	it('reports a pin published while its DNSSEC status is unknown, and no note as a change', () => {

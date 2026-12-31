@@ -56,7 +56,7 @@ export interface TenantScanSnapshot {
 	 * cycle comparison. A takeover sweep that completed only in part is also listed; what it did
 	 * find stays in `findings`. So is a website check that did not see the end of an HTTPS redirect.
 	 * DKIM, DANE and the website check list the part not read: a selector (`dkim:selector1`) or a
-	 * finding that could not be judged (`dane:DANE without DNSSEC`). Absent on rows written
+	 * finding that could not be judged (`dane:DANE without DNSSEC`, or `dane:(whole check)` for all of them). Absent on rows written
 	 * before the field existed: such a scan is compared as if every check had completed.
 	 */
 	unmeasured?: string[];
@@ -81,7 +81,8 @@ function isPartialTakeoverSweep(check: ScanDomainResult['checks'][number]): bool
 function unmeasuredEntries(check: ScanDomainResult['checks'][number]): string[] {
 	if (!isCompletedCheck(check) || isPartialTakeoverSweep(check) || unreadSpfTargets([check]).length > 0) return [check.category];
 	const parts = unreadParts(check.findings).get(check.category) ?? [];
-	return parts.includes(WHOLE_CHECK) ? [check.category] : parts.map((part) => `${check.category}:${part}`);
+	// A DANE check that missed some mail hosts still says what it saw at the others.
+	return check.category === 'ssl' && parts.includes(WHOLE_CHECK) ? [check.category] : parts.map((part) => `${check.category}:${part}`);
 }
 
 /**

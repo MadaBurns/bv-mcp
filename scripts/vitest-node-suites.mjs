@@ -64,6 +64,8 @@ export const NODE_POOL_AUDIT_TESTS = [
 	// Sweeps every tracked file and lockfile for a worm-injected loader via
 	// `git ls-files` + real node:fs (the PolinRider repository-poisoning campaign).
 	'test/audits/supply-chain-poisoning.audit.test.ts',
+	// Reads the sources of the checks with real node:fs, to find every note that says something was not read.
+	'test/audits/unread-notes.node.test.ts',
 	'test/audits/vitest-workerd-stderr-filter.node.test.ts',
 	'test/audits/vitest-windows-ports.node.test.ts',
 	// Eager raw-source imports caused workerd exits in full-suite runs under Vitest 5.

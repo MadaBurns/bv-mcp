@@ -18,7 +18,7 @@
  * can move. A real change elsewhere in the dependent check is reported as usual.
  */
 
-import { splitTitle } from '../../lib/partly-measured';
+import { partsBehind, WHOLE_CHECK } from '../../lib/partly-measured';
 import type { FindingRow } from './diff';
 
 interface Dependency {
@@ -62,9 +62,11 @@ const DEPENDENCIES: readonly Dependency[] = [
 /** Rows that only describe the probe. They come and go with a failed lookup. */
 const PROBE_NOTES: ReadonlySet<string> = new Set([
 	'Some DKIM selectors could not be looked up',
+	'Wildcard DKIM record could not be read',
 	'Similar DKIM key-strength findings consolidated',
 	'DNSSEC status not determined',
 	'Some mail servers could not be checked for DANE',
+	'Mail hosts only partly checked',
 	'HTTPS redirect chain not assessable',
 	'HTTP to HTTPS redirect not assessed',
 ]);
@@ -81,11 +83,13 @@ export interface StoredScan {
 /** One part of a check (`dane:<title>`) rests on what the check rests on. */
 const dependenciesOf = (category: string) => DEPENDENCIES.filter(({ check }) => check === category.split(':')[0]);
 
-/** What else a finding rests on: the part of its check that it is about, and for one part the check itself. */
+/** Stored when some mail hosts were not read, so that a DANE finding may be missing. */
+const MAIL_HOSTS = `dane:${WHOLE_CHECK}`;
+
+/** What else a finding rests on: the parts of its check that it is about, and for one part the check itself. */
 function partNeeds(category: string, title: string): string[] {
 	if (category.includes(':')) return [category.split(':')[0]];
-	const subject = category === 'dkim' ? splitTitle(title).subject : title;
-	return subject === null ? [] : [`${category}:${subject}`];
+	return partsBehind(category, title).map((part) => `${category}:${part}`);
 }
 
 /** The check that files a finding, and the part of it that the finding is about. */
@@ -184,13 +188,18 @@ export function comparableFindings(current: StoredScan, earlier: readonly Stored
 	for (const finding of findings.values()) {
 		let before: Known | undefined = earlier.length === 0 ? { rows: [], graded: true } : undefined;
 		for (const scan of [...earlier].reverse()) before = learn(before, scan, finding);
-		// A selector or plain address no earlier scan could read, beside others that were read: a fault first seen there is news.
+		// A selector, mail host or plain address no earlier scan could read, beside others that were read: a fault first seen there is news.
 		const part = partNeeds(finding.category, finding.title);
 		if (
 			!before &&
-			(finding.category === 'dkim' || finding.category === 'ssl') &&
 			finding.severity !== 'info' &&
-			earlier.some((scan) => !completed(part, scan) && completed([finding.category], scan))
+			earlier.some(
+				(scan) =>
+					completed([finding.category], scan) &&
+					(finding.category === 'dkim' || finding.category === 'ssl'
+						? !completed(part, scan)
+						: part.includes(MAIL_HOSTS) && scan.unmeasured.has(MAIL_HOSTS)),
+			)
 		) {
 			before = { rows: [], graded: true };
 		}

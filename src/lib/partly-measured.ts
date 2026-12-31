@@ -17,6 +17,12 @@ export const WHOLE_CHECK = '(whole check)';
 /** Stands for the names a takeover sweep takes from the certificate index. The built-in names are swept without it. */
 const INDEX_NAMES = '*';
 
+/** The one takeover problem that a web request finds, not DNS. Its title has no name: `… signal (Heroku)`. */
+const TAKEOVER_SIGNAL = 'Subdomain possible takeover signal';
+
+/** Goes away only when a mail host is seen to publish a pin, so hosts that were not read cannot hide it. */
+const NO_MAIL_PIN = 'No DANE TLSA for MX servers';
+
 const MAX_LISTED_NAMES = 5;
 const MAX_NAME_CHARS = 253;
 
@@ -24,16 +30,26 @@ type Observation = Pick<Finding, 'category' | 'title' | 'metadata'>;
 
 const namesIn = (value: unknown): string[] => (Array.isArray(value) ? value.filter((name) => typeof name === 'string') : []);
 
-/** The selectors, swept names or finding titles that one note says could not be judged this time. */
+/**
+ * The selectors, swept names or finding titles that one note says could not be judged this time.
+ * `test/audits/unread-notes.node.test.ts` searches the checks for such notes and fails for one that is not known here.
+ */
 function unreadBy({ category, title, metadata }: Observation): string[] {
 	switch (category) {
 		case 'subdomain_takeover':
 			if (metadata?.reason === 'names_not_checked') return namesIn(metadata.uncheckedNames);
+			// A name whose lookup failed, and a web request that was cut short.
+			if (metadata?.errorKind === 'dns_error') return [splitTitle(title).subject?.split(' → ')[0] ?? WHOLE_CHECK];
+			if (metadata?.errorKind === 'timeout') return [TAKEOVER_SIGNAL];
 			return metadata?.ctIndexFallback === 'failed' ? [INDEX_NAMES] : [];
 		case 'dkim':
+			// Beside a working key, revoked selectors are left out of the result. The rest was read.
+			if (title === 'Wildcard DKIM record could not be read') return ['Revoked DKIM key'];
 			return metadata?.inconclusive === true ? namesIn(metadata.selectorsUnmeasured) : [];
 		case 'dane':
 		case 'dane_https':
+			// These notes do not say which mail hosts were not read, and most DANE findings do not name theirs.
+			if (title === 'Some mail servers could not be checked for DANE' || title === 'Mail hosts only partly checked') return [WHOLE_CHECK];
 			// Whether a pin is signed is all that this lookup decides; every other DANE finding was read.
 			return title === 'DNSSEC status not determined' ? ['DANE without DNSSEC'] : [];
 		case 'ssl':
@@ -133,6 +149,13 @@ export function splitTitle(title: string): { issue: string; subject: string | nu
 	return at === -1 ? { issue: title, subject: null } : { issue: title.slice(0, at), subject: title.slice(at + 2) };
 }
 
+/** The parts of a check, as {@link unreadParts} gives them, that must be read to say whether this finding is there. */
+export function partsBehind(category: string, title: string): string[] {
+	const { issue, subject } = splitTitle(title);
+	if (category === 'dkim') return subject === null ? [] : [subject, issue];
+	return category === 'dane' && title !== NO_MAIL_PIN ? [title, WHOLE_CHECK] : [title];
+}
+
 /**
  * True when `finding` is about something that a scan of `domain` with these unread parts could not
  * look up. A swept name is given in full or relative to the domain; the title always has it in full.
@@ -142,11 +165,15 @@ export function isUnread(
 	parts: ReadonlyMap<string, readonly string[]>,
 	domain: string,
 ): boolean {
-	const name = splitTitle(title).subject?.split(' → ')[0];
+	const { issue, subject } = splitTitle(title);
+	const name = subject?.split(' → ')[0];
+	const isSignal = category === 'subdomain_takeover' && title?.startsWith(TAKEOVER_SIGNAL);
 	const inDomain = (label: string) => name === `${label}.${domain}`;
 	return (parts.get(category) ?? []).some((unread) => {
-		if (unread === WHOLE_CHECK) return true;
+		if (unread === WHOLE_CHECK) return title !== NO_MAIL_PIN;
+		// It does not say which name it was found at, so it may be any that was not read.
+		if (isSignal) return true;
 		if (unread === INDEX_NAMES) return name !== undefined && !KNOWN_SUBDOMAINS.some(inDomain);
-		return title === unread || name === unread || inDomain(unread);
+		return title === unread || issue === unread || name === unread || inDomain(unread);
 	});
 }
