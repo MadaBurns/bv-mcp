@@ -19,7 +19,8 @@ interface ProviderMatchEvidence {
 	matches: string[];
 }
 
-let lastKnownGood: ProviderSourceResult | null = null;
+/** The last verified list for each setting (see `key` below); the settings come from the environment, so there are few. */
+const lastKnownGood = new Map<string, ProviderSourceResult>();
 let runtimeSignatureCache: {
 	/** Address, allowed hosts and checksum: an answer is only good for callers with the same three settings. */
 	key: string;
@@ -63,7 +64,7 @@ export async function loadProviderSignatures(options?: LoadProviderSignaturesOpt
 			throw new Error('Provider signature source returned a redirect');
 		}
 		const result = buildResult(payload, 'runtime', false);
-		lastKnownGood = result;
+		lastKnownGood.set(key, result);
 		runtimeSignatureCache = {
 			key,
 			result,
@@ -71,8 +72,9 @@ export async function loadProviderSignatures(options?: LoadProviderSignaturesOpt
 		};
 		return result;
 	} catch {
-		if (lastKnownGood) {
-			const staleResult = { ...lastKnownGood, source: 'stale' as const, degraded: true, fetchedAt: new Date().toISOString() };
+		const previous = lastKnownGood.get(key);
+		if (previous) {
+			const staleResult = { ...previous, source: 'stale' as const, degraded: true, fetchedAt: new Date().toISOString() };
 			runtimeSignatureCache = {
 				key,
 				result: staleResult,
@@ -95,7 +97,7 @@ export async function loadProviderSignatures(options?: LoadProviderSignaturesOpt
  * @internal Exported for test use only.
  */
 export function resetProviderSignatureState(): void {
-	lastKnownGood = null;
+	lastKnownGood.clear();
 	runtimeSignatureCache = null;
 }
 

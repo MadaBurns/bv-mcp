@@ -124,6 +124,31 @@ describe('provider-signatures', () => {
 		expect(second).toMatchObject({ source: 'runtime', degraded: false, version: 'runtime-test-3' });
 	});
 
+	it.each([
+		['another checksum', { expectedSha256: '00' }],
+		['no checksum', { expectedSha256: undefined }],
+		['another host policy', { allowedHosts: ['trusted.example'] }],
+	])('a caller with %s does not get the list that an earlier caller verified', async (_name, wrong) => {
+		vi.useFakeTimers();
+		try {
+			const sourceUrl = 'https://example.com/signatures.json';
+			const rawPayload = JSON.stringify({ version: 'runtime-test-4', inbound: [{ name: 'Test Provider', domains: ['mail.test.example'] }], outbound: [] });
+			const good = { sourceUrl, expectedSha256: await sha256Hex(rawPayload), retries: 0 };
+			globalThis.fetch = vi.fn().mockImplementation(async () => new Response(rawPayload, { headers: { 'content-type': 'application/json' } }));
+
+			expect(await loadProviderSignatures(good)).toMatchObject({ source: 'runtime', version: 'runtime-test-4' });
+			expect(await loadProviderSignatures({ ...good, ...wrong })).toMatchObject({ source: 'built-in', degraded: true });
+
+			// The first caller keeps its own fallback when the source fails later.
+			vi.setSystemTime(Date.now() + 10 * 60_000);
+			globalThis.fetch = vi.fn().mockRejectedValue(new Error('unreachable'));
+			expect(await loadProviderSignatures(good)).toMatchObject({ source: 'stale', degraded: true, version: 'runtime-test-4' });
+			expect(await loadProviderSignatures({ ...good, ...wrong })).toMatchObject({ source: 'built-in', degraded: true });
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('every entry point takes the address, the checksum and the allowed hosts together', () => {
 		const sources = import.meta.glob('/src/**/*.ts', { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
 		expect(Object.keys(sources).length).toBeGreaterThan(100);
