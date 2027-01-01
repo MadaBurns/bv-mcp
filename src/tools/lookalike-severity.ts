@@ -177,8 +177,8 @@ function swapsLetterForDigit(a: string, b: string): boolean {
  * Whether the likeness could be chance: the same word under another
  * ending, or one letter off. Never for a name that adds a word to the brand
  * (`acme-login`), swaps a letter for a digit (`acm3`), or is further away than
- * one letter (`acrne`), because those do not happen by chance. Same rule as the
- * certificate alerts, whose matcher also stops at one edit.
+ * one letter (`acrne`), because those do not happen by chance. Two neighbouring
+ * letters swapped round count as two, so age does not lower those either.
  */
 export function likenessCouldBeChance(candidateDomain: string, seedDomain: string): boolean {
 	const candidate = extractBrandName(candidateDomain);
