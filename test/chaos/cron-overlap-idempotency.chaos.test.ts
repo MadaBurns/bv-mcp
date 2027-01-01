@@ -163,7 +163,8 @@ function makeStatefulRegistry(tenants: Array<{ id: string; super_tenant_id: stri
 				async all<T = unknown>() {
 					calls.push({ sql, binds });
 					if (sql.includes('FROM sub_tenants WHERE active = 1')) {
-						return { results: tenants as unknown as T[], success: true, meta: {} } as unknown as D1Result<T>;
+						const rows = tenants.map((row) => ({ ...row, total: tenants.length }));
+						return { results: rows as unknown as T[], success: true, meta: {} } as unknown as D1Result<T>;
 					}
 					if (sql.includes('completed_total + errored_total < expected_total')) {
 						// UNSETTLED_CYCLES_SQL
@@ -257,7 +258,7 @@ describe('Chaos F: cron overlap and idempotency', () => {
 		 */
 		function makeGuardedCycleRegistry() {
 			const recording = makeRecordingD1({
-				'FROM sub_tenants WHERE active = 1': [{ id: TENANT_A, super_tenant_id: SUPER }],
+				'FROM sub_tenants WHERE active = 1': [{ id: TENANT_A, super_tenant_id: SUPER, total: 1 }],
 				'd1_db_id, routing_mode, active FROM sub_tenants': [REGISTRY_ROW_A],
 			});
 			const cycles: Array<{ id: string; sub_tenant_id: string; started_at: number }> = [];

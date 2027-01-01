@@ -27,9 +27,10 @@
 import { synchronizeCycleProgress } from './cycle-progress';
 import { computeFingerprint, fingerprintsDiffer, type DnsQueryFn } from './dns-fingerprint';
 import { comparableFindings, computeCycleDiff, needsOlderScan, sendTenantAlert, type FindingRow, type StoredScan } from './alerts';
-import { buildAlertPayload, sendAlert } from '../lib/alerting';
+import { buildAlertPayload, sendAlert, type AlertPayloadInput } from '../lib/alerting';
 import { createAnalyticsClient } from '../lib/analytics';
 import { logEvent, logError } from '../lib/log';
+import { mapConcurrent } from '../lib/map-concurrent';
 import { resolveAlertWebhookUrl } from '../lib/operator-webhook-binding';
 import { resolveTenantUncached, TenantInactiveOrMissingError, type TenantDbHandle } from './tenant-resolver';
 import { TENANT_ID_REGEX, type ScanQueueMessage } from '../schemas/tenant-internal';
@@ -78,6 +79,18 @@ const DUE_GRACE_MS = 6 * 3600 * 1000;
 const MAX_CYCLES_PER_ALERT_TICK = 100;
 /** Per-tick cap on active tenants inspected by the weekly rescan dispatcher. */
 const MAX_ACTIVE_TENANTS_PER_WEEKLY_TICK = 100;
+/** The weekly rescan looks up its tenants in rounds. The pause before each round; from the second on, it asks only for those that failed. */
+const TENANT_LOOKUP_ROUND_PAUSES_MS = [0, 500, 2000];
+/** Lookups at a time. One that hangs then holds up only its own place. */
+const TENANT_LOOKUP_CONCURRENCY = 5;
+const TENANT_LOOKUP_TIMEOUT_MS = 5_000;
+/**
+ * Limit for all lookups of one run. Cloudflare ends a scheduled run after 15 minutes, so
+ * this leaves 14 of them for the scans. Without an outage the lookups take seconds.
+ */
+const TENANT_LOOKUP_BUDGET_MS = 60_000;
+/** Most tenant ids that one operator alert lists. */
+const MAX_ALERTED_TENANT_IDS = 10;
 /** Per-tick cap on due domains inspected for one tenant by the weekly rescan dispatcher. */
 const MAX_DUE_DOMAINS_PER_TENANT_TICK = 500;
 
@@ -88,16 +101,32 @@ const ACTIVE_TENANTS_SQL = `
 		SELECT id, super_tenant_id, row_number() OVER (ORDER BY id) - 1 AS position, count(*) OVER () AS total
 		FROM sub_tenants WHERE active = 1
 	)
-	SELECT id, super_tenant_id FROM ranked
+	SELECT id, super_tenant_id, total FROM ranked
 	ORDER BY (position + total - (? % total)) % total
 	LIMIT ?
 `;
 
+/** True for an empty list, or for one of different tenants that is as long as the total in each of its rows allows. */
+function isCompleteTenantList(rows: unknown, limit: number): rows is ActiveTenantRow[] {
+	if (!Array.isArray(rows)) return false;
+	if (rows.length === 0) return true;
+	const total: unknown = rows[0]?.total;
+	return (
+		typeof total === 'number' &&
+		Number.isSafeInteger(total) &&
+		rows.length === Math.min(total, limit) &&
+		rows.every((row) => typeof row?.id === 'string' && typeof row.super_tenant_id === 'string' && row.total === total) &&
+		new Set(rows.map(({ id }) => id)).size === rows.length
+	);
+}
+
+/** Throws for an answer that is not a complete list of tenants. An empty list is a week without tenants. */
 export async function weeklyTenantBatch(registry: D1Database, now: number): Promise<ActiveTenantRow[]> {
 	const week = Math.floor(now / (7 * 24 * 3600 * 1000));
 	const limit = MAX_ACTIVE_TENANTS_PER_WEEKLY_TICK;
 	const result = await registry.prepare(ACTIVE_TENANTS_SQL).bind(week * limit, limit).all<ActiveTenantRow>();
-	return result.results ?? [];
+	if (result.success !== true || !isCompleteTenantList(result.results, limit)) throw new Error('tenant_list_unreadable');
+	return result.results;
 }
 
 // Oldest-touched first. A domain's place in line is its later of last_scanned_at and
@@ -296,6 +325,8 @@ const MAX_OLDER_SCANS = 26;
 interface ActiveTenantRow {
 	id: string;
 	super_tenant_id: string;
+	/** Number of active tenants in the registry, the same in each row. */
+	total: number;
 }
 
 interface DueDomainRow {
@@ -442,7 +473,10 @@ async function readComparedFindings(
  *
  * Algorithm:
  *   1. Enumerate active sub_tenants from the shared registry.
- *   2. For each, look up the per-tenant D1 binding.
+ *   2. Look up the per-tenant D1 binding of each, before any scan work. Failed
+ *      lookups are repeated twice, within {@link TENANT_LOOKUP_BUDGET_MS} for all.
+ *      Tenants that still fail are logged and named in one operator alert; the
+ *      others go on. An unreadable tenant list in step 1 raises an alert as well.
  *   3. Query domains where watch=1 AND (last_scanned_at IS NULL OR
  *      last_scanned_at + watch_interval_hours*3600000 < now + DUE_GRACE_MS).
  *      The queue consumer stamps `last_scanned_at` when each scan completes.
@@ -471,6 +505,8 @@ export async function handleTenantWeeklyRescan(
 		dnsQuery?: DnsQueryFn;
 		/** Test seam — generate a cycle id. Defaults to `crypto.randomUUID()`. */
 		newCycleId?: () => string;
+		/** Test seam — the pause between two rounds of tenant lookups. Defaults to `setTimeout`. */
+		sleep?: (ms: number) => Promise<void>;
 	} = {},
 ): Promise<void> {
 	void ctx; // ctx is reserved for future async telemetry
@@ -499,18 +535,25 @@ export async function handleTenantWeeklyRescan(
 	let tenants: ActiveTenantRow[];
 	try {
 		tenants = await weeklyTenantBatch(env.TENANT_REGISTRY_DB, now());
-	} catch (err) {
-		logError(err instanceof Error ? err : String(err), {
+	} catch {
+		logError('registry_read_failed', {
 			severity: 'error',
 			category: 'tenant.scheduled',
 			details: { message: 'tenant_weekly_rescan_tenant_enum_failed' },
 		});
+		await alertWeeklyRescan(env, {
+			title: 'Tenant weekly rescan did not start: the tenant list could not be read',
+			severity: 'critical',
+			metrics: { reason: 'registry_read_failed' },
+			threshold: 'tenant list readable',
+		});
 		return;
 	}
 
-	for (const tenant of tenants) {
+	const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+	for (const { tenant, tenantDb } of await lookUpTenants(env, tenants, sleep)) {
 		try {
-			await rescanTenant(env, tenant, { now, dnsQuery: options.dnsQuery, newCycleId });
+			await rescanTenant(env, tenant, tenantDb, { now, dnsQuery: options.dnsQuery, newCycleId });
 		} catch (err) {
 			// Catch-all — never let one tenant block the rest of the tick.
 			logError(err instanceof Error ? err : String(err), {
@@ -522,31 +565,126 @@ export async function handleTenantWeeklyRescan(
 	}
 }
 
+/** Why a tenant was not looked up. These fixed codes are logged, not the text of the error. */
+type LookupFailure = 'registry_read_failed' | 'database_not_bound' | 'invalid_tenant_id' | 'timed_out' | 'not_reached';
+
+function lookupFailure(err: unknown): LookupFailure {
+	const message = err instanceof Error ? err.message : '';
+	if (message === 'timed_out') return 'timed_out';
+	if (message === 'Invalid tenant identifier') return 'invalid_tenant_id';
+	return message.startsWith('Tenant not found') ? 'database_not_bound' : 'registry_read_failed';
+}
+
+/** Settles as `work` does, or fails after `ms`. A lookup cannot be cancelled; a late answer is ignored. */
+async function within<T>(work: Promise<T>, ms: number): Promise<T> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const timeout = new Promise<never>((_, reject) => {
+		timer = setTimeout(() => reject(new Error('timed_out')), ms);
+	});
+	try {
+		return await Promise.race([work, timeout]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+/**
+ * Look up the D1 handle of each tenant, WITHOUT the request-scoped cache (cron must
+ * not populate it). Only a tenant that the registry says is gone or inactive is left
+ * out quietly. All lookups come before the scan work, so one alert can name every
+ * tenant that failed. They only read, so a repeat cannot create a second cycle.
+ */
+async function lookUpTenants(
+	env: TenantScheduledEnv,
+	tenants: readonly ActiveTenantRow[],
+	sleep: (ms: number) => Promise<void>,
+): Promise<{ tenant: ActiveTenantRow; tenantDb: TenantDbHandle }[]> {
+	const deadline = Date.now() + TENANT_LOOKUP_BUDGET_MS;
+	const found = new Map<string, TenantDbHandle>();
+	const failed = new Map<string, LookupFailure>(tenants.map(({ id }) => [id, 'not_reached']));
+
+	async function lookUp({ id }: ActiveTenantRow): Promise<void> {
+		const left = deadline - Date.now();
+		if (left <= 0) return;
+		try {
+			found.set(id, (await within(resolveTenantUncached(env, id), Math.min(left, TENANT_LOOKUP_TIMEOUT_MS))).db);
+			failed.delete(id);
+		} catch (err) {
+			if (!(err instanceof TenantInactiveOrMissingError)) {
+				failed.set(id, lookupFailure(err));
+				return;
+			}
+			failed.delete(id);
+			logEvent({
+				timestamp: new Date().toISOString(),
+				category: 'tenant.scheduled',
+				severity: 'info',
+				details: { message: 'tenant_weekly_rescan_skipped_inactive', subTenantId: id },
+			});
+		}
+	}
+
+	for (const pause of TENANT_LOOKUP_ROUND_PAUSES_MS) {
+		if (failed.size === 0 || Date.now() + pause >= deadline) break;
+		if (pause > 0) await sleep(pause);
+		await mapConcurrent(
+			tenants.filter(({ id }) => failed.has(id)),
+			TENANT_LOOKUP_CONCURRENCY,
+			lookUp,
+		);
+	}
+
+	const shownId = (id: string) => (TENANT_ID_REGEX.test(id) ? id : '(invalid id)');
+	for (const [id, reason] of failed) {
+		logError(reason, {
+			severity: 'error',
+			category: 'tenant.scheduled',
+			details: { message: 'tenant_weekly_rescan_lookup_failed', subTenantId: shownId(id) },
+		});
+	}
+	if (failed.size > 0) {
+		const listed = [...failed.keys()].slice(0, MAX_ALERTED_TENANT_IDS).map(shownId);
+		const more = failed.size - listed.length;
+		await alertWeeklyRescan(env, {
+			title: `Tenant weekly rescan skipped: lookup failed for ${failed.size} of ${tenants.length} tenants`,
+			severity: 'warning',
+			metrics: {
+				sub_tenant_ids: listed.join(', ') + (more > 0 ? ` and ${more} more` : ''),
+				reasons: [...new Set(failed.values())].join(', '),
+			},
+			threshold: `tenant lookup answered within ${TENANT_LOOKUP_ROUND_PAUSES_MS.length} tries and ${TENANT_LOOKUP_BUDGET_MS / 1000} seconds`,
+		});
+	}
+	return tenants.flatMap((tenant) => {
+		const tenantDb = found.get(tenant.id);
+		return tenantDb ? [{ tenant, tenantDb }] : [];
+	});
+}
+
+/** Try to send one operator alert about this run. Nothing throws; an alert that was not accepted leaves a warning. */
+async function alertWeeklyRescan(env: TenantScheduledEnv, alert: AlertPayloadInput): Promise<void> {
+	const delivered = await resolveAlertWebhookUrl(env)
+		.then((url) => sendAlert(url ?? '', buildAlertPayload(alert), { bvWeb: env.BV_WEB }))
+		.catch(() => false);
+	if (delivered) return;
+	logEvent({
+		timestamp: new Date().toISOString(),
+		category: 'tenant.scheduled',
+		severity: 'warn',
+		details: { message: 'tenant_weekly_rescan_alert_not_sent' },
+	});
+}
+
 async function rescanTenant(
 	env: TenantScheduledEnv,
 	tenant: ActiveTenantRow,
+	tenantDb: TenantDbHandle,
 	deps: {
 		now: () => number;
 		dnsQuery?: DnsQueryFn;
 		newCycleId: () => string;
 	},
 ): Promise<void> {
-	// Phase 4: resolve the per-tenant D1 handle WITHOUT the request-scoped cache
-	// (cron must not populate it). A missing backend / unresolvable tenant throws
-	// `Tenant not found` — treat as provisioning lag and skip silently.
-	let tenantDb: TenantDbHandle;
-	try {
-		tenantDb = (await resolveTenantUncached(env, tenant.id)).db;
-	} catch {
-		logEvent({
-			timestamp: new Date().toISOString(),
-			category: 'tenant.scheduled',
-			severity: 'info',
-			details: { message: 'tenant_weekly_rescan_tenant_binding_missing', subTenantId: tenant.id },
-		});
-		return;
-	}
-
 	const tNow = deps.now();
 	let dueDomains: DueDomainRow[];
 	try {

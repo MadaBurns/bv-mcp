@@ -160,7 +160,7 @@ describe('Tenant cron chaos', () => {
 			fingerprint: null,
 		}));
 		const registry = makeRecordingD1({
-			[SQL_TAGS.ACTIVE_TENANTS]: [{ id: TENANT_A, super_tenant_id: SUPER }],
+			[SQL_TAGS.ACTIVE_TENANTS]: [{ id: TENANT_A, super_tenant_id: SUPER, total: 1 }],
 			[SQL_TAGS.REGISTRY_LOOKUP]: [REGISTRY_ROW_A],
 		});
 		const tenant = makeRecordingD1({ [SQL_TAGS.DUE_DOMAINS]: due });

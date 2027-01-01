@@ -32,6 +32,8 @@ function usableWebhookUrl(value: unknown): string | undefined {
 }
 
 /**
+ * Failures are logged with a fixed text, not the text of the error.
+ *
  * Resolves the operator alert webhook URL for this cron tick. The fetch is
  * inline (not a separate `fetchOperatorWebhook` helper) because the 401-vs-
  * 5xx distinction the design requires (401 skips the KV cache read entirely,
@@ -53,8 +55,8 @@ export async function resolveAlertWebhookUrl(env: ScheduledEnv): Promise<string 
 				headers: env.BV_WEB_INTERNAL_KEY ? { Authorization: `Bearer ${env.BV_WEB_INTERNAL_KEY}` } : {},
 				signal: AbortSignal.timeout(OPERATOR_WEBHOOK_TIMEOUT_MS),
 			});
-		} catch (error) {
-			logError(error instanceof Error ? error : 'operator webhook fetch failed', { category: 'operator_webhook' });
+		} catch {
+			logError('operator webhook fetch failed', { category: 'operator_webhook' });
 		}
 
 		if (res?.status === 401) {
@@ -69,9 +71,9 @@ export async function resolveAlertWebhookUrl(env: ScheduledEnv): Promise<string 
 			if (dynamicUrl) {
 				try {
 					await env.SCAN_CACHE?.put(OPERATOR_WEBHOOK_CACHE_KEY, dynamicUrl, { expirationTtl: 86_400 });
-				} catch (error) {
+				} catch {
 					// Cache health must never suppress a freshly resolved alert target.
-					logError(error instanceof Error ? error : 'operator webhook cache write failed', { category: 'operator_webhook' });
+					logError('operator webhook cache write failed', { category: 'operator_webhook' });
 				}
 				return dynamicUrl;
 			}
@@ -90,9 +92,9 @@ export async function resolveAlertWebhookUrl(env: ScheduledEnv): Promise<string 
 		try {
 			const cached = usableWebhookUrl(await env.SCAN_CACHE?.get(OPERATOR_WEBHOOK_CACHE_KEY));
 			if (cached) return cached;
-		} catch (error) {
+		} catch {
 			// Fall through to static configuration when the optional LKG store is down.
-			logError(error instanceof Error ? error : 'operator webhook cache read failed', { category: 'operator_webhook' });
+			logError('operator webhook cache read failed', { category: 'operator_webhook' });
 		}
 	}
 

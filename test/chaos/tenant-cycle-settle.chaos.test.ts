@@ -505,7 +505,7 @@ describe('Tenant stalled-cycle settle chaos (#1122)', () => {
 			respond: async (): Promise<Response> => {
 				throw new TypeError('Network connection lost.');
 			},
-			logged: { error: 'Network connection lost.', transport: 'public_url' },
+			logged: { error: 'request_failed', transport: 'public_url' },
 		},
 		{
 			name: 'the BV_WEB service binding rejects',
@@ -514,7 +514,7 @@ describe('Tenant stalled-cycle settle chaos (#1122)', () => {
 			respond: async (): Promise<Response> => {
 				throw new Error('bv-web binding unavailable');
 			},
-			logged: { error: 'bv-web binding unavailable', transport: 'service_binding' },
+			logged: { error: 'request_failed', transport: 'service_binding' },
 		},
 	] as const;
 
