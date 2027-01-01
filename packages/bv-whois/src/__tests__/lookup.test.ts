@@ -192,6 +192,41 @@ describe('lookupRegistrar', () => {
 		expect(result).toEqual<WhoisLookupResult>({ registrar: null, registrarIanaId: null, ...UNMEASURED_DETAILS, source: 'notfound' });
 	});
 
+	// #1671: these registries say "not registered" in their own words; the answer was reported as a failed lookup.
+	const whoisReply = (tld: string, body: string): LookupDeps => ({
+		kv: makeKV() as never,
+		whoisQuery: vi.fn(async (server: string) => (server === 'whois.iana.org' ? `domain: ${tld}\nwhois: whois.registry.example\n` : body)),
+	});
+
+	it.each([
+		['it', 'Domain:             no-such-domain.it\nStatus:             AVAILABLE\n'],
+		['at', '% Copyright (c)2026 by the registry\n%\n% Restricted rights.\n\n% nothing found\n'],
+		['hk', '\r\nThe domain has not been registered.\r\n'],
+		['com.tr', 'No match found for "no-such-domain.com.tr"\n'],
+		['example', '%% No match for "no-such-domain.example"\n'],
+		['example', '# No entries found\n'],
+	])('returns source=notfound for the unregistered-name answer of .%s', async (tld, body) => {
+		const result = await lookupRegistrar(`no-such-domain.${tld}`, whoisReply(tld.split('.').pop()!, body));
+		expect(result).toEqual<WhoisLookupResult>({ registrar: null, registrarIanaId: null, ...UNMEASURED_DETAILS, source: 'notfound' });
+	});
+
+	it.each([
+		['a registered record', 'Domain:      example.be\nStatus:      NOT AVAILABLE\n'],
+		['a status with more words', 'Domain: example.it\nStatus: AVAILABLE SOON\n'],
+		['a sentence in the terms', '% Data that was nothing found elsewhere is not covered.\nDomain: example.at\n'],
+	])('does not read %s as not registered', async (_name, body) => {
+		const result = await lookupRegistrar('example.it', whoisReply('it', body));
+		expect(result.source).toBe('error');
+		expect(result.failureReason).toBe('unrecognised_response');
+	});
+
+	it('does not read a dated .dk record as not registered when its terms wrap onto a not-found phrase', async () => {
+		const body = '# Names that could be\n# not found in the register are omitted.\n\nDomain: example.dk\nRegistered: 2001-01-01\n';
+		const result = await lookupRegistrar('example.dk', whoisReply('dk', body));
+		expect(result.source).toBe('redacted');
+		expect(result.creationDate).toBe('2001-01-01');
+	});
+
 	it('returns source=error when registry unreachable', async () => {
 		const kv = makeKV();
 		const deps: LookupDeps = {

@@ -37,7 +37,9 @@ import {
 	resolveAnalyticsDataset,
 } from './lib/analytics-queries';
 import { buildAlertPayload, buildDigestPayload, sendAlert, sendFuzzingAlert } from './lib/alerting';
+import { QUEUE_FAILURE_CAUSES, type QueueFailureCause } from './lib/queue-failure-causes';
 import { shouldSendRepeat, armRepeatCooldown, recoverRepeatAlert } from './lib/alert-repeat';
+import { readJsonResponseCapped } from './lib/response-body';
 import type { SendAlertOptions } from './lib/alerting';
 import { queryAnalyticsEngine, type AnalyticsRow } from './lib/analytics-engine';
 import { DELEGATION_PROBE_COMPONENT } from './lib/binding-degradation';
@@ -130,11 +132,90 @@ interface BindingDegradationRow {
 	event_count?: number;
 }
 
-interface QueueFailureRow {
+type QueueFailureRow = {
 	handler?: string;
 	batch_count?: number;
 	error_batch_count?: number;
 	failure_count?: number;
+} & { [cause in `cause_${QueueFailureCause}`]?: number };
+
+interface QueueFault {
+	cause: string;
+	critical: boolean;
+}
+
+const isCriticalQueueCount = (count: number) => count > DEFAULT_QUEUE_FAILURE_THRESHOLD * 5;
+
+/**
+ * What failed in a queue, from a fixed set of names. `unattributed` is only for rows written before the causes
+ * existed. A thrown batch counts all its messages as failed, so its failure count names no other cause.
+ */
+function queueFaults(row: QueueFailureRow): QueueFault[] {
+	const named = QUEUE_FAILURE_CAUSES.map((cause) => ({ cause, count: Number(row[`cause_${cause}`]) || 0 })).filter(({ count }) => count > 0);
+	const faults: QueueFault[] = named.map(({ cause, count }) => ({ cause, critical: isCriticalQueueCount(count) }));
+	const errors = Number(row.error_batch_count) || 0;
+	const unnamed = (Number(row.failure_count) || 0) - named.reduce((sum, { count }) => sum + count, 0);
+	if (errors > 0) faults.push({ cause: 'batch_threw', critical: isCriticalQueueCount(Math.max(errors, unnamed)) });
+	return faults.length > 0 ? faults : [{ cause: 'unattributed', critical: isCriticalQueueCount(unnamed) }];
+}
+
+// Only queue names from the dispatchers can be part of a repeat key.
+const QUEUE_HANDLERS = new Set([
+	'brand-audit-queue',
+	'brand-audit-pdf-queue',
+	'bv-scanner-queue',
+	'async-batch-scan-queue',
+	'mcp-analytics-queue',
+	'tenant_weekly_rescan_queue_send',
+]);
+
+/**
+ * A new failure must neither repeat another cause nor move its next reminder. A critical failure has its own
+ * cooldown, so that an earlier warning for the same cause cannot hide it.
+ */
+async function dueQueueFailures(env: ScheduledEnv, row: QueueFailureRow) {
+	const handler = row.handler && QUEUE_HANDLERS.has(row.handler) ? row.handler : 'unknown';
+	const faults = queueFaults(row).map(({ cause, critical }) => {
+		const key = `queue_failures:${handler}:${cause}`;
+		// An accepted critical alert also counts as the warning: a fault that eases off is not news.
+		return { cause, critical, keys: critical ? [`${key}:critical`, key] : [key] };
+	});
+	const due = await Promise.all(faults.map(({ keys }) => shouldSendRepeat(env, keys[0]!, QUEUE_FAILURE_REPEAT_REASON)));
+	return {
+		handler,
+		faults: faults.filter((_, i) => due[i]),
+		errors: Number(row.error_batch_count) || 0,
+		failures: Number(row.failure_count) || 0,
+	};
+}
+
+/** Combine newly due causes in one alert. Quiet windows cannot prove recovery for infrequent watches. */
+async function sendQueueFailureAlert(env: ScheduledEnv, webhookUrl: string, rows: QueueFailureRow[], lookback: string) {
+	// With cooldown storage the current producers can trigger at most 16 alerts in 24 hours, or 32 if every fault also
+	// turns critical: brand audit 8, scanner 3, brand PDF 2, and 1 each for batch scan, analytics and the weekly rescan.
+	const due = (await Promise.all(rows.map((row) => dueQueueFailures(env, row)))).filter((q) => q.faults.length > 0);
+	if (due.length === 0) return;
+
+	const handlers = [...new Set(due.map((q) => q.handler))].join(', ');
+	const breakdown = due
+		.map(({ handler, errors, failures, faults }) => `${handler}:errors=${errors}/failures=${failures} (${faults.map((f) => f.cause).join(', ')})`)
+		.join(' · ');
+	// Only the queues named in this alert count: one still in its cooldown must not raise the totals or the severity.
+	const failures = due.reduce((sum, q) => sum + q.failures, 0);
+	const errors = due.reduce((sum, q) => sum + q.errors, 0);
+	const delivered = await sendAlert(
+		webhookUrl,
+		buildAlertPayload({
+			title: `Async-path failures: ${failures} failed message(s), ${errors} errored batch(es) (${handlers}, last ${lookback}m)`,
+			severity: due.some((q) => q.faults.some((fault) => fault.critical)) ? 'critical' : 'warning',
+			metrics: { queue_failures: failures, error_batches: errors, breakdown },
+			threshold: `queue_failures >= ${DEFAULT_QUEUE_FAILURE_THRESHOLD}`,
+		}),
+		alertOptions(env),
+	).catch(() => false);
+	if (!delivered) return;
+	const keys = new Set(due.flatMap((q) => q.faults.flatMap((fault) => fault.keys)));
+	await Promise.all([...keys].map((key) => armRepeatCooldown(env, key, QUEUE_FAILURE_REPEAT_REASON, Date.now())));
 }
 
 interface TailExceptionRow {
@@ -394,6 +475,8 @@ const PROBE_FAILURE_MIN_COUNT_ALL_FAILED = 2;
 const PROBE_FAILURE_CRITICAL_RATE = 0.5;
 /** A single errored async-path batch (brand-audit queue throw, cron failure) is worth surfacing. */
 const DEFAULT_QUEUE_FAILURE_THRESHOLD = 1;
+/** The counts change from window to window, so they are not part of the reason: the same fault must stay the same alert. */
+const QUEUE_FAILURE_REPEAT_REASON = 'async path failures';
 /** A single fatal Worker exception exported by the tail consumer is worth surfacing. */
 const DEFAULT_TAIL_EXCEPTION_THRESHOLD = 1;
 /** Minimum non-completed tool outcomes in the lookback window before alerting. */
@@ -1029,24 +1112,7 @@ export async function handleScheduled(env: ScheduledEnv, scheduledTime = Date.no
 		const totalErrorBatches = queueFailureRows.reduce((sum, r) => sum + (Number(r.error_batch_count) || 0), 0);
 
 		if (totalQueueFailures >= queueFailureThreshold || totalErrorBatches > 0) {
-			const handlers = [...new Set(queueFailureRows.map((r) => r.handler ?? 'unknown'))].join(', ');
-			const breakdown = queueFailureRows
-				.map((r) => `${r.handler ?? 'unknown'}:errors=${r.error_batch_count ?? 0}/failures=${r.failure_count ?? 0}`)
-				.join(' · ');
-			await sendAlert(
-				webhookUrl,
-				buildAlertPayload({
-					title: `Async-path failures: ${totalQueueFailures} failed message(s), ${totalErrorBatches} errored batch(es) (${handlers}, last ${lookback}m)`,
-					severity: totalQueueFailures > queueFailureThreshold * 5 || totalErrorBatches > 5 ? 'critical' : 'warning',
-					metrics: {
-						queue_failures: totalQueueFailures,
-						error_batches: totalErrorBatches,
-						breakdown: breakdown || '(none)',
-					},
-					threshold: `queue_failures >= ${queueFailureThreshold}`,
-				}),
-				alertOptions(env),
-			);
+			await sendQueueFailureAlert(env, webhookUrl, queueFailureRows, lookback);
 		}
 
 		const tailExceptionRows = await lane<TailExceptionRow[]>(
@@ -1549,6 +1615,11 @@ export const CT_INDEX_R2_CLASS_A_DAILY_CEILING = 250_000;
  */
 export const CT_INDEX_D1_ROWS_DAILY_CEILING = 1_700_000;
 
+/** The digest and the abuse watch run after this check, so a call that never answers must not hold them up. */
+const CT_INDEX_LEDGER_TIMEOUT_MS = 8_000;
+/** The answer is a few numbers for each of two days. */
+const CT_INDEX_LEDGER_MAX_BYTES = 64 * 1024;
+
 interface CtIndexLedgerDay {
 	day: string;
 	r2ClassA: number;
@@ -1567,7 +1638,8 @@ export async function checkCtIndexCost(env: ScheduledEnv, now: Date = new Date()
 	const { resolveCertstreamAuthToken } = await import('./worker/runtime-config');
 	const token = resolveCertstreamAuthToken(env);
 	if (!token) return;
-	const response = await env.BV_CERTSTREAM.fetch('https://certstream/ops/ledger?days=2', { headers: certstreamHeaders(token) });
+	const signal = AbortSignal.timeout(CT_INDEX_LEDGER_TIMEOUT_MS);
+	const response = await env.BV_CERTSTREAM.fetch('https://certstream/ops/ledger?days=2', { headers: certstreamHeaders(token), signal });
 	if (response.status !== 200) {
 		logEvent({
 			timestamp: new Date().toISOString(),
@@ -1578,7 +1650,10 @@ export async function checkCtIndexCost(env: ScheduledEnv, now: Date = new Date()
 		});
 		return;
 	}
-	const body = (await response.json().catch(() => null)) as { days?: unknown } | null;
+	// This reader stops at the time limit even if the service binding ignores the signal.
+	const body = await readJsonResponseCapped<{ days?: unknown }>(response, CT_INDEX_LEDGER_MAX_BYTES, signal);
+	// A body cut off by the time limit is a failed check, not an unparseable answer.
+	signal.throwIfAborted();
 	if (!body || !Array.isArray(body.days)) return;
 	const yesterday = new Date(now.getTime() - 86_400_000).toISOString().slice(0, 10);
 	const complete = (body.days as CtIndexLedgerDay[]).find(

@@ -108,6 +108,16 @@ function matchLabelledValue(lines: readonly string[], labels: readonly string[],
 	return null;
 }
 
+function isUnregisteredResponse(response: string): boolean {
+	return (
+		/(^|\n)[ \t]*(?:[%#]+[ \t]*)?(no match for|no match found for|not found|nothing found|no entries found|no data found|domain not found|the domain has not been registered)/i.test(
+			response,
+		) ||
+		// Match the entire status line. A registered .be record says `Status: NOT AVAILABLE`.
+		/(^|\n)[ \t]*status:[ \t]*available[ \t]*(\r?\n|$)/i.test(response)
+	);
+}
+
 /**
  * Parse a WHOIS response into a structured result.
  *
@@ -115,7 +125,7 @@ function matchLabelledValue(lines: readonly string[], labels: readonly string[],
  *  - Prefer `Registrar: <value>` (modern ICANN single-line template).
  *  - Then Nominet's `Registrar:` label-only followed by indented value on the next line.
  *  - Then `Sponsoring Registrar:` (legacy alias).
- *  - Treat `% No match`, `No match for domain`, or similar as not-found.
+ *  - Treat `% No match for`, `nothing found`, a whole-line `Status: AVAILABLE`, or similar as not-found.
  *  - Treat DENIC's plaintext disclosure-blocked notice as redacted.
  *  - Only consider the first MAX_RESPONSE_BYTES (defense against flood).
  *  - Only match lines that BEGIN with the key (after optional whitespace) — avoids
@@ -124,7 +134,7 @@ function matchLabelledValue(lines: readonly string[], labels: readonly string[],
 export function parseWhoisResponse(input: string): WhoisParseResult {
 	const truncated = input.length > MAX_RESPONSE_BYTES ? input.slice(0, MAX_RESPONSE_BYTES) : input;
 
-	const notFound = /(^|\n)\s*(no match for|not found|no entries found|no data found|domain not found)/i.test(truncated);
+	const notFound = isUnregisteredResponse(truncated);
 	const denicRedacted =
 		/denic whois service.*doesn't disclose|disclose any information concerning the domain holder/i.test(truncated) ||
 		/requests of this client are not permitted|ip address used to perform the query\s+is not authorised|exceeded the established limit for\s+queries/i.test(
@@ -241,7 +251,8 @@ export function parseWhoisResponse(input: string): WhoisParseResult {
 		expiryDate,
 		registrantOrg,
 		registrantPrivacy,
-		notFound: notFound && !resolved,
+		// A record with its own dates is registered, even if a line of its terms starts with a not-found phrase.
+		notFound: notFound && !resolved && !creationDate && !expiryDate,
 		redacted: !resolved && denicRedacted,
 	};
 }

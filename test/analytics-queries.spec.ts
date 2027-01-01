@@ -1,4 +1,6 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { createAnalyticsClient } from '../src/lib/analytics';
+import { QUEUE_FAILURE_CAUSES } from '../src/lib/queue-failure-causes';
 import {
 	queryDailyActiveUsers,
 	queryToolPopularity,
@@ -273,6 +275,27 @@ describe('analytics query builders', () => {
 		// Only surface handlers that actually saw a failure.
 		expect(sql).toContain('HAVING error_batch_count > 0 OR failure_count > 0');
 		expect(sql).toContain("INTERVAL '15' MINUTE");
+	});
+
+	it('queryQueueFailures reads each cause from the position that the writer uses', () => {
+		const sql = queryQueueFailures('15');
+		const writeDataPoint = vi.fn<(point: { doubles?: number[] }) => void>();
+		const failureCauses = Object.fromEntries(QUEUE_FAILURE_CAUSES.map((cause, i) => [cause, i + 1]));
+		createAnalyticsClient({ writeDataPoint }).emitQueueBatchEvent({
+			handler: 'brand-audit-queue',
+			outcome: 'ok',
+			durationMs: 1,
+			messageCount: 1,
+			failureCount: 1,
+			failureCauses,
+		});
+		const doubles = writeDataPoint.mock.calls[0]![0].doubles!;
+		// Analytics Engine takes at most 20 numbers a row and drops the rest.
+		expect(doubles.length).toBeLessThanOrEqual(20);
+		for (const [i, cause] of QUEUE_FAILURE_CAUSES.entries()) {
+			const position = Number(new RegExp(`SUM\\(double(\\d+) \\* _sample_interval\\) AS cause_${cause}\\b`).exec(sql)?.[1]);
+			expect(doubles[position - 1], cause).toBe(i + 1);
+		}
 	});
 
 	it('queryQueueFailures sanitizes minutes parameter', () => {

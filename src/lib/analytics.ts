@@ -10,6 +10,7 @@
  * observability plan for the full blob/double positional schema.
  */
 
+import { QUEUE_FAILURE_CAUSES, type QueueFailureCauseCounts } from './queue-failure-causes';
 import { logError } from './log';
 import type { McpClientType } from './client-detection';
 
@@ -334,7 +335,8 @@ export interface AnalyticsClient {
 	 *
 	 * Blob positions (queue_batch): blob1=handler, blob2=outcome, blob3=country,
 	 *   blob4=authTier. Doubles: double1=durationMs, double2=failureCount,
-	 *   double3=messageCount.
+	 *   double3=messageCount, double4 and up=one count per `QUEUE_FAILURE_CAUSES`
+	 *   entry, in list order. Without `failureCauses` the row ends at double3.
 	 */
 	emitQueueBatchEvent(
 		event: {
@@ -343,6 +345,7 @@ export interface AnalyticsClient {
 			durationMs: number;
 			messageCount: number;
 			failureCount: number;
+			failureCauses?: QueueFailureCauseCounts;
 		} & AnalyticsContext,
 	): void;
 	/**
@@ -497,7 +500,12 @@ export function createAnalyticsClient(dataset?: AnalyticsDatasetLike): Analytics
 			safeWrite(dataset, {
 				indexes: ['queue_batch'],
 				blobs: [normalizeIndex(event.handler), event.outcome, event.country ?? 'unknown', event.authTier ?? 'anon'],
-				doubles: [sanitizeNumber(event.durationMs), sanitizeNumber(event.failureCount), sanitizeNumber(event.messageCount)],
+				doubles: [
+					sanitizeNumber(event.durationMs),
+					sanitizeNumber(event.failureCount),
+					sanitizeNumber(event.messageCount),
+					...(event.failureCauses ? QUEUE_FAILURE_CAUSES.map((cause) => sanitizeNumber(event.failureCauses?.[cause] ?? 0)) : []),
+				],
 			});
 		},
 		emitTailAggregate: (event) => {

@@ -26,6 +26,7 @@
  * result_json blob.
  */
 import { logError, logEvent } from '../lib/log';
+import type { WatchNoticeFault } from '../lib/queue-failure-causes';
 import { disposeUnreadResponseBody } from '../lib/response-body';
 
 import { z } from 'zod';
@@ -240,6 +241,8 @@ export interface BrandAuditConsumerDeps {
 	 * Defaults to a `safeFetch`-wrapped POST in production.
 	 */
 	deliverWebhook?: (url: string, payload: unknown) => Promise<boolean>;
+	/** Called once for each watch notice that failed through a fault on our side; the queue row counts it for the operator alert. */
+	onWatchWebhookFault?: (cause: WatchNoticeFault) => void;
 	/** Existing private bv-web service binding used only for the exact BlackVeil receiver URL. */
 	brandWebhookBinding?: { fetch: typeof fetch };
 	/** Dedicated bv-mcp -> bv-web webhook capability; never forwarded to customer URLs. */
@@ -698,6 +701,7 @@ export async function processBrandAuditMessage(rawBody: unknown, deps: BrandAudi
 						peerAuthTokens: deps.brandWebhookPeerAuthTokens,
 						signingSecret: deps.watchWebhookSigningSecret,
 						watchId: message.watchId,
+						onOurFault: deps.onWatchWebhookFault,
 					}));
 			await deliverWatchWebhookIfShifted({
 				db: deps.db,
@@ -708,9 +712,17 @@ export async function processBrandAuditMessage(rawBody: unknown, deps: BrandAudi
 				current: result,
 				now: clock(),
 				deliverWebhook,
+				onOurFault: deps.onWatchWebhookFault,
 			});
 		} catch {
-			// Same fail-soft posture as PDF fanout.
+			// The watch should not fail the audit. The thrown value can contain the address.
+			logError('Brand Drift webhook step failed', {
+				category: 'brand_audit',
+				result: 'watch_webhook_step_failed',
+				details: { watchId: message.watchId, reason: 'notice_step_failed' },
+			});
+			// The delivery itself never throws, so what fails here is our own database or code.
+			deps.onWatchWebhookFault?.('notice_step_failed');
 		}
 	}
 
@@ -761,6 +773,23 @@ export interface DefaultWebhookDeliveryOptions {
 	signingSecret?: string;
 	/** Watch the delivery belongs to; selects the derived signing key. */
 	watchId?: string;
+	/** Called when the delivery failed through a missing key, our own setting, our signing or our own service, never through a customer's address. */
+	onOurFault?: (cause: WatchNoticeFault) => void;
+}
+
+/** Our own receiver does not take the request: a wrong route or method, or a payload it refuses. */
+const OWN_RECEIVER_REFUSED_STATUSES: ReadonlySet<number> = new Set([400, 404, 405, 413, 415, 422]);
+/** Our own receiver is too slow or throttles us. */
+const OWN_RECEIVER_BUSY_STATUSES: ReadonlySet<number> = new Set([408, 429]);
+
+/**
+ * The fault of ours that an answer of our own receiver names. Never call it for a customer's address. 401 and 403
+ * name none, because they can also come from the token in the watch address.
+ */
+function ownReceiverFault(status: number): WatchNoticeFault | null {
+	if (status >= 500 || OWN_RECEIVER_BUSY_STATUSES.has(status)) return 'receiver_outage';
+	if (Math.floor(status / 100) === 3 || OWN_RECEIVER_REFUSED_STATUSES.has(status)) return 'receiver_refused';
+	return null;
 }
 
 /** Headers for a caller-supplied URL: JSON plus, when signing is on, a signature over the exact body. */
@@ -772,10 +801,49 @@ async function callerWebhookHeaders(body: string, options: DefaultWebhookDeliver
 	return headers;
 }
 
-/** POST to a caller-supplied URL through the SSRF-validated fetch; redirects are never followed. */
-async function postToCallerUrl(url: string, body: string, signal: AbortSignal, options: DefaultWebhookDeliveryOptions): Promise<Response> {
+/** Signing fails locally, before a request reaches the caller's address. */
+async function postToCallerUrl(
+	url: string,
+	body: string,
+	signal: AbortSignal,
+	options: DefaultWebhookDeliveryOptions,
+): Promise<Response | 'signing_failed'> {
+	const headers = await callerWebhookHeaders(body, options).catch(() => null);
+	if (!headers) return 'signing_failed';
 	const { safeFetch } = await import('../lib/safe-fetch');
-	return safeFetch(url, { method: 'POST', headers: await callerWebhookHeaders(body, options), body, redirect: 'manual', signal });
+	return safeFetch(url, { method: 'POST', headers, body, redirect: 'manual', signal });
+}
+
+/** Only the private binding may receive the capability. Never fall back to public HTTP. */
+async function postToBoundReceiver(
+	receiver: URL,
+	body: string,
+	signal: AbortSignal,
+	options: DefaultWebhookDeliveryOptions,
+): Promise<Response | 'receiver_not_configured'> {
+	if (!options.blackVeilBinding || !options.peerAuthTokens || !strongBrandWebhookCapability(options.authToken, options.peerAuthTokens)) {
+		return 'receiver_not_configured';
+	}
+	const serviceUrl = new URL(BLACKVEIL_BRAND_DRIFT_SERVICE_URL);
+	serviceUrl.search = receiver.search;
+	return options.blackVeilBinding.fetch(serviceUrl.toString(), {
+		method: 'POST',
+		headers: { Authorization: `Bearer ${options.authToken}`, 'Content-Type': 'application/json' },
+		body,
+		redirect: 'manual',
+		signal,
+	});
+}
+
+function encodeWatchWebhook(payload: unknown): { body: string } | { reason: 'payload_invalid' | 'payload_too_large' } {
+	try {
+		const body = JSON.stringify(payload);
+		if (body === undefined) return { reason: 'payload_invalid' };
+		if (new TextEncoder().encode(body).byteLength > BRAND_AUDIT_WATCH_WEBHOOK_MAX_BODY_BYTES) return { reason: 'payload_too_large' };
+		return { body };
+	} catch {
+		return { reason: 'payload_invalid' };
+	}
 }
 
 function isBlackVeilBrandDriftReceiver(rawUrl: string): URL | null {
@@ -1075,6 +1143,7 @@ interface DeliverWatchWebhookArgs {
 	current: CheckResult;
 	now: number;
 	deliverWebhook: (url: string, payload: unknown) => Promise<boolean>;
+	onOurFault?: (cause: WatchNoticeFault) => void;
 }
 
 interface WatchSlim {
@@ -1220,7 +1289,9 @@ async function deliverWatchWebhookIfShifted(args: DeliverWatchWebhookArgs): Prom
 			logError('Invalid pending Brand Drift webhook state', {
 				category: 'brand_audit',
 				result: 'pending_webhook_invalid',
+				details: { watchId: args.watchId, reason: 'notice_step_failed' },
 			});
+			args.onOurFault?.('notice_step_failed');
 			return;
 		}
 		if (!(await args.deliverWebhook(watch.webhook_url, pending.payload))) return;
@@ -1315,7 +1386,9 @@ async function deliverWatchWebhookIfShifted(args: DeliverWatchWebhookArgs): Prom
 		logError('Brand Drift baseline result did not match persisted hash', {
 			category: 'brand_audit',
 			result: 'classification_baseline_missing',
+			details: { watchId: args.watchId, reason: 'notice_step_failed' },
 		});
+		args.onOurFault?.('notice_step_failed');
 		return;
 	}
 
@@ -1347,7 +1420,9 @@ async function deliverWatchWebhookIfShifted(args: DeliverWatchWebhookArgs): Prom
 		logError('Brand Drift webhook payload exceeded the bounded wire contract', {
 			category: 'brand_audit',
 			result: 'webhook_payload_invalid',
+			details: { watchId: args.watchId, reason: 'payload_rejected' },
 		});
+		args.onOurFault?.('payload_rejected');
 		return;
 	}
 	const encodedPayload = JSON.stringify(parsedPayload.data);
@@ -1355,7 +1430,9 @@ async function deliverWatchWebhookIfShifted(args: DeliverWatchWebhookArgs): Prom
 		logError('Brand Drift webhook payload exceeded the bounded body contract', {
 			category: 'brand_audit',
 			result: 'webhook_payload_too_large',
+			details: { watchId: args.watchId, reason: 'payload_rejected' },
 		});
+		args.onOurFault?.('payload_rejected');
 		return;
 	}
 
@@ -1459,7 +1536,8 @@ async function persistClassificationBaselineCas(db: D1Database, watch: WatchSlim
 /**
  * Default webhook deliverer — uses safeFetch (SSRF-validated). Returns true
  * on 2xx, false on any non-2xx or thrown error. Never throws — caller relies
- * on the boolean.
+ * on the boolean. Every false writes one log line with the watch id and a reason,
+ * never the address, the payload or an error text (which can hold the address).
  */
 /** @internal The optional timeout override exists only for deterministic focused tests. */
 export async function defaultDeliverWebhook(
@@ -1468,43 +1546,42 @@ export async function defaultDeliverWebhook(
 	timeoutMs = BRAND_AUDIT_WEBHOOK_TIMEOUT_MS,
 	options: DefaultWebhookDeliveryOptions = {},
 ): Promise<boolean> {
+	const failed = (reason: string, cause: WatchNoticeFault | null, details: Record<string, string> = {}): false => {
+		logEvent({
+			timestamp: new Date().toISOString(),
+			category: 'brand_audit',
+			result: 'watch_webhook_delivery_failed',
+			severity: 'warn',
+			details: { watchId: options.watchId, reason, ourFault: cause !== null, ...details },
+		});
+		if (cause) options.onOurFault?.(cause);
+		return false;
+	};
+	const encoded = encodeWatchWebhook(payload);
+	if ('reason' in encoded) return failed(encoded.reason, 'payload_rejected');
 	const controller = new AbortController();
 	const timeoutId = setTimeout(() => controller.abort(new DOMException('Brand audit webhook timed out', 'TimeoutError')), timeoutMs);
-	let response: Response | undefined;
+	const trustedReceiver = isBlackVeilBrandDriftReceiver(url);
+	const post = async () => {
+		const response = trustedReceiver
+			? await postToBoundReceiver(trustedReceiver, encoded.body, controller.signal, options)
+			: await postToCallerUrl(url, encoded.body, controller.signal, options);
+		if (typeof response === 'string') return failed(response, response);
+		await disposeUnreadResponseBody(response);
+		return (
+			response.ok ||
+			failed('http_status', trustedReceiver ? ownReceiverFault(response.status) : null, {
+				statusClass: `${Math.floor(response.status / 100)}xx`,
+				// For our own receiver the exact status tells a refused key (401) from a wrong route (404).
+				...(trustedReceiver ? { status: String(response.status) } : {}),
+			})
+		);
+	};
 	try {
-		const trustedReceiver = isBlackVeilBrandDriftReceiver(url);
-		const body = JSON.stringify(payload);
-		if (new TextEncoder().encode(body).byteLength > BRAND_AUDIT_WATCH_WEBHOOK_MAX_BODY_BYTES) return false;
-		if (trustedReceiver) {
-			// Fail closed: never fall back to public HTTP for BlackVeil's receiver,
-			// because only the service-bound request may carry this capability.
-			if (
-				!options.blackVeilBinding ||
-				!options.peerAuthTokens ||
-				!strongBrandWebhookCapability(options.authToken, options.peerAuthTokens)
-			) {
-				return false;
-			}
-			const serviceUrl = new URL(BLACKVEIL_BRAND_DRIFT_SERVICE_URL);
-			serviceUrl.search = trustedReceiver.search;
-			response = await options.blackVeilBinding.fetch(serviceUrl.toString(), {
-				method: 'POST',
-				headers: {
-					Authorization: `Bearer ${options.authToken}`,
-					'Content-Type': 'application/json',
-				},
-				body,
-				redirect: 'manual',
-				signal: controller.signal,
-			});
-		} else {
-			response = await postToCallerUrl(url, body, controller.signal, options);
-		}
-		return response.ok;
+		return await post();
 	} catch {
-		return false;
+		return failed(controller.signal.aborted ? 'timeout' : 'request_failed', trustedReceiver ? 'receiver_outage' : null);
 	} finally {
 		clearTimeout(timeoutId);
-		if (response) await disposeUnreadResponseBody(response);
 	}
 }

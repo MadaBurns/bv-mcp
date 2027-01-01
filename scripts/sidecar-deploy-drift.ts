@@ -115,6 +115,20 @@ export const SIDECAR_TARGETS: readonly SidecarTarget[] = [
 			'src/lib/cdn-fallback-detection.ts',
 			// Imported by probe-client for the delegation route's path and its cut-short reporting.
 			'src/lib/binding-degradation.ts',
+			// #1673: the served-certificate route and the smaller modules the probe bundles. The audit
+			// `sidecar-deploy-drift-check.node.test.ts` bundles each sidecar and fails on a file missing here.
+			'src/lib/served-certificate.ts',
+			'src/lib/served-certificate-wire.ts',
+			'src/lib/semaphore.ts',
+			'src/lib/dns-records.ts',
+			'src/lib/ip-utils.ts',
+			'src/lib/dns-endpoints.ts',
+			'src/lib/log.ts',
+			'src/schemas/dns.ts',
+			// The dns-checks files behind the names the probe imports, not the whole package: most of its
+			// commits change checks that the probe does not run.
+			'packages/dns-checks/src/cert/expiry.ts',
+			'packages/dns-checks/src/dns-rcode.ts',
 			// `deploy:infra-probe` now runs `cf deploy` from this package (config only; the entry stays
 			// in src/). Its config and manifest are deploy inputs like bv-whois's above — a change to
 			// either is an undeployed source change the entry-only watch list could not see.

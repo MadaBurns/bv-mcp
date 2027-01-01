@@ -34,7 +34,7 @@ import { z, ZodError } from 'zod';
 import { logError, logEvent } from './lib/log';
 import { SERVER_VERSION } from './lib/server-version';
 import { tenantRoutes } from './tenants/routes';
-import { ctSourceOptions, type CtSourceEnv } from './worker/runtime-config';
+import { ctSourceOptions, providerSignatureOptions, type CtSourceEnv } from './worker/runtime-config';
 import { parseWebPostureEnabled } from './tools/scan/web-posture';
 import { handleToolsCall, INTERNAL_BATCH_SAFE_TOOLS } from './handlers/tools';
 import { isAuthorizedRequest } from './lib/auth';
@@ -878,11 +878,7 @@ internalRoutes.post('/tools/call', async (c) => {
 
 	const toolArguments = stripDoorOnlyArgs(normalizedToolName, body.arguments);
 	const result = await handleToolsCall({ name: body.name, arguments: toolArguments }, c.env.SCAN_CACHE, {
-		providerSignaturesUrl: c.env.PROVIDER_SIGNATURES_URL,
-		providerSignaturesAllowedHosts: c.env.PROVIDER_SIGNATURES_ALLOWED_HOSTS?.split(',')
-			.map((h) => h.trim())
-			.filter(Boolean),
-		providerSignaturesSha256: c.env.PROVIDER_SIGNATURES_SHA256,
+		...providerSignatureOptions(c.env),
 		analytics: createAnalyticsClient(c.env.MCP_ANALYTICS),
 		profileAccumulator: c.env.PROFILE_ACCUMULATOR,
 		profileAccumulatorShardMode: resolveAccumulatorShardModeFromEnv(c.env.PROFILE_ACCUMULATOR_SHARDING),
@@ -1314,11 +1310,7 @@ internalRoutes.post('/tools/batch', async (c) => {
 					{ name: toolName, arguments: { ...extraArgs, domain: entry.sanitized } },
 					c.env.SCAN_CACHE,
 					{
-						providerSignaturesUrl: c.env.PROVIDER_SIGNATURES_URL,
-						providerSignaturesAllowedHosts: c.env.PROVIDER_SIGNATURES_ALLOWED_HOSTS?.split(',')
-							.map((h) => h.trim())
-							.filter(Boolean),
-						providerSignaturesSha256: c.env.PROVIDER_SIGNATURES_SHA256,
+						...providerSignatureOptions(c.env),
 						analytics: createAnalyticsClient(c.env.MCP_ANALYTICS),
 						profileAccumulator: c.env.PROFILE_ACCUMULATOR,
 						profileAccumulatorShardMode: resolveAccumulatorShardModeFromEnv(c.env.PROFILE_ACCUMULATOR_SHARDING),

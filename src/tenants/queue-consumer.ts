@@ -32,7 +32,7 @@ import { parseCacheTtl, parsePerCheckTimeout, parseScanTimeout } from '../lib/co
 import { ScanQueueMessageSchema, TENANT_ID_REGEX, type ScanQueueMessage } from '../schemas/tenant-internal';
 import { synchronizeCycleProgressIfDue } from './cycle-progress';
 import { resolveTenant, TenantInactiveOrMissingError, type ResolverEnv, type TenantDbHandle, type TenantPreparedStatement } from './tenant-resolver';
-import { certificateIndexOptions, type CertificateIndexEnv } from '../worker/runtime-config';
+import { certificateIndexOptions, providerSignatureOptions, type CertificateIndexEnv } from '../worker/runtime-config';
 import { resolveAccumulatorShardModeFromEnv } from '../lib/profile-accumulator';
 import { computeScoringConfigHash } from '../lib/scoring-version';
 import type { DnsQueryFn } from './dns-fingerprint';
@@ -554,11 +554,7 @@ export async function processScanMessage(
 
 	const cacheTtlSeconds = parsed.runtime_options?.cacheTtlSeconds ?? parseCacheTtl(env.CACHE_TTL_SECONDS);
 	const runtimeOptions = {
-		providerSignaturesUrl: env.PROVIDER_SIGNATURES_URL,
-		providerSignaturesAllowedHosts: env.PROVIDER_SIGNATURES_ALLOWED_HOSTS?.split(',')
-			.map((h) => h.trim())
-			.filter(Boolean),
-		providerSignaturesSha256: env.PROVIDER_SIGNATURES_SHA256,
+		...providerSignatureOptions(env),
 		analytics: createAnalyticsClient(env.MCP_ANALYTICS),
 		profileAccumulator: env.PROFILE_ACCUMULATOR,
 		profileAccumulatorShardMode: resolveAccumulatorShardModeFromEnv(env.PROFILE_ACCUMULATOR_SHARDING),

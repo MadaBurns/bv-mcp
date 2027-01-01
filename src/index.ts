@@ -436,9 +436,11 @@ const mcpPaths = ['/mcp', '/mcp/messages', '/mcp/sse'] as const;
 const authedPaths = [...mcpPaths, '/reports/*'] as const;
 
 import { buildBrandTierLookups } from './lib/brand-tier-lookups';
+import type { QueueFailureCauseCounts, WatchNoticeFault } from './lib/queue-failure-causes';
 import {
 	certificateIndexOptions,
 	ctSourceOptions,
+	providerSignatureOptions,
 	resolveOAuthAvailability as oauthAvailability,
 	resolveQuotaShardRouting,
 } from './worker/runtime-config';
@@ -980,6 +982,8 @@ app.get('/badge/:domain', async (c) => {
 	try {
 		const result = await scanDomain(domain, c.env.SCAN_CACHE, {
 			...certificateIndexOptions(c.env),
+			// The scan is cached for the other callers too, so it must use the same provider list.
+			...providerSignatureOptions(c.env),
 			profileAccumulator: c.env.PROFILE_ACCUMULATOR,
 			profileAccumulatorShardMode: resolveAccumulatorShardModeFromEnv(c.env.PROFILE_ACCUMULATOR_SHARDING),
 			waitUntil: (promise: Promise<unknown>) => c.executionCtx.waitUntil(promise),
@@ -1765,6 +1769,8 @@ export default {
 		// will not redeliver. See `logBindingMissing` for why that field is the only
 		// channel an operator can alarm on.
 		let bindingDrops = 0;
+		// Brand-watch notices that failed through a fault on our side, by cause. A customer's broken address is only logged.
+		const watchWebhookFaults: Partial<Record<WatchNoticeFault, number>> = {};
 		// Queue jobs call the delegation probe too, so the alert's rate must see their calls and failures.
 		const infraProbe = withInfraProbeTelemetry(env.BV_INFRA_PROBE, undefined, createAnalyticsClient(env.MCP_ANALYTICS));
 		/**
@@ -1809,8 +1815,7 @@ export default {
 						kv: env.SCAN_CACHE,
 						runtimeOptions: {
 							...certificateIndexOptions(env),
-							providerSignaturesUrl: env.PROVIDER_SIGNATURES_URL,
-							providerSignaturesSha256: env.PROVIDER_SIGNATURES_SHA256,
+							...providerSignatureOptions(env),
 							scoringConfig: parseScoringConfigCached(env.SCORING_CONFIG),
 							scanTimeoutMs: parseScanTimeout(env.SCAN_TIMEOUT_MS),
 							perCheckTimeoutMs: parsePerCheckTimeout(env.PER_CHECK_TIMEOUT_MS),
@@ -1863,7 +1868,7 @@ export default {
 				const internalCall = async (tool: string, args: { domain: string }): Promise<unknown> => {
 					const { handleToolsCall } = await import('./handlers/tools');
 					return handleToolsCall({ name: tool, arguments: args as Record<string, unknown> }, queueEnv.SCAN_CACHE, {
-						providerSignaturesUrl: queueEnv.PROVIDER_SIGNATURES_URL,
+						...providerSignatureOptions(queueEnv),
 						scoringConfig: parseScoringConfigCached(queueEnv.SCORING_CONFIG),
 						scanTimeoutMs: parseScanTimeout(queueEnv.SCAN_TIMEOUT_MS),
 						perCheckTimeoutMs: parsePerCheckTimeout(queueEnv.PER_CHECK_TIMEOUT_MS),
@@ -1885,6 +1890,9 @@ export default {
 					brandWebhookAuthToken: env.BV_MCP_BRAND_WEBHOOK_KEY,
 					brandWebhookPeerAuthTokens: brandWebhookPeerSecretsFromEnv(env),
 					watchWebhookSigningSecret: resolveWatchWebhookSigningSecret(env),
+					onWatchWebhookFault: (cause) => {
+						watchWebhookFaults[cause] = (watchWebhookFaults[cause] ?? 0) + 1;
+					},
 					discoveryModeDefault,
 					whoisBinding: env.BV_WHOIS,
 					infraProbe,
@@ -1928,6 +1936,13 @@ export default {
 			throw err;
 		} finally {
 			const messageCount = batch.messages.length;
+			// The operator alert keeps one repeat cooldown per cause, so the row has to name them.
+			const failureCauses: QueueFailureCauseCounts = {
+				...watchWebhookFaults,
+				binding_missing: bindingDrops,
+				unreadable_message: scanQueueCounters.poison,
+				tenant_lookup_failed: scanQueueCounters.resolutionFailures,
+			};
 			createAnalyticsClient((env as BvMcpEnv).MCP_ANALYTICS).emitQueueBatchEvent({
 				handler: batch.queue,
 				outcome: queueOutcome,
@@ -1940,7 +1955,8 @@ export default {
 				// destroys without a throw, which is exactly the shape `queryQueueFailures`
 				// exists to catch, and `outcome` cannot represent it (nothing threw, so
 				// Cloudflare will not redeliver).
-				failureCount: queueOutcome === 'error' ? messageCount : scanQueueCounters.poison + scanQueueCounters.resolutionFailures + bindingDrops,
+				failureCount: queueOutcome === 'error' ? messageCount : Object.values(failureCauses).reduce((sum, count) => sum + count, 0),
+				failureCauses,
 			});
 		}
 	},
