@@ -2155,7 +2155,8 @@ describe('checkLookalikes - Task 7b fix round 1 (RDAP org gating + scan_status a
 	/** RDAP payload with a registrant vCard `org` of the caller's choosing. */
 	function rdapOrg(org: string) {
 		return {
-			events: [{ eventAction: 'registration', eventDate: new Date(Date.now() - 1500 * 86400_000).toISOString() }],
+			// Neither recent nor over two years old, so age moves nothing.
+			events: [{ eventAction: 'registration', eventDate: new Date(Date.now() - 500 * 86400_000).toISOString() }],
 			entities: [
 				{
 					objectClassName: 'entity',
@@ -2463,8 +2464,9 @@ describe('isSameEntityOrgMatch - fix round 2 residual (direct semantic pin)', ()
 /**
  * #1202 / #1198 — the two adjacent candidates measured on blackrock.com,
  * 2026-10-04, re-staged on the testco.com seed (twstco.com is a generated
- * permutation): both third-party, both four-plus years old, so the age leg
- * never fires and whatever corroborator remains is the whole story.
+ * permutation): both third-party, both four-plus years old and one letter off,
+ * so without a HIGH corroborator the long registration rates them low,
+ * and whatever corroborator remains is the whole story.
  */
 describe('checkLookalikes - #1202 parked web reading and #1198 Mailgun (tool level)', () => {
 	const PARKING_IP = '103.224.182.244';
@@ -2535,11 +2537,11 @@ describe('checkLookalikes - #1202 parked web reading and #1198 Mailgun (tool lev
 		expect(attribution.metadata).toMatchObject({ hasWebContent: true, webPresence: 'parked', wildcardProbe: 'wildcard' });
 	});
 
-	it('control — same answered page on a plain MX and a non-wildcard zone: content, MEDIUM', async () => {
+	it('control — same answered page on a plain MX and a non-wildcard zone: content, not high', async () => {
 		mockCandidate({ mx: 'mx.twstco.com.', hasA: true, wildcard: false });
 		const { threat } = await threatFor('twstco.com');
 
-		expect(threat.severity).toBe('medium');
+		expect(threat.severity).toBe('low');
 		expect(threat.metadata).toMatchObject({
 			hasWebContent: true,
 			webPresence: 'content',
@@ -2549,11 +2551,11 @@ describe('checkLookalikes - #1202 parked web reading and #1198 Mailgun (tool lev
 		expect(threat.detail).not.toContain('parked');
 	});
 
-	it('blackrockk.com shape — Mailgun MX, no A record: no longer disposable, web reading unmeasured (not content), MEDIUM', async () => {
+	it('blackrockk.com shape — Mailgun MX, no A record: no longer disposable, web reading unmeasured (not content), not high', async () => {
 		mockCandidate({ mx: 'mxa.mailgun.org.', hasA: false, wildcard: false });
 		const { threat } = await threatFor('twstco.com');
 
-		expect(threat.severity).toBe('medium');
+		expect(threat.severity).toBe('low');
 		expect(threat.metadata).toMatchObject({
 			hasA: false,
 			mxOnDisposable: false,

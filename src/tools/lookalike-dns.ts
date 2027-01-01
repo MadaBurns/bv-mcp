@@ -190,7 +190,7 @@ interface QueryDeadline {
  * candidate lane). `clear()` releases the timer as soon as the caller's
  * query settles, so it never outlives the work it was gating.
  */
-function deadlineSignal(deadlineMs: number | undefined): QueryDeadline | undefined {
+export function deadlineSignal(deadlineMs: number | undefined): QueryDeadline | undefined {
 	if (typeof deadlineMs !== 'number') return undefined;
 	const controller = new AbortController();
 	const timer = setTimeout(

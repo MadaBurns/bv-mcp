@@ -546,8 +546,8 @@ describe('checkLookalikes — registration age end to end (#867)', () => {
 		expect(ancient!.metadata?.registrationDays).toBe(10_000);
 		expect(ancient!.metadata?.ageUnknown).toBe(false);
 		expect(ancient!.metadata?.registrationLookup).toBe('ok');
-		// Not "recent" → no elevation from age.
-		expect(ancient!.severity).toBe('medium');
+		// Over two years old and one letter off → rated below the unread age above.
+		expect(ancient!.severity).toBe('low');
 
 		// A recent one (30 days) elevates to HIGH — the signal the lookup exists for.
 		const recent = result.findings.find(
