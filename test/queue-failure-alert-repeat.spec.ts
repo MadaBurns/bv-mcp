@@ -149,6 +149,35 @@ describe('async-path failure alert repeats', () => {
 		expect(await tick(outage)).toBe(1);
 	});
 
+	it.each([
+		['failed messages', failing('brand-audit-queue', 1), failing('brand-audit-queue', 50)],
+		[
+			'thrown batches',
+			failingFrom('brand-audit-queue', 'batch_threw'),
+			{ ...failingFrom('brand-audit-queue', 'batch_threw'), error_batch_count: 40, failure_count: 160 },
+		],
+	])('a warning does not hide the same fault when it turns critical: %s', async (_name, small, large) => {
+		const { tick, web, state } = setup();
+		expect(await tick(small)).toBe(1);
+		expect(web.sent[0]).not.toMatch(/critical/i);
+		expect(await tick(large)).toBe(1);
+		expect(web.sent[0]).toMatch(/critical/i);
+		// Moving between the two levels is not news until a day has passed.
+		for (const row of [small, large, small, large]) expect(await tick(row)).toBe(0);
+		state.seconds += DAY_SECONDS;
+		expect(await tick(large)).toBe(1);
+		expect(await tick(small)).toBe(0);
+	});
+
+	it('a large failure that was already reported does not raise the severity or totals of a small new one', async () => {
+		const { tick, web } = setup();
+		const large = failing('brand-audit-queue', 50);
+		expect(await tick(large)).toBe(1);
+		expect(await tick(large, failingFrom('bv-scanner-queue', 'unreadable_message'))).toBe(1);
+		expect(web.sent[0]).toContain('Async-path failures: 1 failed message(s)');
+		expect(web.sent[0]).not.toMatch(/critical/i);
+	});
+
 	it('never uses an address or arbitrary handler text as a cooldown key', async () => {
 		const { tick, keys } = setup();
 		expect(await tick(failingFrom('https://hooks.example.test/path', 'batch_threw'))).toBe(1);

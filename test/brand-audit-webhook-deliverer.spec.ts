@@ -308,6 +308,16 @@ describe('defaultDeliverWebhook', () => {
 			expect(failures(log)).toHaveLength(1);
 		});
 
+		it('names the exact status of our own receiver, but only the class for a customer address', async () => {
+			globalThis.fetch = answering(401) as unknown as typeof fetch;
+			const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+			await defaultDeliverWebhook(receiverUrl, {}, 5_000, { watchId: 'watch-1', ...ownService(answering(401)) });
+			await defaultDeliverWebhook(customerUrl, {}, 5_000, { watchId: 'watch-1' });
+			const [own, customer] = failures(log).map((line) => JSON.parse(line).details);
+			expect(own).toMatchObject({ statusClass: '4xx', status: '401' });
+			expect(customer).not.toHaveProperty('status');
+		});
+
 		it('a delivery that arrives writes no failure line', async () => {
 			globalThis.fetch = answering(204) as unknown as typeof fetch;
 			const log = vi.spyOn(console, 'log').mockImplementation(() => {});

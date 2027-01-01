@@ -1289,7 +1289,9 @@ async function deliverWatchWebhookIfShifted(args: DeliverWatchWebhookArgs): Prom
 			logError('Invalid pending Brand Drift webhook state', {
 				category: 'brand_audit',
 				result: 'pending_webhook_invalid',
+				details: { watchId: args.watchId, reason: 'notice_step_failed' },
 			});
+			args.onOurFault?.('notice_step_failed');
 			return;
 		}
 		if (!(await args.deliverWebhook(watch.webhook_url, pending.payload))) return;
@@ -1384,7 +1386,9 @@ async function deliverWatchWebhookIfShifted(args: DeliverWatchWebhookArgs): Prom
 		logError('Brand Drift baseline result did not match persisted hash', {
 			category: 'brand_audit',
 			result: 'classification_baseline_missing',
+			details: { watchId: args.watchId, reason: 'notice_step_failed' },
 		});
+		args.onOurFault?.('notice_step_failed');
 		return;
 	}
 
@@ -1568,6 +1572,8 @@ export async function defaultDeliverWebhook(
 			response.ok ||
 			failed('http_status', trustedReceiver ? ownReceiverFault(response.status) : null, {
 				statusClass: `${Math.floor(response.status / 100)}xx`,
+				// For our own receiver the exact status tells a refused key (401) from a wrong route (404).
+				...(trustedReceiver ? { status: String(response.status) } : {}),
 			})
 		);
 	};

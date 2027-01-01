@@ -163,9 +163,10 @@ describe('daily CT index cost check', () => {
 
 	// #1675: a call that never answers is not an error, so the catch around the check never saw it.
 	it.each([
-		['the call never answers', false],
-		['the body never ends', true],
-	])('still sends the digest and logs one error when %s', async (_name, answersHeaders) => {
+		['the call never answers', 'nothing'],
+		['the body never ends', 'headers'],
+		['the body never ends and ignores the time limit', 'deaf stream'],
+	])('still sends the digest and logs one error when %s', async (_name, answers) => {
 		vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => {
 			const controller = new AbortController();
 			setTimeout(() => controller.abort(new DOMException('timed out', 'TimeoutError')), 20);
@@ -181,10 +182,11 @@ describe('daily CT index cost check', () => {
 		vi.spyOn(console, 'log').mockImplementation((line: unknown) => void logged.push(String(line)));
 		const hung = {
 			fetch: (_url: string, init?: RequestInit) => {
+				if (answers === 'deaf stream') return Promise.resolve(new Response(new ReadableStream()));
 				const untilAborted = new Promise<never>((_resolve, reject) => {
 					init?.signal?.addEventListener('abort', () => reject(init.signal!.reason), { once: true });
 				});
-				return answersHeaders ? Promise.resolve({ status: 200, json: () => untilAborted }) : untilAborted;
+				return answers === 'headers' ? Promise.resolve({ status: 200, json: () => untilAborted }) : untilAborted;
 			},
 		} as unknown as Fetcher;
 

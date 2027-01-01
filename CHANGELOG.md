@@ -8,6 +8,19 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+The bundled package moves to dns-checks 2.23.1. No scores change.
+
+### Changed
+
+- An operator alert about a failing queue is sent once a day for each queue and cause, not in every check window. A failure that turns critical is still reported at once.
+
+### Fixed
+
+- A brand watch notice that could not be delivered is logged with its watch id and a reason. If the fault is on the server side, it also counts towards the operator alert.
+- The registration lookup reads more registry answers, such as those of `.it`, `.at`, `.hk` and `.com.tr`, as "not registered" instead of a failed lookup.
+- With an external mail provider list configured, one caller's rejected list no longer replaces the list of other callers, and the badge uses the configured list too.
+- A certificate index cost check that never answers no longer holds up the daily digest and the abuse watch.
+
 ## [3.143.1] - 2027-01-01
 
 ### Fixed

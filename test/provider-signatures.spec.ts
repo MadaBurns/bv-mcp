@@ -158,6 +158,8 @@ describe('provider-signatures', () => {
 			.sort();
 		// http-request.ts passes the three raw values on together; mcp/dispatch.ts splits the host list.
 		expect(readers).toEqual(['/src/mcp/http-request.ts', '/src/worker/runtime-config.ts']);
+		// The badge route calls the scan directly and stores it in the cache that the other callers read.
+		expect(sources['/src/index.ts']).toMatch(/scanDomain\(domain, c\.env\.SCAN_CACHE, \{[^}]*\.\.\.providerSignatureOptions\(c\.env\)/);
 		expect(sources['/src/mcp/http-request.ts']).toMatch(/PROVIDER_SIGNATURES_ALLOWED_HOSTS[^]*PROVIDER_SIGNATURES_SHA256/);
 	});
 });

@@ -982,6 +982,8 @@ app.get('/badge/:domain', async (c) => {
 	try {
 		const result = await scanDomain(domain, c.env.SCAN_CACHE, {
 			...certificateIndexOptions(c.env),
+			// The scan is cached for the other callers too, so it must use the same provider list.
+			...providerSignatureOptions(c.env),
 			profileAccumulator: c.env.PROFILE_ACCUMULATOR,
 			profileAccumulatorShardMode: resolveAccumulatorShardModeFromEnv(c.env.PROFILE_ACCUMULATOR_SHARDING),
 			waitUntil: (promise: Promise<unknown>) => c.executionCtx.waitUntil(promise),
