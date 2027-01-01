@@ -23,7 +23,7 @@
 
 import type { Finding } from '@blackveil/dns-checks/scoring';
 import { SCORING_MODEL_VERSION } from '../lib/scoring-version';
-import { unreadParts, unreadSpfTargets } from '../lib/partly-measured';
+import { unreadParts, unreadSpfTargets, WHOLE_CHECK } from '../lib/partly-measured';
 import { isCompletedCheck } from '../lib/ungraded-display';
 import type { ScanDomainResult } from '../tools/scan-domain';
 
@@ -54,8 +54,9 @@ export interface TenantScanSnapshot {
 	 * Categories whose check did not complete (timed out or errored). Their findings are left
 	 * out of `findings`, so without this list "could not look" reads as "problem gone" in the
 	 * cycle comparison. A takeover sweep that completed only in part is also listed; what it did
-	 * find stays in `findings`. DKIM and DANE list the part not read: a selector (`dkim:selector1`)
-	 * or a finding that could not be judged (`dane:DANE without DNSSEC`). Absent on rows written
+	 * find stays in `findings`. So is a website check that did not see the end of an HTTPS redirect.
+	 * DKIM, DANE and the website check list the part not read: a selector (`dkim:selector1`) or a
+	 * finding that could not be judged (`dane:DANE without DNSSEC`, or `dane:(whole check)` for all of them). Absent on rows written
 	 * before the field existed: such a scan is compared as if every check had completed.
 	 */
 	unmeasured?: string[];
@@ -79,7 +80,9 @@ function isPartialTakeoverSweep(check: ScanDomainResult['checks'][number]): bool
 /** What `unmeasured` says about one check: nothing, the check, or the parts of it that were not read. */
 function unmeasuredEntries(check: ScanDomainResult['checks'][number]): string[] {
 	if (!isCompletedCheck(check) || isPartialTakeoverSweep(check) || unreadSpfTargets([check]).length > 0) return [check.category];
-	return (unreadParts(check.findings).get(check.category) ?? []).map((part) => `${check.category}:${part}`);
+	const parts = unreadParts(check.findings).get(check.category) ?? [];
+	// A DANE check that missed some mail hosts still says what it saw at the others.
+	return check.category === 'ssl' && parts.includes(WHOLE_CHECK) ? [check.category] : parts.map((part) => `${check.category}:${part}`);
 }
 
 /**

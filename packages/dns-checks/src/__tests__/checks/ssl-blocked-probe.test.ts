@@ -33,8 +33,8 @@ describe('isBlockedProbeStatus', () => {
 });
 
 describe('getHttpRedirectFindings — a block/challenge response on the HTTP probe is unmeasured (issue #972)', () => {
-	it.each([[401], [403], [429], [202], [503]])('status %d emits NO redirect finding', (status) => {
-		expect(getHttpRedirectFindings('example.com', status, null)).toEqual([]);
+	it.each([[401], [403], [429], [202], [503]])('status %d is reported as not assessed, never as a missing redirect', (status) => {
+		expect(getHttpRedirectFindings('example.com', status, null).map((f) => f.title)).toEqual(['HTTP to HTTPS redirect not assessed']);
 	});
 
 	// Control (issue #806/#819, unchanged by this fix): a genuine non-block status still emits it.

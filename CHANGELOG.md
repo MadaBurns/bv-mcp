@@ -8,6 +8,41 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.143.0] - 2027-01-01
+
+Some website (`ssl`) scores change, in both directions (scoring model 2.18.0, dns-checks 2.23.0). The main change is downward: a site that sends HTTPS visitors back to plain HTTP at a later step scored 100 when its first answer carried HSTS, and now scores 60 in that check. The other changes concern rare answers. The dns-checks changelog lists each case.
+
+Three things can need a change on your side. `analyze_drift` refuses some baselines that it accepted before. `blackveil drift compare` can return another exit code when the new scan could not read everything. And `compare_baseline` can answer `null` where it passed before. See Changed and Fixed.
+
+### Added
+
+- `analyze_drift` marks an SPF problem in `regressions` with `"evidence": "incomplete_before"` when the earlier scan could not read all of SPF and may have missed it. Both text formats add: "Part of SPF could not be read last time, so this may be older." The mark is a caution, not a finding about the cause: a problem that is new can carry it too. It does not change the verdict or move a problem out of `regressions`. As before, `regressions` covers only categories that both scans measured.
+- `analyze_drift` returns `"redirectEndUnseen": true` when the new scan could not see where an HTTPS redirect ends and a website change was left out for that reason. Both text formats add: "This scan could not see where the HTTPS redirect ends, so no website problem is counted as fixed and no change of the total score is given."
+- `analyze_drift` names what SPF could not read in the current scan, in its text and in the new field `unreadSpfTargets`.
+
+### Changed
+
+- The grade badge shows `partial` when SPF was only partly read, and its title says so. The grade and colour stay the same.
+- `unreadSpfTargets` in `scan_domain` gives each name once and without a dot at the end. A target that is not a DNS name is given as `unknown`.
+- `analyze_drift`: when SPF was read only in part in one of the scans, a new problem of medium severity or higher now gives `regressing`, or `mixed` beside a fix. This covers problems in every category that both scans measured. A medium problem gave `inconclusive` before.
+- `blackveil drift compare` returns exit code 4, incomplete evidence, whenever the new scan could not read all of SPF. It returned 0 for such a scan when the verdict was `regressing`, `mixed` or `improving`. With complete scans nothing changes: the code is 0 for every verdict except `inconclusive`, also for `regressing`, so read `classification` to act on a regression. The code is also 4 when the report has `redirectEndUnseen`. Command line versions before this one go by the verdict alone, so they return 0 instead of 4 where a medium problem now gives `regressing` or `mixed`.
+- `compare_baseline` no longer passes `max_critical_findings`, `max_high_findings`, `require_spf` or `require_dkim` when a part that was not read may hold a problem that breaks the rule. The rule is listed in `inconclusiveRules`, and `passed` is `null` when nothing else fails. This covers SPF, DKIM, DANE, subdomain takeover and the end of an HTTPS redirect. A site whose redirect target always refuses the scanner gives `null` for `max_critical_findings` in every scan. The `score` and `grade` rules still go by the score as given.
+- `validate_fix` returns `partial` instead of `fixed` for `ssl`, `dkim` and `dane` when the check could not read everything, as it already did for `spf` and `dmarc`. The hint says: "Some checks could not complete. Retry to verify them."
+
+### Fixed
+
+- A website problem that an earlier scan found, such as "HTTPS redirects to HTTP", is not called fixed or lost when the new scan could not see where the redirect ends, for example because of a loop, a 503 or a timeout. `analyze_drift` then gives no score change (`scoreDelta` is `null`), and the verdict is `inconclusive` unless something else changed. The weekly tenant alert compares with the last scan that saw the end. The same holds for a missing redirect from the plain address when that address gives no usable answer; there the verdict can be `stable`.
+- `analyze_drift` gives no score change when points came back only because DKIM, DANE or subdomain takeover was not read in full, or when the score is higher and only one of the scans could score the website check.
+- The weekly tenant alert reports a high or critical website problem when none of the earlier scans it looks at could judge it. It looks at the latest earlier scan and at most 26 older ones. Before, it left the problem out. `analyze_drift` has a limit here that earlier versions also have: when the older scan could not score the website check at all, for example because the redirect had no HSTS header and ended in a 503, it does not list a website problem that the new scan finds, and the verdict can be `stable`.
+- `analyze_drift` refuses a baseline whose `unreadSpfTargets` is not a list of DNS names, and says so. Earlier versions accepted text that is not a name, and read a value that is not a list as a complete scan. One dot at the end of a name is accepted, because scans saved by 3.142.1 and 3.142.2 can have it. A scan that these versions saved with a target that is not a name, such as `mail.example.com/24`, is refused: take a new scan in that case.
+- `analyze_drift` refuses a baseline that has no category in `categoryScores`, or a score there that is not a number, and says so. Earlier versions accepted a baseline without categories and then left out every new problem, even an SPF record with its own `+all`. In a baseline with an `overall` score, a category with `null` is still compared by its findings, but no longer gives a score change from `null`.
+- `check_ssl` and `scan_domain` follow a redirect from one HTTPS address to another to its end, also when the first answer carries HSTS. A step to plain HTTP is reported as "HTTPS redirects to HTTP" at any step, on any port and in any spelling. The plain HTTP target of such a step is never contacted, and neither is an HTTPS target on a port other than 443. When the end could not be seen, the result says so and no longer says "HTTPS and HSTS properly configured".
+- `check_ssl` says "HTTP to HTTPS redirect not assessed" when the plain HTTP address does not answer, or answers 202, 204, 205, 401, 403, 429 or 5xx. Before, the result said nothing about the redirect. The score does not change. The verdict line says that HTTPS was measured.
+- A 304 or a 405 is not read as a page. On the plain address it no longer costs points. On the HTTPS address, a 304 leaves the check out of the score, and so does a redirect that ends in 304 or 405 when the first answer carried no HSTS.
+- A 300, 305 or 306 is not read as a redirect, because browsers do not follow it. On the plain address with an HTTPS target it now counts as a missing redirect (85 instead of 100). On the HTTPS address the score can go up or down.
+- A plain address that redirects to `HTTPS://` in capitals no longer counts as a missing redirect.
+- The text of "HTTPS redirects to HTTP" no longer says that traffic is exposed to interception. It names the risk for software that follows the address as written.
+
 ## [3.142.2] - 2026-12-31
 
 ### Fixed

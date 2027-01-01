@@ -84,6 +84,7 @@ import { validateDomain, sanitizeDomain } from './lib/sanitize';
 import { scanDomain } from './tools/scan-domain';
 import { parseWebPostureEnabled } from './tools/scan/web-posture';
 import { gradeBadge, errorBadge } from './lib/badge';
+import { unreadSpfTargets } from './lib/partly-measured';
 import { computeScanEvidence } from './lib/scoring';
 import { displayGradeFor } from './lib/ungraded-display';
 import { SERVER_VERSION } from './lib/server-version';
@@ -998,7 +999,9 @@ app.get('/badge/:domain', async (c) => {
 		// measurement is annotated rather than published bare. `computeScanEvidence` is the
 		// same accounting behind the report's "Checks completed: N/M" line, so the two
 		// surfaces cannot disagree about how much was measured either.
-		return new Response(gradeBadge(displayGradeFor(result.score), computeScanEvidence(result.checks)), {
+		// A partly read SPF check counts as completed there, so it is passed on its own.
+		const spfPartlyRead = unreadSpfTargets(result.checks).length > 0;
+		return new Response(gradeBadge(displayGradeFor(result.score), computeScanEvidence(result.checks), spfPartlyRead), {
 			status: 200,
 			headers: svgHeaders,
 		});

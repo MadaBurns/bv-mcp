@@ -7,6 +7,7 @@ import { createFinding, type CheckCategory, type Finding, type ScanScore } from 
 import { comparableFindings, needsOlderScan } from '../src/tenants/alerts/unmeasured';
 import { toTenantScanSnapshot } from '../src/tenants/scan-snapshot';
 import { computeDrift } from '../src/tools/analyze-drift';
+import { compareBaseline } from '../src/tools/compare-baseline';
 import type { ScanDomainResult } from '../src/tools/scan-domain';
 
 const unread = { inconclusive: true, errorKind: 'dns_error' };
@@ -25,6 +26,12 @@ const dnssecUnread = (category: CheckCategory) => createFinding(category, 'DNSSE
 const CASES: [CheckCategory, Finding, Finding][] = [
 	['dane', createFinding('dane', 'DANE without DNSSEC', 'high', 'x'), dnssecUnread('dane')],
 	['dane_https', createFinding('dane_https', 'DANE without DNSSEC', 'high', 'x'), dnssecUnread('dane_https')],
+	[
+		'dane',
+		createFinding('dane', 'DANE without DNSSEC', 'high', 'x'),
+		createFinding('dane', 'Some mail servers could not be checked for DANE', 'info', 'x', unread),
+	],
+	['dane', createFinding('dane', 'DANE without DNSSEC', 'high', 'x'), createFinding('dane', 'Mail hosts only partly checked', 'info', 'x')],
 	['dkim', weak('selector2'), notRead('selector2')],
 	['subdomain_takeover', dangling('app'), namesNotChecked],
 ];
@@ -48,7 +55,22 @@ describe.each(CASES)('%s with an unread lookup', (category, issue, note) => {
 		const report = computeDrift('example.com', score(category, 80, 75, [issue]), score(category, 85, 100, [note]));
 		expect(report.improvements).toEqual([]);
 		expect(report.categoryDeltas).toEqual({});
+		expect(report.scoreDelta).toBeNull();
 		expect(report.classification).toBe('stable');
+	});
+
+	it('does not meet a limit on high findings, because the unread part may hold one', () => {
+		const passed = (findings: Finding[]) =>
+			compareBaseline(
+				{
+					domain: 'example.com',
+					score: score(category, 85, 100, findings),
+					checks: [{ category, passed: true, score: 100, findings }],
+				} as unknown as ScanDomainResult,
+				{ max_high_findings: 0 },
+			).passed;
+		expect(passed([note])).toBeNull();
+		expect(passed([])).toBe(true);
 	});
 
 	it('is an improvement once the lookup answers and the issue is gone', () => {
@@ -184,12 +206,15 @@ describe('a check that was read only in part, week after week', () => {
 		expect(run('shop').improvements).toEqual([]);
 	});
 
-	it('reports a DANE fix while another mail server cannot be read', () => {
+	it('holds a DANE fix back while a mail server cannot be read, because the note does not say which one', () => {
 		const fault = createFinding('dane', 'DANE without DNSSEC', 'high', 'x');
 		const [before, after] = [[fault, mailUnread], [mailUnread]];
 		const report = computeDrift('example.com', score('dane', 80, 70, before), score('dane', 85, 95, after));
-		expect(report.improvements.map((f) => f.title)).toEqual([fault.title]);
-		expect(weeklyDane(after, before)).toEqual({ now: [], before: ['high DANE without DNSSEC'] });
+		expect(report.improvements).toEqual([]);
+		expect(report.scoreDelta).toBeNull();
+		expect(weeklyDane(after, before)).toEqual({ now: ['high DANE without DNSSEC'], before: ['high DANE without DNSSEC'] });
+		// Once every server answers, the fix is reported.
+		expect(weeklyDane([], after, before)).toEqual({ now: [], before: ['high DANE without DNSSEC'] });
 	});
 
 	it('reports a pin published while its DNSSEC status is unknown, and no note as a change', () => {

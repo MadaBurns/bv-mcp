@@ -37,6 +37,33 @@ export function isBlockedProbeStatus(status: number): boolean {
 	return status === 0 || status >= 500 || status === 401 || status === 403 || status === 429 || status === 202;
 }
 
+/**
+ * A HEAD probe that was refused, so a GET fallback is worth attempting and, failing that, the
+ * response measured nothing.
+ *
+ * This is `isBlockedProbeStatus` PLUS 405. 405 is deliberately absent from that predicate —
+ * it is a perfectly real status elsewhere — but on a HEAD probe it means "this method is not
+ * allowed", i.e. a refusal to answer, never a measurement of HSTS or of a redirect. Before this,
+ * a HEAD 405 was read as the site's own (typically header-free) page, manufacturing a confident
+ * "No HSTS header" — the same defect family as #972, reached by a different status. The sibling
+ * check-http-security already treats 403/405 alike as "retry with GET".
+ */
+export function isRefusedHeadStatus(status: number): boolean {
+	return isBlockedProbeStatus(status) || status === 405;
+}
+
+/** An answer that delivers no page: 204, 205, and a 304, which only says "use your copy". */
+export function isNoContentStatus(status: number): boolean {
+	return status === 204 || status === 205 || status === 304;
+}
+
+const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
+
+/** The address a browser would go to next, or null. Browsers follow only these five statuses, not every 3xx. */
+export function redirectLocation(status: number, location: string | null): string | null {
+	return REDIRECT_STATUSES.has(status) ? location : null;
+}
+
 export function getHttpsFindings(domain: string, responseUrl: string | undefined, hstsHeader: string | null): Finding[] {
 	const findings: Finding[] = [];
 
@@ -46,7 +73,7 @@ export function getHttpsFindings(domain: string, responseUrl: string | undefined
 				'ssl',
 				'HTTPS redirects to HTTP',
 				'critical',
-				`${domain} redirects HTTPS requests to HTTP, exposing traffic to interception.`,
+				`${domain} redirects HTTPS requests to HTTP. A visitor whose software follows that address as written is not protected by encryption.`,
 			),
 		);
 	}
@@ -164,40 +191,48 @@ export function getRobotsDisallowedFinding(domain: string, scope: RobotsDisallow
 	);
 }
 
+/**
+ * The plain address was asked, but its answer, or the lack of one, says nothing about a redirect.
+ * Never a penalty. `checkSSL` asks it only after HTTPS was measured, and the text says so, because
+ * the check's verdict is `not_assessed` when this is its only finding.
+ */
+export function getHttpRedirectNotAssessedFinding(domain: string, reason: string, metadata: Record<string, unknown>): Finding {
+	return createFinding(
+		'ssl',
+		'HTTP to HTTPS redirect not assessed',
+		'info',
+		`HTTPS was measured. Whether http://${domain} redirects to HTTPS is unknown, because ${reason}.`,
+		{ inconclusive: true, confidence: 'heuristic', ...metadata },
+	);
+}
+
 export function getHttpRedirectFindings(domain: string, status: number, location: string | null): Finding[] {
-	// Issue #806: a no-content 2xx (204/205) on the plain-HTTP probe delivered no page
-	// and measured nothing about redirect posture (observed live: google.com's real
-	// http:// answer is a 301, yet an egress anomaly produced "No HTTP to HTTPS
-	// redirect (status 204)"). Skip the sub-probe as unmeasured — matching
-	// checkHttpRedirect's silent-skip posture for a failed HTTP probe — instead of
-	// letting the catch-all below emit a scored claim. Real statuses (200, 4xx,
-	// 3xx→http) keep their behavior.
-	if (status === 204 || status === 205) {
+	// A no-content answer (204/205/304, issue #806), a refused HEAD (405) or a block/challenge/
+	// rate-limit answer (202/401/403/429/5xx, issue #972) shows neither a page nor a redirect: it measured an edge
+	// decision, not the origin's redirect posture. So it is never read as a missing redirect, and it
+	// is never left out either, because silence reads as a redirect that was checked and found good.
+	const noContent = isNoContentStatus(status);
+	if (noContent || isRefusedHeadStatus(status)) {
+		return [
+			getHttpRedirectNotAssessedFinding(domain, `it answered with status ${status}, which shows neither a page nor a redirect`, {
+				errorKind: noContent ? 'no_content' : 'blocked_probe',
+				status,
+			}),
+		];
+	}
+
+	const target = redirectLocation(status, location);
+	if (target && URL.parse(target, `http://${domain}`)?.protocol === 'https:') {
 		return [];
 	}
 
-	// Issue #972: a block/challenge/rate-limit response on the plain-HTTP probe (401/403/429/5xx/202)
-	// measured an edge decision, not the origin's redirect posture — the catch-all below would
-	// otherwise read it as "not redirected" and publish a confident deficiency for a probe that
-	// never reached the real vhost (observed live: a 202 interstitial reported as "No HTTP to
-	// HTTPS redirect (status 202)" on an origin that does 301 for every honest client). Same
-	// unmeasured-not-absent posture as the 204/205 guard above; skip silently exactly like a
-	// failed fetch already does in `checkHttpRedirect`'s catch block.
-	if (isBlockedProbeStatus(status)) {
-		return [];
-	}
-
-	if (status >= 300 && status < 400 && location?.startsWith('https://')) {
-		return [];
-	}
-
-	if (status >= 300 && status < 400 && location && !location.startsWith('https://')) {
+	if (target) {
 		return [
 			createFinding(
 				'ssl',
 				'HTTP does not redirect to HTTPS',
 				'medium',
-				`HTTP requests to ${domain} redirect to ${location} instead of HTTPS.`,
+				`HTTP requests to ${domain} redirect to ${target} instead of HTTPS.`,
 			),
 		];
 	}

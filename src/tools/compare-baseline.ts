@@ -19,6 +19,7 @@ import { displayGradeFor, hasCompletedEvidence, isCompletedCheck } from '../lib/
 // surfaces answer the same customer question ("does this domain have control X")
 // and must not drift on what "satisfied" and "applicable" mean.
 import { hasDisqualifyingFinding, isSatisfiedControl, notApplicableCategoriesFor } from '../lib/control-presence';
+import { isPartlyRead, mayHideProblem } from '../lib/partly-measured';
 import { dmarcPolicyTag } from '@blackveil/dns-checks/scoring';
 import type { ScanDomainResult } from './scan-domain';
 
@@ -288,6 +289,9 @@ export function compareBaseline(scan: ScanDomainResult, baseline: PolicyBaseline
 				notApplicableRules.push(requirement.key);
 			} else if (categoryUnmeasured(scan, requirement.category)) {
 				inconclusiveRules.push(requirement.key);
+			} else if (categorySatisfied(scan, requirement.category) && isPartlyRead(scan.checks, requirement.category)) {
+				// Nothing speaks against the control in what was read, but a disqualifying problem may be in the rest.
+				inconclusiveRules.push(requirement.key);
 			} else {
 				checkedRules++;
 				if (!categorySatisfied(scan, requirement.category)) {
@@ -315,8 +319,8 @@ export function compareBaseline(scan: ScanDomainResult, baseline: PolicyBaseline
 					expected: baseline.max_critical_findings,
 					actual: criticalCount,
 				});
-			} else if (anyCheckUnmeasured) {
-				// The count is only a lower bound: a check that never ran may hold more.
+			} else if (anyCheckUnmeasured || mayHideProblem(scan.checks, 'critical')) {
+				// The count is only a lower bound: a check that never ran, or read only a part, may hold more.
 				checkedRules--;
 				inconclusiveRules.push('max_critical_findings');
 			}
@@ -336,7 +340,7 @@ export function compareBaseline(scan: ScanDomainResult, baseline: PolicyBaseline
 					expected: baseline.max_high_findings,
 					actual: highCount,
 				});
-			} else if (anyCheckUnmeasured) {
+			} else if (anyCheckUnmeasured || mayHideProblem(scan.checks, 'high')) {
 				checkedRules--;
 				inconclusiveRules.push('max_high_findings');
 			}

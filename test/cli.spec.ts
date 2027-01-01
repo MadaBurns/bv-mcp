@@ -734,6 +734,12 @@ describe('blackveil CLI', () => {
 		expect(await runCli(['scan', 'example.com'], h)).toBe(4);
 	});
 
+	it('still exits 0 for a scan that read everything', async () => {
+		for (const overrides of [{}, { unreadSpfTargets: [] }]) {
+			expect(await runCli(['scan', 'example.com'], harness({}, [toolResult(scan('example.com', overrides))]))).toBe(0);
+		}
+	});
+
 	it('returns policy failure only from the remote policy tool', async () => {
 		const policy = { domain: 'example.com', passed: false, violations: [{}], inconclusiveRules: [], checkedRules: 1, timestamp };
 		const h = harness({}, [toolResult(policy)]);
@@ -813,6 +819,7 @@ describe('blackveil CLI', () => {
 		{ checkStatuses: { dnssec: 'timeout' }, categoryScores: { dnssec: null } },
 		{ checkStatuses: { dnssec: 'error' }, categoryScores: { dnssec: null } },
 		{ inconclusiveCategories: ['dnssec'] },
+		{ unreadSpfTargets: ['b.example'] },
 		{ evidenceInsufficient: true },
 		{ measured: false },
 		{ error: 'batch_budget_exceeded' },
@@ -857,6 +864,40 @@ describe('blackveil CLI', () => {
 			},
 		});
 		expect(JSON.parse(h.stdout.join(''))).toMatchObject(drift);
+	});
+
+	it.each([
+		['regressing', undefined, 0],
+		['regressing', [], 0],
+		['inconclusive', undefined, 4],
+		['regressing', ['b.example'], 4],
+		['mixed', ['b.example'], 4],
+		['improving', ['b.example'], 4],
+	])('drift compare that is %s with %j unread exits %i and still prints the report', async (classification, unreadSpfTargets, exit) => {
+		const drift = {
+			domain: 'example.com',
+			classification,
+			scoreDelta: null,
+			gradeChange: { from: 'A', to: 'B' },
+			timestamp,
+			...(unreadSpfTargets ? { unreadSpfTargets } : {}),
+		};
+		const h = harness({ baseline: await baselineEvidence({}) }, [toolResult(drift)]);
+		expect(await runCli(['drift', 'compare', 'example.com', '--baseline', 'baseline', '--format', 'json'], h)).toBe(exit);
+		expect(JSON.parse(h.stdout.join(''))).toMatchObject({ classification });
+	});
+
+	it('drift compare exits 4 when the end of an HTTPS redirect was not seen, whatever the verdict', async () => {
+		const drift = {
+			domain: 'example.com',
+			classification: 'regressing',
+			scoreDelta: null,
+			gradeChange: { from: 'A', to: 'B' },
+			timestamp,
+			redirectEndUnseen: true,
+		};
+		const h = harness({ baseline: await baselineEvidence({}) }, [toolResult(drift)]);
+		expect(await runCli(['drift', 'compare', 'example.com', '--baseline', 'baseline', '--format', 'json'], h)).toBe(4);
 	});
 
 	it('returns integrity failure before drift makes a remote request', async () => {

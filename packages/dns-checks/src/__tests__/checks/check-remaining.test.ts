@@ -281,13 +281,14 @@ describe('checkSSL', () => {
 		expect(result.checkStatus).toBeUndefined();
 	});
 
-	it('uses HSTS from the redirect response itself without following the chain', async () => {
+	it('uses HSTS from the redirect response itself, and still follows the chain', async () => {
 		const httpsCalls: string[] = [];
 		const fetchFn: FetchFunction = vi.fn(async (url: string) => {
 			if (url.startsWith('http://')) {
 				return new Response('', { status: 301, headers: { location: 'https://example.com/' } });
 			}
 			httpsCalls.push(url);
+			if (url === 'https://www.example.com/') return new Response('', { status: 200 });
 			return new Response('', {
 				status: 307,
 				headers: { location: 'https://www.example.com/', 'strict-transport-security': 'max-age=31536000; includeSubDomains' },
@@ -297,8 +298,9 @@ describe('checkSSL', () => {
 		const result = await checkSSL('example.com', fetchFn);
 
 		expect(result.findings.some((f) => f.title === 'No HSTS header')).toBe(false);
-		// The redirect hop carried HSTS (the hstspreload.org-preferred deployment) — no follow-up fetch.
-		expect(httpsCalls).toEqual(['https://example.com']);
+		// The redirect hop carried HSTS (the hstspreload.org-preferred deployment), so the final page's
+		// own header does not matter. The chain is followed because a later hop can drop to http://.
+		expect(httpsCalls).toEqual(['https://example.com', 'https://www.example.com/']);
 	});
 
 	it('excludes the category when the HTTPS redirect chain cannot be resolved', async () => {

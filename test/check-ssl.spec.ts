@@ -201,7 +201,7 @@ describe('checkSsl', () => {
 	it('should NOT emit a redirect finding when the plain-HTTP probe returns a no-content 204 (issue #806)', async () => {
 		// A 204 carried no page and measured nothing about redirect posture (observed live:
 		// google.com's real http:// answer is a 301, yet a scan emitted "status 204").
-		// The sub-probe is skipped, matching the silent-skip posture for a failed HTTP probe.
+		// It is reported as not assessed instead.
 		globalThis.fetch = vi.fn().mockImplementation((input: string | URL | Request) => {
 			const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
 			if (url.startsWith('https://')) {
@@ -222,6 +222,49 @@ describe('checkSsl', () => {
 		const result = await run();
 		const finding = result.findings.find((f) => f.title === 'No HTTP to HTTPS redirect');
 		expect(finding).toBeUndefined();
+		expect(result.findings.map((f) => f.title)).toEqual(['HTTP to HTTPS redirect not assessed']);
+	});
+
+	it.each([['https://example.com:8443/'], ['https://www.example.com:8443/']])(
+		'does not contact a redirect target on another port (%s)',
+		async (target) => {
+			const asked: string[] = [];
+			globalThis.fetch = vi.fn().mockImplementation(async (input: string | URL | Request) => {
+				const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+				asked.push(url);
+				if (url.endsWith('/robots.txt')) return new Response(null, { status: 404 });
+				if (url.startsWith('http://')) return new Response(null, { status: 301, headers: { location: 'https://example.com/' } });
+				return new Response(null, {
+					status: 301,
+					headers: { location: target, 'strict-transport-security': 'max-age=31536000; includeSubDomains' },
+				});
+			});
+			const result = await run();
+			expect(asked.filter((url) => url.includes(':8443'))).toEqual([]);
+			expect(result.findings.map((f) => f.title)).toEqual(['HTTPS redirect chain not assessable']);
+		},
+	);
+
+	it.each([['full'], ['compact']] as const)('says HTTPS was measured when only the plain address gave no answer (%s)', async (format) => {
+		const { formatCheckResult } = await import('../src/handlers/tool-formatters');
+		const verdictLine = (result: Awaited<ReturnType<typeof run>>) => formatCheckResult(result, format).split('\n')[1];
+		const answer = (https: () => Response) =>
+			vi.fn().mockImplementation(async (input: string | URL | Request) => {
+				const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+				if (url.endsWith('/robots.txt')) return new Response(null, { status: 404 });
+				if (url.startsWith('http://')) throw new TypeError('connection refused');
+				return https();
+			});
+
+		globalThis.fetch = answer(
+			() => new Response(null, { headers: { 'strict-transport-security': 'max-age=31536000; includeSubDomains' } }),
+		);
+		const measured = await run();
+		expect(measured).toMatchObject({ score: 100, passed: true, verdict: 'not_assessed' });
+		expect(verdictLine(measured)).toBe('**Verdict:** Partly assessed. HTTPS was measured, a redirect could not be checked');
+
+		globalThis.fetch = answer(() => new Response(null, { status: 503 }));
+		expect(verdictLine(await run())).toBe('**Verdict:** Not assessed');
 	});
 
 	describe('issue #972 — an unfingerprinted UA/TLS-based block completes the check with false findings', () => {

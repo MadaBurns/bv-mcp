@@ -387,6 +387,20 @@ describe('Tenant cycle lifecycle against real D1', () => {
 			});
 		});
 
+		it('keeps a website step down to HTTP through weeks that did not see where the redirect ends', async () => {
+			const down: Row = ['ssl', 'critical', 'HTTPS redirects to HTTP'];
+			const unseen: Row = ['ssl', 'info', 'HTTPS redirect chain not assessable'];
+			const clear: Row = ['ssl', 'info', 'HTTPS and HSTS properly configured'];
+			await week(1, [down], []);
+			await week(2, [unseen], ['ssl']);
+			await week(3, [unseen], ['ssl']);
+			await week(4, [down], []);
+			await week(5, [unseen], ['ssl']);
+			await week(6, [clear], []);
+			for (const n of [2, 3, 4, 5]) expect(await alertFor(n)).toEqual([]);
+			expect(await alertFor(6)).toContain('lost ssl HTTPS redirects to HTTP');
+		});
+
 		it('sends nothing for a scan whose findings were not all stored, also after a failed week', async () => {
 			await week(1, [spf, ...dmarc], []);
 			await week(2, [spf], ['dmarc']);

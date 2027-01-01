@@ -28,9 +28,10 @@ import { validateFix, formatValidateFix } from '../tools/validate-fix';
 import { mapSupplyChain, formatSupplyChain } from '../tools/map-supply-chain';
 import { generateRolloutPlan, formatRolloutPlan } from '../tools/generate-rollout-plan';
 import { isGraded } from '../lib/scoring';
-import { unreadSpfTargets } from '../lib/partly-measured';
+import { isRedirectEndUnseen, unreadParts, unreadSpfTargets } from '../lib/partly-measured';
+import { isUnreadSpfMarker } from '../lib/scan-coverage';
 import { normalizeDriftBaselineInput, savedScanDomain } from '../lib/drift-baseline';
-import { computeDrift, formatDriftReport, isUsableDriftBaseline } from '../tools/analyze-drift';
+import { computeDrift, formatDriftReport, hasCategoryScores, isUsableDriftBaseline } from '../tools/analyze-drift';
 import { resolveSpfChain, formatSpfChain } from '../tools/resolve-spf-chain';
 import { discoverSubdomains, formatSubdomainDiscovery, DISCOVER_SUBDOMAINS_SYNC_BUDGET_MS } from '../tools/discover-subdomains';
 import { listCertificatesIssued, formatCertificatesIssued, type CertificateLookupFailure } from '../tools/list-certificates-issued';
@@ -562,11 +563,21 @@ const DIRECT_HANDLERS = Object.freeze(
 						return buildToolErrorResult('Invalid baseline: the saved scan is for a different domain.');
 					}
 					const parsed = normalizeDriftBaselineInput(raw);
+					if (!isUnreadSpfMarker((parsed as { unreadSpfTargets?: unknown } | null)?.unreadSpfTargets)) {
+						return buildToolErrorResult(
+							'Invalid baseline: unreadSpfTargets must be a list of names such as mail.example.com. Take it from a new scan_domain result, and leave it out only when that scan read all of SPF.',
+						);
+					}
 					// Same gate as the cached path: a caller-supplied baseline whose grade is
 					// a placeholder rather than a real letter fabricates the identical delta.
 					if (!isUsableDriftBaseline(parsed)) {
 						return buildToolErrorResult(
 							'Invalid baseline: JSON must be a graded ScanScore (overall, grade, findings) or a saved scan_domain result (score, grade, findings). An ungraded scan cannot be used as a drift baseline.',
+						);
+					}
+					if (!hasCategoryScores(parsed)) {
+						return buildToolErrorResult(
+							'Invalid baseline: categoryScores must give a number for each category that was measured, as in a saved scan_domain result. Without it no problem can be compared.',
 						);
 					}
 					baselineScore = parsed;
@@ -603,7 +614,12 @@ const DIRECT_HANDLERS = Object.freeze(
 					`Domain ${validDomain} could not be scored on this run (it does not resolve, or its zone is unresolvable), so there is nothing to compare against the baseline. Drift cannot be measured.`,
 				);
 			}
-			const current = { ...scanResult.score, unreadSpfTargets: unreadSpfTargets(scanResult.checks ?? []) };
+			const checks = scanResult.checks ?? [];
+			const current = {
+				...scanResult.score,
+				unreadSpfTargets: unreadSpfTargets(checks),
+				redirectEndUnseen: isRedirectEndUnseen(unreadParts(checks.flatMap(({ findings }) => findings))),
+			};
 			const drift = computeDrift(validDomain, baselineScore, current, baselineTakenAt);
 			const logResult = drift.classification;
 			const logDetails = drift;
