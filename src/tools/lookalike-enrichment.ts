@@ -13,7 +13,7 @@
  *  - `hasWebContent` — the "unreachable" corroborator, and beside it the
  *    tri-state `webPresence` reading (#1202), which also says whether the
  *    candidate is PARKED — read from DNS the earlier phases already fetched
- *    (parking MX / NS) plus the phase-2 wildcard probe, never from extra HTTP.
+ *    (parking MX / NS), never from extra HTTP.
  *
  * EVERY path here is FAIL-SOFT and the direction of each failure default is
  * load-bearing: a missing RDAP field becomes `null` ("unknown", never elevates
@@ -99,14 +99,17 @@ export type RegistrationLookupOutcome =
  *  - `none`       — the HEAD probe was MEASURABLY refused (reset, refused, TLS
  *                   failure) — the only no-content reading, and it outranks
  *                   every parking signal, so `hasWebContent` stays exactly as it was;
- *  - `parked`     — a parking-network MX or NS, or a wildcard zone whose HEAD
- *                   probe answered (see {@link resolveWebPresence});
+ *  - `parked`     — a parking-network MX or NS (see {@link resolveWebPresence});
  *  - `unmeasured` — no A record, or the probe was never issued or timed out.
  *                   Fail-soft: never a corroborator (#264).
  */
 export type WebPresenceReading = 'content' | 'none' | 'parked' | 'unmeasured';
 
-/** #1202 — one parking-infrastructure signal observed for a candidate. */
+/**
+ * #1202 — one signal seen on parking networks. `parking_mx` and `parking_ns`
+ * prove parking; `wildcard_a` does not: ordinary web hosting also
+ * answers for any subdomain, so it is recorded as an observation only.
+ */
 export type ParkingSignal = 'parking_mx' | 'parking_ns' | 'wildcard_a';
 
 export interface LookalikeCorroborators {
@@ -188,15 +191,13 @@ export function collectParkingSignals(
  *  - a MEASURED refusal (`none`) stands, so `hasWebContent` never flips;
  *  - a parking-network MX or NS → `parked`, whatever the HEAD probe saw —
  *    both are measured DNS answers, not an unattempted probe;
- *  - a wildcard zone → `parked` ONLY when the HEAD probe answered (`content`):
- *    a zone that answers every name and serves a page for it is the parking
- *    shape, but a wildcard with no answered probe is not evidence of a page;
- *  - otherwise the HEAD reading is unchanged (`content` / `unmeasured`).
+ *  - otherwise the HEAD reading is unchanged (`content` / `unmeasured`). A
+ *    wildcard zone alone is in this group: reading it as parked rated
+ *    live business sites high.
  */
 export function resolveWebPresence(head: WebPresenceReading, parkingSignals: readonly ParkingSignal[]): WebPresenceReading {
 	if (head === 'none') return 'none';
 	if (parkingSignals.includes('parking_mx') || parkingSignals.includes('parking_ns')) return 'parked';
-	if (head === 'content' && parkingSignals.includes('wildcard_a')) return 'parked';
 	return head;
 }
 
