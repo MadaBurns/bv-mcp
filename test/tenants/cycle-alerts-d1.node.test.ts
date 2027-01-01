@@ -6,6 +6,7 @@ import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { handleTenantCycleAlerts, handleTenantWeeklyRescan, weeklyTenantBatch } from '../../src/tenants/scheduled-handlers';
 import { synchronizeCycleProgress } from '../../src/tenants/cycle-progress';
+import * as log from '../../src/lib/log';
 import { resetTenantResolverCache, resolveTenantUncached } from '../../src/tenants/tenant-resolver';
 import type { TenantCycleAlert } from '../../src/schemas/tenant-alerts';
 import type { DnsQueryFn } from '../../src/tenants/dns-fingerprint';
@@ -127,6 +128,262 @@ it('rotates past a full page of pending alerts even when the first page stays re
 	await registry.prepare('UPDATE tenant_cycles SET alert_sent_at = NULL, alert_outcome = NULL').run();
 	await handleTenantCycleAlerts(environment(), ctx, { now: () => 3 * tick });
 	expect((await sent()).results).toEqual([{ id: 'pending-100' }]);
+});
+
+describe('weekly rescan when the lookup of a tenant fails', () => {
+	const DAY = 24 * 3600 * 1000;
+
+	const ERROR_TEXT = 'D1_ERROR: near "FROM": SELECT d1_db_id, Bearer made-up-credential';
+
+	/** The real registry, whose lookup row for `id`, or for every tenant, cannot be read the first `times` times. */
+	function flakyRegistry(id: string | null, times: number) {
+		let left = times;
+		const prepare = (sql: string) => {
+			const statement = registry.prepare(sql);
+			if (!sql.includes('routing_mode, active FROM sub_tenants')) return statement;
+			return {
+				bind: (asked: string) => ({
+					first: async () => {
+						if ((id === null || asked === id) && left-- > 0) throw new Error(ERROR_TEXT);
+						return statement.bind(asked).first();
+					},
+				}),
+			};
+		};
+		return { prepare } as unknown as D1Database;
+	}
+
+	async function weekly(overrides: Record<string, unknown> = {}, at = DAY, alertStatus = 200) {
+		const lines: string[] = [];
+		for (const method of ['log', 'info', 'warn', 'error'] as const) {
+			vi.spyOn(console, method).mockImplementation((...args: unknown[]) => void lines.push(args.map(String).join(' ')));
+		}
+		const alerts: string[] = [];
+		vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+			alerts.push((JSON.parse(String(init?.body)) as { text: string }).text);
+			return new Response('ok', { status: alertStatus });
+		});
+		const queued: string[] = [];
+		const pauses: number[] = [];
+		await handleTenantWeeklyRescan(
+			{
+				...environment(),
+				BV_SCANNER_QUEUE: { send: async (message) => void queued.push(message.sub_tenant_id) },
+				...overrides,
+			},
+			ctx,
+			{
+				now: () => at,
+				dnsQuery: async () => ({ Status: 0, TC: false, RD: true, RA: true, AD: false, CD: false, Question: [], Answer: [] }),
+				sleep: async (ms) => void pauses.push(ms),
+			},
+		);
+		vi.restoreAllMocks();
+		const cycles = await registry.prepare('SELECT sub_tenant_id FROM tenant_cycles ORDER BY sub_tenant_id').all<{ sub_tenant_id: string }>();
+		return { log: lines.join('\n'), alerts, queued, pauses, cycles: cycles.results.map((row) => row.sub_tenant_id) };
+	}
+
+	beforeEach(async () => {
+		await tenant.prepare("INSERT INTO domains (domain, source, added_at) VALUES ('example.com', 'seed', 1)").run();
+	});
+	afterEach(() => vi.restoreAllMocks());
+
+	async function addSecondTenant() {
+		await registry
+			.prepare('INSERT INTO sub_tenants (id, super_tenant_id, name, d1_db_id, created_at) VALUES (?, ?, ?, ?, ?)')
+			.bind('tenant-2', 'super-1', 'Second synthetic tenant', 'synthetic-db-2', 1)
+			.run();
+	}
+
+	it.each([
+		[1, [500]],
+		[2, [500, 2000]],
+	])('scans the tenant once when the lookup works after %i failures', async (times, pauses) => {
+		const run = await weekly({ TENANT_REGISTRY_DB: flakyRegistry('tenant-1', times) });
+		expect(run).toMatchObject({ cycles: ['tenant-1'], queued: ['tenant-1'], alerts: [], pauses });
+		expect(run.log).not.toContain('lookup_failed');
+	});
+
+	it('creates no second cycle when the trigger is delivered again after a repeated lookup', async () => {
+		await weekly({ TENANT_REGISTRY_DB: flakyRegistry('tenant-1', 1) });
+		const again = await weekly({ TENANT_REGISTRY_DB: flakyRegistry('tenant-1', 1) }, DAY + 60_000);
+		expect(again).toMatchObject({ cycles: ['tenant-1'], queued: [] });
+	});
+
+	it('logs an error, sends one alert and still scans the others when the lookup keeps failing', async () => {
+		await addSecondTenant();
+		const run = await weekly({ TENANT_REGISTRY_DB: flakyRegistry('tenant-1', Infinity), TENANT_DB_TENANT_2: tenant });
+		expect(run).toMatchObject({ cycles: ['tenant-2'], queued: ['tenant-2'], pauses: [500, 2000] });
+		expect(run.log).toMatch(/"severity":"error","error":"registry_read_failed".*tenant_weekly_rescan_lookup_failed/);
+		expect(run.log).not.toContain('skipped_inactive');
+		expect(run.alerts).toHaveLength(1);
+		expect(run.alerts[0]).toContain('lookup failed for 1 of 2 tenants');
+		expect(run.alerts[0]).toContain('sub_tenant_ids: tenant-1\n');
+		expect(run.alerts[0]).toContain('reasons: registry_read_failed\n');
+		for (const text of ['D1_ERROR', 'SELECT', 'd1_db_id', 'Bearer', 'made-up-credential']) {
+			expect(run.alerts[0]).not.toContain(text);
+			expect(run.log).not.toContain(text);
+		}
+	});
+
+	it('does not repeat an id that is not a valid tenant id', async () => {
+		await registry
+			.prepare('INSERT INTO sub_tenants (id, super_tenant_id, name, d1_db_id, created_at) VALUES (?, ?, ?, ?, ?)')
+			.bind('Bearer made-up', 'super-1', 'Bad synthetic tenant', 'synthetic-db-3', 1)
+			.run();
+		// The log hides this field as a whole, so look at what it is given as well.
+		const given: unknown[] = [];
+		const { logError } = log;
+		vi.spyOn(log, 'logError').mockImplementation((error, context) => {
+			given.push(context?.details);
+			logError(error, context);
+		});
+		const run = await weekly();
+		expect(run.queued).toEqual(['tenant-1']);
+		expect(given).toEqual([expect.objectContaining({ subTenantId: '(invalid id)' })]);
+		expect(run.alerts[0]).toContain('sub_tenant_ids: (invalid id)\n');
+		expect(run.log).toContain('tenant_weekly_rescan_lookup_failed');
+		expect(run.alerts[0]).toContain('reasons: invalid_tenant_id\n');
+		expect(run.alerts[0] + run.log).not.toContain('made-up');
+	});
+
+	it('shares the two pauses when all of 100 tenants fail, and sends one alert', async () => {
+		await registry.prepare("UPDATE sub_tenants SET active = 0 WHERE id = 'tenant-1'").run();
+		const add = registry.prepare("INSERT INTO sub_tenants (id, super_tenant_id, name, d1_db_id, created_at) VALUES (?, 'super-1', 'Synthetic', 'synthetic', 1)");
+		await registry.batch(Array.from({ length: 100 }, (_, i) => add.bind(`many-${i}`)));
+		const run = await weekly({ TENANT_REGISTRY_DB: flakyRegistry(null, Infinity) });
+		expect(run).toMatchObject({ cycles: [], queued: [], pauses: [500, 2000] });
+		expect(run.alerts).toHaveLength(1);
+		expect(run.alerts[0]).toContain('lookup failed for 100 of 100 tenants');
+		expect(run.alerts[0]).toContain(' and 90 more\n');
+		expect(run.log.match(/tenant_weekly_rescan_lookup_failed/g)).toHaveLength(100);
+	});
+
+	it('ends the lookups after 60 seconds when they hang, reports the rest as failed and scans what it found', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+		try {
+			const ids = ['works', ...Array.from({ length: 99 }, (_, i) => `hangs-${i}`)];
+			const asked: string[] = [];
+			const statement = (sql: string, id?: string) => ({
+				all: async () => ({ success: true, results: ids.map((tenantId) => row(ids.length, tenantId)) }),
+				first: () => {
+					if (!sql.includes('routing_mode, active')) return Promise.resolve(null);
+					asked.push(id!);
+					return id === 'works' ? Promise.resolve({ active: 1, routing_mode: null }) : new Promise(() => {});
+				},
+			});
+			const TENANT_REGISTRY_DB = { prepare: (sql: string) => ({ bind: (id: string) => statement(sql, id) }) } as unknown as D1Database;
+			const dueQuery = vi.fn(() => ({ bind: () => ({ all: async () => ({ success: true, results: [] }) }) }));
+			const started = Date.now();
+			let alertedAfter = -1;
+			let alert = '';
+			vi.spyOn(console, 'log').mockImplementation(() => undefined);
+			vi.spyOn(console, 'error').mockImplementation(() => undefined);
+			vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+				alertedAfter = Date.now() - started;
+				alert = String(init?.body);
+				return new Response('ok');
+			});
+			const env = { TENANT_REGISTRY_DB, TENANT_DB_WORKS: { prepare: dueQuery }, ALERT_WEBHOOK_URL: 'https://example.com/webhook' };
+			const run = handleTenantWeeklyRescan({ ...env, BV_SCANNER_QUEUE: { send: async () => undefined } }, ctx, { now: () => DAY });
+			await vi.advanceTimersByTimeAsync(120_000);
+			await run;
+			expect(alertedAfter).toBe(60_000);
+			expect(alert).toContain('lookup failed for 99 of 100 tenants');
+			expect(alert).toContain('timed_out, not_reached');
+			expect(new Set(asked).size).toBeLessThan(100);
+			expect(dueQuery).toHaveBeenCalledOnce();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	const row = (total: unknown, id = 'tenant-1') => ({ id, super_tenant_id: 'super-1', total });
+	const many = (total: number) => Array.from({ length: 100 }, (_, i) => row(total, `many-${i}`));
+	const listed = (results: unknown[]) =>
+		weeklyTenantBatch({ prepare: () => ({ bind: () => ({ all: async () => ({ success: true, results }) }) }) } as unknown as D1Database, DAY);
+
+	it('accepts an empty list, and 100 different tenants out of 100 or more', async () => {
+		for (const results of [[], many(100), many(101)]) expect(await listed(results)).toEqual(results);
+	});
+
+	it.each([
+		['throws', () => Promise.reject(new Error(ERROR_TEXT))],
+		['reports a failed result', async () => ({ success: false, results: [], error: ERROR_TEXT })],
+		['gives no rows field', async () => ({ success: true })],
+		['gives rows that are not a list', async () => ({ success: true, results: { ...row(1), length: 1 } })],
+		['gives a text as its rows', async () => ({ success: true, results: 'tenant-1' })],
+		['does not say exactly that it worked', async () => ({ success: 'true', results: [row(1)] })],
+		['has an empty row', async () => ({ success: true, results: [row(2), null] })],
+		['has a row whose id is not a text', async () => ({ success: true, results: [{ ...row(1), id: 7 }] })],
+		['has a row without its parent', async () => ({ success: true, results: [{ id: 'tenant-1', total: 1 }] })],
+		['is shorter than its total', async () => ({ success: true, results: [row(2)] })],
+		['is longer than its total', async () => ({ success: true, results: [row(1), row(1, 'tenant-2')] })],
+		['has no total', async () => ({ success: true, results: [row(undefined)] })],
+		['has a total in one row only', async () => ({ success: true, results: [row(2), row(undefined, 'tenant-2')] })],
+		['has two totals', async () => ({ success: true, results: [row(2), row(3, 'tenant-2')] })],
+		['has a text as its total', async () => ({ success: true, results: [row('1')] })],
+		['has zero as its total', async () => ({ success: true, results: [row(0)] })],
+		['has a broken number as its total', async () => ({ success: true, results: [row(1.5)] })],
+		['has 100 rows and an unsafe total', async () => ({ success: true, results: many(2 ** 53) })],
+		['has 99 of 101 tenants', async () => ({ success: true, results: many(101).slice(1) })],
+		['names a tenant twice', async () => ({ success: true, results: [row(2), row(2)] })],
+	])('sends one alert without a count when the tenant list %s', async (_how, all) => {
+		const run = await weekly({ TENANT_REGISTRY_DB: { prepare: () => ({ bind: () => ({ all }) }) } as unknown as D1Database });
+		expect(run).toMatchObject({ cycles: [], queued: [], pauses: [] });
+		expect(run.alerts).toHaveLength(1);
+		expect(run.alerts[0]).toContain('Critical: Tenant weekly rescan did not start: the tenant list could not be read');
+		expect(run.log).toContain('tenant_weekly_rescan_tenant_enum_failed');
+		expect(run.alerts[0] + run.log).not.toMatch(/D1_ERROR|made-up-credential/);
+	});
+
+	it.each([
+		['has no address', { ALERT_WEBHOOK_URL: undefined }, 200],
+		['is refused', {}, 500],
+		['is accepted', {}, 200],
+	])('leaves a warning only when the alert was not sent: it %s', async (how, overrides, status) => {
+		const run = await weekly({ TENANT_DB_TENANT_1: undefined, ...overrides }, DAY, status);
+		const warned = /"severity":"warn".*tenant_weekly_rescan_alert_not_sent/.test(run.log);
+		expect(warned).toBe(how !== 'is accepted');
+	});
+
+	it('gives the total beside each tenant, so that a short list can be told', async () => {
+		expect(await weeklyTenantBatch(registry, DAY)).toEqual([{ id: 'tenant-1', super_tenant_id: 'super-1', total: 1 }]);
+	});
+
+	it('sends no alert for a week without tenants', async () => {
+		await registry.prepare('UPDATE sub_tenants SET active = 0').run();
+		expect(await weekly()).toMatchObject({ alerts: [], pauses: [], queued: [] });
+	});
+
+	it('names all failed tenants in one alert', async () => {
+		await addSecondTenant();
+		const run = await weekly({ TENANT_DB_TENANT_1: undefined });
+		expect(run).toMatchObject({ cycles: [], queued: [] });
+		expect(run.alerts).toHaveLength(1);
+		expect(run.alerts[0]).toContain('sub_tenant_ids: tenant-1, tenant-2\n');
+	});
+
+	it('still scans the others when the alert cannot be sent', async () => {
+		await addSecondTenant();
+		const BV_WEB = { fetch: async () => Promise.reject(new Error('unreachable')) };
+		const run = await weekly({ TENANT_DB_TENANT_2: tenant, TENANT_DB_TENANT_1: undefined, ALERT_WEBHOOK_URL: undefined, BV_WEB });
+		expect(run).toMatchObject({ cycles: ['tenant-2'], queued: ['tenant-2'], alerts: [] });
+		expect(run.log).toContain('tenant_weekly_rescan_lookup_failed');
+		expect(run.log).toContain('tenant_weekly_rescan_alert_not_sent');
+	});
+
+	it.each([
+		['inactive', { active: 0, routing_mode: null }],
+		['gone', null],
+	])('skips quietly and without a repeat when the tenant is %s by the time it is looked up', async (_why, row) => {
+		const prepare = (sql: string) =>
+			sql.includes('routing_mode, active FROM sub_tenants') ? { bind: () => ({ first: async () => row }) } : registry.prepare(sql);
+		const run = await weekly({ TENANT_REGISTRY_DB: { prepare } as unknown as D1Database });
+		expect(run).toMatchObject({ cycles: [], queued: [], alerts: [], pauses: [] });
+		expect(run.log).toContain('tenant_weekly_rescan_skipped_inactive');
+		expect(run.log).not.toContain('"severity":"error"');
+	});
 });
 
 describe('Tenant cycle lifecycle against real D1', () => {

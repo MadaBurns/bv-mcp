@@ -8,6 +8,12 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+## [3.143.1] - 2027-01-02
+
+### Fixed
+
+- The weekly rescan retries a failed tenant lookup up to twice. If the lookup still fails, it logs the failure, tries to send one combined operator alert, and continues with the other tenants.
+
 ## [3.143.0] - 2027-01-01
 
 Some website (`ssl`) scores change, in both directions (scoring model 2.18.0, dns-checks 2.23.0). The main change is downward: a site that sends HTTPS visitors back to plain HTTP at a later step scored 100 when its first answer carried HSTS, and now scores 60 in that check. The other changes concern rare answers. The dns-checks changelog lists each case.

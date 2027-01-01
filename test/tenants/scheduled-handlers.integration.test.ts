@@ -226,8 +226,8 @@ describe('handleTenantWeeklyRescan', () => {
 		const registry = makeMockD1({
 			rowsBySql: {
 				[ACTIVE_TENANTS_SQL]: [
-					{ id: TENANT_A, super_tenant_id: SUPER },
-					{ id: TENANT_B, super_tenant_id: SUPER },
+					{ id: TENANT_A, super_tenant_id: SUPER, total: 2 },
+					{ id: TENANT_B, super_tenant_id: SUPER, total: 2 },
 				],
 			},
 		});
@@ -278,7 +278,7 @@ describe('handleTenantWeeklyRescan', () => {
 		if (fp.kind !== 'ok') throw new Error('fixture: fingerprint must be ok');
 
 		const registry = makeMockD1({
-			rowsBySql: { [ACTIVE_TENANTS_SQL]: [{ id: TENANT_A, super_tenant_id: SUPER }] },
+			rowsBySql: { [ACTIVE_TENANTS_SQL]: [{ id: TENANT_A, super_tenant_id: SUPER, total: 1 }] },
 		});
 		const tenant = makeMockD1({
 			rowsBySql: {
@@ -334,7 +334,7 @@ describe('handleTenantWeeklyRescan', () => {
 		const tenant = makeMockD1({ rowsBySql: { [DUE_DOMAINS_SQL]: [row] } });
 		const failures = new Set(failure === 'insert' ? [INSERT_CYCLE_SQL] : []);
 		const registry = makeMockD1({
-			rowsBySql: { [ACTIVE_TENANTS_SQL]: [{ id: TENANT_A, super_tenant_id: SUPER }] },
+			rowsBySql: { [ACTIVE_TENANTS_SQL]: [{ id: TENANT_A, super_tenant_id: SUPER, total: 1 }] },
 			throwOnSql: failures,
 		});
 		const queue = makeMockQueue();
@@ -359,7 +359,7 @@ describe('handleTenantWeeklyRescan', () => {
 	it('c. domain not yet due is filtered by SQL — no fingerprint computed, no enqueue', async () => {
 		const { handleTenantWeeklyRescan } = await import('../../src/tenants/scheduled-handlers');
 		const registry = makeMockD1({
-			rowsBySql: { [ACTIVE_TENANTS_SQL]: [{ id: TENANT_A, super_tenant_id: SUPER }] },
+			rowsBySql: { [ACTIVE_TENANTS_SQL]: [{ id: TENANT_A, super_tenant_id: SUPER, total: 1 }] },
 		});
 		const tenant = makeMockD1({ rowsBySql: { [DUE_DOMAINS_SQL]: [] } });
 		const queue = makeMockQueue();
@@ -431,7 +431,7 @@ describe('handleTenantWeeklyRescan', () => {
 	it('f. one DNS-failed domain does not block sibling enqueues; cycle.expected_total counts errors', async () => {
 		const { handleTenantWeeklyRescan } = await import('../../src/tenants/scheduled-handlers');
 		const registry = makeMockD1({
-			rowsBySql: { [ACTIVE_TENANTS_SQL]: [{ id: TENANT_A, super_tenant_id: SUPER }] },
+			rowsBySql: { [ACTIVE_TENANTS_SQL]: [{ id: TENANT_A, super_tenant_id: SUPER, total: 1 }] },
 		});
 		const tenant = makeMockD1({
 			rowsBySql: {
@@ -470,7 +470,7 @@ describe('handleTenantWeeklyRescan', () => {
 	it('f2. a throwing BV_SCANNER_QUEUE.send emits a queue_batch AE row (SQ-184)', async () => {
 		const { handleTenantWeeklyRescan } = await import('../../src/tenants/scheduled-handlers');
 		const registry = makeMockD1({
-			rowsBySql: { [ACTIVE_TENANTS_SQL]: [{ id: TENANT_A, super_tenant_id: SUPER }] },
+			rowsBySql: { [ACTIVE_TENANTS_SQL]: [{ id: TENANT_A, super_tenant_id: SUPER, total: 1 }] },
 		});
 		const tenant = makeMockD1({
 			rowsBySql: {
@@ -513,7 +513,7 @@ describe('handleTenantWeeklyRescan', () => {
 	it('f3. an all-succeeding rescan emits no queue_batch AE row (SQ-184)', async () => {
 		const { handleTenantWeeklyRescan } = await import('../../src/tenants/scheduled-handlers');
 		const registry = makeMockD1({
-			rowsBySql: { [ACTIVE_TENANTS_SQL]: [{ id: TENANT_A, super_tenant_id: SUPER }] },
+			rowsBySql: { [ACTIVE_TENANTS_SQL]: [{ id: TENANT_A, super_tenant_id: SUPER, total: 1 }] },
 		});
 		const tenant = makeMockD1({
 			rowsBySql: {
@@ -543,7 +543,7 @@ describe('handleTenantWeeklyRescan', () => {
 	it('g. BV_SCANNER_QUEUE unbound → fail-soft, no throw', async () => {
 		const { handleTenantWeeklyRescan } = await import('../../src/tenants/scheduled-handlers');
 		const registry = makeMockD1({
-			rowsBySql: { [ACTIVE_TENANTS_SQL]: [{ id: TENANT_A, super_tenant_id: SUPER }] },
+			rowsBySql: { [ACTIVE_TENANTS_SQL]: [{ id: TENANT_A, super_tenant_id: SUPER, total: 1 }] },
 		});
 		const customEnv: TenantScheduledEnv = {
 			...env,
@@ -559,7 +559,7 @@ describe('handleTenantWeeklyRescan', () => {
 
 	it('creates the full cycle before a fast consumer can finish the first queued domain', async () => {
 		const { handleTenantWeeklyRescan } = await import('../../src/tenants/scheduled-handlers');
-		const registry = makeMockD1({ rowsBySql: { [ACTIVE_TENANTS_SQL]: [{ id: TENANT_A, super_tenant_id: SUPER }] } });
+		const registry = makeMockD1({ rowsBySql: { [ACTIVE_TENANTS_SQL]: [{ id: TENANT_A, super_tenant_id: SUPER, total: 1 }] } });
 		const tenant = makeMockD1({
 			rowsBySql: {
 				[DUE_DOMAINS_SQL]: ['a.example.com', 'b.example.com'].map((domain) => ({
@@ -595,7 +595,7 @@ describe('handleTenantWeeklyRescan', () => {
 	it('publishes no scan work when the cycle insert fails', async () => {
 		const { handleTenantWeeklyRescan } = await import('../../src/tenants/scheduled-handlers');
 		const registry = makeMockD1({
-			rowsBySql: { [ACTIVE_TENANTS_SQL]: [{ id: TENANT_A, super_tenant_id: SUPER }] },
+			rowsBySql: { [ACTIVE_TENANTS_SQL]: [{ id: TENANT_A, super_tenant_id: SUPER, total: 1 }] },
 			throwOnSql: new Set([INSERT_CYCLE_SQL]),
 		});
 		const tenant = makeMockD1({
@@ -618,7 +618,7 @@ describe('handleTenantWeeklyRescan', () => {
 		const { handleTenantWeeklyRescan } = await import('../../src/tenants/scheduled-handlers');
 		const registry = makeMockD1({
 			rowsBySql: {
-				[ACTIVE_TENANTS_SQL]: [{ id: TENANT_A, super_tenant_id: SUPER }],
+				[ACTIVE_TENANTS_SQL]: [{ id: TENANT_A, super_tenant_id: SUPER, total: 1 }],
 			},
 		});
 		const tenant = makeMockD1({
@@ -651,7 +651,7 @@ describe('handleTenantWeeklyRescan', () => {
 	it('bounds active-tenant and due-domain enumeration per weekly tick', async () => {
 		const { handleTenantWeeklyRescan } = await import('../../src/tenants/scheduled-handlers');
 		const registry = makeMockD1({
-			rowsBySql: { [ACTIVE_TENANTS_SQL]: [{ id: TENANT_A, super_tenant_id: SUPER }] },
+			rowsBySql: { [ACTIVE_TENANTS_SQL]: [{ id: TENANT_A, super_tenant_id: SUPER, total: 1 }] },
 		});
 		const tenant = makeMockD1({ rowsBySql: { [DUE_DOMAINS_SQL]: [] } });
 		const queue = makeMockQueue();

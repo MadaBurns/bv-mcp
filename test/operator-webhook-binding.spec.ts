@@ -227,4 +227,27 @@ describe('resolveAlertWebhookUrl', () => {
 		const result = await resolveAlertWebhookUrl(env as any);
 		expect(result).toBe('https://hooks.example.com/cached');
 	});
+
+	it.each([
+		['fetch', 'the static address', 'https://hooks.example.com/static'],
+		['cache read', 'the static address', 'https://hooks.example.com/static'],
+		['cache write', 'the fresh address', 'https://hooks.example.com/fresh'],
+	])('logs a fixed text when the %s throws, and gives %s', async (step, _which, expected) => {
+		const { resolveAlertWebhookUrl } = await import('../src/lib/operator-webhook-binding');
+		const lines: string[] = [];
+		for (const method of ['log', 'warn', 'error'] as const) {
+			vi.spyOn(console, method).mockImplementation((...args: unknown[]) => void lines.push(args.map(String).join(' ')));
+		}
+		const fail = async () => {
+			throw new Error('cannot use https://hooks.example.com/services/made-up-key with Bearer made-up-token');
+		};
+		const env = {
+			BV_WEB: { fetch: step === 'cache write' ? mockFetch(200, { webhookUrl: 'https://hooks.example.com/fresh' }) : fail },
+			SCAN_CACHE: { get: step === 'cache read' ? fail : async () => null, put: fail },
+			ALERT_WEBHOOK_URL: 'https://hooks.example.com/static',
+		};
+		expect(await resolveAlertWebhookUrl(env as never)).toBe(expected);
+		expect(lines.join('\n')).toContain(`operator webhook ${step} failed`);
+		expect(lines.join('\n')).not.toMatch(/hooks\.example\.com|made-up/);
+	});
 });
