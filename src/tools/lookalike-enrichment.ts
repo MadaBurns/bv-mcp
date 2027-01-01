@@ -13,7 +13,7 @@
  *  - `hasWebContent` — the "unreachable" corroborator, and beside it the
  *    tri-state `webPresence` reading (#1202), which also says whether the
  *    candidate is PARKED — read from DNS the earlier phases already fetched
- *    (parking MX / NS) plus the phase-2 wildcard probe, never from extra HTTP.
+ *    (parking MX / NS), never from extra HTTP.
  *
  * EVERY path here is FAIL-SOFT and the direction of each failure default is
  * load-bearing: a missing RDAP field becomes `null` ("unknown", never elevates
@@ -99,18 +99,23 @@ export type RegistrationLookupOutcome =
  *  - `none`       — the HEAD probe was MEASURABLY refused (reset, refused, TLS
  *                   failure) — the only no-content reading, and it outranks
  *                   every parking signal, so `hasWebContent` stays exactly as it was;
- *  - `parked`     — a parking-network MX or NS, or a wildcard zone whose HEAD
- *                   probe answered (see {@link resolveWebPresence});
+ *  - `parked`     — a parking-network MX or NS (see {@link resolveWebPresence});
  *  - `unmeasured` — no A record, or the probe was never issued or timed out.
  *                   Fail-soft: never a corroborator (#264).
  */
 export type WebPresenceReading = 'content' | 'none' | 'parked' | 'unmeasured';
 
-/** #1202 — one parking-infrastructure signal observed for a candidate. */
+/**
+ * #1202 — one signal seen on parking networks. `parking_mx` and `parking_ns`
+ * prove parking; `wildcard_a` does not: ordinary web hosting also
+ * answers for any subdomain, so it is recorded as an observation only.
+ */
 export type ParkingSignal = 'parking_mx' | 'parking_ns' | 'wildcard_a';
 
 export interface LookalikeCorroborators {
 	registrationDays: number | null;
+	/** Days since the latest RDAP `transfer` event, from the same single fetch; `null` when none was published or read. */
+	daysSinceTransfer?: number | null;
 	/** `true` iff `registrationDays` is `null`; see {@link registrationLookup} for why. */
 	ageUnknown: boolean;
 	/** Why the age is known or not — `ok` iff `registrationDays` is a number. */
@@ -188,15 +193,13 @@ export function collectParkingSignals(
  *  - a MEASURED refusal (`none`) stands, so `hasWebContent` never flips;
  *  - a parking-network MX or NS → `parked`, whatever the HEAD probe saw —
  *    both are measured DNS answers, not an unattempted probe;
- *  - a wildcard zone → `parked` ONLY when the HEAD probe answered (`content`):
- *    a zone that answers every name and serves a page for it is the parking
- *    shape, but a wildcard with no answered probe is not evidence of a page;
- *  - otherwise the HEAD reading is unchanged (`content` / `unmeasured`).
+ *  - otherwise the HEAD reading is unchanged (`content` / `unmeasured`). A
+ *    wildcard zone alone is in this group: reading it as parked rated
+ *    live business sites high.
  */
 export function resolveWebPresence(head: WebPresenceReading, parkingSignals: readonly ParkingSignal[]): WebPresenceReading {
 	if (head === 'none') return 'none';
 	if (parkingSignals.includes('parking_mx') || parkingSignals.includes('parking_ns')) return 'parked';
-	if (head === 'content' && parkingSignals.includes('wildcard_a')) return 'parked';
 	return head;
 }
 
@@ -246,6 +249,7 @@ export async function enrichLookalikes(
 		const parkingSignals = collectParkingSignals(candidate, options.candidateNs?.get(candidate.domain));
 		map.set(candidate.domain, {
 			registrationDays: rdap.registrationDays,
+			daysSinceTransfer: rdap.daysSinceTransfer,
 			ageUnknown: rdap.registrationDays === null,
 			registrationLookup: rdap.lookup,
 			mxOnDisposable: candidate.mxExchanges.some(isDisposableMxHost),
@@ -266,6 +270,11 @@ export async function enrichLookalikes(
 export interface RdapProbeResult {
 	/** Age in days since the RDAP `registration` event, or `null` on any failure / missing data. */
 	registrationDays: number | null;
+	/**
+	 * Days since the latest RDAP `transfer` event, or `null`. Never read from
+	 * `last changed`, which a renewal also sets.
+	 */
+	daysSinceTransfer: number | null;
 	/** Why {@link registrationDays} is or is not populated. */
 	lookup: RegistrationLookupOutcome;
 	/** Normalised RDAP registrant org, or `null` on any failure / missing data. */
@@ -284,6 +293,7 @@ export interface RdapProbeResult {
 /** Empty probe result — the "never looked" shape, used when a lookup is skipped outright (fail-soft). */
 export const EMPTY_RDAP_PROBE: RdapProbeResult = {
 	registrationDays: null,
+	daysSinceTransfer: null,
 	lookup: 'not_attempted',
 	registrantOrg: null,
 	registrarIanaId: null,
@@ -366,6 +376,18 @@ function extractRegistrar(rdapData: unknown): { ianaId: string | null; name: str
 	return { ianaId: registrarIanaId(registrar), name: registrarName(registrar) };
 }
 
+interface RdapEvent {
+	eventAction?: string;
+	eventDate?: string;
+}
+
+/** Whole days since an RDAP event, or `null` when it is absent or its date does not parse. */
+function daysSinceEvent(event: RdapEvent | undefined): number | null {
+	if (!event?.eventDate) return null;
+	const time = new Date(event.eventDate).getTime();
+	return Number.isFinite(time) ? Math.floor((Date.now() - time) / (1000 * 60 * 60 * 24)) : null;
+}
+
 /**
  * Lightweight RDAP lookup constrained for use inside the lookalike check.
  * Hits the hardcoded {@link FALLBACK_RDAP_SERVERS} map only (no IANA bootstrap),
@@ -415,22 +437,18 @@ async function probeRdap(domain: string, deadlineMs?: number): Promise<RdapProbe
 			if (resp.status === 404) return failedProbe('not_found');
 			return failedProbe('failed');
 		}
-		const data = await readJsonResponseCapped<{ events?: Array<{ eventAction?: string; eventDate?: string }> }>(
-			resp,
-			RDAP_PROBE_MAX_BODY_BYTES,
-		);
+		const data = await readJsonResponseCapped<{ events?: RdapEvent[] }>(resp, RDAP_PROBE_MAX_BODY_BYTES);
 		if (data === null) return failedProbe('failed');
-		const registration = Array.isArray(data.events) ? data.events.find((e) => e.eventAction === 'registration') : undefined;
-		let registrationDays: number | null = null;
-		if (registration?.eventDate) {
-			const creationTime = new Date(registration.eventDate).getTime();
-			if (Number.isFinite(creationTime)) {
-				registrationDays = Math.floor((Date.now() - creationTime) / (1000 * 60 * 60 * 24));
-			}
-		}
+		const events = Array.isArray(data.events) ? data.events : [];
+		const registrationDays = daysSinceEvent(events.find((e) => e.eventAction === 'registration'));
+		const transfers = events
+			.filter((e) => e.eventAction === 'transfer')
+			.map(daysSinceEvent)
+			.filter((days) => days !== null);
 		const registrar = extractRegistrar(data);
 		return {
 			registrationDays,
+			daysSinceTransfer: transfers.length > 0 ? Math.min(...transfers) : null,
 			lookup: registrationDays === null ? 'no_registration_event' : 'ok',
 			registrantOrg: extractRegistrantOrg(data),
 			registrarIanaId: registrar.ianaId,

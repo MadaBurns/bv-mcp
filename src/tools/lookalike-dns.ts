@@ -70,10 +70,11 @@ export const WILDCARD_PROBE_LABEL_PREFIX = '_bv-probe-';
  * #1202 — what the candidate's random-label A query showed.
  *
  *  - `wildcard`    — the random label answered with an A record: the zone
- *                    answers for arbitrary names, the parking-network shape.
+ *                    answers for arbitrary names. Parking networks do this and so
+ *                    does ordinary web hosting, so it never rates a candidate.
  *  - `no_wildcard` — the query CONCLUDED (NOERROR / NXDOMAIN) with no A record.
  *  - `not_probed`  — no measurement: the candidate is not mail + web capable
- *                    (the only tier where the reading can move severity), the
+ *                    (the only tier whose finding reports the reading), the
  *                    phase deadline left no budget, or the query failed, timed
  *                    out or came back inconclusive. Read as "not wildcard"
  *                    (fail-soft), never as a measured absence.
@@ -189,7 +190,7 @@ interface QueryDeadline {
  * candidate lane). `clear()` releases the timer as soon as the caller's
  * query settles, so it never outlives the work it was gating.
  */
-function deadlineSignal(deadlineMs: number | undefined): QueryDeadline | undefined {
+export function deadlineSignal(deadlineMs: number | undefined): QueryDeadline | undefined {
 	if (typeof deadlineMs !== 'number') return undefined;
 	const controller = new AbortController();
 	const timer = setTimeout(
@@ -396,8 +397,8 @@ export async function probeWildcardA(domain: string, deadlineMs?: number): Promi
 
 /**
  * #1202 — run {@link probeWildcardA} for every candidate with BOTH an A and a
- * real MX record (the mail-capable tier is the only place the parked reading
- * can change severity), through the same connection-cap pool and phase
+ * real MX record (the tier whose finding reports the reading; it never changes
+ * severity), through the same connection-cap pool and phase
  * deadline as the A/MX legs, and record the outcome on the result.
  */
 async function annotateWildcardProbes(results: LookalikeResult[], deadlineMs: number | undefined): Promise<void> {

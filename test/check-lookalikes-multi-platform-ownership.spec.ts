@@ -358,6 +358,12 @@ function dohAnswer(name: string, type: RecordName, records: string[]) {
 	);
 }
 
+/** The domain {@link runCheck} is scanning. */
+let scannedSeed = '';
+
+/** True for the seed's own `_dmarc` name and for those of the levels above it. */
+const isSeedPolicyName = (name: string): boolean => name.startsWith('_dmarc.') && `.${scannedSeed}`.endsWith(name.slice('_dmarc'.length));
+
 /**
  * Install a fetch mock serving DoH from `zones`, a thin registrar-only RDAP
  * document (what Verisign and auDA actually publish) for every RDAP URL, and
@@ -374,7 +380,8 @@ function installMock(zones: Record<string, Zone>): { dmarcQueries: string[] } {
 		if (qName !== null && qType !== null) {
 			const name = qName.toLowerCase().replace(/\.$/, '');
 			const type = CODE_TYPE[qType.toUpperCase()];
-			if (name.includes('_dmarc')) dmarcQueries.push(name);
+			// The read of the seed's own policy words the DMARC advice; it is not part of the gated probe.
+			if (name.includes('_dmarc') && !isSeedPolicyName(name)) dmarcQueries.push(name);
 			const records = type ? zones[name]?.[type] : undefined;
 			if (records === 'reject') return Promise.reject(new Error('DNS timeout'));
 			if (records && type) return Promise.resolve(dohAnswer(name, type, records));
@@ -396,6 +403,7 @@ function installMock(zones: Record<string, Zone>): { dmarcQueries: string[] } {
 }
 
 async function runCheck(domain: string) {
+	scannedSeed = domain;
 	const { checkLookalikes } = await import('../src/tools/check-lookalikes');
 	return checkLookalikes(domain);
 }

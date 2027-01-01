@@ -1035,8 +1035,19 @@
  *   either way.
  *   The dns-checks changelog lists every case. Population impact is UNMEASURED. No scoring weights,
  *   severity penalties, thresholds or profile rules changed.
+ * - 2.19.0 — Standalone `check_lookalikes` rates on evidence that supports the rating.
+ *   SCORE-BEARING for that check only, UPWARD only; it is `scanIncluded: false`, so `scan_domain` scores
+ *   and grades do not change. The scores are for one mail-capable lookalike with no other finding.
+ *   (1) A wildcard zone alone no longer reads as `parked`, which reverses that part of 1.40.0: HIGH to
+ *   MEDIUM, 50 to 70. A parking network's mail server or nameserver still gives HIGH.
+ *   (2) A lookalike registered over two years ago whose likeness could be chance goes MEDIUM to LOW, 70
+ *   to 90, when nothing rates it HIGH. An age that was not read lowers nothing. Nor does age lower a name
+ *   whose own A or MX lookup failed, or one with a registry `transfer` event under 90 days old. With (1),
+ *   50 to 90.
+ *   Population impact is UNMEASURED. No scoring weights, severity penalties, thresholds or profile rules
+ *   changed.
  */
-export const SCORING_MODEL_VERSION = '2.18.0';
+export const SCORING_MODEL_VERSION = '2.19.0';
 
 /** Marker returned for an unset / default (un-overridden) scoring config. */
 const DEFAULT_CONFIG_MARKER = 'default';

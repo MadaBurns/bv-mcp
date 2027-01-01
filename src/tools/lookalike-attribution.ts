@@ -158,6 +158,10 @@ export function isSameEntityOrgMatch(primaryOrg: string | null, candidateOrg: st
  * candidate at all. `SAME_ENTITY_RDAP_CAP` still bounds the set; severity now
  * only decides ORDER within it, and `owned_by_seed` candidates are still
  * excluded outright, so the shared-NS short-circuit still pays no RDAP cost.
+ *
+ * The order leaves out the long-registration rule on purpose: an old
+ * name under the same word is the likeliest to be the customer's own, so age
+ * must not push it past the cap.
  */
 export function computeSameEntityCandidates(
 	results: LookalikeResult[],

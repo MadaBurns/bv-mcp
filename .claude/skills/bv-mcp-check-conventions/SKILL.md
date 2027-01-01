@@ -198,6 +198,11 @@ before changing batch sizes.
   still scores `medium` — there the owner does control the reverse zone. rDNS
   gates the **sending** IP, not the inbound MX.
 - **Lookalikes** — shared NS with the primary → `info` (defensive registration).
+  A wildcard zone alone is never `parked` and never raises a rating:
+  ordinary hosting does it too; only a parking network's MX or NS counts. Over
+  two years old plus a likeness that could be chance lowers a mail-capable
+  candidate to `low`, never past a HIGH corroborator.
+  An unread age, a failed A or MX lookup, or a transfer under 90 days ago lowers nothing.
 - **Shadow Domains** — shared NS (≥2 overlap) → severity downgrade with an
   ownership signal.
 - **TXT Hygiene** — record accumulation tiered (25+ → medium, 15–24 → low);

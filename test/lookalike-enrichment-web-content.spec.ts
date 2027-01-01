@@ -160,11 +160,9 @@ describe('resolveWebPresence — folding parking signals into the HEAD reading (
 		}
 	});
 
-	it('a wildcard zone is parked ONLY when the HEAD probe answered (fail-soft: an unanswered probe never makes it parked)', async () => {
+	it('a wildcard zone alone never changes the HEAD reading: ordinary hosting does it too', async () => {
 		const { resolveWebPresence } = await load();
-		expect(resolveWebPresence('content', ['wildcard_a'])).toBe('parked');
-		expect(resolveWebPresence('unmeasured', ['wildcard_a'])).toBe('unmeasured');
-		expect(resolveWebPresence('none', ['wildcard_a'])).toBe('none');
+		for (const head of ['content', 'none', 'unmeasured'] as const) expect(resolveWebPresence(head, ['wildcard_a']), head).toBe(head);
 	});
 
 	it('no parking signal leaves the HEAD reading unchanged', async () => {
@@ -202,7 +200,7 @@ describe('enrichLookalikes — webPresence beside an unchanged hasWebContent (#1
 		expect(enrichment.get('parkns.com')).toMatchObject({ hasWebContent: true, webPresence: 'parked', parkingSignals: ['parking_ns'] });
 	});
 
-	it('a wildcard zone whose HEAD probe answered is parked; with a plain zone the same answer is content', async () => {
+	it('a wildcard zone whose HEAD probe answered is content, like a plain zone; the wildcard is still recorded', async () => {
 		mockHead('ok');
 		const { enrichLookalikes } = await load();
 		const enrichment = await enrichLookalikes([
@@ -211,7 +209,7 @@ describe('enrichLookalikes — webPresence beside an unchanged hasWebContent (#1
 		]);
 		expect(enrichment.get('wild.com')).toMatchObject({
 			hasWebContent: true,
-			webPresence: 'parked',
+			webPresence: 'content',
 			parkingSignals: ['wildcard_a'],
 			wildcardProbe: 'wildcard',
 		});

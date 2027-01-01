@@ -23,6 +23,7 @@ import {
 	type OwnershipVerdict,
 } from '../lib/ownership-attribution';
 import type { LookalikeFindingAxis } from './lookalike-findings';
+import { buildSeedDmarcAdvice, type SeedDmarcPolicy } from './lookalike-seed-dmarc';
 import type { LookalikeSeverity } from './lookalike-severity';
 
 /**
@@ -95,6 +96,8 @@ export interface ThreatRollupMember {
 	ownershipVerdict: OwnershipVerdict;
 	/** `null` when the RDAP age probe failed or returned nothing — "unknown", never "not recent" for reporting purposes. */
 	registrationDays: number | null;
+	/** The registrar whose default mail servers are all this member has; absent or `null` otherwise. */
+	registrarDefaultMail?: string | null;
 	/**
 	 * The per-domain WORDING confidence from `attributionConfidence()` — the
 	 * hedge the row carries. `uncorroborated` (short seed label, no MX overlap
@@ -149,6 +152,14 @@ function floorClause(enumeration: LookalikeEnumeration): string {
  */
 function ageUnknownSentence(ageUnknownCount: number, total: number): string {
 	return `${ageUnknownCount} of ${total} could not be age-checked (the registration-date lookup returned nothing), so "recently registered" is neither confirmed nor ruled out for ${ageUnknownCount === 1 ? 'that one' : 'those'}`;
+}
+
+/** How many counted members have only a registrar's default mail servers. Empty when none do. */
+function registrarDefaultMailSentence(mailCapable: readonly ThreatRollupMember[]): string {
+	const count = mailCapable.filter((m) => m.registrarDefaultMail).length;
+	if (count === 0) return '';
+	const subject = mailCapable.length === 1 ? 'It' : `${count} of the ${mailCapable.length} with a mail host`;
+	return ` ${subject} ${count === 1 ? 'has' : 'have'} only a registrar's default mail servers.`;
 }
 
 /**
@@ -300,8 +311,10 @@ export function buildThreatRollupFinding(input: {
 	seedLabel: string;
 	members: ThreatRollupMember[];
 	enumeration: LookalikeEnumeration;
+	/** The seed's own DMARC policy; absent → `unread`, which claims neither way. */
+	seedDmarcPolicy?: SeedDmarcPolicy;
 }): { finding: Finding | null; notAssessedReason: RollupNotAssessedReason | null } {
-	const { seedDomain, seedLabel, members, enumeration } = input;
+	const { seedDomain, seedLabel, members, enumeration, seedDmarcPolicy = 'unread' } = input;
 	const mailCapable = members.filter((m) => m.hasMX);
 	if (mailCapable.length === 0) return { finding: null, notAssessedReason: null };
 	if (seedLabel.length < MIN_ROLLUP_SEED_LABEL_LENGTH) {
@@ -337,12 +350,20 @@ export function buildThreatRollupFinding(input: {
 				mailCapable: counted,
 				uncorroboratedExcludedCount,
 				enumeration,
+				seedDmarcPolicy,
 			}),
 			notAssessedReason: null,
 		};
 	}
 	return {
-		finding: buildMailCapableSummaryFinding({ seedDomain, seedLabel, mailCapable: counted, uncorroboratedExcludedCount, enumeration }),
+		finding: buildMailCapableSummaryFinding({
+			seedDomain,
+			seedLabel,
+			mailCapable: counted,
+			uncorroboratedExcludedCount,
+			enumeration,
+			seedDmarcPolicy,
+		}),
 		notAssessedReason: null,
 	};
 }
@@ -447,8 +468,10 @@ export function buildStagingSummaryFinding(input: {
 	/** Mail-capable members left out because their only link to the seed is a short-label match (#863). */
 	uncorroboratedExcludedCount: number;
 	enumeration: LookalikeEnumeration;
+	/** The seed's own DMARC policy, for the closing advice. */
+	seedDmarcPolicy: SeedDmarcPolicy;
 }): Finding {
-	const { seedDomain: domain, staging, mailCapable, uncorroboratedExcludedCount, enumeration } = input;
+	const { seedDomain: domain, staging, mailCapable, uncorroboratedExcludedCount, enumeration, seedDmarcPolicy } = input;
 	// #863 — an excluded member is still evidence that the counted set sits in
 	// a namespace where label matches mean little, so the aggregate is capped
 	// below `high` whenever one was excluded.
@@ -477,7 +500,7 @@ export function buildStagingSummaryFinding(input: {
 			mailCapableDomains.length > highCount
 				? ` A further ${mailCapableDomains.length - highCount} confusable domain${mailCapableDomains.length - highCount > 1 ? 's' : ''} also ${mailCapableDomains.length - highCount > 1 ? 'have' : 'has'} a working mail host without those additional signals — ${floor ? 'at least ' : ''}${mailCapableDomains.length} can send mail in total.`
 				: ''
-		}${floor ? floorClause(enumeration) : ''}${ageUnknownCount > 0 ? ` ${ageUnknownSentence(ageUnknownCount, mailCapableDomains.length)}.` : ''}${capped ? ` ${uncorroboratedExcludedSentence(uncorroboratedExcludedCount, domain)}.` : ''} ${highCount > 1 ? 'None of them appear' : 'It does not appear'} to belong to the scanned organisation, and no action on ${highCount > 1 ? 'them' : 'it'} is requested here. Defensive options: monitor ${highCount > 1 ? 'them' : 'it'}, and enforce DMARC p=reject on ${domain} itself so receivers reject mail spoofing that name.`,
+		}${registrarDefaultMailSentence(mailCapable)}${floor ? floorClause(enumeration) : ''}${ageUnknownCount > 0 ? ` ${ageUnknownSentence(ageUnknownCount, mailCapableDomains.length)}.` : ''}${capped ? ` ${uncorroboratedExcludedSentence(uncorroboratedExcludedCount, domain)}.` : ''} ${highCount > 1 ? 'None of them appear' : 'It does not appear'} to belong to the scanned organisation, and no action on ${highCount > 1 ? 'them' : 'it'} is requested here. Defensive options: monitor ${highCount > 1 ? 'them' : 'it'}, and once confirmed external, block or quarantine ${highCount > 1 ? 'their' : 'its'} mail. ${buildSeedDmarcAdvice(domain, seedDmarcPolicy)}`,
 		{
 			lookalikeDomainCount: highCount,
 			lookalikeDomains: highDomains,
@@ -520,7 +543,7 @@ export function buildStagingSummaryFinding(input: {
  * aggregate view saying nothing, and a consumer reading only summaries
  * concluded there was no mail-capable lookalike exposure.
  *
- * MEDIUM, not high: mail capability alone is a real observation but not
+ * MEDIUM (LOW when age lowered every member), not high: mail capability alone is a real observation but not
  * evidence of staging, and the severity has to stay honest about which
  * of the two it is. Reached only through {@link buildThreatRollupFinding}
  * (#865: never for a degraded-coverage run).
@@ -533,8 +556,10 @@ export function buildMailCapableSummaryFinding(input: {
 	/** Mail-capable members left out because their only link to the seed is a short-label match (#863). */
 	uncorroboratedExcludedCount: number;
 	enumeration: LookalikeEnumeration;
+	/** The seed's own DMARC policy, for the closing advice. */
+	seedDmarcPolicy: SeedDmarcPolicy;
 }): Finding {
-	const { seedDomain: domain, mailCapable, uncorroboratedExcludedCount, enumeration } = input;
+	const { seedDomain: domain, mailCapable, uncorroboratedExcludedCount, enumeration, seedDmarcPolicy } = input;
 	const mailCapableDomains = mailCapable.map((m) => m.domain);
 	const ageUnknownCount = mailCapable.filter((m) => m.registrationDays === null).length;
 	const n = mailCapableDomains.length;
@@ -543,8 +568,9 @@ export function buildMailCapableSummaryFinding(input: {
 	return createFinding(
 		'lookalikes',
 		`${lead} lookalike domain${n > 1 ? 's' : ''} with a working mail host`,
-		'medium',
-		`${lead} confusable domain${n > 1 ? 's' : ''} of ${domain} ${n > 1 ? 'have' : 'has'} a working mail host, so ${n > 1 ? 'they are' : 'it is'} capable of sending mail that resembles ${domain}.${floor ? floorClause(enumeration) : ''} No additional corroborating signal of pre-phishing staging was observed${ageUnknownCount > 0 ? ` — though ${ageUnknownSentence(ageUnknownCount, n)}` : ''}, and ${n > 1 ? 'none appears' : 'it does not appear'} to belong to the scanned organisation — this is an infrastructure observation, not an allegation.${uncorroboratedExcludedCount > 0 ? ` ${uncorroboratedExcludedSentence(uncorroboratedExcludedCount, domain)}.` : ''} Enforcing DMARC p=reject on ${domain} is what makes receivers reject mail forging that name.`,
+		// Never above its members: all lowered by age → low.
+		mailCapable.every((m) => m.severity === 'low') ? 'low' : 'medium',
+		`${lead} confusable domain${n > 1 ? 's' : ''} of ${domain} ${n > 1 ? 'have' : 'has'} a working mail host, so ${n > 1 ? 'they are' : 'it is'} capable of sending mail that resembles ${domain}.${registrarDefaultMailSentence(mailCapable)}${floor ? floorClause(enumeration) : ''} No additional warning sign was observed${ageUnknownCount > 0 ? ` — though ${ageUnknownSentence(ageUnknownCount, n)}` : ''}, and ${n > 1 ? 'none appears' : 'it does not appear'} to belong to the scanned organisation — this is an infrastructure observation, not an allegation.${uncorroboratedExcludedCount > 0 ? ` ${uncorroboratedExcludedSentence(uncorroboratedExcludedCount, domain)}.` : ''} ${buildSeedDmarcAdvice(domain, seedDmarcPolicy)}`,
 		{
 			mailCapableCount: n,
 			mailCapableDomains,

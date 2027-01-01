@@ -61,7 +61,7 @@ import {
 import type { Finding } from '../lib/scoring';
 import { createFinding } from '../lib/scoring';
 import type { LookalikeResult, WildcardProbeOutcome } from './lookalike-dns';
-import type { LookalikeSeverity, LookalikeSignals } from './lookalike-severity';
+import { isLoweredByAge, type LookalikeSeverity, type LookalikeSignals } from './lookalike-severity';
 import type { ParkingSignal, RegistrationLookupOutcome, WebPresenceReading } from './lookalike-enrichment';
 
 export type LookalikeFindingAxis = 'attribution' | 'threat_observation' | 'scan_status';
@@ -456,10 +456,28 @@ export function applyOwnershipGate(finding: Finding, ownership: OwnershipAssessm
 
 type BrandHeldRegistration = { registrarIanaId: string | null };
 
+function describeMailInfrastructure(signals: LookalikeSignals, seedDomain: string): string {
+	return signals.registrarDefaultMail
+		? `mail records (MX) that are only the default mail servers that the registrar ${signals.registrarDefaultMail} publishes for its domains; mail forwarding can be switched on without any DNS change, so it is still listed as having mail records`
+		: `active mail infrastructure (MX records), so it is capable of sending mail that resembles ${seedDomain}`;
+}
+
+/** Observations that do not count against the candidate, or that lowered its rating. */
+function describeContext(signals: LookalikeSignals): string {
+	const wildcard =
+		signals.wildcardProbe === 'wildcard' && signals.webPresence !== 'parked'
+			? ' Its zone answers for any subdomain, which ordinary web hosting also does, so that does not raise the rating.'
+			: '';
+	const age = isLoweredByAge(signals)
+		? ` It was registered over two years ago (${signals.registrationDays} days) and the likeness could be chance, so it is rated lower.`
+		: '';
+	return wildcard + age;
+}
+
 /** The observed-infrastructure phrase plus any corroborator reasons. */
 function describeObservedInfrastructure(signals: LookalikeSignals, seedDomain: string, corroboratorReasons: string): string {
 	const infraPhrase = signals.hasMX
-		? `active mail infrastructure (MX records), so it is capable of sending mail that resembles ${seedDomain}`
+		? describeMailInfrastructure(signals, seedDomain)
 		: 'web infrastructure (A records) and no active mail infrastructure';
 	const observed = corroboratorReasons ? `${infraPhrase}; also observed: ${corroboratorReasons}` : infraPhrase;
 	return observed;
@@ -531,6 +549,8 @@ function threatObservationMetadata(
 		mxOnDisposable: signals.mxOnDisposable,
 		hasWebContent: signals.hasWebContent,
 		...webPresenceMetadata(signals),
+		...(signals.registrarDefaultMail ? { registrarDefaultMail: signals.registrarDefaultMail } : {}),
+		...(isLoweredByAge(signals) ? { ratingLoweredBy: 'long_registered' } : {}),
 		findingAxis: 'threat_observation' satisfies LookalikeFindingAxis,
 		// The verdict travels on EVERY classified finding, threat axis
 		// included, so a consumer can read "high observed threat, NOT owned by
@@ -607,7 +627,7 @@ export function buildThreatObservationFinding(
 		'lookalikes',
 		`Impersonation-shaped ${signals.hasMX ? 'infrastructure' : 'web infrastructure'} observed: ${candidateDomain}`,
 		severity,
-		`${candidateDomain} is a confusable variant of ${seedDomain} and was observed with ${observed}. This is an infrastructure observation only: ${attributionClause}.${registrantNote} ${remediationClause}`,
+		`${candidateDomain} is a confusable variant of ${seedDomain} and was observed with ${observed}.${describeContext(signals)} This is an infrastructure observation only: ${attributionClause}.${registrantNote} ${remediationClause}`,
 		threatObservationMetadata(candidateDomain, signals, ownership, sharedRegistrantOrg, brandHeld),
 	);
 }

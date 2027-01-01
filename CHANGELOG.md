@@ -8,6 +8,18 @@ _Entries for released versions below were edited on 2026-09-09 to remove a third
 
 ## [Unreleased]
 
+Some `check_lookalikes` ratings and scores change, upward only (scoring model 2.19.0). `scan_domain` scores do not change. The bundled package stays at dns-checks 2.23.0.
+
+### Changed
+
+- `check_lookalikes` no longer rates a lookalike high only because its zone answers for any subdomain. Ordinary web hosting does this too. A parking network's mail server or nameserver still gives high.
+- `check_lookalikes` rates a lookalike with mail low instead of medium when it was registered over two years ago and its likeness could be chance: the same word under another ending, or one letter off. The field is `ratingLoweredBy`. These are not lowered: a name that adds a word or swaps a letter for a digit, a name whose age or own records could not be read, and a name transferred under 90 days ago.
+- `check_lookalikes` says when a lookalike's mail servers are only its registrar's published defaults. It covers Porkbun, and the field is `registrarDefaultMail`. The lookalike is still listed as having mail records.
+
+### Fixed
+
+- The `check_lookalikes` summary no longer suggests that DMARC on your domain stops mail from a lookalike domain. It reads the policy that applies to your domain and does not advise one that is already in place. It says that your domain has no policy only when every level above it was read and is empty too, including a registry such as `.gov`. Otherwise it says that the policy was not established.
+
 ## [3.143.1] - 2027-01-01
 
 ### Fixed

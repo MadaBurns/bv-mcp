@@ -17,6 +17,7 @@
  *  - `lookalike-enrichment.ts` — the RDAP + HEAD corroborator probes.
  *  - `lookalike-attribution.ts` — the same-entity and brand-held predicates.
  *  - `lookalike-severity.ts` — the #264 severity matrix.
+ *  - `lookalike-seed-dmarc.ts` — the seed's own DMARC policy and the advice on it.
  *  - `lookalike-findings.ts` — the three-axis contract and the per-candidate
  *    Finding builders. READ ITS MODULE JSDOC before touching any emission
  *    site: it carries the four axis invariants `test/check-lookalikes.spec.ts`
@@ -41,7 +42,8 @@ import {
 	generateTldVariants,
 	generateTranspositions,
 } from './lookalike-analysis';
-import { calibrateLookalikeSeverity, type LookalikeSignals } from './lookalike-severity';
+import { calibrateLookalikeSeverity, likenessCouldBeChance, registrarDefaultMailOf, type LookalikeSignals } from './lookalike-severity';
+import { querySeedDmarcPolicy, type SeedDmarcPolicy } from './lookalike-seed-dmarc';
 import { attributionConfidence, classifyOwnership, type LabelCohortMember, type OwnershipAssessment } from '../lib/ownership-attribution';
 import {
 	enterpriseGatedPlatformOf,
@@ -543,10 +545,17 @@ async function checkLookalikesCore(
 	// ONE RDAP fetch for the seed, reused for BOTH correlations: the registrant
 	// org (unverified, wording-only) and the registry-published registrar ID
 	// (the brand-held-registration signal). No extra network cost for the second.
+	const seedLookupsDeadlineMs = enrichmentDeadlineMs + budget.enrichmentReserveMs / 2;
+	// The seed's DMARC policy only words the rollup's advice, so its
+	// read must cost no lookalike coverage. Every earlier phase fills all six
+	// connection slots, so it starts here, after the last lookalike lookup, beside
+	// the seed's one RDAP fetch and under the same deadline. It is awaited where
+	// the rollup is built, never rejects, and answers `unread` when cut.
+	const seedDmarcPolicyRead: Promise<SeedDmarcPolicy> = candidatesToEnrich.some((c) => c.hasMX)
+		? querySeedDmarcPolicy(domain, seedLookupsDeadlineMs)
+		: Promise.resolve('unread');
 	const primaryRegistration =
-		sameEntityCandidates.length > 0
-			? await probePrimaryRegistration(domain, { deadlineMs: enrichmentDeadlineMs + budget.enrichmentReserveMs / 2 })
-			: EMPTY_RDAP_PROBE;
+		sameEntityCandidates.length > 0 ? await probePrimaryRegistration(domain, { deadlineMs: seedLookupsDeadlineMs }) : EMPTY_RDAP_PROBE;
 	const primaryRegistrantOrg = primaryRegistration.registrantOrg;
 	const sameEntityMatches = new Map<string, string>();
 	/**
@@ -682,6 +691,7 @@ async function checkLookalikesCore(
 
 		const corroborators = enrichment.get(result.domain) ?? {
 			registrationDays: null,
+			daysSinceTransfer: null,
 			registrationLookup: 'not_attempted' as const,
 			mxOnDisposable: false,
 			hasWebContent: true,
@@ -700,6 +710,10 @@ async function checkLookalikesCore(
 			webPresence: corroborators.webPresence,
 			parkingSignals: corroborators.parkingSignals,
 			wildcardProbe: corroborators.wildcardProbe,
+			likenessCouldBeChance: likenessCouldBeChance(result.domain, domain),
+			recordsUnread: result.probeDegraded,
+			daysSinceTransfer: corroborators.daysSinceTransfer,
+			registrarDefaultMail: registrarDefaultMailOf(result.mxExchanges),
 		};
 		const severity = calibrateLookalikeSeverity(signals);
 		const corroboratorReasons = describeCorroborators(signals);
@@ -774,6 +788,7 @@ async function checkLookalikesCore(
 			severity,
 			ownershipVerdict: ownership.verdict,
 			registrationDays: signals.registrationDays,
+			registrarDefaultMail: signals.registrarDefaultMail,
 			// #863 — the row's own hedge travels with it; the rollup excludes and
 			// caps on `uncorroborated` so it never out-claims the rows.
 			attributionConfidence: attributionConfidence(ownership.verdict, brand, attributionCorroborated),
@@ -783,7 +798,13 @@ async function checkLookalikesCore(
 	// #865 / #863 — the rollup decides for itself whether coverage and the
 	// seed label permit a count; otherwise a not-assessed notice, never an
 	// integer.
-	const rollup = buildThreatRollupFinding({ seedDomain: domain, seedLabel: brand, members: rollupMembers, enumeration });
+	const rollup = buildThreatRollupFinding({
+		seedDomain: domain,
+		seedLabel: brand,
+		members: rollupMembers,
+		enumeration,
+		seedDmarcPolicy: await seedDmarcPolicyRead,
+	});
 	if (rollup.finding) {
 		findings.push(
 			rollup.notAssessedReason === 'enumeration_throttled' ? withUnresolvedReasons(rollup.finding, unresolvedByReason) : rollup.finding,
