@@ -220,6 +220,13 @@ describe('lookupRegistrar', () => {
 		expect(result.failureReason).toBe('unrecognised_response');
 	});
 
+	it('does not read a dated .dk record as not registered when its terms wrap onto a not-found phrase', async () => {
+		const body = '# Names that could be\n# not found in the register are omitted.\n\nDomain: example.dk\nRegistered: 2001-01-01\n';
+		const result = await lookupRegistrar('example.dk', whoisReply('dk', body));
+		expect(result.source).toBe('redacted');
+		expect(result.creationDate).toBe('2001-01-01');
+	});
+
 	it('returns source=error when registry unreachable', async () => {
 		const kv = makeKV();
 		const deps: LookupDeps = {

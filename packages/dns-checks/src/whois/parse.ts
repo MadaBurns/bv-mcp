@@ -110,7 +110,7 @@ function matchLabelledValue(lines: readonly string[], labels: readonly string[],
 
 function isUnregisteredResponse(response: string): boolean {
 	return (
-		/(^|\n)\s*(?:[%#]+\s*)?(no match for|no match found for|not found|nothing found|no entries found|no data found|domain not found|the domain has not been registered)/i.test(
+		/(^|\n)[ \t]*(?:[%#]+[ \t]*)?(no match for|no match found for|not found|nothing found|no entries found|no data found|domain not found|the domain has not been registered)/i.test(
 			response,
 		) ||
 		// Match the entire status line. A registered .be record says `Status: NOT AVAILABLE`.
@@ -251,7 +251,8 @@ export function parseWhoisResponse(input: string): WhoisParseResult {
 		expiryDate,
 		registrantOrg,
 		registrantPrivacy,
-		notFound: notFound && !resolved,
+		// A record with its own dates is registered, even if a line of its terms starts with a not-found phrase.
+		notFound: notFound && !resolved && !creationDate && !expiryDate,
 		redacted: !resolved && denicRedacted,
 	};
 }

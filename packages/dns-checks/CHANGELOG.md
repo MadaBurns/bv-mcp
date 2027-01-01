@@ -9,6 +9,8 @@ All notable changes to `@blackveil/dns-checks` are documented here. The format i
 ### Fixed
 
 - `parseWhoisResponse` reads more registry answers for an unregistered name as not found: "no match found for", "nothing found", "the domain has not been registered" and a whole line `Status: AVAILABLE`. Known phrases behind a `%` or `#` comment mark count too. These answers were reported as a failed lookup.
+- `parseWhoisResponse` no longer reads a record that has a creation or expiry date as not found when a line of its terms starts with one of these phrases.
+- `parseWhoisResponse` no longer slows down on a reply made of tens of thousands of line breaks.
 
 ## [2.23.0]
 

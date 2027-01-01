@@ -393,3 +393,15 @@ describe('parseIanaReferral', () => {
 		expect(parseIanaReferral(noise)).toBeNull();
 	});
 });
+
+describe('parseWhoisResponse on a hostile reply', () => {
+	it.each([
+		['only line breaks', '\n'.repeat(64 * 1024)],
+		['line breaks around a comment mark', `${'\n'.repeat(32 * 1024)}%${'\n'.repeat(32 * 1024)}`],
+	])('reads 64 KB of %s without quadratic work', (_name, body) => {
+		const start = performance.now();
+		expect(parseWhoisResponse(body).notFound).toBe(false);
+		// The old pattern took seconds here; the new one takes a few milliseconds.
+		expect(performance.now() - start).toBeLessThan(1_000);
+	});
+});
