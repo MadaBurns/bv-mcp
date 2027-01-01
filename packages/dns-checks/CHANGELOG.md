@@ -4,6 +4,12 @@ All notable changes to `@blackveil/dns-checks` are documented here. The format i
 
 ## [Unreleased]
 
+## [2.23.1]
+
+### Fixed
+
+- `parseWhoisResponse` reads more registry answers for an unregistered name as not found: "no match found for", "nothing found", "the domain has not been registered" and a whole line `Status: AVAILABLE`. Known phrases behind a `%` or `#` comment mark count too. These answers were reported as a failed lookup.
+
 ## [2.23.0]
 
 This is scoring model 2.18.0. Scores move in both directions. The numbers are the `ssl` score with no other finding, taken from one table of made-up answers run through 2.22.0 and this version. "Left out" means that the category is excluded, which can move the overall score either way.
