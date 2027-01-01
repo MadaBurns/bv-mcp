@@ -63,6 +63,24 @@ describe('sendAlert', () => {
 		await sendAlert('https://hooks.slack.com/test', { text: 'hello' });
 	});
 
+	it.each([
+		['alert', 'request_failed', (url: string) => sendAlert(url, { text: 'hello' }), 'TypeError'],
+		['alert', 'timed_out', (url: string) => sendAlert(url, { text: 'hello' }), 'TimeoutError'],
+		['fuzzing alert', 'request_failed', (url: string) => sendFuzzingAlert(url, {} as never), 'TypeError'],
+	])('logs a fixed reason when sending an %s throws: %s', async (_kind, reason, send, name) => {
+		const url = 'https://hooks.example.com/services/made-up-key?token=made-up-token';
+		const lines: string[] = [];
+		for (const method of ['log', 'warn', 'error'] as const) {
+			vi.spyOn(console, method).mockImplementation((...args: unknown[]) => void lines.push(args.map(String).join(' ')));
+		}
+		globalThis.fetch = vi.fn().mockRejectedValue(Object.assign(new Error(`cannot reach ${url}`), { name }));
+		const delivered = await send(url);
+		vi.restoreAllMocks();
+		expect(delivered).toBe(false);
+		expect(lines.join('\n')).toContain(`"error":"${reason}"`);
+		expect(lines.join('\n')).not.toMatch(/hooks\.example\.com|made-up/);
+	});
+
 	it('no-ops when webhookUrl is empty', async () => {
 		const mockFetch = vi.fn() as typeof fetch;
 		globalThis.fetch = mockFetch;

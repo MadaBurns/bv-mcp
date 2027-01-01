@@ -183,7 +183,8 @@ async function postWebhookJson(
 			await disposeUnreadResponseBody(response);
 		}
 	} catch (err) {
-		logError(err instanceof Error ? err : String(err), {
+		// Log a fixed reason, not the text of the error.
+		logError(err instanceof Error && err.name === 'TimeoutError' ? 'timed_out' : 'request_failed', {
 			severity: 'warn',
 			category: 'alerting',
 			details: { message: failureMessage, transport },
